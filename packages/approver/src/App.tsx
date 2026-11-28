@@ -13,6 +13,7 @@ import {
 } from "react";
 import { type ApiFailure, createApiClient } from "./api/client.ts";
 import { ErrorBox } from "./components/ui.tsx";
+import { BoardProvider, useBoard } from "./lib/board-data.tsx";
 import { createSnapshotCache } from "./lib/cache.ts";
 import {
   AppContext,
@@ -28,6 +29,7 @@ import { AuditScreen } from "./screens/AuditScreen.tsx";
 import { DevicesScreen } from "./screens/DevicesScreen.tsx";
 import { GrantScreen } from "./screens/GrantScreen.tsx";
 import { HoldScreen } from "./screens/HoldScreen.tsx";
+import { HomeScreen } from "./screens/HomeScreen.tsx";
 import { LaterScreen } from "./screens/LaterScreen.tsx";
 import { LoginScreen } from "./screens/LoginScreen.tsx";
 import { NewTaskScreen } from "./screens/NewTaskScreen.tsx";
@@ -110,24 +112,6 @@ export function App({ deps, update = NO_UPDATES }: { deps: AppDeps; update?: Upd
     return () => clearInterval(timer);
   }, [auth.kind, deps.pollMs, checkSession]);
 
-  // 5.14 の3：ログインしたあと、準備が済んでいなければ準備の画面に案内する（開いてから1回だけ。
-  // はじめの画面＝承認待ちの一覧のときだけ。ほかの画面へのリンクで開いたときは、そのまま）
-  const guided = useRef(false);
-  useEffect(() => {
-    if (auth.kind !== "logged_in" || guided.current) return;
-    guided.current = true;
-    void (async () => {
-      try {
-        const setup = await api.setup();
-        if (!setup.ready && parseRoute(window.location.hash).name === "pending") {
-          navigate({ name: "setup" });
-        }
-      } catch {
-        // 準備の確認が読めなくても、承認アプリはそのまま使える
-      }
-    })();
-  }, [auth.kind, api]);
-
   const endSession = useCallback(
     (reason: string) => {
       cache.clear();
@@ -144,6 +128,7 @@ export function App({ deps, update = NO_UPDATES }: { deps: AppDeps; update?: Upd
       timeZone: deps.timeZone,
       pollMs: deps.pollMs,
       cache,
+      storage: deps.storage,
       reachable,
       session: auth.kind === "logged_in" ? auth.session : null,
       onLoggedIn: (session) => setAuth({ kind: "logged_in", session }),
@@ -249,7 +234,34 @@ function Shell({
     </>
   );
 
-  return signedIn ? <PendingProvider>{content}</PendingProvider> : content;
+  return signedIn ? (
+    <PendingProvider>
+      <BoardProvider>
+        <SetupGuide />
+        {content}
+      </BoardProvider>
+    </PendingProvider>
+  ) : (
+    content
+  );
+}
+
+/**
+ * 5.14 の3：ログインしたあと、準備が済んでいなければ準備の画面に案内する（開いてから1回だけ。
+ * はじめの画面（ホーム・承認待ちの一覧）のときだけ。ほかの画面へのリンクで開いたときは、そのまま）。
+ * 準備の確認は、ホームの分類（BoardProvider）が読んだものを使う。読めなければ案内しない
+ */
+function SetupGuide() {
+  const board = useBoard();
+  const guided = useRef(false);
+  const setup = board.setup.data;
+  useEffect(() => {
+    if (setup === undefined || guided.current) return;
+    guided.current = true;
+    const first = parseRoute(window.location.hash).name;
+    if (!setup.ready && (first === "home" || first === "pending")) navigate({ name: "setup" });
+  }, [setup]);
+  return null;
 }
 
 function Header({ signedIn }: { signedIn: boolean }) {
@@ -314,6 +326,7 @@ const NAV_ITEMS: ReadonlyArray<{
   readonly label: string;
   readonly match: readonly Route["name"][];
 }> = [
+  { href: "#/home", label: "ホーム", match: ["home"] },
   { href: "#/pending", label: "承認待ち", match: ["pending", "hold", "grant"] },
   { href: "#/status", label: "稼働状況", match: ["status", "task", "new-task"] },
   { href: "#/usage", label: "利用枠", match: ["usage"] },
@@ -329,11 +342,15 @@ const NAV_ITEMS: ReadonlyArray<{
 
 function Nav({ route }: { route: Route }) {
   const pending = usePending();
+  const board = useBoard();
   const count = pending.ownerCount;
+  // 5.8 の7：あなたの手が要るもの（判断待ち + 対応待ち）
+  const attention = board.loading ? null : board.board.attention;
 
   useEffect(() => {
-    document.title = count !== null && count > 0 ? `（${count}）AIcoop 承認` : "AIcoop 承認";
-  }, [count]);
+    document.title =
+      attention !== null && attention > 0 ? `（${attention}）AIcoop 承認` : "AIcoop 承認";
+  }, [attention]);
 
   return (
     <nav className="nav" aria-label="画面">
@@ -344,6 +361,12 @@ function Nav({ route }: { route: Route }) {
             <li key={item.href}>
               <a href={item.href} aria-current={current ? "page" : undefined}>
                 {item.label}
+                {item.href === "#/home" && attention !== null && attention > 0 && (
+                  <span className="count count-attention">
+                    {attention}
+                    <span className="sr-only">件、あなたの手が要ります</span>
+                  </span>
+                )}
                 {item.href === "#/pending" && count !== null && count > 0 && (
                   <span className="count">
                     {count}
@@ -361,6 +384,8 @@ function Nav({ route }: { route: Route }) {
 
 function RoutedScreen({ route }: { route: Route }) {
   switch (route.name) {
+    case "home":
+      return <HomeScreen />;
     case "pending":
       return <PendingScreen />;
     case "hold":
@@ -372,7 +397,7 @@ function RoutedScreen({ route }: { route: Route }) {
     case "task":
       return <TaskScreen key={route.id} id={route.id} />;
     case "new-task":
-      return <NewTaskScreen />;
+      return <NewTaskScreen key={route.from ?? ""} from={route.from} />;
     case "usage":
       return <UsageScreen />;
     case "audit":
@@ -396,7 +421,7 @@ function RoutedScreen({ route }: { route: Route }) {
         <>
           <h1>その画面はありません</h1>
           <p>
-            アドレスが正しいか確かめてください。<a href="#/pending">承認待ちの一覧へ</a>
+            アドレスが正しいか確かめてください。<a href="#/home">ホームへ</a>
           </p>
         </>
       );

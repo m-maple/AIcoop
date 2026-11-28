@@ -6,11 +6,26 @@ const G = "g_01JQ0000000000000000000002";
 const T = "t_01JQ0000000000000000000003";
 
 describe("ハッシュのルーター（サーバーのルートに依存しない。`#/pending` など）", () => {
-  test("何もなければ承認待ちの一覧", () => {
-    expect(parseRoute("")).toEqual({ name: "pending" });
-    expect(parseRoute("#")).toEqual({ name: "pending" });
-    expect(parseRoute("#/")).toEqual({ name: "pending" });
+  test("5.8 の4 (12)：何もなければホーム", () => {
+    expect(parseRoute("")).toEqual({ name: "home" });
+    expect(parseRoute("#")).toEqual({ name: "home" });
+    expect(parseRoute("#/")).toEqual({ name: "home" });
+    expect(parseRoute("#/home")).toEqual({ name: "home" });
+    expect(parseRoute("#/home/x")).toMatchObject({ name: "not-found" });
     expect(parseRoute("#/pending")).toEqual({ name: "pending" });
+    expect(hrefOf({ name: "home" })).toBe("#/home");
+  });
+
+  test("5.8 の7「やり直す」：#/tasks/new?from= は、タスクの ID の形のものだけ受け取る", () => {
+    expect(parseRoute(`#/tasks/new?from=${T}`)).toEqual({ name: "new-task", from: T });
+    expect(hrefOf({ name: "new-task", from: T })).toBe(`#/tasks/new?from=${T}`);
+    expect(hrefOf({ name: "new-task", from: null })).toBe("#/tasks/new");
+    for (const bad of [H, T.toLowerCase(), "../status", `${T}&x=1`, ""]) {
+      expect(parseRoute(`#/tasks/new?from=${encodeURIComponent(bad)}`), bad).toEqual({
+        name: "new-task",
+        from: null,
+      });
+    }
   });
 
   test("画面ごとの道", () => {
@@ -18,7 +33,7 @@ describe("ハッシュのルーター（サーバーのルートに依存しな�
     expect(parseRoute(`#/pending/grant/${G}`)).toEqual({ name: "grant", id: G });
     expect(parseRoute("#/status")).toEqual({ name: "status" });
     expect(parseRoute(`#/tasks/${T}`)).toEqual({ name: "task", id: T });
-    expect(parseRoute("#/tasks/new")).toEqual({ name: "new-task" });
+    expect(parseRoute("#/tasks/new")).toEqual({ name: "new-task", from: null });
     expect(parseRoute("#/usage")).toEqual({ name: "usage" });
     expect(parseRoute("#/audit")).toEqual({ name: "audit" });
     expect(parseRoute("#/devices")).toEqual({ name: "devices" });

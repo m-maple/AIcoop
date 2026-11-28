@@ -220,6 +220,14 @@ export function TaskScreen({ id }: { readonly id: string }) {
         </p>
       </section>
 
+      {isTerminalTask(task.status) && (
+        <p>
+          {/* 5.8 の7「やり直す」：同じ中身を入れた手動のタスクの画面を開く（作るのは押してから） */}
+          <a className="button-link" href={hrefOf({ name: "new-task", from: task.id })}>
+            同じ中身でやり直す
+          </a>
+        </p>
+      )}
       {!isTerminalTask(task.status) && (
         <p>
           <button

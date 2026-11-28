@@ -2,7 +2,7 @@
  * 5.8 の4 (3) 手動のタスクを作る（`POST /tasks`。トリガー manual、9.1 の aicoop run と同じ）。
  * 入力の上限は daemon と同じ（DM-7・B-20）。送る前にここでも確かめ、合わなければ送らない。
  */
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
 import { ErrorBox } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
@@ -60,9 +60,37 @@ export function taskFormProblems(v: TaskFormValues): string[] {
   return out;
 }
 
-export function NewTaskScreen() {
+/** 「やり直す」（5.8 の7）：元のタスクから、手動のタスクの欄に入れるもの */
+export function retryValues(t: {
+  readonly member_id: string;
+  readonly purpose: string;
+  readonly done_when: string;
+  readonly context: string;
+  readonly context_untrusted: boolean;
+  readonly thread: string;
+}): { values: TaskFormValues; contextDropped: boolean } {
+  // 外から来た文章（メール・Issue など）を、オーナーの書いた背景として入れない（拒否側）
+  const contextDropped = t.context_untrusted && t.context !== "";
+  return {
+    values: {
+      member: t.member_id,
+      purpose: t.purpose,
+      done_when: t.done_when,
+      context: t.context_untrusted ? "" : t.context,
+      thread: t.thread,
+      timeout: "",
+    },
+    contextDropped,
+  };
+}
+
+export function NewTaskScreen({ from = null }: { readonly from?: string | null }) {
   const app = useApp();
   const status = useResource(() => app.api.status(), { key: "status", poll: false });
+  const original = useResource(
+    () => (from === null ? Promise.resolve(null) : app.api.getTask(from)),
+    { key: `new-task:${from ?? ""}`, poll: false },
+  );
   const [v, setV] = useState<TaskFormValues>({
     member: "",
     purpose: "",
@@ -74,6 +102,18 @@ export function NewTaskScreen() {
   const [problems, setProblems] = useState<string[]>([]);
   const [error, setError] = useState<ApiFailure | null>(null);
   const [busy, setBusy] = useState(false);
+  const [prefill, setPrefill] = useState<{ contextDropped: boolean } | null>(null);
+  const filled = useRef(false);
+
+  // 元のタスクが読めたら、1回だけ欄に入れる（そのあとオーナーが書き換えたものは上書きしない）
+  useEffect(() => {
+    const t = original.data?.task;
+    if (t === undefined || filled.current) return;
+    filled.current = true;
+    const r = retryValues(t);
+    setV(r.values);
+    setPrefill({ contextDropped: r.contextDropped });
+  }, [original.data]);
 
   const members = new Set<string>();
   for (const t of status.data?.triggers ?? []) members.add(t.member);
@@ -111,7 +151,27 @@ export function NewTaskScreen() {
       <p>
         <a href="#/status">← 稼働状況へ</a>
       </p>
-      <h1>手動のタスクを作る</h1>
+      <h1>{from === null ? "手動のタスクを作る" : "タスクをやり直す"}</h1>
+      {from !== null && prefill !== null && (
+        <div className="notice" role="status">
+          <p>
+            元のタスク <a href={`#/tasks/${from}`}>{from}</a>{" "}
+            の社員・目的・完了の条件・スレッドを入れました。直してから「タスクを作る」を押してください（押すまで作りません）。
+          </p>
+          {prefill.contextDropped && (
+            <p>
+              <span aria-hidden="true">⚠ </span>
+              元のタスクの背景は外から来た文章（メールなど）なので、入れていません。要るなら、確かめてから自分で書いてください。
+            </p>
+          )}
+        </div>
+      )}
+      {from !== null && original.error !== undefined && (
+        <ErrorBox
+          error={original.error}
+          title="元のタスクを読み込めませんでした（欄は空のままです）"
+        />
+      )}
       <p>
         社員にタスクを頼み、順番待ちに入れます（トリガーは「手動」、優先度は一番先。5.5.1）。PC の{" "}
         <code>aicoop run</code> と同じです。

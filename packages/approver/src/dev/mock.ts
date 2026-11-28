@@ -41,6 +41,8 @@ export function mockFetch(): typeof fetch {
     const url = new URL(String(input), window.location.origin);
     const path = url.pathname.replace(/^\/api\/v1/, "");
     const method = init?.method ?? "GET";
+    const t = /^\/tasks\/(t_[0-9A-Z]{26})$/.exec(path);
+    if (t !== null && method === "GET") return json(200, { task: task({ id: t[1] }), runs: [] });
     const hold = holds.find((h) => path === `/holds/${h.id}`);
     if (hold !== undefined) return json(200, { hold });
     switch (`${method} ${path}`) {
@@ -52,10 +54,43 @@ export function mockFetch(): typeof fetch {
         return json(200, { grants: [PUSH_GRANT] });
       case "GET /status":
         return json(200, status());
-      case "GET /tasks":
+      case "GET /tasks": {
+        // ホーム（5.8 の7）で、どの列にも何か入るように
+        const all = [
+          task(),
+          task({
+            id: "t_01JQ0000000000000000000011",
+            status: "running",
+            purpose: "見積もりの下書きを作る",
+            ended_at: null,
+            result_summary: null,
+          }),
+          task({
+            id: "t_01JQ0000000000000000000012",
+            status: "failed",
+            purpose: "週次の売上レポートを作る",
+            error: "箱が起動しませんでした（メモリが足りません）",
+            result_summary: null,
+          }),
+          task({
+            id: "t_01JQ0000000000000000000013",
+            status: "done_without_report",
+            purpose: "Issue #40 を調べる",
+            result_summary: null,
+          }),
+          task({
+            id: "t_01JQ0000000000000000000014",
+            status: "queued",
+            purpose: "朝の調べもの",
+            ended_at: null,
+            result_summary: null,
+          }),
+        ];
+        const wanted = url.searchParams.get("status")?.split(",");
         return json(200, {
-          tasks: [task(), task({ id: "t_01JQ0000000000000000000011", status: "running" })],
+          tasks: wanted === undefined ? all : all.filter((t) => wanted.includes(t.status)),
         });
+      }
       case "GET /usage":
         return json(200, { usage: USAGE });
       case "GET /devices":

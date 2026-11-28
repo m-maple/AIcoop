@@ -5,6 +5,7 @@
 import { useEffect, useState } from "react";
 
 export type Route =
+  | { readonly name: "home" }
   | { readonly name: "setup" }
   | { readonly name: "settings" }
   | { readonly name: "pending" }
@@ -12,7 +13,8 @@ export type Route =
   | { readonly name: "grant"; readonly id: string }
   | { readonly name: "status" }
   | { readonly name: "task"; readonly id: string }
-  | { readonly name: "new-task" }
+  /** `from`：「やり直す」の元のタスク（5.8 の7）。形が違えば null */
+  | { readonly name: "new-task"; readonly from: string | null }
   | { readonly name: "usage" }
   | { readonly name: "audit" }
   | { readonly name: "devices" }
@@ -50,7 +52,9 @@ export function parseRoute(hash: string): Route {
 
   switch (a) {
     case undefined:
-      return { name: "pending" };
+      return { name: "home" };
+    case "home":
+      return b === undefined ? { name: "home" } : notFound;
     case "pending":
       if (b === undefined) return { name: "pending" };
       if (b === "hold" && isId(c, "h")) return { name: "hold", id: c };
@@ -58,7 +62,10 @@ export function parseRoute(hash: string): Route {
       return notFound;
     case "tasks":
       if (c !== undefined) return notFound;
-      if (b === "new") return { name: "new-task" };
+      if (b === "new") {
+        const from = new URLSearchParams(queryPart).get("from") ?? undefined;
+        return { name: "new-task", from: isId(from, "t") ? from : null };
+      }
       if (isId(b, "t")) return { name: "task", id: b };
       return notFound;
     case "pair":
@@ -88,7 +95,7 @@ export function hrefOf(route: Route): string {
     case "task":
       return `#/tasks/${route.id}`;
     case "new-task":
-      return "#/tasks/new";
+      return route.from === null ? "#/tasks/new" : `#/tasks/new?from=${route.from}`;
     case "pair":
       return route.code === null ? "#/pair" : `#/pair?code=${encodeURIComponent(route.code)}`;
     case "not-found":
