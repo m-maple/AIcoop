@@ -31,6 +31,8 @@ export interface AppContextValue {
   readonly timeZone: string | undefined;
   readonly pollMs: number | null;
   readonly cache: SnapshotCache;
+  /** この端末のストレージ（読み書きできなければ null） */
+  readonly storage: Storage | null;
   /** 制御サーバーに届いているか（最後の呼び出しで） */
   readonly reachable: boolean;
   /** ログインしている端末（届かず確かめられないときは null） */

@@ -915,3 +915,116 @@ pre.diff {
   font-weight: 700;
   text-decoration: none;
 }
+
+/* ---- ホーム（5.8 の7）：列ごとの色。色だけに頼らず、記号と見出しの文でも分ける ---- */
+
+.lane-decide {
+  --lane: var(--bad);
+  --lane-bg: var(--bad-bg);
+}
+.lane-act {
+  --lane: var(--warn);
+  --lane-bg: var(--warn-bg);
+}
+.lane-working {
+  --lane: var(--info);
+  --lane-bg: var(--info-bg);
+}
+.lane-waiting {
+  --lane: var(--muted);
+  --lane-bg: var(--surface);
+}
+.lane-done {
+  --lane: var(--ok);
+  --lane-bg: var(--ok-bg);
+}
+
+.board-summary {
+  list-style: none;
+  margin: 16px 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.board-tile a {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  grid-template-rows: auto auto;
+  column-gap: 8px;
+  align-items: center;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-top: 6px solid var(--lane);
+  border-radius: var(--radius);
+  color: var(--text);
+  text-decoration: none;
+  background: var(--bg);
+}
+
+.board-tile.has a {
+  background: var(--lane-bg);
+}
+
+/* 手が要る2つは、件数があれば強く出す */
+.board-tile.lane-decide.has a,
+.board-tile.lane-act.has a {
+  border-width: 2px;
+  border-top-width: 8px;
+  border-color: var(--lane);
+}
+
+.board-tile-symbol {
+  grid-row: 1 / span 2;
+  color: var(--lane);
+  font-size: 1.6rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.board-tile-label {
+  font-size: 0.9rem;
+}
+
+.board-tile-count {
+  font-size: 1.6rem;
+  line-height: 1.2;
+}
+
+.board-lane h2 {
+  border-left: 6px solid var(--lane);
+  padding-left: 10px;
+}
+
+.board-link,
+.board-item {
+  border-left-color: var(--lane);
+}
+
+.board-item {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-left: 6px solid var(--lane);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+.board-item p {
+  margin: 0.2rem 0;
+}
+
+.board-item-head a {
+  font-weight: 700;
+}
+
+.board-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px !important;
+}
+
+.count-attention {
+  background: var(--warn);
+}

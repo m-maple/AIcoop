@@ -32,7 +32,7 @@ function byDeadline(a: Item, b: Item): number {
   return a1 === b1 ? a2 - b2 : a1 - b1;
 }
 
-function HoldLine({ hold }: { readonly hold: HoldView }) {
+export function HoldLine({ hold }: { readonly hold: HoldView }) {
   const label = operationLabel(hold.operation);
   const short = shortSummary(hold.summary);
   return (
@@ -51,7 +51,7 @@ function HoldLine({ hold }: { readonly hold: HoldView }) {
   );
 }
 
-function GrantLine({ grant }: { readonly grant: GrantView }) {
+export function GrantLine({ grant }: { readonly grant: GrantView }) {
   const params = grantParamsText(grant.params);
   return (
     <>

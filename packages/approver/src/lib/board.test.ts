@@ -1,0 +1,239 @@
+import { describe, expect, test } from "vitest";
+import { memoryStorage } from "../testing/fake-api.ts";
+import {
+  grantView,
+  HOUR,
+  holdView,
+  id,
+  iso,
+  MAIL_HOLD,
+  MANAGER_GRANT,
+  MANAGER_HOLD,
+  MERGE_HOLD,
+  MIN,
+  NOW,
+  PUSH_GRANT,
+  task,
+} from "../testing/fixtures.ts";
+import { type BoardInput, classifyBoard, createSeenStore, LANE_IDS } from "./board.ts";
+
+const DAY = 24 * HOUR;
+
+function input(overrides: Partial<BoardInput> = {}): BoardInput {
+  return {
+    holds: [],
+    grants: [],
+    tasks: [],
+    warnings: 0,
+    setupReady: true,
+    seen: new Set(),
+    now: NOW,
+    ...overrides,
+  };
+}
+
+function ids(lane: readonly { readonly key: string }[]): string[] {
+  return lane.map((i) => i.key);
+}
+
+describe("5.8 の7 ホームの分類", () => {
+  test("あなたの判断待ちは、オーナーの承認を待つ保留と申請だけ。期限が近い順、申請は保留のあと", () => {
+    const b = classifyBoard(
+      input({
+        holds: [holdView(MAIL_HOLD), holdView(MERGE_HOLD), MANAGER_HOLD],
+        grants: [PUSH_GRANT, MANAGER_GRANT],
+      }),
+    );
+    expect(ids(b.decide)).toEqual([MERGE_HOLD.id, MAIL_HOLD.id, PUSH_GRANT.id]);
+    // 部長のレビュー待ちは、オーナーの手が要らない
+    expect(ids(b.waiting)).toEqual(expect.arrayContaining([MANAGER_HOLD.id, MANAGER_GRANT.id]));
+    expect(ids(b.act)).toEqual([]);
+  });
+
+  test("決まった保留・申請（承認済み・却下など）は、どこにも入れない", () => {
+    const b = classifyBoard(
+      input({
+        holds: [{ ...holdView(MAIL_HOLD), status: "approved" }],
+        grants: [grantView({ status: "active" })],
+      }),
+    );
+    for (const lane of LANE_IDS) expect(b[lane]).toEqual([]);
+  });
+
+  test("タスクの状態ごとの行き先：作業中・待っているだけ・対応待ち・最近終わったもの", () => {
+    const t = (n: number, over: Parameters<typeof task>[0]) => task({ id: id("t", n), ...over });
+    const b = classifyBoard(
+      input({
+        tasks: [
+          t(1, { status: "running", ended_at: null }),
+          t(2, { status: "starting", ended_at: null }),
+          t(3, { status: "queued", started_at: null, ended_at: null }),
+          t(4, { status: "waiting_limit", ended_at: null, retry_at: iso(NOW + HOUR) }),
+          t(5, { status: "blocked_host_tool", ended_at: null }),
+          t(6, { status: "failed", error: "箱が起動しませんでした" }),
+          t(7, { status: "timeout" }),
+          t(8, { status: "done_without_report" }),
+          t(9, { status: "done" }),
+          t(10, { status: "cancelled" }),
+        ],
+      }),
+    );
+    expect(ids(b.working).sort()).toEqual([id("t", 1), id("t", 2)].sort());
+    expect(ids(b.waiting).sort()).toEqual([id("t", 3), id("t", 4)].sort());
+    expect(ids(b.act).sort()).toEqual([id("t", 5), id("t", 6), id("t", 7), id("t", 8)].sort());
+    expect(ids(b.done)).toEqual([id("t", 9)]);
+    // 取り消したものは、オーナーが自分でしたことなので出さない
+    expect(JSON.stringify(b)).not.toContain(id("t", 10));
+  });
+
+  test("失敗などは、終わってから7日を過ぎたら・確認したら、対応待ちから外す。完了は24時間で外す", () => {
+    const b = classifyBoard(
+      input({
+        tasks: [
+          task({ id: id("t", 1), status: "failed", ended_at: iso(NOW - 6 * DAY) }),
+          task({ id: id("t", 2), status: "failed", ended_at: iso(NOW - 8 * DAY) }),
+          task({ id: id("t", 3), status: "timeout", ended_at: iso(NOW - HOUR) }),
+          task({ id: id("t", 4), status: "done", ended_at: iso(NOW - 23 * HOUR) }),
+          task({ id: id("t", 5), status: "done", ended_at: iso(NOW - 25 * HOUR) }),
+        ],
+        seen: new Set([id("t", 3)]),
+      }),
+    );
+    expect(ids(b.act)).toEqual([id("t", 1)]);
+    expect(ids(b.done)).toEqual([id("t", 4)]);
+  });
+
+  test("終わった時刻が読めない失敗は、作った時刻で数える（読めなければ対応待ちに残す）", () => {
+    const b = classifyBoard(
+      input({
+        tasks: [
+          task({
+            id: id("t", 1),
+            status: "failed",
+            ended_at: null,
+            created_at: iso(NOW - 9 * DAY),
+          }),
+          task({ id: id("t", 2), status: "failed", ended_at: "壊れた時刻", created_at: "壊れた" }),
+        ],
+      }),
+    );
+    expect(ids(b.act)).toEqual([id("t", 2)]);
+  });
+
+  test("準備が済んでいない・設定の警告があれば、対応待ちの先頭に出す", () => {
+    const b = classifyBoard(
+      input({
+        setupReady: false,
+        warnings: 2,
+        tasks: [task({ id: id("t", 1), status: "failed" })],
+      }),
+    );
+    expect(ids(b.act)).toEqual(["setup", "warnings", id("t", 1)]);
+    // 準備の確認が読めない（スマホなど）ときは、出さない
+    expect(ids(classifyBoard(input({ setupReady: null })).act)).toEqual([]);
+  });
+
+  test("対応待ちのタスクは、新しく終わったものが先。作業中は始めた順、最近終わったものは新しい順", () => {
+    const b = classifyBoard(
+      input({
+        tasks: [
+          task({ id: id("t", 1), status: "failed", ended_at: iso(NOW - 3 * HOUR) }),
+          task({ id: id("t", 2), status: "failed", ended_at: iso(NOW - 1 * HOUR) }),
+          task({
+            id: id("t", 3),
+            status: "running",
+            started_at: iso(NOW - 5 * MIN),
+            ended_at: null,
+          }),
+          task({
+            id: id("t", 4),
+            status: "running",
+            started_at: iso(NOW - 9 * MIN),
+            ended_at: null,
+          }),
+          task({ id: id("t", 5), status: "done", ended_at: iso(NOW - 3 * HOUR) }),
+          task({ id: id("t", 6), status: "done", ended_at: iso(NOW - 1 * HOUR) }),
+        ],
+      }),
+    );
+    expect(ids(b.act)).toEqual([id("t", 2), id("t", 1)]);
+    expect(ids(b.working)).toEqual([id("t", 4), id("t", 3)]);
+    expect(ids(b.done)).toEqual([id("t", 6), id("t", 5)]);
+  });
+
+  test("同じタスクが2回来ても、1回だけ出す", () => {
+    const t = task({ id: id("t", 1), status: "running", ended_at: null });
+    expect(ids(classifyBoard(input({ tasks: [t, t] })).working)).toEqual([id("t", 1)]);
+  });
+
+  test("オーナーの手が要る件数（判断待ち + 対応待ち）", () => {
+    const b = classifyBoard(
+      input({ holds: [holdView(MAIL_HOLD)], tasks: [task({ status: "failed" })], warnings: 1 }),
+    );
+    expect(b.attention).toBe(3);
+  });
+});
+
+describe("5.8 の7「確認した」はこの端末にだけ覚える", () => {
+  test("覚えたものを読み直せる。7日を過ぎたものは忘れる", () => {
+    const storage = memoryStorage();
+    let now = NOW;
+    const store = createSeenStore(storage, () => now);
+    store.add(id("t", 1));
+    expect(
+      createSeenStore(storage, () => now)
+        .read()
+        .has(id("t", 1)),
+    ).toBe(true);
+    now = NOW + 8 * DAY;
+    expect(
+      createSeenStore(storage, () => now)
+        .read()
+        .has(id("t", 1)),
+    ).toBe(false);
+  });
+
+  test("壊れた中身・タスクの ID の形でないものは読まない（拒否側）", () => {
+    const storage = memoryStorage();
+    storage.setItem("aicoop.approver.seen", "{not json");
+    expect(createSeenStore(storage, () => NOW).read().size).toBe(0);
+    storage.setItem(
+      "aicoop.approver.seen",
+      JSON.stringify({ "../x": NOW, [id("h", 1)]: NOW, [id("t", 2)]: "x", [id("t", 3)]: NOW }),
+    );
+    expect([...createSeenStore(storage, () => NOW).read()]).toEqual([id("t", 3)]);
+  });
+
+  test("タスクの ID の形でないものは覚えない。覚えるのは500件まで（古いものから捨てる）", () => {
+    const storage = memoryStorage();
+    let now = NOW;
+    const store = createSeenStore(storage, () => now);
+    store.add("t_bad");
+    expect(store.read().size).toBe(0);
+    for (let n = 1; n <= 501; n++) {
+      now = NOW + n;
+      store.add(id("t", n));
+    }
+    const seen = store.read();
+    expect(seen.size).toBe(500);
+    expect(seen.has(id("t", 1))).toBe(false);
+    expect(seen.has(id("t", 501))).toBe(true);
+  });
+
+  test("ストレージが使えなくても落ちず、開いているあいだは覚える", () => {
+    const store = createSeenStore(null, () => NOW);
+    store.add(id("t", 1));
+    expect([...store.read()]).toEqual([id("t", 1)]);
+    const broken = {
+      getItem: () => {
+        throw new Error("denied");
+      },
+      setItem: () => {
+        throw new Error("denied");
+      },
+    } as unknown as Storage;
+    const store2 = createSeenStore(broken, () => NOW);
+    store2.add(id("t", 2));
+    expect([...store2.read()]).toEqual([id("t", 2)]);
+  });
+});
