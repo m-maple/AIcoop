@@ -14,6 +14,7 @@ import type {
   GetHoldResponse,
   ListGrantsResponse,
   ListHoldsResponse,
+  ListToolPinsResponse,
 } from "@aicoop/shared/api";
 import type { Context, Hono } from "hono";
 import { GRANT_STATUSES, type GrantStatus, isGrantStatus, listGrants } from "../../db/grants.ts";
@@ -25,6 +26,7 @@ import {
   listHolds,
 } from "../../db/holds.ts";
 import type { StateDb } from "../../db/open.ts";
+import { listToolPinViews } from "../../gateway/tool-pin-approvals.ts";
 import { toGrantView, toHoldDetailView, toHoldView } from "../../holds/views.ts";
 import type { AicoopPaths } from "../../paths.ts";
 
@@ -86,6 +88,12 @@ export function registerHoldRoutes(api: Hono, deps: HoldRoutesDeps): void {
       return fail(c, 404, { error: "not_found", message: "その保留はありません" });
     }
     const body: GetHoldResponse = { hold: toHoldDetailView(hold, deps.paths) };
+    return c.json(body);
+  });
+
+  // 5.3.5・D-42：説明文が変わって、オーナーの承認を待っている上流MCPの道具
+  api.get("/tool-pins", (c) => {
+    const body: ListToolPinsResponse = { tool_pins: listToolPinViews(deps.db) };
     return c.json(body);
   });
 

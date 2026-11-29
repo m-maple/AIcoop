@@ -635,6 +635,10 @@ operations:
 2. 道具ゲートは上流に対してMCPクライアントとしてつなぐ。上流の資格（`secret` で指定）は道具ゲートだけが持つ。
 3. 役職の `tools` に `<上流のID>.<道具名>` と書いたものだけを、その役職の社員に見せる。`<上流のID>.*` は「その上流の全部」を意味する。
 4. 上流MCPの道具の呼び出しは、すべて監査ログに書く（道具名、引数のハッシュ、結果の成否）。
+5. 道具ゲートは、実行を始めるとき（箱を起こす前）に、その役職の `tools` が指す上流にだけつなぎ、`tools/list` を読む。見せる一覧は、その実行のあいだ変えない（D-41）。
+6. 上流の資格（`static_token`）は、道具ゲートから `Authorization: Bearer` で送るだけにする。箱・`mcp.json`・ログには出さない。
+7. 見せる名前の全体（`mcp__aicoop__<上流のID>__<道具名>`）が `^[A-Za-z0-9_-]{1,64}$` に合わない道具は見せない。
+8. つなげない・一覧を読めない上流は、その実行では道具を出さずに続ける。呼び出しの結果は、上流の `content` と `isError` をそのまま返す。上流に届かない・60秒で答えないときは `upstream_unavailable`（9.3）。
 
 #### 5.3.5 道具の説明文の固定 `[P3]`
 
@@ -644,6 +648,9 @@ operations:
 **仕様**
 1. 上流の道具を初めて見せるとき、`{name, description, inputSchema}` の正規化JSONのSHA-256を `tool_pins` に記録する。
 2. 次からは見せる前に同じ方法でハッシュを計算し、記録と違えば、その道具を見せない。オーナーの承認アプリに「道具の説明が変わった」と知らせ、オーナーが承認（5.8）したら新しいハッシュを記録する。
+3. ハッシュの元は `{name, description, inputSchema}`（`description` がなければ空の文字）とし、初めて見たときに定義も記録する（D-42）。
+4. 記録と違う道具は、変わったあとのハッシュと定義を `tool_pins` に書き、承認の対象 `tool_pin`（ID は `<上流のID>.<道具名>`）にする。承認アプリの承認待ちと、ホームの「あなたの判断待ち」に出し、制御サーバーの OS の通知（5.8 の8の2）でも数える。承認の要約には、上流の ID・道具名・前と後の定義を入れる。
+5. 承認すると、新しいハッシュと定義を記録し、次の実行から見せる。却下すると見せないままにし、同じハッシュでは知らせ直さない（さらに変われば、また知らせる）。上流が記録した説明文に戻れば、そのまま見せる。
 
 **受け入れ条件**
 - 上流MCPサーバーが説明文を変えると、その道具は一覧から消え、承認アプリに通知が出る。
@@ -1892,7 +1899,7 @@ tools:
 
 | 表 | 列 | 意味 |
 |---|---|---|
-| `tool_pins` | `server_id`、`tool_name`（2つで主キー）、`hash`、`approved_at`、`approval_id` | 上流MCPの道具の説明文の固定（5.3.5） |
+| `tool_pins` | `server_id`、`tool_name`（2つで主キー）、`hash`、`approved_at`、`approval_id`、`definition`（`hash` の元の正規化JSON）、`pending_hash`・`pending_definition`・`pending_at`・`pending_status`（`pending_owner` \| `rejected`。説明文が変わったとき。D-42） | 上流MCPの道具の説明文の固定（5.3.5） |
 | `host_tool_state` | `tool_id`（主キー）、`status`（`stopped` \| `starting` \| `running` \| `stopping` \| `refused`）、`pid`、`started_at`、`started_by` | ホストの道具の状態 |
 | `used_nonces` | `nonce`（主キー）、`expires_at` | 使い済みの承認の `nonce`（期限を過ぎたら消す） |
 
@@ -2070,6 +2077,7 @@ sequenceDiagram
 | `GET /tasks?status=` / `POST /tasks` / `POST /tasks/{id}/cancel` | タスクの一覧・手動作成・取り消し |
 | `GET /tasks/{id}` | タスクの詳細（結果・実行の記録へのリンク） |
 | `GET /holds` / `GET /grants` / `GET /tickets` | 保留・一時権限・依頼票の一覧 |
+| `GET /tool-pins` | 説明文が変わった上流MCPの道具（承認の対象 `tool_pin`。5.3.5、D-42） |
 | `POST /approvals/intent` | 承認の意思を送り、payloadを受け取る（5.8 の3の2〜3） |
 | `POST /approvals/assert` | パスキーの署名を送る（5.8 の3の5） |
 | `GET /usage` | 利用枠 |
@@ -2101,6 +2109,7 @@ sequenceDiagram
 | `outside_ceiling` | 部署の上限にない操作を申請した |
 | `too_long` | 申請した時間が上限を超えた |
 | `host_tool_not_running` | ホストの道具が動いていない |
+| `upstream_unavailable` | 上流MCPに届かない・60秒で答えない（D-41） |
 
 ### 9.4 中継のメッセージ
 
@@ -2408,3 +2417,5 @@ P1 で、GitHub Actions の ubuntu-latest（x86_64、KVM を有効にしたも�
 | D-33 | CEO（5.11）を、ホストの道具（5.12）より先に作る。CEO はホストの Claude Code（`--dangerously-skip-permissions` なし、`--settings` と `--allowedTools "mcp__aicoop__*"` で道具ゲートの道具だけ）として動き、道具は `assign_task`・`get_status`・`read_task_result`・`report_result` だけにする。`read_task_result` の中身は外から来た文章として囲み、ファイルは作業フォルダの中のテキストだけを合計20KBまで読む。`assign_task` で作ったタスクは、作った CEO のタスクを `tasks.source_task_id` に残す。CEO がいない（A-4）・動かせないときは、`POST /ceo/messages` と `aicoop ceo` は日本語のエラー（`no_ceo`）を返し、承認アプリは「CEOに頼む」を出さない | オーナーの方針（「CEOに聞いて自動で進める」の土台にする）。ホストの道具がなくても、仕事を振る・結果を読むことはできる | ホストの道具と一緒に作る。CEO に箱の中の社員と同じ道具（`request_access` など）を渡す |
 | D-34 | 承認アプリの対応待ちの、失敗・時間切れ・報告なしで終わったタスクに「CEOに聞いて自動で進める」を付ける（5.8 の7）。押すと、元のタスクの ID だけを入れた決まった文の CEO のタスク（`manual`、`tasks.source_task_id` に元のタスク）を作る。元のタスクの背景・結果・エラーは CEO の本文に入れず、CEO は `read_task_result`（外から来た文章として囲む）で読む。同じ元のタスクで終わっていない CEO のタスクがあれば、それを返す。準備・設定の警告・道具待ち・判断待ちには付けない | オーナーの方針（うまくいかなかったものを、手間を少なく進めたい）。外の文章をワンクリックでオーナーの指示にしない | 元のタスクのエラーや結果を CEO の本文に写す。準備・承認も CEO に任せる |
 | D-40 | `github` トリガー（5.5.1・5.5.2）は、中継が渡した Webhook（ヘッダーと本文そのまま）を、PC が次の順で確かめてからタスクにする。本文は 1 MiB まで → `X-GitHub-Event`・`X-GitHub-Delivery`・`X-Hub-Signature-256` が1つずつある → 資格 `github-webhook`（`static_token`）を秘密として HMAC-SHA256 を確かめる（資格がなければ、すべて捨てる）→ 配達ID（`X-GitHub-Delivery`）を `github_deliveries`（7.2）に記録し、すでにあれば捨てる → 6.6 の表のイベントだけ → 送り主が Bot（`sender.type: Bot`）なら捨てる → `filter` で絞る。`github` のタスクの背景は、いつも外から来た文章として囲む。`*` の変数は `thread` に加えて `task.purpose`・`task.done_when` にも書けない（E-013）。`relay.url` が空なら動かさない（5.9 の8） | 署名を確かめる前には何も記録しない（偽の配達IDで本物を止めさせない）。Webhook の署名には時刻が入らないので、送り直しは配達IDで止める。AI 社員が GitHub App で書いたコメント・PR で、自分を起こし続けない。目的と完了の条件は囲まないので、外の人の文章を入れない | 中継を信じて署名を確かめない、`*` の変数を目的に入れて目的の行だけ囲む、Bot のイベントも受ける |
+| D-41 | 上流MCP（5.3.4）：道具ゲートは、実行を始めるとき（箱を起こす前）に、その役職の `tools` が指す上流MCPサーバーにだけ、MCPクライアント（Streamable HTTP）としてつなぎ、`tools/list` を読む。上流の資格（`mcp_servers.yaml` の `secret`。`static_token`）は、道具ゲートから `Authorization: Bearer` で送るだけにし、箱・`mcp.json`・ログには出さない。見せる名前は `<上流のID>__<道具名>`（箱の中では `mcp__aicoop__<上流のID>__<道具名>`）とし、その全体が `^[A-Za-z0-9_-]{1,64}$` に合わない道具は見せない。見せる一覧は、その実行のあいだ変えない。つなげない・一覧を読めない上流は、その実行では道具を出さずに続ける（ログに警告）。呼び出しの結果は、上流の `content` と `isError` をそのまま返す。上流に届かない・60秒で答えないときは、9.3 の `upstream_unavailable` を返す | 箱を起こす前に一覧を決めると、Claude Code が見る一覧と、説明文の固定（5.3.5）の確かめが1回で済む。Claude Code の道具の名前の制約に合わせる。上流が止まっていても、ほかの仕事は進める | 実行のあいだ上流につなぎっぱなしで一覧を読み直す、上流が止まっていたら実行を失敗にする |
+| D-42 | 道具の説明文の固定（5.3.5）：ハッシュは `{name, description, inputSchema}`（`description` がなければ空の文字）の正規化JSONの SHA-256 とする。初めて見たときは、ハッシュと定義を `tool_pins` に記録して見せる。記録と違えば見せず、変わったあとのハッシュと定義を `tool_pins` に書いて、承認の対象 `tool_pin`（ID は `<上流のID>.<道具名>`）にする。承認アプリの承認待ちとホームの「あなたの判断待ち」に出し、制御サーバーの OS の通知（5.8 の8の2）でも数える。承認すると新しいハッシュと定義を記録し、次の実行から見せる。却下すると見せないままにし、同じハッシュでは知らせ直さない（さらに変われば、また知らせる）。上流が記録した説明文に戻れば、そのまま見せる。承認の要約には、上流の ID・道具名・前と後の定義を入れる | 何が変わったかを見てから決められる。同じ変化で何度も知らせない。daemon を起動し直しても承認待ちが消えない | 承認待ちをメモリだけに持つ、却下したものも毎回知らせる、変わった道具を前の説明文のまま見せ続ける |

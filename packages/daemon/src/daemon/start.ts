@@ -44,6 +44,7 @@ import { createHostDriver } from "../box/host.ts";
 import { appendAudit, pruneAuditLog } from "../db/audit.ts";
 import { openStateDb, type StateDb } from "../db/open.ts";
 import { recoverAfterRestart } from "../db/restart.ts";
+import { createToolPinTarget } from "../gateway/tool-pin-approvals.ts";
 import type { HoldDeps } from "../holds/deps.ts";
 import { expireDue } from "../holds/expire.ts";
 import { pruneResolvedHoldFiles } from "../holds/prune.ts";
@@ -397,7 +398,12 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       canRun: (cfg, memberId) => checkRunnableMember(cfg, memberId, drivers).ok,
     };
     // 承認の対象：保留・一時権限（holds/targets.ts）。options で渡したものが同じ種類なら、そちらを使う
-    approvalTargets = { ...createHoldTargets(holdDeps), ...options.approvalTargets };
+    approvalTargets = {
+      ...createHoldTargets(holdDeps),
+      // 5.3.5・D-42：説明文が変わった上流MCPの道具
+      tool_pin: createToolPinTarget({ db }),
+      ...options.approvalTargets,
+    };
     scheduler = createTaskScheduler({
       db,
       env,
