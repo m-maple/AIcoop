@@ -8,6 +8,7 @@
 import type { BoxDriver, BoxKind, CompanyConfig, TaskStatus } from "@aicoop/shared";
 import type { Logger } from "pino";
 import type { StateDb } from "../db/open.ts";
+import type { HostToolManager } from "../host-tools/manager.ts";
 import type { AicoopPaths } from "../paths.ts";
 
 /** 箱の種類ごとのドライバー。無い種類の部署のタスクは、分かりやすい理由で failed にする */
@@ -29,10 +30,13 @@ export interface RunEnvironment {
    */
   readonly onTaskCreated?: () => void;
   /**
-   * 実行がタスクを終わりの状態（done・failed など）にしたとき。daemon は依頼票を終える（5.6 の5・6）。
-   * 取り消し・再起動で終わったものは、daemon が1分ごとに拾う
+   * 実行がタスクの状態を変えて終わったとき（done・failed・blocked_host_tool など）。daemon は依頼票を終え
+   * （5.6 の5・6）、道具待ちなら CEO にタスクを作る（5.12 の6）。取り消し・再起動で終わったものは、
+   * daemon が1分ごとに拾う
    */
   readonly onTaskFinished?: (taskId: string) => void;
+  /** ホストの道具（5.12）。なければ generate_image は動いていないものとして扱う */
+  readonly hostTools?: HostToolManager;
 }
 
 export interface RunRequest {

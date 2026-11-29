@@ -110,7 +110,7 @@ const DESIGN_TABLES: Record<string, string[]> = {
     "assigned_member",
     "created_at",
     "done_at",
-    // P4 で足した列（版4）：部長のコメント（D-45）
+    // P4 で足した列（版6）：部長のコメント（D-45）
     "manager_comment",
   ],
   approvals: [

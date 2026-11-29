@@ -12,7 +12,7 @@
  *
  * - 変化はすべて「いまの状態が from のどれかのときだけ」行い（条件つきの UPDATE）、同じトランザクションで
  *   監査ログ `ticket.state`（変化前・変化後・決めた者）を書く
- * - 部長のコメントは `manager_comment`（版4。D-45）に残す（却下の理由を依頼元に届ける）
+ * - 部長のコメントは `manager_comment`（版6。D-45）に残す（却下の理由を依頼元に届ける）
  */
 import { type AuditActor, isId, newId } from "@aicoop/shared";
 import { and, count, desc, eq, gte, inArray, type SQL } from "drizzle-orm";

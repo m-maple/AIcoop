@@ -380,6 +380,32 @@ export const COMMANDS: readonly CommandDef[] = [
     load: () => import("./commands/ceo.ts"),
   },
   {
+    name: "host-tool",
+    section: "work",
+    summary: "ホストの道具（ComfyUI など）を起動・停止する",
+    usage: ["host-tool start <id> [--json]", "host-tool stop <id> [--json]"],
+    description: [
+      "host_tools.yaml に登録したホストの道具（設計書 5.12。v1 では comfyui）を起動・停止します。",
+      "起動する前に、--listen 127.0.0.1・custom_nodes の中身・ComfyUI-Manager がないことを確かめ、",
+      "通らなければ起動しません。start は動き始めるまで待ちます。",
+    ],
+    options: [json("道具の状態")],
+    positionals: [
+      { name: "action", required: true, description: "start（起動）か stop（停止）" },
+      {
+        name: "id",
+        required: true,
+        description: "道具の ID（host_tools.yaml の tools のキー。例：comfyui）",
+      },
+    ],
+    examples: [
+      { command: "host-tool start comfyui", note: "ComfyUI を起動する" },
+      { command: "host-tool stop comfyui", note: "ComfyUI を止める" },
+    ],
+    related: ["status", "ceo"],
+    load: () => import("./commands/host-tool.ts"),
+  },
+  {
     name: "tasks",
     section: "work",
     summary: "タスクの一覧（新しい順）",
