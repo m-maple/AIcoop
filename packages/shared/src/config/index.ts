@@ -51,7 +51,10 @@ export {
   type TriggerConfig,
 } from "./schema.ts";
 export {
+  expandTemplate,
   GITHUB_TEMPLATE_VARIABLES,
+  MAX_EXTERNAL_VALUE_CHARS,
+  MAX_PLAIN_VALUE_CHARS,
   parseTemplate,
   type TemplateVariable,
   templateVariablesFor,

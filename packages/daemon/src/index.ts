@@ -155,3 +155,15 @@ export {
   type ReadinessItem,
   type ReadinessOptions,
 } from "./setup/readiness.ts";
+// github トリガー（5.5.2・D-40）：中継の受け口が Webhook を渡す
+export {
+  createGithubWebhookHandler,
+  GITHUB_WEBHOOK_SECRET_ID,
+  type GithubWebhookDeps,
+  type GithubWebhookHandler,
+  type GithubWebhookIgnoreReason,
+  type GithubWebhookRejectReason,
+  type GithubWebhookRequest,
+  type GithubWebhookResult,
+  MAX_WEBHOOK_BODY_BYTES,
+} from "./triggers/github.ts";
