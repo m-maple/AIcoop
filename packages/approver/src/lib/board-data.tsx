@@ -30,6 +30,8 @@ export interface BoardValue {
   readonly setup: Resource<SetupResponse>;
   /** 失敗などを「確認した」（この端末だけ） */
   readonly markSeen: (taskId: string) => void;
+  /** タスクの一覧を読み直す（CEO に任せたあとなど） */
+  readonly reload: () => Promise<void>;
 }
 
 const BoardContext = createContext<BoardValue | null>(null);
@@ -110,6 +112,9 @@ export function BoardProvider({ children }: { readonly children: ReactNode }) {
     status,
     setup,
     markSeen,
+    reload: async () => {
+      await Promise.all([active.reload(), ended.reload()]);
+    },
   };
   return <BoardContext.Provider value={value}>{children}</BoardContext.Provider>;
 }

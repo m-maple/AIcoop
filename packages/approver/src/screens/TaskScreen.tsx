@@ -1,9 +1,10 @@
 /**
  * 5.8 の4 (3) タスクの詳細（9.2 の `GET /tasks/{id}`）と取り消し（`POST /tasks/{id}/cancel`）。
  */
-import type { CancelTaskResponse, RunView } from "@aicoop/shared/api";
+import { ASK_CEO_STATUSES, type CancelTaskResponse, type RunView } from "@aicoop/shared/api";
 import { useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
+import { AskCeoButton, AskedForNote } from "../components/AskCeo.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import { SafeText, Untrusted } from "../components/text.tsx";
 import { Badge, ErrorBox, LoadFailed, Loading, StaleNote, TimeText } from "../components/ui.tsx";
@@ -77,6 +78,7 @@ export function TaskScreen({ id }: { readonly id: string }) {
         <span className="mono small">{task.id}</span>
       </p>
       <StaleNote since={res.staleSince} />
+      <AskedForNote task={task} />
 
       {cancelled !== null && (
         <p className="notice notice-ok" role="status">
@@ -225,7 +227,9 @@ export function TaskScreen({ id }: { readonly id: string }) {
           {/* 5.8 の7「やり直す」：同じ中身を入れた手動のタスクの画面を開く（作るのは押してから） */}
           <a className="button-link" href={hrefOf({ name: "new-task", from: task.id })}>
             同じ中身でやり直す
-          </a>
+          </a>{" "}
+          {/* D-34：失敗・時間切れ・報告なしのタスクは、CEO に任せられる */}
+          {ASK_CEO_STATUSES.includes(task.status) && <AskCeoButton taskId={task.id} />}
         </p>
       )}
       {!isTerminalTask(task.status) && (

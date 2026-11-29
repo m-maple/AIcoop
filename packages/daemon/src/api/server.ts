@@ -28,13 +28,13 @@ import {
   timeoutMinutesFor,
 } from "@aicoop/shared";
 import { createAdaptorServer } from "@hono/node-server";
-import { desc, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { Logger } from "pino";
 import type { ApprovalService } from "../approvals/service.ts";
 import { listAuditLog } from "../db/audit.ts";
-import type { StateDb } from "../db/open.ts";
+import { type StateDb, writeTransaction } from "../db/open.ts";
 import { listRunsForTask } from "../db/runs.ts";
 import { tasks } from "../db/schema.ts";
 import { cancelTask, createTask, getTask, InvalidTaskTransitionError } from "../db/tasks.ts";
@@ -49,6 +49,8 @@ import {
   API_PREFIX,
   type ApiError,
   type ApiErrorCode,
+  ASK_CEO_STATUSES,
+  type AskCeoResponse,
   type AuditEntryView,
   type CancelTaskResponse,
   type CeoMessageResponse,
@@ -268,6 +270,16 @@ function parseCreateTask(body: unknown): CreateTaskRequest {
 /** CEO に頼んだタスクの完了の条件（CE-9） */
 export const CEO_MESSAGE_DONE_WHEN =
   "頼まれたことを部署に振って進め、結果とオーナーが次に決めることを report_result で報告した";
+
+/** 「CEOに聞いて自動で進める」で CEO に渡す本文（決まった文。元のタスクの ID だけを入れる。D-34） */
+export function askCeoPurpose(taskId: string): string {
+  if (!isId(taskId, "task")) throw new TypeError("タスクの ID の形が不正です");
+  return `タスク ${taskId} がうまくいきませんでした。read_task_result で中身を確かめ、直せるなら assign_task でやり直しを頼み、結果を report_result で報告してください。オーナーの承認や設定の変更が要るなら、そう報告してください。`;
+}
+
+/** 「CEOに聞いて自動で進める」の CEO のタスクの完了の条件 */
+export const ASK_CEO_DONE_WHEN =
+  "元のタスクの中身を確かめ、やり直しを頼んだか、オーナーに頼むことを report_result で報告した";
 
 /** 役職 ceo の社員（設定の検証で1人まで。A-4 で0人もある） */
 export function findCeo(config: CompanyConfig): ResolvedMember | undefined {
@@ -520,6 +532,73 @@ export function createApiApp(control: ApiControl): Hono {
     control.taskCreated();
     const body: CeoMessageResponse = { task: toTaskView(task) };
     return c.json(body, 201);
+  });
+
+  // 5.8 の7・D-34：「CEOに聞いて自動で進める」。CEO のタスクの本文は、元のタスクの ID だけを入れた
+  // 決まった文にする（元のタスクの背景・結果・エラーは外から来うる文章なので、オーナーの指示として渡さない。
+  // CEO は read_task_result で、囲まれたものを読む）
+  api.post("/tasks/:id/ask-ceo", async (c) => {
+    const id = requireTaskId(c.req.param("id"));
+    const parsed = await readJson(c);
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      Array.isArray(parsed) ||
+      Object.keys(parsed).length > 0
+    ) {
+      throw invalid("本文は {} にしてください（CEO に渡す文は決まっています）");
+    }
+    const original = getTask(db, id);
+    if (original === undefined) throw new ApiFailure(404, "not_found", "そのタスクはありません");
+    if (!ASK_CEO_STATUSES.includes(original.status)) {
+      throw new ApiFailure(
+        409,
+        "invalid_state",
+        `CEO に任せられるのは、失敗・時間切れ・報告なしで終わったタスクだけです（いまの状態：${original.status}）`,
+      );
+    }
+    const config = control.config();
+    const ceo = requireCeo(config, control);
+    const result = writeTransaction(db, () => {
+      const existing = db.orm
+        .select()
+        .from(tasks)
+        .where(
+          and(
+            eq(tasks.sourceTaskId, original.id),
+            eq(tasks.memberId, ceo.id),
+            eq(tasks.triggerKind, "manual"),
+          ),
+        )
+        .all()
+        .find((t) => !isTerminalTaskStatus(t.status));
+      if (existing !== undefined) return { task: existing, created: false };
+      const task = createTask(
+        db,
+        {
+          memberId: ceo.id,
+          groupId: ceo.group.id,
+          triggerKind: "manual",
+          purpose: askCeoPurpose(original.id),
+          context: "",
+          contextUntrusted: false,
+          doneWhen: ASK_CEO_DONE_WHEN,
+          timeoutMinutes: timeoutMinutesFor(config),
+          sourceTaskId: original.id,
+        },
+        { actor: actorOf(c) },
+      );
+      return { task, created: true };
+    });
+    if (result.created) {
+      logger.info(
+        { task_id: result.task.id, source_task_id: original.id },
+        "うまくいかなかったタスクを CEO に任せました",
+      );
+      control.taskCreated();
+    }
+    const body: AskCeoResponse = { task: toTaskView(result.task), created: result.created };
+    return c.json(body, result.created ? 201 : 200);
   });
 
   api.get("/tasks/:id", (c) => {
