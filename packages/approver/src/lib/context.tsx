@@ -6,6 +6,7 @@ import type { DeviceView } from "@aicoop/shared/api";
 import { createContext, useContext } from "react";
 import type { ApiClient } from "../api/client.ts";
 import type { SnapshotCache } from "./cache.ts";
+import type { BrowserNotifier } from "./notify.ts";
 import type { Passkeys } from "./passkeys.ts";
 
 export interface AppDeps {
@@ -17,6 +18,10 @@ export interface AppDeps {
   readonly timeZone?: string | undefined;
   /** 読み直しの間隔。null なら読み直さない（テスト） */
   readonly pollMs: number | null;
+  /** 見えていないあいだの読み直しの間隔（5.8 の8の1）。既定は読み直さない */
+  readonly hiddenPollMs?: number | null;
+  /** ブラウザの通知（5.8 の8の1）。既定は通知に対応していないもの */
+  readonly notifier?: BrowserNotifier;
 }
 
 export interface Session {
@@ -30,6 +35,8 @@ export interface AppContextValue {
   readonly now: () => number;
   readonly timeZone: string | undefined;
   readonly pollMs: number | null;
+  readonly hiddenPollMs: number | null;
+  readonly notifier: BrowserNotifier;
   readonly cache: SnapshotCache;
   /** この端末のストレージ（読み書きできなければ null） */
   readonly storage: Storage | null;

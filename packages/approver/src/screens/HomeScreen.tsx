@@ -3,7 +3,8 @@
  * （作業中・待っているだけ・最近終わったもの）に自動で分けて並べる（D-31）。
  */
 import type { TaskView } from "@aicoop/shared/api";
-import { useEffect } from "react";
+import type { ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { SafeText } from "../components/text.tsx";
 import {
   Badge,
@@ -17,6 +18,7 @@ import type { BoardItem, LaneId } from "../lib/board.ts";
 import { useBoard } from "../lib/board-data.tsx";
 import { useApp } from "../lib/context.tsx";
 import { statusLabel, TASK_STATUS_LABELS } from "../lib/labels.ts";
+import { type NotifyPermission, readNotifyOff, writeNotifyOff } from "../lib/notify.ts";
 import { useNow } from "../lib/polling.ts";
 import { hrefOf } from "../lib/router.ts";
 import { deadline } from "../lib/time.ts";
@@ -259,7 +261,84 @@ export function HomeScreen() {
       <p className="muted small">
         分け方：あなたの手が要るものを上の2つに、要らないものを下の3つに、自動で入れています。「確認した」はこの端末にだけ覚えます。
       </p>
+      <NotificationPanel />
     </>
+  );
+}
+
+/**
+ * 5.8 の8の1：このブラウザの通知の許可と、この端末での止め・再開。
+ * 許可は、オーナーがボタンを押したときだけ求める（開いただけでは求めない）
+ */
+function NotificationPanel() {
+  const app = useApp();
+  const [permission, setPermission] = useState<NotifyPermission>(() => app.notifier.permission());
+  const [off, setOff] = useState(() => readNotifyOff(app.storage));
+  const [asking, setAsking] = useState(false);
+
+  const setOffAndSave = (value: boolean) => {
+    writeNotifyOff(app.storage, value);
+    setOff(value);
+  };
+
+  let body: ReactNode;
+  if (permission === "unsupported") {
+    body = <p className="small">このブラウザは通知に対応していません。</p>;
+  } else if (permission === "denied") {
+    body = (
+      <p className="small">
+        このブラウザの設定で、承認アプリの通知がブロックされています。通知を受けるときは、アドレスバーの左のマークから、通知を「許可」に変えてください。
+      </p>
+    );
+  } else if (permission === "default") {
+    body = (
+      <button
+        type="button"
+        disabled={asking}
+        onClick={() => {
+          setAsking(true);
+          void app.notifier.request().then((p) => {
+            setPermission(p);
+            setAsking(false);
+            if (p === "granted") setOffAndSave(false);
+          });
+        }}
+      >
+        通知を許可する
+      </button>
+    );
+  } else if (off) {
+    body = (
+      <>
+        <p className="small">この端末では通知を止めています。</p>
+        <button type="button" onClick={() => setOffAndSave(false)}>
+          通知を再開する
+        </button>
+      </>
+    );
+  } else {
+    body = (
+      <>
+        <p className="small" role="status">
+          通知はオンです（このブラウザ）。このタブを開いたままにしておくと、裏にあっても知らせます。
+        </p>
+        <button type="button" className="button-small" onClick={() => setOffAndSave(true)}>
+          この端末で通知を止める
+        </button>
+      </>
+    );
+  }
+
+  return (
+    <section aria-labelledby="notify-heading" className="section">
+      <h2 id="notify-heading">PC への通知</h2>
+      <p className="muted small">
+        このタブが裏にあるとき（別のタブ・最小化）に、あなたの判断待ち・対応待ちが増えたら、ブラウザの通知で知らせます。通知には件数だけを出し、中身は出しません。承認アプリを閉じているときは、制御サーバーが
+        PC の通知を出します（止めるときは、設定の画面で aicoop.yaml の notifications.desktop を
+        false に）。
+      </p>
+      {body}
+    </section>
   );
 }
 

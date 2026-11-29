@@ -9,6 +9,7 @@ import { appendAudit, listAuditLog, verifyAuditLog } from "../db/audit.ts";
 import { createHold, transitionHold } from "../db/holds.ts";
 import { openStateDb } from "../db/open.ts";
 import { createTask, getTask, listTasks, transitionTask } from "../db/tasks.ts";
+import type { DesktopMessage, DesktopNotifier } from "../notify/desktop.ts";
 import { aicoopPaths } from "../paths.ts";
 import { createTestCompany, enableTemplateCron } from "../testing/company.ts";
 import { startTestDaemon, type TestDaemon } from "../testing/daemon.ts";
@@ -404,5 +405,82 @@ describe("止めるとき", () => {
     });
     expect(listTasks(db)).toHaveLength(1);
     db.close();
+  });
+});
+
+describe("5.8 の8の2：制御サーバーの PC への通知（startDaemon）", () => {
+  function fakeNotifier(): DesktopNotifier & { sent: DesktopMessage[] } {
+    const sent: DesktopMessage[] = [];
+    return {
+      kind: "notify-send",
+      sent,
+      notify: async (m) => {
+        sent.push(m);
+        return true;
+      },
+    };
+  }
+
+  function addOwnerHold(home: string, now: () => Date) {
+    const paths = aicoopPaths(home);
+    const db = openStateDb(paths.stateDb, { now });
+    const id = newId("hold", now().getTime());
+    createHold(db, {
+      id,
+      runId: newId("run"),
+      taskId: newId("task"),
+      memberId: "dev-implementer",
+      groupId: "dev",
+      thread: "t",
+      service: "github",
+      operation: "pr.merge",
+      params: {},
+      requestPath: paths.holdFile(id),
+      requestBytes: 5,
+      summary: { kind: "default", purpose: "秘密の目的" },
+      status: "pending_owner",
+      expiresAt: "2026-12-01T00:00:00.000Z",
+    });
+    db.close();
+  }
+
+  it("新しい判断待ちを、承認アプリのホームの URL と件数だけで知らせる", async () => {
+    const clock = manualClock("2026-11-28T00:00:00.000Z");
+    const notifier = fakeNotifier();
+    const t = await started({
+      daemon: { now: clock.now, timers: clock, desktopNotifier: notifier },
+    });
+    addOwnerHold(t.company.home, clock.now);
+    clock.advance(30_000);
+    await flushMicrotasks();
+    expect(notifier.sent).toEqual([
+      {
+        title: "AIcoop",
+        lines: ["あなたの判断待ちが 1 件あります"],
+        url: `http://localhost:${t.daemon.port}/app/#/home`,
+      },
+    ]);
+  });
+
+  it("aicoop.yaml の notifications.desktop: false なら知らせない", async () => {
+    const clock = manualClock("2026-11-28T00:00:00.000Z");
+    const notifier = fakeNotifier();
+    const existing = newCompany({
+      transform: (target, text) =>
+        target === "aicoop.yaml"
+          ? `${text}
+notifications:
+  desktop: false
+`
+          : text,
+    });
+    const t = await started({
+      existing,
+      daemon: { now: clock.now, timers: clock, desktopNotifier: notifier },
+    });
+    addOwnerHold(t.company.home, clock.now);
+    clock.advance(30_000);
+    await flushMicrotasks();
+    expect(notifier.sent).toEqual([]);
   });
 });

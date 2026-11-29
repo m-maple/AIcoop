@@ -76,6 +76,15 @@ export {
   type ReportResult,
 } from "./gateway/server.ts";
 export type { LineStream } from "./log.ts";
+// PC への OS の通知（5.8 の8の2）
+export {
+  createDesktopNotifier,
+  type DesktopMessage,
+  type DesktopNotifier,
+  defaultDesktopNotifier,
+  NO_DESKTOP_NOTIFIER,
+  selectNotifier,
+} from "./notify/desktop.ts";
 // ~/.aicoop の中の置き場所（6.1）
 export { type AicoopPaths, aicoopPaths, resolveAicoopHome } from "./paths.ts";
 // 資格プロキシの判定（5.2.4〜5.2.6 の1）

@@ -32,10 +32,12 @@ export function PendingProvider({ children }: { readonly children: ReactNode }) 
   const app = useApp();
   const holds = useResource(() => app.api.listHolds(["pending_manager", "pending_owner"]), {
     key: "holds",
+    pollWhenHidden: true,
     cache: { name: "holds", sanitize: holdsForCache },
   });
   const grants = useResource(() => app.api.listGrants(["pending_manager", "pending_owner"]), {
     key: "grants",
+    pollWhenHidden: true,
     cache: { name: "grants", sanitize: grantsForCache },
   });
 

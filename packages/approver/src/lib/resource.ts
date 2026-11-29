@@ -24,6 +24,8 @@ export interface ResourceOptions<T> {
   readonly key: string;
   /** 読み直すか（既定 true） */
   readonly poll?: boolean;
+  /** 画面が見えていないあいだも、長い間隔（`hiddenPollMs`）で読み直すか（既定 false。5.8 の8の1） */
+  readonly pollWhenHidden?: boolean;
   /** 届かないときの控え。`sanitize` で中身を除いてから書く */
   readonly cache?: { readonly name: string; readonly sanitize?: (value: T) => unknown };
 }
@@ -102,7 +104,12 @@ export function useResource<T>(load: () => Promise<T>, options: ResourceOptions<
     }
   }, [app, key]);
 
-  usePolling(run, options.poll === false ? null : app.pollMs, key);
+  usePolling(
+    run,
+    options.poll === false ? null : app.pollMs,
+    key,
+    options.pollWhenHidden === true ? app.hiddenPollMs : null,
+  );
 
   const current = state.key === key;
   return {

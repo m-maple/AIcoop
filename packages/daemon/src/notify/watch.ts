@@ -1,0 +1,161 @@
+/**
+ * 5.8 の8の2：オーナーの手が要るものが増えたら、OS の通知を出す（D-32）。
+ *
+ * 30秒ごとに state.db を読み、前に読んだものと比べる。
+ * - オーナーの承認を待つ保留・一時権限の申請（`pending_owner`）に、新しい ID が現れた
+ * - タスクが、失敗・時間切れ・報告なしで新しく終わった
+ * 起動したときにあったものでは知らせない。止めているあいだ（`notifications.desktop: false`）も読み続け、
+ * あとで出すようにしても、止めていたあいだのものはまとめて知らせない。
+ *
+ * 通知の文とログには、件数だけを出す（目的・要約・社員の名前・資格は出さない）。
+ */
+import type { TaskStatus } from "@aicoop/shared";
+import { and, eq, gt, inArray } from "drizzle-orm";
+import type { Logger } from "pino";
+import type { StateDb } from "../db/open.ts";
+import { grants, holds, tasks } from "../db/schema.ts";
+import type { TimerHandle, Timers } from "../timers.ts";
+import type { DesktopMessage } from "./desktop.ts";
+
+/** 読む間隔（この間に増えたものは1回の通知にまとめる） */
+export const NOTIFY_INTERVAL_MS = 30_000;
+/** 終わったタスクを振り返る長さ（これより前に終わったものは、前に読んだものとして扱う） */
+const ENDED_LOOKBACK_MS = 60 * 60 * 1000;
+
+const NEEDS_LOOK: readonly TaskStatus[] = ["failed", "timeout", "done_without_report"];
+
+export interface AttentionSnapshot {
+  /** オーナーの承認を待つ保留・申請の ID */
+  readonly decide: ReadonlySet<string>;
+  /** うまく終わらなかったタスクの ID（決まった時刻より後に終わったもの） */
+  readonly ended: ReadonlySet<string>;
+}
+
+export interface AttentionDiff {
+  /** 判断待ちに新しいものがあれば、いまの件数。なければ null */
+  readonly decideTotal: number | null;
+  /** 新しく、うまく終わらなかったタスクの件数 */
+  readonly endedNew: number;
+}
+
+function countNew(prev: ReadonlySet<string>, next: ReadonlySet<string>): number {
+  let n = 0;
+  for (const id of next) if (!prev.has(id)) n++;
+  return n;
+}
+
+/** 前に読んだものと比べる。知らせることがなければ null（はじめも null） */
+export function diffAttention(
+  prev: AttentionSnapshot | null,
+  next: AttentionSnapshot,
+): AttentionDiff | null {
+  if (prev === null) return null;
+  const decideNew = countNew(prev.decide, next.decide);
+  const endedNew = countNew(prev.ended, next.ended);
+  if (decideNew === 0 && endedNew === 0) return null;
+  return { decideTotal: decideNew > 0 ? next.decide.size : null, endedNew };
+}
+
+/** 通知の本文（決まった文と件数だけ） */
+export function notificationLines(diff: AttentionDiff): string[] {
+  const lines: string[] = [];
+  if (diff.decideTotal !== null) lines.push(`あなたの判断待ちが ${diff.decideTotal} 件あります`);
+  if (diff.endedNew > 0) lines.push(`うまく終わらなかったタスクが ${diff.endedNew} 件あります`);
+  return lines;
+}
+
+/** いまの判断待ちと、`since` より後にうまく終わらなかったタスク（ID だけを読む） */
+export function readAttention(db: StateDb, since: string): AttentionSnapshot {
+  const decide = new Set<string>();
+  for (const row of db.orm
+    .select({ id: holds.id })
+    .from(holds)
+    .where(eq(holds.status, "pending_owner"))
+    .all()) {
+    decide.add(row.id);
+  }
+  for (const row of db.orm
+    .select({ id: grants.id })
+    .from(grants)
+    .where(eq(grants.status, "pending_owner"))
+    .all()) {
+    decide.add(row.id);
+  }
+  const ended = new Set<string>();
+  for (const row of db.orm
+    .select({ id: tasks.id })
+    .from(tasks)
+    .where(and(inArray(tasks.status, [...NEEDS_LOOK]), gt(tasks.endedAt, since)))
+    .all()) {
+    ended.add(row.id);
+  }
+  return { decide, ended };
+}
+
+export interface DesktopNotificationsOptions {
+  readonly db: StateDb;
+  readonly timers: Timers;
+  readonly now: () => Date;
+  /** `notifications.desktop`（読み直しで変わる） */
+  readonly enabled: () => boolean;
+  /** 通知を出す。出せたら true（投げない） */
+  readonly notify: (message: DesktopMessage) => Promise<boolean>;
+  /** 押したときに開く承認アプリのホーム */
+  readonly url: () => string;
+  readonly logger: Logger;
+  readonly intervalMs?: number;
+}
+
+export interface DesktopNotificationsHandle {
+  stop(): void;
+}
+
+export function startDesktopNotifications(
+  opts: DesktopNotificationsOptions,
+): DesktopNotificationsHandle {
+  const interval = opts.intervalMs ?? NOTIFY_INTERVAL_MS;
+  const startedAt = opts.now().getTime();
+  let timer: TimerHandle | undefined;
+  let stopped = false;
+  let warned = false;
+
+  const read = (): AttentionSnapshot => {
+    const since = Math.max(startedAt, opts.now().getTime() - ENDED_LOOKBACK_MS);
+    return readAttention(opts.db, new Date(since).toISOString());
+  };
+
+  let prev: AttentionSnapshot | null = null;
+  const tick = () => {
+    if (stopped) return;
+    try {
+      const next = read();
+      const diff = diffAttention(prev, next);
+      prev = next;
+      if (diff !== null && opts.enabled()) {
+        const message: DesktopMessage = {
+          title: "AIcoop",
+          lines: notificationLines(diff),
+          url: opts.url(),
+        };
+        void opts.notify(message).then((ok) => {
+          if (ok || warned) return;
+          warned = true;
+          opts.logger.warn(
+            "PC への通知を出せませんでした（5.8 の8の2。止めるときは aicoop.yaml の notifications.desktop を false に）",
+          );
+        });
+      }
+    } catch (error) {
+      opts.logger.error({ err: error }, "PC への通知のために state.db を読めませんでした");
+    }
+    if (!stopped) timer = opts.timers.setTimeout(tick, interval);
+  };
+  tick();
+
+  return {
+    stop() {
+      stopped = true;
+      if (timer !== undefined) opts.timers.clearTimeout(timer);
+    },
+  };
+}

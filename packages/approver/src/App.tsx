@@ -22,6 +22,7 @@ import {
   type Session,
   useApp,
 } from "./lib/context.tsx";
+import { isLookingAtTab, UNSUPPORTED_NOTIFIER, useAttentionNotifications } from "./lib/notify.ts";
 import { PendingProvider, usePending } from "./lib/pending.tsx";
 import { toFailure } from "./lib/resource.ts";
 import { navigate, parseRoute, type Route, useRoute } from "./lib/router.ts";
@@ -127,6 +128,8 @@ export function App({ deps, update = NO_UPDATES }: { deps: AppDeps; update?: Upd
       now: deps.now,
       timeZone: deps.timeZone,
       pollMs: deps.pollMs,
+      hiddenPollMs: deps.pollMs === null ? null : (deps.hiddenPollMs ?? null),
+      notifier: deps.notifier ?? UNSUPPORTED_NOTIFIER,
       cache,
       storage: deps.storage,
       reachable,
@@ -238,6 +241,7 @@ function Shell({
     <PendingProvider>
       <BoardProvider>
         <SetupGuide />
+        <AttentionNotifications />
         {content}
       </BoardProvider>
     </PendingProvider>
@@ -261,6 +265,25 @@ function SetupGuide() {
     const first = parseRoute(window.location.hash).name;
     if (!setup.ready && (first === "home" || first === "pending")) navigate({ name: "setup" });
   }, [setup]);
+  return null;
+}
+
+/** 5.8 の8の1：判断待ち・対応待ちが増えたら、タブが裏にあるときにブラウザの通知を出す */
+function AttentionNotifications() {
+  const app = useApp();
+  const board = useBoard();
+  useAttentionNotifications({
+    board: board.board,
+    ready: board.complete,
+    notifier: app.notifier,
+    storage: app.storage,
+    now: app.now,
+    isLooking: isLookingAtTab,
+    onOpen: () => {
+      window.focus();
+      navigate({ name: "home" });
+    },
+  });
   return null;
 }
 

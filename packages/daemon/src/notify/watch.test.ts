@@ -1,0 +1,269 @@
+import type { Logger } from "pino";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createGrant } from "../db/grants.ts";
+import { transitionHold } from "../db/holds.ts";
+import { createTask, transitionTask } from "../db/tasks.ts";
+import { createHoldTestEnv, type HoldTestEnv } from "../testing/holds.ts";
+import { manualClock } from "../testing/manual-clock.ts";
+import type { DesktopMessage } from "./desktop.ts";
+import {
+  type AttentionSnapshot,
+  diffAttention,
+  NOTIFY_INTERVAL_MS,
+  notificationLines,
+  readAttention,
+  startDesktopNotifications,
+} from "./watch.ts";
+
+function snap(decide: string[], ended: string[] = []): AttentionSnapshot {
+  return { decide: new Set(decide), ended: new Set(ended) };
+}
+
+describe("5.8 の8の2：前に見たものとの違い", () => {
+  it("はじめ（前がない）は知らせない", () => {
+    expect(diffAttention(null, snap(["h1"], ["t1"]))).toBeNull();
+  });
+
+  it("判断待ちに新しい ID が現れたら、いまの件数で知らせる", () => {
+    expect(diffAttention(snap(["h1"]), snap(["h1", "h2"]))).toEqual({
+      decideTotal: 2,
+      endedNew: 0,
+    });
+  });
+
+  it("1つ決まって、別の1つが現れた（件数は同じ）も知らせる", () => {
+    expect(diffAttention(snap(["h1"]), snap(["h2"]))).toEqual({ decideTotal: 1, endedNew: 0 });
+  });
+
+  it("減っただけ・変わらないときは知らせない", () => {
+    expect(diffAttention(snap(["h1", "h2"], ["t1"]), snap(["h1"], ["t1"]))).toBeNull();
+    expect(diffAttention(snap(["h1"]), snap(["h1"]))).toBeNull();
+  });
+
+  it("うまく終わらなかったタスクは、新しく終わった件数で知らせる", () => {
+    expect(diffAttention(snap([], ["t1"]), snap([], ["t1", "t2", "t3"]))).toEqual({
+      decideTotal: null,
+      endedNew: 2,
+    });
+  });
+
+  it("文は決まった文と件数だけ", () => {
+    expect(notificationLines({ decideTotal: 2, endedNew: 1 })).toEqual([
+      "あなたの判断待ちが 2 件あります",
+      "うまく終わらなかったタスクが 1 件あります",
+    ]);
+    expect(notificationLines({ decideTotal: null, endedNew: 3 })).toEqual([
+      "うまく終わらなかったタスクが 3 件あります",
+    ]);
+  });
+});
+
+describe("5.8 の8の2：制御サーバーの通知", () => {
+  let t: HoldTestEnv;
+  beforeEach(() => {
+    t = createHoldTestEnv();
+  });
+  afterEach(() => t.cleanup());
+
+  function task(): string {
+    const created = createTask(t.db, {
+      memberId: "sales-mailer",
+      groupId: "sales",
+      triggerKind: "manual",
+      purpose: "顧客Aへの見積もりの秘密の目的",
+      doneWhen: "送った",
+      timeoutMinutes: 45,
+    });
+    transitionTask(t.db, created.id, "starting");
+    transitionTask(t.db, created.id, "running");
+    return created.id;
+  }
+
+  function start(enabled = true) {
+    const clock = manualClock("2026-11-28T00:00:00.000Z");
+    const sent: DesktopMessage[] = [];
+    const handle = startDesktopNotifications({
+      db: t.db,
+      timers: clock,
+      now: t.db.now,
+      enabled: () => enabled,
+      notify: async (m) => {
+        sent.push(m);
+        return true;
+      },
+      url: () => "http://localhost:7070/app/#/home",
+      logger: t.deps.logger as Logger,
+    });
+    const tick = async () => {
+      t.clock.advance(NOTIFY_INTERVAL_MS);
+      clock.advance(NOTIFY_INTERVAL_MS);
+      await Promise.resolve();
+    };
+    return { sent, handle, tick, clock };
+  }
+
+  it("起動したときにすでにあった判断待ち・失敗では知らせない", async () => {
+    const h = t.hold({ status: "pending_owner" });
+    const id = task();
+    transitionTask(t.db, id, "failed", { error: "x" });
+    const { sent, tick, handle } = start();
+    await tick();
+    await tick();
+    expect(sent).toEqual([]);
+    expect(h.status).toBe("pending_owner");
+    handle.stop();
+  });
+
+  it("新しい pending_owner の保留と申請を、30秒ごとにまとめて1回で知らせる。本文に中身を出さない", async () => {
+    const { sent, tick, handle } = start();
+    await tick();
+    t.hold({ status: "pending_owner" });
+    createGrant(t.db, {
+      memberId: "sales-mailer",
+      service: "github",
+      operation: "git.push",
+      params: { repo: ["acme/secret-repo"] },
+      mode: "allow",
+      reason: "秘密の理由",
+      durationHours: 1,
+      status: "pending_owner",
+    });
+    await tick();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toEqual({
+      title: "AIcoop",
+      lines: ["あなたの判断待ちが 2 件あります"],
+      url: "http://localhost:7070/app/#/home",
+    });
+    const text = JSON.stringify(sent);
+    expect(text).not.toContain("秘密");
+    expect(text).not.toContain("acme");
+    expect(text).not.toContain("sales-mailer");
+    await tick();
+    expect(sent).toHaveLength(1);
+    handle.stop();
+  });
+
+  it("部長のレビュー待ち（pending_manager）では知らせず、オーナーに回ってきたら知らせる", async () => {
+    const { sent, tick, handle } = start();
+    await tick();
+    const hold = t.hold({ status: "pending_manager" });
+    await tick();
+    expect(sent).toEqual([]);
+    transitionHold(t.db, hold.id, {
+      from: ["pending_manager"],
+      to: "pending_owner",
+      by: "manager:mgr-sales",
+      actor: "member:mgr-sales",
+    });
+    await tick();
+    expect(sent.map((m) => m.lines)).toEqual([["あなたの判断待ちが 1 件あります"]]);
+    handle.stop();
+  });
+
+  it("失敗・時間切れ・報告なしで新しく終わったタスクを知らせる。完了・取り消しでは知らせない", async () => {
+    const a = task();
+    const b = task();
+    const c = task();
+    const d = task();
+    const { sent, tick, handle } = start();
+    await tick();
+    transitionTask(t.db, a, "done");
+    await tick();
+    expect(sent).toEqual([]);
+    transitionTask(t.db, b, "failed", { error: "秘密のエラー" });
+    transitionTask(t.db, c, "timeout");
+    transitionTask(t.db, d, "done_without_report");
+    await tick();
+    expect(sent.map((m) => m.lines)).toEqual([["うまく終わらなかったタスクが 3 件あります"]]);
+    expect(JSON.stringify(sent)).not.toContain("秘密");
+    handle.stop();
+  });
+
+  it("notifications.desktop が false なら知らせず、あとで true にしても、止めていたあいだのものは知らせない", async () => {
+    let enabled = false;
+    const clock = manualClock("2026-11-28T00:00:00.000Z");
+    const sent: DesktopMessage[] = [];
+    const handle = startDesktopNotifications({
+      db: t.db,
+      timers: clock,
+      now: t.db.now,
+      enabled: () => enabled,
+      notify: async (m) => {
+        sent.push(m);
+        return true;
+      },
+      url: () => "http://localhost:7070/app/#/home",
+      logger: t.deps.logger as Logger,
+    });
+    const tick = async () => {
+      t.clock.advance(NOTIFY_INTERVAL_MS);
+      clock.advance(NOTIFY_INTERVAL_MS);
+      await Promise.resolve();
+    };
+    await tick();
+    t.hold({ status: "pending_owner" });
+    await tick();
+    expect(sent).toEqual([]);
+    enabled = true;
+    await tick();
+    expect(sent).toEqual([]);
+    t.hold({ status: "pending_owner" });
+    await tick();
+    expect(sent).toHaveLength(1);
+    handle.stop();
+  });
+
+  it("止めたら、もう読まない", async () => {
+    const { sent, tick, handle, clock } = start();
+    await tick();
+    handle.stop();
+    t.hold({ status: "pending_owner" });
+    await tick();
+    expect(sent).toEqual([]);
+    expect(clock.pending()).toBe(0);
+  });
+
+  it("通知に失敗してもログに中身を出さず、次も読み続ける", async () => {
+    const clock = manualClock("2026-11-28T00:00:00.000Z");
+    let calls = 0;
+    const handle = startDesktopNotifications({
+      db: t.db,
+      timers: clock,
+      now: t.db.now,
+      enabled: () => true,
+      notify: async () => {
+        calls++;
+        return false;
+      },
+      url: () => "http://localhost:7070/app/#/home",
+      logger: t.deps.logger as Logger,
+    });
+    const tick = async () => {
+      t.clock.advance(NOTIFY_INTERVAL_MS);
+      clock.advance(NOTIFY_INTERVAL_MS);
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+    await tick();
+    t.hold({ status: "pending_owner" });
+    await tick();
+    t.hold({ status: "pending_owner" });
+    await tick();
+    expect(calls).toBe(2);
+    expect(t.logs.join("\n")).not.toContain("判断待ち");
+    expect(t.logs.join("\n")).not.toContain("gmail");
+    handle.stop();
+  });
+
+  it("readAttention：うまく終わらなかったタスクは、決まった時刻より後に終わったものだけ", () => {
+    const a = task();
+    transitionTask(t.db, a, "failed");
+    const since = t.db.now().toISOString();
+    t.clock.advance(1000);
+    const b = task();
+    transitionTask(t.db, b, "failed");
+    const s = readAttention(t.db, since);
+    expect([...s.ended]).toEqual([b]);
+  });
+});

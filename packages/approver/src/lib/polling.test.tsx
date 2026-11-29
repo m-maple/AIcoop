@@ -50,6 +50,32 @@ describe("数秒ごとに読み直す（画面が見えていないときは止�
     expect(load).toHaveBeenCalledTimes(3);
   });
 
+  test("5.8 の8の1：見えていない間隔を渡したら、見えていないあいだもその間隔で読み、見えたらすぐ読んで元の間隔に戻す", async () => {
+    const load = vi.fn(async () => {});
+    renderHook(() => usePolling(load, 5000, undefined, 60_000));
+    await act(async () => {});
+    expect(load).toHaveBeenCalledTimes(1);
+    act(() => setVisibility("hidden"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(59_999);
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(load).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(load).toHaveBeenCalledTimes(3);
+    await act(async () => setVisibility("visible"));
+    expect(load).toHaveBeenCalledTimes(4);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(load).toHaveBeenCalledTimes(5);
+  });
+
   test("前の読み込みが終わるまで、次を始めない（遅い応答が重ならない）", async () => {
     let release: () => void = () => {};
     const load = vi.fn(

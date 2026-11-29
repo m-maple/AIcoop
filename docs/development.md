@@ -481,3 +481,24 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | HM-9 | 時刻の読めない失敗 | 終わった時刻・作った時刻のどちらも読めなければ、7日を過ぎたとはせず、対応待ちに残す | 見落とさせない（拒否側） |
 | HM-10 | はじめの画面 | `#/`・空は、承認待ちの一覧からホームに変えた。見つからない画面のリンクもホームへ | 5.8 の4 (12) |
 
+
+### PCへの通知
+
+| # | 内容 | いまの実装 | 理由 |
+|---|---|---|---|
+| NT-1 | 見えていないタブの読み直し | ホームの分類の材料（保留・申請・終わっていないタスク・終わったタスク・稼働状況）だけ、60秒ごとに読む（`useResource` の `pollWhenHidden`、`usePolling` の4つめの引数）。通知を許していなくても読む。ほかの画面のものと準備の確認（`GET /setup`）は、今までどおり見えていないあいだは読まない | 通知と、タブの題名の件数（HM-7）のため。読むものを絞って、PC の負担を小さくする |
+| NT-2 | 「増えた」の判定 | 件数ではなく、判断待ち・対応待ちの項目のキー（保留・申請・タスクの ID、`warnings`）で比べ、前に見ていなかったキーがあれば知らせる。本文の N はいまの件数。準備の残り（`setup`）は比べない。設定の警告は1つのキーなので、警告の数が増えただけでは知らせない | 1つ決まって別の1つが来たとき（件数は同じ）も知らせる。準備の確認は見えていないと読まないうえ、オーナーが自分で進めるもの |
+| NT-3 | 比べ始め | 保留・申請・2つのタスクの一覧・稼働状況がすべて読めてから（`BoardValue.complete`）。はじめに読めたものは覚えるだけで、知らせない | 読み込みの途中で件数が増えたように見えて知らせないため（5.8 の8の1） |
+| NT-4 | 「オーナーが見ていない」 | `document.visibilityState` が visible でないか、`document.hasFocus()` が false。見ているときは出さない | 最小化・別のタブだけでなく、ほかのアプリの窓の裏にあるときも知らせる |
+| NT-5 | タブをまたいだ二重の防ぎ | `localStorage` の `aicoop.approver.notified`（キーと時刻。10分で忘れ、500件まで。キーは英数字・`_`・`-` の64文字までだけ読む）。知らせたキーと、見ているタブが見つけたキーを書き、ほかのタブは書かれたキーでは知らせない。2つのタブが同じ瞬間に読んだときは、2回出ることがある。Notification の `tag` は使わない | `tag` で置き換えると、2回目からの知らせが音もポップアップもなく置き換わるブラウザがある |
+| NT-6 | 許可と止め方 | ホームのいちばん下の「PC への通知」：許可がまだなら「通知を許可する」（押したときだけ `Notification.requestPermission`）、許可済みなら「この端末で通知を止める」「通知を再開する」（`localStorage` の `aicoop.approver.notify.off`）、ブロックされていれば直し方の文、Notification がなければ「対応していません」。設定の画面には置かない | 開いただけで許可を求めない（5.8 の8の1）。設定の画面はファイルを書き換える画面なので |
+| NT-7 | ブラウザの通知の形 | 題は「AIcoop 承認」、本文は「あなたの判断待ちが N 件あります」「あなたの対応待ちが N 件あります」（増えた列だけ、改行で）。押したら `window.focus()` して `#/home` に移り、通知を閉じる。`new Notification` が投げる（Android の Chrome）ときは何もしない | 5.8 の5 と同じく内容を出さない |
+| NT-8 | 制御サーバーの見張り方 | 30秒ごとに state.db を読む（保留・申請・タスクの状態を変える場所には手を入れない）。`pending_owner` の保留と申請の ID、`failed`・`timeout`・`done_without_report` で `ended_at` が「起動した時刻」と「1時間前」の遅いほうより後のタスクの ID を、前に読んだものと比べる。起動して1回目は覚えるだけ。`notifications.desktop: false` のあいだも読み続け、覚えなおす | 状態を変える場所がいくつもあるので、読むだけにして入れ漏れをなくす。30秒の間に増えたものは1回にまとまる。止めていたあいだのものを、あとでまとめて知らせない |
+| NT-9 | 制御サーバーの通知の文 | 題は「AIcoop」、本文は「あなたの判断待ちが N 件あります」（判断待ちに新しいものがあれば、いまの件数）と「うまく終わらなかったタスクが N 件あります」（前に読んだときから新しく終わった件数）。ログには、出せなかったことだけを daemon の1回の起動につき1回書く（文・件数・ID は書かない） | daemon には「確認した」がないので、タスクは新しく終わった件数にした。11.5 |
+| NT-10 | 出し方の選び方 | macOS は `osascript`、Linux で WSL（/proc/version に microsoft）なら `powershell.exe`（PATH になければ `/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe`）、それもなければ `notify-send`、ほかの Linux は `notify-send`。Windows で直接動かしたとき・ほかの OS は出さない | 依存を足さない。WSL の自動起動（OP-2）は PATH に Windows のフォルダがないことがある |
+| NT-11 | Windows のトースト | Windows PowerShell 5.1 から WinRT の `ToastNotificationManager` で出す。送り主は、登録なしで使える Windows PowerShell の AppUserModelID（通知に「Windows PowerShell」と出る）。`activationType="protocol"`・`launch` に `http://localhost:<port>/app/#/home`（押すと既定のブラウザで開く）。スクリプトは決まった形で、題・本文・URL は UTF-8 の base64 にして埋め、PowerShell の中で戻して XML のために escape する。全体は `-EncodedCommand`（UTF-16LE の base64）で渡す。`-NoProfile -NonInteractive -ExecutionPolicy Bypass` | シェルの文字列に何も挟まない。日本語を WSL の引数・コードページで化けさせない。アプリの登録（ショートカットと AppUserModelID）を install.ps1 に足さずに済む |
+| NT-12 | WSL の裏の daemon から Windows を呼ぶ | 引き継いだ `WSL_INTEROP` のソケットがなければ（daemon を起こした wsl.exe が終わったとき）、`/run/WSL/1_interop`（init のもの）に替えて起動する | ランチャー・自動起動の wsl.exe は、daemon を裏で起こして先に終わる |
+| NT-13 | プロセスの起動 | `child_process.spawn`（`shell: false`、入出力はつながない、`windowsHide`）。20秒で終わらなければ止める。終了コード 0 で成功 | 引数は配列で渡す。止まったままのプロセスを残さない |
+| NT-14 | 差し込みとテスト | `startDaemon` の `desktopNotifier` は既定で出さない（`NO_DESKTOP_NOTIFIER`）。`aicoop daemon` が、`@aicoop/daemon` を読み込んだときの `defaultDesktopNotifier` を差し込む（`DaemonEntry.desktopNotifier`）。テストの偽の本体は持たないので、テストで本物の通知のプロセスは起きない | CLAUDE.md の「テストで本物のプロセスを起こさない」。CI の macOS で osascript が動かない |
+| NT-15 | 止めるスイッチ | `aicoop.yaml` の `notifications.desktop`（真偽値、既定 true。`z.strictObject`）。読み直し（`aicoop reload`・設定の画面の保存）で効く。承認アプリの設定の画面には専用のスイッチを置かず、aicoop.yaml を書き換える（ホームの説明に書いた） | 設定の画面はファイルの編集なので、既存の署名つきの保存（D-28）をそのまま通す |
+| NT-16 | クリックの動き | Windows のトーストは押すとホームを開く。macOS の `display notification` と `notify-send` は、押しても承認アプリを開かない | 依存を足さない（terminal-notifier・D-Bus のアクションなど） |
