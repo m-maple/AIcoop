@@ -419,12 +419,12 @@ describe("D-54：srt の箱の資格プロキシ", () => {
   });
 
   it.each([
-    [{ env: "BAD NAME", hosts: [SERVICE], value: REAL }],
-    [{ env: "GITHUB_TOKEN", hosts: ["*.github.com"], value: REAL }],
-    [{ env: "GITHUB_TOKEN", hosts: [""], value: REAL }],
-    [{ env: "GITHUB_TOKEN", hosts: [SERVICE], value: "" }],
-    [{ env: "GITHUB_TOKEN", hosts: [SERVICE], value: `${REAL}\r\nx-evil: 1` }],
-  ])("拒否：不正な資格（%j）では作らず、エラーに本物の値を出さない", async (secret) => {
+    ["環境変数の名前", { env: "BAD NAME", hosts: [SERVICE], value: REAL }],
+    ["hosts の *", { env: "GITHUB_TOKEN", hosts: ["*.github.com"], value: REAL }],
+    ["空の hosts", { env: "GITHUB_TOKEN", hosts: [""], value: REAL }],
+    ["空の値", { env: "GITHUB_TOKEN", hosts: [SERVICE], value: "" }],
+    ["改行のある値", { env: "GITHUB_TOKEN", hosts: [SERVICE], value: `${REAL}\r\nx-evil: 1` }],
+  ])("拒否：不正な資格（%s）では作らず、エラーに本物の値を出さない", async (_what, secret) => {
     const error = await start({ secrets: [secret] }).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(Error);
     expect(String((error as Error).message)).not.toContain(REAL);
