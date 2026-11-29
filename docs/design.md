@@ -1225,7 +1225,7 @@ claude -p "<タスク本文>" \
 
 **仕様**
 1. ホストの道具は `host_tools.yaml` に登録する（6.9）。
-2. 起動と停止ができるのは、CEO（`start_host_tool`・`stop_host_tool`）とオーナー（承認アプリ、`aicoop host-tool start|stop <id>`）だけとする。
+2. 起動と停止ができるのは、CEO（`start_host_tool`・`stop_host_tool`）とオーナー（承認アプリ、`aicoop host-tool start|stop <id>`）だけとする（`runs_on: windows` の ComfyUI は、だれも起動・停止しない。10）。
 3. **ComfyUIを起動する前の確認**。どれか1つでも反したら起動せず、承認アプリに知らせる。
    - 起動コマンドに `--listen 127.0.0.1` が含まれている
    - ComfyUIの `custom_nodes/` の中のフォルダ名の集合が、`allowed_custom_nodes` と完全に一致する
@@ -2267,7 +2267,7 @@ sequenceDiagram
 | `aicoop relay register [--secret <合言葉>]` | 中継に会社を登録し、会社トークンを得る。GitHub の Webhook の URL を表示する（秘密は `aicoop secret set github-webhook`。D-39・D-40） | 端末の画面の「中継」（5.16 の6） | P3 |
 | `aicoop relay status` | 中継の URL・登録・つながっているか・Webhook の URL を表示する（D-39） | 端末の画面の「中継」 | P3 |
 | `aicoop ceo "<メッセージ>"` | CEOに手動のタスクを作る | CEOに頼む | P4 |
-| `aicoop host-tool start\|stop <id>` | ホストの道具を起動・停止する | ホストの道具 | P4 |
+| `aicoop host-tool start\|stop <id>` | ホストの道具を起動・停止する（`runs_on: windows` の ComfyUI は断る。D-57） | ホストの道具 | P4 |
 | `aicoop peer add <code>` | ほかの会社の人を人間の社員として登録する | 人間の社員の登録の画面（P6 で、コマンドと一緒に作る） | P6 |
 
 - 承認をするコマンドはない。承認は、承認アプリのパスキー署名で行う（P-4）。PC のブラウザでパスキーなし（5.8 の9）のときは、承認アプリの確かめの窓で行う。
