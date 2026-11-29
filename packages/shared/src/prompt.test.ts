@@ -655,7 +655,16 @@ describe("5.11・5.4.3 の2：CEO の使える道具とルール（D-33）", () 
       expect(text).toContain(`\`mcp__aicoop__${name}\``);
     }
     expect(text).toContain("承認、資格の付与、ルールや設定の変更は、あなたにはできません");
-    expect(text).toContain("ホストの道具（ComfyUI など）の起動・停止は、まだ使えません");
+    expect(text).not.toContain("まだ使えません");
+  });
+
+  it("5.12 の2：start_host_tool・stop_host_tool を渡したときだけ、ホストの道具の使い方を書く", () => {
+    const withHost = buildCeoToolsAndRules({
+      tools: ["assign_task", "get_status", "read_task_result", "start_host_tool", "stop_host_tool"],
+      workDir: "/w",
+    });
+    expect(withHost).toContain("`mcp__aicoop__start_host_tool`");
+    expect(withHost).toContain("ComfyUIの起動が必要");
   });
 
   it("拒否：箱の中の社員向けの道具・外のサービスの操作の一覧は書かない", () => {

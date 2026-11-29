@@ -78,7 +78,8 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 - [ ] P4：依頼票・CEO（`none`）・ホストの道具（ComfyUI）・`srt` の箱
   - [x] CEO の土台（設計書 5.11、D-33）：箱なしの実行、`assign_task`・`get_status`・`read_task_result`、`POST /ceo/messages`・`aicoop ceo`・承認アプリの「CEOに頼む」
   - [x] 依頼票（5.6、D-45・D-46。TK-1〜）：`request_department`、部長のレビュー（`review_decision` の `assign_to`）、トリガー `ticket`、`/work/inbox/<ticket_id>/` への複製、`reply_as: task`、スレッド、`GET /tickets` と承認アプリの稼働状況
-  - [ ] ホストの道具（5.12。CEO の `start_host_tool`・`stop_host_tool` を含む）
+  - [x] ホストの道具（5.12、D-47〜D-49。HT-1〜）：`host_tools.yaml` の ComfyUI の起動前の確認・起動・停止、CEO の `start_host_tool`・`stop_host_tool`、`get_status` の `host_tools`、オーナーの `POST /host-tools/{id}/start|stop`・`aicoop host-tool start|stop <id>`・承認アプリの (7)、`generate_image`（プリセット → `/work/images/<task_id>/`）、`host_tool_not_running` → `blocked_host_tool` → CEO のタスク → 起動で再開
+  - [ ] 本物の ComfyUI（GPU）で `generate_image` を確かめる（HT-11）
   - [ ] `srt` の箱
   - [ ] V-8 の CEO の分：本物の Claude Code で、`--settings` の `permissions.deny` と `--allowedTools` が効き、道具ゲートの道具しか使えないことを確かめる（CE-3）
 - [ ] 本物のログインで仕事をさせての確かめ：V-1 の3、V-4 の仕事中のメモリ、V-7、V-8 のプラグイン・フックの禁止
@@ -522,7 +523,7 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 
 | # | 内容 | いまの実装 | 理由 |
 |---|---|---|---|
-| CE-1 | ホストの道具の道具 | `start_host_tool`・`stop_host_tool` は道具の一覧に出さない（呼べば `not_allowed`）。`get_status` の `host_tools` は `{available: false, message}`。「使える道具とルール」と雛形の `prompts/roles/ceo.md` にも、まだ使えないと書く | 5.12 はまだない。出して失敗させるより、見せないほうが迷わない |
+| CE-1 | ホストの道具の道具 | （P4 のホストの道具で解消。D-47〜D-49・HT-1〜）以前は `start_host_tool`・`stop_host_tool` を道具の一覧に出さず（呼べば `not_allowed`）、`get_status` の `host_tools` は `{available: false, message}` だった。「使える道具とルール」と雛形の `prompts/roles/ceo.md` にも、まだ使えないと書く | 5.12 はまだない。出して失敗させるより、見せないほうが迷わない |
 | CE-2 | 禁止する道具 | 5.11 の2 の7つに、`Glob`・`Grep`・`LS`・`MultiEdit`・`NotebookRead`・`Task`・`Agent` を足す。`ceo-settings.json` の `permissions.deny` と、起動の引数の `--disallowedTools` の両方に並べる。`permissions.allow` は `mcp__aicoop__*` だけ | `Grep`・`Glob` もファイルを読める。サブエージェントは別の道具を持ちうる。知らない名前を書いても害はない（拒否側） |
 | CE-3 | 本物の Claude Code での確かめ | まだしていない。偽の claude（`testing/fake-host-claude.mjs`）で、引数・環境変数・作業ディレクトリ・道具ゲートを確かめただけ。`--print` で許していない道具を使おうとしたときに、確かめずに断るかどうか（`--allowedTools` の効き方）も、本物で確かめる | V-8：本物のログインが要る |
 | CE-4 | CEO の環境変数 | `HOME`・`CLAUDE_CONFIG_DIR`（ホームの `.claude`）・`CLAUDE_CODE_OAUTH_TOKEN`・`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`・`DISABLE_TELEMETRY`・`DISABLE_ERROR_REPORTING`・`DISABLE_AUTOUPDATER`。箱なしのドライバーが足すのは `PATH`・`SystemRoot`・`PATHEXT`・`TEMP`・`TMP`・`LANG` だけ。`IS_SANDBOX` は付けない | daemon の環境変数（ほかのソフトの資格など）を CEO に見せない。`HOME` だけだと、Claude Code がオーナーの設定を読むかもしれない |
@@ -622,3 +623,16 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | TK-7 | 依頼票を終えるところ | 実行がタスクを終わりの状態にしたとき（`RunEnvironment.onTaskFinished`）と、1分ごとの見直し（API での取り消し・再起動で終わったものを拾う）。何度呼んでも、`accepted` のものだけを変える | 取り消しは実行を通らないことがある |
 | TK-8 | 複製の上限 | 1つ50MiB・合計200MiB。受け手の作業フォルダの中の、リンクを通らないふつうのファイルだけ（`..`・絶対パスなどは読まない）。写せなかったものは、返しのタスクの背景に理由だけを書く | 大きなファイルで PC のディスクを埋めさせない |
 | TK-9 | 複製先の守り | 依頼元の `/work/inbox/<ticket_id>/` の途中にリンクやフォルダでないものがあれば、何も写さない。ファイルは無いものだけを作る（`O_EXCL`、POSIX は `O_NOFOLLOW`）。残るリスク：確かめてから書くまでに、依頼元の箱が途中のフォルダをリンクに差し替えると、作業フォルダの外に新しいファイルを1つ作りうる（上書きはしない） | 依頼元の箱は、複製のあいだも動いていることがある |
+| HT-1 | `generate_image` を見せる社員 | 役職の `tools` に `generate_image` を持つ社員だけ。持たない社員は一覧に出ず、呼べば `not_allowed`（道具待ちにもならない） | 5.3.3 |
+| HT-2 | 起動の前の確認の `--listen` | `--listen 127.0.0.1` か `--listen=127.0.0.1` がちょうど1回。ほかの値の `--listen`（`0.0.0.0`・`localhost`・`127.0.0.1,0.0.0.0` など）があれば不可 | ComfyUI の `--listen` は複数のアドレスをとれる。迷うものは拒否側 |
+| HT-3 | `custom_nodes/` の数え方 | D-48。読めなければ起動しない。フォルダがなければ空として数える | 5.12 の3 |
+| HT-4 | 起動の待ち方 | `health` を1秒ごとに見る（1回2秒で打ち切り）。`start_timeout_seconds` を過ぎたら止めて `stopped`（理由つき）。起動の途中で終わったら `stopped`（終了コードとログの場所）。同時に2回起動しても1つしか起こさない | 5.12 |
+| HT-5 | 外で動いているとき・再起動 | D-48 | 確認を通っていないものを使わない |
+| HT-6 | 道具に渡す環境変数 | daemon の環境変数から、名前が `CLAUDE_CODE_OAUTH_TOKEN`・`ANTHROPIC_*`・`AICOOP_*`・`GITHUB_TOKEN`・`GH_TOKEN`・`GITHUB_PAT*`・`*_API_KEY`・`*_SECRET*`・`*_TOKEN`・`*PASSWORD*` のものを除く。標準出力・標準エラーは `logs/host-tool-<id>.log`（`0600`）に足す | GPU のための変数（`CUDA_*` など）は要る。資格は ComfyUI に要らない |
+| HT-7 | 起動・停止の監査ログ | `host_tool.state`：プロセスを起こしたとき `start`（操作した者）、止めると決めたとき `stop`。ひとりでに止まったときは `stop`（`system`）。確認に通らなかったときは書かない（承認アプリとログに理由） | 5.10 |
+| HT-8 | プリセットの置き換え | D-49。プリセットのファイルは1MiBまで、JSON のオブジェクトだけ。`presets_dir` がなければ `~/.aicoop/host_tools/comfyui/presets`。名前は英数字・`_`・`-` で64文字まで | プロンプトでワークフローの形を変えさせない |
+| HT-9 | 道具待ちと、ほかの終わり方 | D-47。順は、取り消し → 利用枠 → 道具待ち → （時間切れ・報告・終了コード） | 利用枠で止まったなら、先に枠を待つ |
+| HT-10 | CEO のタスクの「同じもの」 | CEO の、トリガー `ceo` で、目的が「ComfyUIの起動が必要（」で始まり、まだ終わっていないもの | 5.12 の6「まだ終わっていないものがあれば作らない」 |
+| HT-11 | 本物の ComfyUI での確かめ | まだしていない。偽の ComfyUI（`testing/fake-comfyui.mjs`。`/system_stats`・`/prompt`・`/history`・`/view` だけ）を本物の起動のしかた（`host_tools.yaml` の `start`）で起こして確かめた。GPU は使っていない | 本物の ComfyUI の API の応答の細部（`history` の形など）は、実機で確かめる |
+| HT-12 | 画像の保存先の守り | 呼んだ部署の `/work/images/<task_id>/` の途中にリンクなどがあれば保存しない。ファイルは無いものだけを作る（TK-9 と同じ。残るリスクも同じ） | 呼んだ箱は、保存のあいだも動いている |
+| HT-13 | 承認アプリのホストの道具の画面 | 状態（記号と文）・起動した時刻と者（CEO なら社員 ID、オーナーなら「オーナー」）・理由。止まっている・確認に通らなかったときは「起動する」、動いている・起動中は「止める」。`GET /status` を読み直して見せる | 5.8 の4 (7) |

@@ -31,6 +31,7 @@ import type {
   GetTaskResponse,
   GrantStatusView,
   HoldStatus,
+  HostToolActionResponse,
   ImageBuildView,
   ListAuditResponse,
   ListConfigFilesResponse,
@@ -224,6 +225,9 @@ export function createApiClient(options: ApiClientOptions = {}) {
       get<ListGrantsResponse>(`/grants${query({ status: statuses })}`),
     // 5.3.5・D-42：説明文が変わった上流MCPの道具
     listToolPins: () => get<ListToolPinsResponse>("/tool-pins"),
+    // 5.12 の2・9.2：ホストの道具の起動・停止
+    startHostTool: (id: string) => post<HostToolActionResponse>(`/host-tools/${seg(id)}/start`, {}),
+    stopHostTool: (id: string) => post<HostToolActionResponse>(`/host-tools/${seg(id)}/stop`, {}),
     // 9.2・5.6：依頼票の一覧
     listTickets: () => get<ListTicketsResponse>("/tickets?limit=50"),
     approvalIntent: (req: ApprovalIntentRequest) =>

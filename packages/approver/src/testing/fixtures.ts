@@ -306,6 +306,7 @@ export function status(overrides: Partial<StatusResponse> = {}): StatusResponse 
     ],
     warnings: [],
     ceo: null,
+    host_tools: [],
     ...overrides,
   };
 }
