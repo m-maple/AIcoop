@@ -168,6 +168,8 @@ export function createTestCli(options: TestCliOptions = {}): TestCli {
     launchDetached: async () => false,
     isWsl: () => false,
     wslNetworkingMode: () => null,
+    // 本物の gh は動かさない（D-81）
+    ghStatus: async () => ({ installed: false, loggedIn: false, login: null, scopes: null }),
     runInTerminal: async () => {
       throw new Error("テストでは runInTerminal を差し込んでください");
     },

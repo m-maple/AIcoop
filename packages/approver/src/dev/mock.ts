@@ -327,9 +327,11 @@ export function mockFetch(): typeof fetch {
           company: { name: "わたしの会社" },
           github: {
             secret_id: "github",
-            secret_kind: "static_token",
+            secret_kind: null,
             repositories: [],
             placeholder: true,
+            uses_gh: true,
+            gh: { installed: true, logged_in: false, login: null, scopes: null },
           },
           claude_login: null,
           image_build: null,

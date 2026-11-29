@@ -45,6 +45,13 @@ export const secretKindSchema = z.enum([
 ]);
 export type SecretKind = z.infer<typeof secretKindSchema>;
 
+/**
+ * サービス定義の `secret.kind`（5.2.3）。保存する種類に、`gh_cli`（GitHub CLI のログインを使う。
+ * `secrets.json` には置かない。5.2.8 の4、D-81）を足したもの
+ */
+export const serviceSecretKindSchema = z.enum([...secretKindSchema.options, "gh_cli"]);
+export type ServiceSecretKind = z.infer<typeof serviceSecretKindSchema>;
+
 const hostSchema = z
   .string()
   .regex(HOST, "ホスト名として読めません")
@@ -67,7 +74,7 @@ const operationSchema = z.strictObject({
 
 const secretSchema = z.strictObject({
   env: z.string().regex(ENV_NAME, "環境変数の名前は英大文字・数字・_ で書いてください"),
-  kind: secretKindSchema,
+  kind: serviceSecretKindSchema,
   header: z
     .string()
     .regex(HEADER_NAME)

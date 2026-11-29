@@ -634,3 +634,64 @@ describe("5.2.5・5.2.6 の1：保留（hold）", () => {
     });
   });
 });
+
+describe("5.2.4 の6・D-82：gh のトークンで動くサービスは、owner つきの repo の許可だけで通す", () => {
+  function ghHandler(config: CompanyConfig) {
+    return createProxyHandler({
+      db,
+      paths,
+      config,
+      runId: newId("run"),
+      taskId: newId("task"),
+      memberId: "dev-implementer",
+      thread: "task-x",
+      active: () => true,
+      repoBoundServices: new Set(["github"]),
+    });
+  }
+
+  it("5.2.4 の6：上限が myorg/* なら、許可したリポジトリには forward する", async () => {
+    const onRequest = ghHandler(loadTestCompany(paths.home));
+    expect(await onRequest(push("myorg/app"))).toEqual({ action: "forward" });
+    expect(await onRequest(request({ path: "/repos/myorg/app/pulls" }))).toEqual({
+      action: "forward",
+    });
+  });
+
+  it("拒否側：repo を制限していない許可だけなら 403（repo_not_limited）で、監査ログに残る", async () => {
+    const config = loadTestCompany(paths.home, {
+      groups: {
+        ...DEFAULT_GROUPS,
+        dev: { name: "開発部", box: "vm", ceiling: [{ op: "github.repo.read" }] },
+      },
+    });
+    const denied = await ghHandler(config)(request({ path: "/repos/someone/secret/contents/x" }));
+    expect(denied).toMatchObject({ status: 403, headers: { "X-Aicoop-Decision": "deny" } });
+    expect(bodyOf(denied)).toEqual({
+      aicoop: "deny",
+      operation: "github.repo.read",
+      reason: "repo_not_limited",
+    });
+    expect(decisions().at(-1)).toMatchObject({ decision: "deny", reason: "repo_not_limited" });
+  });
+
+  it.each([
+    ["GET", "api.github.com", "/user"],
+    ["GET", "api.github.com", "/user/repos"],
+    ["GET", "api.github.com", "/orgs/myorg/members"],
+    ["POST", "api.github.com", "/graphql"],
+    ["POST", "api.github.com", "/user/repos"],
+    ["DELETE", "api.github.com", "/repos/myorg/app"],
+    ["PATCH", "api.github.com", "/repos/myorg/app"],
+    ["PUT", "api.github.com", "/repos/myorg/app/collaborators/evil"],
+    ["POST", "api.github.com", "/repos/myorg/app/hooks"],
+    ["GET", "api.github.com", "/repos/evil/app"],
+    ["POST", "github.com", "/evil/app.git/git-receive-pack"],
+    ["POST", "github.com", "/login/oauth/access_token"],
+  ])("拒否側：%s %s%s は 403（gh の強いトークンを付けない）", async (method, host, path) => {
+    const denied = await ghHandler(loadTestCompany(paths.home))(
+      request({ method, host, path, bodyBytes: 10 }),
+    );
+    expect(denied).toMatchObject({ action: "respond", status: 403 });
+  });
+});

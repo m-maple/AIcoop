@@ -1,9 +1,11 @@
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { IMAGE_METADATA_FILE, imageDir } from "@aicoop/box-gondolin";
 import { DEFAULT_COMPANY_NAME } from "@aicoop/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { aicoopPaths } from "../paths.ts";
+import type { GhCli, GhStatus } from "../secrets/gh-cli.ts";
 import { setSecret } from "../secrets/store.ts";
 import { loadTestCompany, writeCompanyFiles } from "../testing/company-config.ts";
 import { type TempDir, tempDir } from "../testing/state-db.ts";
@@ -13,6 +15,8 @@ import {
   type ReadinessHost,
   type ReadinessItem,
 } from "./readiness.ts";
+
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 
 let dir: TempDir;
 let home: string;
@@ -68,6 +72,15 @@ describe("5.14 の3：準備の確認（aicoop check と同じ判定を daemon �
   });
 
   it("acceptStaticToken：static_token の資格は、どのサービスでも済みとする（資格の発行と同じ。5.2.8）", async () => {
+    // オーナーが github を github_app の定義で上書きしたとき（D-81 の前の組み込みと同じ）
+    mkdirSync(join(home, "services"), { recursive: true });
+    writeFileSync(
+      join(home, "services", "github.yaml"),
+      readFileSync(join(REPO_ROOT, "services", "github.yaml"), "utf8").replace(
+        "kind: gh_cli",
+        "kind: github_app",
+      ),
+    );
     setSecret(aicoopPaths(home).secrets, "github", "static_token", { token: "ghp_SECRETVALUE" });
     const strict = await checkHostReadiness(host(), home, loadTestCompany(home));
     expect(byId(strict, "secret:github")?.ok).toBe(false);
@@ -225,5 +238,144 @@ describe("5.14 の3の1：会社の名前", () => {
     const item = companyNameItem("サンプル商会");
     expect(item).toMatchObject({ id: "company:name", ok: true });
     expect(item.message).toContain("サンプル商会");
+  });
+});
+
+describe("5.14 の3の3・D-81〜D-84：GitHub CLI（gh）のログイン", () => {
+  const gh = (status: Partial<GhStatus> | "throws" = {}): Pick<GhCli, "status"> => ({
+    status: async () => {
+      if (status === "throws") throw new Error("gh broke gho_LEAKED0123456789");
+      return {
+        installed: true,
+        loggedIn: true,
+        login: "octocat",
+        scopes: ["repo", "read:org", "gist"],
+        ...status,
+      };
+    },
+  });
+
+  it("D-81：資格が登録されていなくても、gh でログインしていれば済み（アカウント名を出す）", async () => {
+    const items = await checkHostReadiness(host({ gh: gh() }), home, loadTestCompany(home));
+    expect(byId(items, "secret:github")).toMatchObject({ ok: true });
+    expect(byId(items, "secret:github")?.message).toContain("octocat");
+    expect(byId(items, "github:scopes")?.ok).toBe(true);
+  });
+
+  it("D-81 拒否側：gh がない・ログインしていない・確かめられないなら済んでいない。入れ方・ログインのしかたを案内する", async () => {
+    const config = loadTestCompany(home);
+    const none = await checkHostReadiness(
+      host({ gh: gh({ installed: false, loggedIn: false }) }),
+      home,
+      config,
+    );
+    expect(byId(none, "secret:github")).toMatchObject({ ok: false });
+    expect(byId(none, "secret:github")?.hint).toContain("sudo apt install gh");
+    const out = await checkHostReadiness(
+      host({ gh: gh({ loggedIn: false, login: null }) }),
+      home,
+      config,
+    );
+    expect(byId(out, "secret:github")).toMatchObject({ ok: false });
+    expect(byId(out, "secret:github")?.hint).toContain("gh auth login");
+    const unknown = await checkHostReadiness(host(), home, config);
+    expect(byId(unknown, "secret:github")?.ok).toBe(false);
+    const broken = await checkHostReadiness(host({ gh: gh("throws") }), home, config);
+    expect(byId(broken, "secret:github")?.ok).toBe(false);
+    expect(JSON.stringify(broken)).not.toContain("LEAKED");
+  });
+
+  it("D-81：資格（static_token・github_app）が登録されていれば、gh に聞かずにそれを使う", async () => {
+    setSecret(aicoopPaths(home).secrets, "github", "static_token", { token: "ghp_SECRETVALUE" });
+    let asked = 0;
+    const counting: Pick<GhCli, "status"> = {
+      status: async () => {
+        asked++;
+        return { installed: false, loggedIn: false, login: null, scopes: null };
+      },
+    };
+    const items = await checkHostReadiness(host({ gh: counting }), home, loadTestCompany(home));
+    expect(byId(items, "secret:github")?.ok).toBe(true);
+    expect(asked).toBe(0);
+    expect(JSON.stringify(items)).not.toContain("SECRETVALUE");
+  });
+
+  it("D-81 拒否側：gh_cli のサービスに合わない種類の資格（anthropic_oauth）は済んでいない", async () => {
+    setSecret(aicoopPaths(home).secrets, "github", "anthropic_oauth", { token: "sk-ant-oat01-X" });
+    const items = await checkHostReadiness(host({ gh: gh() }), home, loadTestCompany(home));
+    expect(byId(items, "secret:github")?.ok).toBe(false);
+  });
+
+  it("D-83 拒否側：広すぎるスコープ（delete_repo・admin:org）があれば済んでいない。外し方を案内する", async () => {
+    const items = await checkHostReadiness(
+      host({ gh: gh({ scopes: ["repo", "delete_repo", "admin:org", "workflow"] }) }),
+      home,
+      loadTestCompany(home),
+    );
+    const item = byId(items, "github:scopes");
+    expect(item?.ok).toBe(false);
+    expect(item?.message).toContain("delete_repo");
+    expect(item?.hint).toBe(
+      "gh auth refresh -h github.com --remove-scopes delete_repo,admin:org,workflow",
+    );
+  });
+
+  it("D-83：workflow は済んだことにしたまま注意を出す。スコープが読めなければ、確かめられないと出す", async () => {
+    const config = loadTestCompany(home);
+    const wf = await checkHostReadiness(
+      host({ gh: gh({ scopes: ["repo", "workflow"] }) }),
+      home,
+      config,
+    );
+    expect(byId(wf, "github:scopes")).toMatchObject({ ok: true });
+    expect(byId(wf, "github:scopes")?.hint).toContain("--remove-scopes workflow");
+    const fine = await checkHostReadiness(host({ gh: gh({ scopes: null }) }), home, config);
+    expect(byId(fine, "github:scopes")?.ok).toBe(true);
+    expect(byId(fine, "github:scopes")?.message).toContain("確かめられません");
+  });
+
+  it("D-82：repo を owner つきで絞っていない GitHub の許可を持つ社員を知らせる（雛形の myorg/* は知らせない）", async () => {
+    const ok = await checkHostReadiness(host({ gh: gh() }), home, loadTestCompany(home));
+    expect(byId(ok, "github:repos")).toBeUndefined();
+    const loose = loadTestCompany(home, {
+      groups: {
+        dev: {
+          name: "開発部",
+          box: "vm",
+          ceiling: [
+            { op: "github.repo.read" },
+            { op: "github.pr.create", params: { repo: ["*/*"] } },
+          ],
+        },
+      },
+      members: { "dev-implementer": { name: "実装AI", group: "dev", role: "implementer" } },
+    });
+    const item = byId(await checkHostReadiness(host({ gh: gh() }), home, loose), "github:repos");
+    expect(item?.ok).toBe(false);
+    expect(item?.message).toContain("dev-implementer の github.repo.read");
+    expect(item?.message).toContain("github.pr.create");
+  });
+
+  it("D-84：gh で動くとき、AI 自身の操作でも動きうる github トリガーを知らせる（issues.labeled は知らせない）", async () => {
+    const trigger = (id: string, events: string[]) => ({
+      id,
+      type: "github",
+      events,
+      filter: { repository: "myorg/app", label: "aicoop" },
+      member: "dev-implementer",
+      task: { purpose: "x", done_when: "y" },
+    });
+    const config = loadTestCompany(home, {
+      aicoop: { relay: { url: "https://relay.example.com" } },
+      triggers: [
+        trigger("on-label", ["issues.labeled"]),
+        trigger("on-pr", ["pull_request.opened"]),
+      ],
+    });
+    const items = await checkHostReadiness(host({ gh: gh() }), home, config);
+    const item = byId(items, "github:self-trigger");
+    expect(item?.ok).toBe(false);
+    expect(item?.message).toContain("on-pr");
+    expect(item?.message).not.toContain("on-label");
   });
 });

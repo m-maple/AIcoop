@@ -10,6 +10,10 @@
  *     リポジトリは、E(m) の `repo` がすべてワイルドカードなしの同じ owner のときだけ名前で絞る
  *     （それ以外は絞らず、資格プロキシの判定で守る）
  *   - `google_oauth`：リフレッシュトークンから、アクセストークン（1時間）を発行する
+ *   - サービスの種類が `gh_cli` で、資格が登録されていなければ：gh のログインからトークンを受け取る
+ *     （`gh auth token`。D-81）。gh から取ったサービスは `ghServices` で返し、資格プロキシは
+ *     そのサービスで 5.2.4 の6（owner つきの repo の許可だけを使う。D-82）を使う。
+ *     登録されていれば（`static_token`・`github_app`）そちらを使う
  * - 本物の値は、ログ・エラー・監査ログに出さない（5.2.8 の2、11.5）
  */
 import { createPrivateKey, sign } from "node:crypto";
@@ -20,6 +24,7 @@ import type {
   ServiceDefinition,
 } from "@aicoop/shared";
 import { matchesGlob } from "@aicoop/shared";
+import type { GhCli, GhTokenResult } from "./gh-cli.ts";
 import { readSecret, type StoredSecret } from "./store.ts";
 
 /** 資格を用意できなかった（利用者に見せる日本語。本物の値は含めない） */
@@ -49,6 +54,11 @@ export interface PrepareSecretsInput {
     /** 名前（owner を除いたもの）。null なら絞らない */
     readonly repositories: readonly string[] | null;
   };
+  /**
+   * GitHub CLI のログイン（D-81）。`gh_cli` のサービスに資格が登録されていないときに使う。
+   * なければ gh を使わない（未登録として返す。テストで本物の gh を動かさない）
+   */
+  readonly ghCli?: GhCli;
 }
 
 export interface PreparedSecrets {
@@ -58,7 +68,16 @@ export interface PreparedSecrets {
   readonly missing: string[];
   /** 伏せ字にする本物の値（11.5） */
   readonly realValues: string[];
+  /** 資格を gh のログインから取ったサービス（資格プロキシが 5.2.4 の6 を使う。D-82） */
+  readonly ghServices: string[];
+  /** gh から取れなかったサービスと理由（理由の名前だけ。gh の出力は含めない） */
+  readonly ghFailures: { readonly service: string; readonly reason: GhFailure }[];
 }
+
+export type GhFailure = Extract<GhTokenResult, { ok: false }>["reason"] | "not_configured";
+
+/** gh のログインを使うときのホスト（github.com だけ。GitHub Enterprise は使えない） */
+export const GH_HOSTNAME = "github.com";
 
 const GITHUB_API = "https://api.github.com";
 const ISSUE_TIMEOUT_MS = 30_000;
@@ -83,6 +102,8 @@ export async function prepareBoxSecrets(input: PrepareSecretsInput): Promise<Pre
   const secrets: BoxSecret[] = [];
   const missing: string[] = [];
   const realValues: string[] = [];
+  const ghServices: string[] = [];
+  const ghFailures: PreparedSecrets["ghFailures"] = [];
 
   for (const service of servicesWithSecret(input.config, input.effective)) {
     const secretDef = service.secret;
@@ -93,6 +114,25 @@ export async function prepareBoxSecrets(input: PrepareSecretsInput): Promise<Pre
     } catch (e) {
       // 保管庫のエラーは中身を含まない（store.ts）
       throw new CredentialError(e instanceof Error ? e.message : "資格保管庫を読めません");
+    }
+    if (stored === undefined && secretDef.kind === "gh_cli") {
+      const got: GhTokenResult | { ok: false; reason: "not_configured" } =
+        input.ghCli === undefined
+          ? { ok: false, reason: "not_configured" }
+          : await input.ghCli.token(GH_HOSTNAME);
+      if (!got.ok) {
+        missing.push(service.id);
+        ghFailures.push({ service: service.id, reason: got.reason });
+        continue;
+      }
+      realValues.push(got.token);
+      ghServices.push(service.id);
+      secrets.push({
+        env: secretDef.env,
+        hosts: service.hosts.filter((h) => h !== "*"),
+        value: got.token,
+      });
+      continue;
     }
     if (stored === undefined) {
       missing.push(service.id);
@@ -106,7 +146,7 @@ export async function prepareBoxSecrets(input: PrepareSecretsInput): Promise<Pre
       value,
     });
   }
-  return { secrets, missing, realValues };
+  return { secrets, missing, realValues, ghServices, ghFailures };
 }
 
 async function issue(
@@ -120,13 +160,19 @@ async function issue(
     case "static_token":
       return value.token as string;
     case "github_app":
-      if (expected !== "github_app") break;
+      // gh_cli のサービスにも、代わりの道として使える（5.2.8 の6、D-81）
+      if (expected !== "github_app" && expected !== "gh_cli") break;
       return issueGithubAppToken(service, value, input);
     case "google_oauth":
       if (expected !== "google_oauth") break;
       return issueGoogleAccessToken(service, value, input);
     case "anthropic_oauth":
       break;
+  }
+  if (expected === "gh_cli") {
+    throw new CredentialError(
+      `資格 ${service.id} の種類（${stored.kind}）は、サービス ${service.id} には使えません。資格 ${service.id} を消すと GitHub CLI（gh）のログインを使います（または aicoop secret set ${service.id} --kind github_app か static_token で登録し直してください）`,
+    );
   }
   throw new CredentialError(
     `資格 ${service.id} の種類（${stored.kind}）は、サービス ${service.id} には使えません。aicoop secret set ${service.id} --kind ${expected ?? "static_token"}（または static_token）で登録し直してください`,

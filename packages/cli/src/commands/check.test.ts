@@ -93,7 +93,33 @@ describe("aicoop check の「準備の確認」（エラーにはしない）", 
     expect(r.code).toBe(0);
     expect(r.stdout).toContain("準備の確認");
     expect(r.stdout).toContain("aicoop login");
-    expect(r.stdout).toContain("aicoop secret set github --kind github_app");
+    // D-81：GitHub は gh のログインを案内する
+    expect(r.stdout).toContain("sudo apt install gh");
+    expect(r.stdout).toContain("gh auth login");
+  });
+
+  it("D-81・D-83：gh でログインしていれば済み。広すぎるスコープは知らせる（トークンは出さない）", async () => {
+    const c = createTestCli({
+      deps: {
+        ghStatus: async (host) => ({
+          installed: true,
+          loggedIn: host === "github.com",
+          login: "octocat",
+          scopes: ["repo", "delete_repo"],
+        }),
+      },
+    });
+    try {
+      await c.run(["init", "--name", "テスト商会"]);
+      const r = await c.run(["check", "--json"]);
+      const items = JSON.parse(r.stdout).readiness as { id: string; ok: boolean; hint?: string }[];
+      expect(items.find((x) => x.id === "secret:github")?.ok).toBe(true);
+      const scopes = items.find((x) => x.id === "github:scopes");
+      expect(scopes?.ok).toBe(false);
+      expect(scopes?.hint).toContain("--remove-scopes delete_repo");
+    } finally {
+      c.cleanup();
+    }
   });
 
   it("登録した資格は ✓ になる。中身は出さない", async () => {
@@ -104,14 +130,24 @@ describe("aicoop check の「準備の確認」（エラーにはしない）", 
   });
 
   it("資格の種類が違えば、登録し直すように言う", async () => {
-    setSecret(secrets(), "github", "static_token", { token: "ghp_SECRETVALUE" });
+    setSecret(secrets(), "github", "anthropic_oauth", { token: "sk-ant-oat01-SECRETVALUE" });
     const r = await cli.run(["check", "--json"]);
     const item = JSON.parse(r.stdout).readiness.find(
       (x: { id: string }) => x.id === "secret:github",
     );
     expect(item.ok).toBe(false);
-    expect(item.message).toContain("static_token");
-    expect(item.hint).toContain("--kind github_app");
+    expect(item.message).toContain("anthropic_oauth");
+    expect(item.hint).toContain("gh auth login");
+    expect(r.stdout).not.toContain("SECRETVALUE");
+  });
+
+  it("D-81：gh_cli の github には、static_token も代わりの道として使える", async () => {
+    setSecret(secrets(), "github", "static_token", { token: "ghp_SECRETVALUE" });
+    const r = await cli.run(["check", "--json"]);
+    const item = JSON.parse(r.stdout).readiness.find(
+      (x: { id: string }) => x.id === "secret:github",
+    );
+    expect(item.ok).toBe(true);
     expect(r.stdout).not.toContain("SECRETVALUE");
   });
 

@@ -49,6 +49,13 @@ function checkId(value: string): string {
 function checkKind(value: string): SecretKind {
   const parsed = secretKindSchema.safeParse(value);
   if (parsed.success) return parsed.data;
+  if (value === "gh_cli") {
+    // D-81：gh のログインは写さない。登録がなければ使う
+    throw new UsageError("gh_cli は登録する種類ではありません", [
+      "制御サーバーが動く場所で gh auth login を実行すれば、AIcoop はそのログインを使います（トークンは写しません）",
+      "登録した資格 github があると、そちらを使います。gh のログインに戻すなら aicoop secret rm github",
+    ]);
+  }
   const close = suggest(value.replaceAll("-", "_"), KINDS);
   throw new UsageError(`知らない資格の種類です：${value.slice(0, 40)}`, [
     ...(close.length > 0 ? [`もしかして --kind ${close.join("、")}`] : []),

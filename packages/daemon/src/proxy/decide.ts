@@ -5,7 +5,8 @@
  * 呼ばれた時点で社員が決まる）。
  *
  * 1. その社員の有効な許可 E(m) を、リクエストのたびに求める（一時権限は grants 表の active を読む）
- * 2. `evaluateRequest`（5.2.4）で allow・hold・deny を決める
+ * 2. `evaluateRequest`（5.2.4）で allow・hold・deny を決める。資格を gh のログインから取ったサービス
+ *    （`repoBoundServices`）は、owner つきの repo の許可だけを使う（5.2.4 の6、D-82）
  * 3. 監査ログ `proxy.decision` を書く（パスはクエリを除く。本文は書かない。5.10）
  * 4. allow → `forward`（仮の札はこのときだけ本物に置き換わる。5.2.1 の2）
  *    deny → 403（5.2.5）
@@ -47,6 +48,7 @@ import { prepareHold } from "../holds/prepare.ts";
 import { createHoldReviewTask, reviewerFor } from "../holds/review.ts";
 import type { AicoopPaths } from "../paths.ts";
 import { maskPlaceholders } from "../run/redact.ts";
+import type { GhCli } from "../secrets/gh-cli.ts";
 
 export {
   HOLD_FILE_FORMAT,
@@ -84,6 +86,13 @@ export interface ProxyContext {
   readonly fetch?: typeof fetch;
   /** 部長のレビューのタスクを作ったとき（順番待ちを見直す） */
   readonly onTaskCreated?: () => void;
+  /**
+   * その実行で、資格を gh のログインから取ったサービス（`prepareBoxSecrets` の `ghServices`）。
+   * 5.2.4 の6（D-82）で判定する
+   */
+  readonly repoBoundServices?: ReadonlySet<string>;
+  /** GitHub CLI のログイン（D-81）。保留の要約で PR を取りに行くときに使う */
+  readonly ghCli?: GhCli;
 }
 
 export function createProxyHandler(
@@ -149,11 +158,12 @@ export function createProxyHandler(
       grants: activeGrantsFor(ctx.db, ctx.memberId),
       now: at,
     });
-    const result = evaluateRequest(ctx.config.catalog, effective, {
-      method: req.method,
-      host: req.host,
-      path: req.path,
-    });
+    const result = evaluateRequest(
+      ctx.config.catalog,
+      effective,
+      { method: req.method, host: req.host, path: req.path },
+      ctx.repoBoundServices === undefined ? {} : { repoBoundServices: ctx.repoBoundServices },
+    );
 
     if (result.decision === "deny") {
       audit("deny", result.operation?.id ?? null, result.reason, req.bodyBytes);
@@ -200,6 +210,7 @@ export function createProxyHandler(
       secretsPath: ctx.paths.secrets,
       fetch: ctx.fetch ?? globalThis.fetch,
       now: at,
+      ...(ctx.ghCli !== undefined && { ghCli: ctx.ghCli }),
     });
     if (!prepared.ok) {
       audit("deny", op.id, "hold_failed", body.byteLength);

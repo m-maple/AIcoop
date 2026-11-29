@@ -10,6 +10,9 @@
  * - この OS で箱が動くか（4.3 の4、11.1）：Windows は WSL2。vm の部署があれば Linux の KVM・QEMU・
  *   イメージを作る道具、srt の部署があれば srt の使うコマンド（SR-6）。使わない箱の前提は確かめない（D-55）
  * - `host_tools.yaml` の ComfyUI が `runs_on: windows` なら、WSL2 の中で、WSL の網が mirrored か（D-57）
+ * - 資格の種類が `gh_cli` のサービス（組み込みの github）で資格が登録されていなければ、GitHub CLI（gh）の
+ *   ログイン（D-81）。gh があるか・ログインしているか・スコープ（D-83）・owner つきの repo の許可か（D-82）・
+ *   AI 自身の操作で起きうる github トリガー（D-84）。gh のトークンは読まない（`gh auth status` だけ）
  *
  * 資格の中身は読まない（種類だけを見る）。項目の文にも入れない（5.2.8、11.5）。
  */
@@ -21,11 +24,15 @@ import {
   type CompanyConfig,
   DEFAULT_COMPANY_NAME,
   effectivePermissionsFor,
+  isRepoOwnerBound,
   type SecretKind,
+  type ServiceSecretKind,
 } from "@aicoop/shared";
 import { PLACEHOLDER_GITHUB_OWNER, type SetupItem } from "@aicoop/shared/api";
 import { type WindowsHost, windowsHostProblems } from "../host-tools/windows.ts";
 import { aicoopPaths } from "../paths.ts";
+import { broadGhScopes, type GhCli, type GhStatus } from "../secrets/gh-cli.ts";
+import { GH_HOSTNAME } from "../secrets/issue.ts";
 import { listSecrets, SecretStoreError } from "../secrets/store.ts";
 
 export type ReadinessItem = SetupItem;
@@ -44,6 +51,8 @@ export interface ReadinessHost {
    * なければ確かめられないので、済んでいないとする
    */
   readonly windowsHost?: Pick<WindowsHost, "isWsl" | "networkingMode">;
+  /** GitHub CLI（D-81・D-83）。なければ gh のログインを確かめられないので、済んでいないとする */
+  readonly gh?: Pick<GhCli, "status">;
 }
 
 export interface ReadinessOptions {
@@ -60,8 +69,16 @@ const SERVICE_LABEL: Readonly<Record<string, string>> = {
   gmail: "Gmail",
 };
 
-function setHint(id: string, kind: SecretKind): string {
+/** D-81：gh を入れてログインする案内（制御サーバーが動く場所で） */
+export const GH_LOGIN_HINT =
+  "Ubuntu（制御サーバーが動く場所）で gh auth login を実行してください（GitHub.com → HTTPS → ブラウザでログイン）";
+export const GH_INSTALL_HINT =
+  "Ubuntu（制御サーバーが動く場所）で sudo apt install gh のあと gh auth login を実行してください（GitHub.com → HTTPS → ブラウザでログイン）";
+
+function setHint(id: string, kind: ServiceSecretKind): string {
   switch (kind) {
+    case "gh_cli":
+      return GH_LOGIN_HINT;
     case "github_app":
       return `aicoop secret set ${id} --kind github_app < github-app.json（app_id・installation_id・private_key の JSON）`;
     case "google_oauth":
@@ -98,7 +115,7 @@ function readSecrets(path: string): SecretsView {
 function secretItem(
   secrets: SecretsView,
   id: string,
-  kind: SecretKind,
+  kind: ServiceSecretKind,
   label: string,
   options: ReadinessOptions,
   usedBy?: readonly string[],
@@ -130,6 +147,177 @@ function secretItem(
     };
   }
   return { id: itemId, ok: true, message: `${subject}（${id}、${kind}）が登録されています` };
+}
+
+/** D-84：AI 自身の操作（pr.create・git.push・issue.comment）でも起きうるイベント */
+const SELF_TRIGGERED_EVENTS: ReadonlySet<string> = new Set([
+  "pull_request.opened",
+  "pull_request.synchronize",
+  "issue_comment.created",
+  "push",
+]);
+
+/**
+ * `gh_cli` のサービスの準備（D-81〜D-84）。資格が `secrets.json` にあれば、それを使うので
+ * 今までどおりの確かめ（`secretItem`）にする
+ */
+async function ghCliItems(
+  host: ReadinessHost,
+  secrets: SecretsView,
+  config: CompanyConfig,
+  serviceId: string,
+  label: string,
+  options: ReadinessOptions,
+  members: readonly string[],
+): Promise<ReadinessItem[]> {
+  const itemId = `secret:${serviceId}`;
+  const stored = secrets.ok ? secrets.kinds.get(serviceId) : undefined;
+  if (!secrets.ok || stored !== undefined) {
+    if (stored === "static_token" || stored === "github_app") {
+      return [
+        {
+          id: itemId,
+          ok: true,
+          message: `${label} の資格（${serviceId}、${stored}）が登録されています（GitHub CLI のログインではなく、これを使います）`,
+        },
+        ...selfTriggerItems(config, stored),
+      ];
+    }
+    return [secretItem(secrets, serviceId, "gh_cli", label, options, members)];
+  }
+  const users = members.length > 0 ? `（${members.join("・")} が使います）` : "";
+  let status: GhStatus | null = null;
+  if (host.gh !== undefined) {
+    try {
+      status = await host.gh.status(GH_HOSTNAME);
+    } catch {
+      status = null;
+    }
+  }
+  if (status === null) {
+    return [
+      {
+        id: itemId,
+        ok: false,
+        message: `${label} につながっているかを確かめられません（GitHub CLI のログインを確かめられません）${users}`,
+        hint: GH_LOGIN_HINT,
+      },
+    ];
+  }
+  if (!status.installed) {
+    return [
+      {
+        id: itemId,
+        ok: false,
+        message: `${label} につながっていません（GitHub CLI（gh）が入っていません）${users}`,
+        hint: GH_INSTALL_HINT,
+      },
+    ];
+  }
+  if (!status.loggedIn) {
+    return [
+      {
+        id: itemId,
+        ok: false,
+        message: `${label} につながっていません（GitHub CLI（gh）で ${GH_HOSTNAME} にログインしていません）${users}`,
+        hint: GH_LOGIN_HINT,
+      },
+    ];
+  }
+  const account = status.login === null ? "" : `（アカウント ${status.login}）`;
+  return [
+    {
+      id: itemId,
+      ok: true,
+      message: `${label} に GitHub CLI（gh）のログイン${account}でつながっています`,
+    },
+    ghScopesItem(status.scopes),
+    ...ghReposItems(config, serviceId, host.now()),
+    ...selfTriggerItems(config, "gh_cli"),
+  ];
+}
+
+/** D-83：トークンのスコープ */
+function ghScopesItem(scopes: readonly string[] | null): ReadinessItem {
+  const id = "github:scopes";
+  if (scopes === null) {
+    return {
+      id,
+      ok: true,
+      message:
+        "gh のトークンのスコープを確かめられません（fine-grained のトークンなど）。AI に要らない強い権限がないか、GitHub の設定で確かめてください",
+    };
+  }
+  const { dangerous, workflow } = broadGhScopes(scopes);
+  if (dangerous.length > 0) {
+    return {
+      id,
+      ok: false,
+      message: `gh のトークンに、AI に要らない強いスコープ（${dangerous.join("・")}）があります。資格プロキシが断る操作でも、トークンとしては使えてしまいます`,
+      hint: `gh auth refresh -h ${GH_HOSTNAME} --remove-scopes ${[...dangerous, ...(workflow ? ["workflow"] : [])].join(",")}`,
+    };
+  }
+  if (workflow) {
+    return {
+      id,
+      ok: true,
+      message:
+        "gh のトークンに workflow スコープがあります。許可したリポジトリへの push で、.github/workflows/ も書き換えられます",
+      hint: `外すなら gh auth refresh -h ${GH_HOSTNAME} --remove-scopes workflow`,
+    };
+  }
+  return {
+    id,
+    ok: true,
+    message: `gh のトークンのスコープ：${scopes.length > 0 ? scopes.join("・") : "なし"}`,
+  };
+}
+
+/** D-82：owner つきの repo で制限していない GitHub の許可（gh のトークンでは使わない） */
+function ghReposItems(config: CompanyConfig, serviceId: string, now: Date): ReadinessItem[] {
+  const found: string[] = [];
+  for (const [memberId, member] of Object.entries(config.members)) {
+    if (member.kind !== "ai") continue;
+    let effective: ReturnType<typeof effectivePermissionsFor>;
+    try {
+      effective = effectivePermissionsFor(config, memberId, { now });
+    } catch {
+      continue;
+    }
+    for (const p of effective) {
+      if (!p.op.startsWith(`${serviceId}.`) || isRepoOwnerBound(p)) continue;
+      found.push(`${memberId} の ${p.op}`);
+    }
+  }
+  if (found.length === 0) return [];
+  return [
+    {
+      id: "github:repos",
+      ok: false,
+      message: `GitHub CLI のログインで動くとき、リポジトリを owner つきで絞っていない許可は使いません（${found.join("、")}）`,
+      hint: 'groups.yaml の ceiling か roles.yaml の allow に、params: { repo: ["owner/name"] }（または owner/*）を書いてください',
+    },
+  ];
+}
+
+/** D-84：AI の操作がオーナーの名前で行われるので、AI 自身の操作でも動きうる github トリガー */
+function selfTriggerItems(config: CompanyConfig, kind: string): ReadinessItem[] {
+  if (kind === "github_app") return [];
+  const found = config.triggers
+    .filter((t) => t.type === "github" && t.enabled !== false)
+    .filter((t) =>
+      (t as { events?: readonly string[] }).events?.some((e) => SELF_TRIGGERED_EVENTS.has(e)),
+    )
+    .map((t) => t.id);
+  if (found.length === 0) return [];
+  return [
+    {
+      id: "github:self-trigger",
+      ok: false,
+      message: `GitHub の操作は、AI のものもあなたの名前で行われるので、トリガー ${found.join("・")} は AI 自身の PR・push・コメントでも動き、繰り返しになりえます`,
+      hint: "issues.labeled（ラベルは AI が付けられません）と filter の label を使うか、filter で絞ってください",
+    },
+  ];
 }
 
 /** 設定で使うサービスのうち、資格の要るもの → 使う社員 */
@@ -381,6 +569,20 @@ export async function checkHostReadiness(
     for (const [serviceId, members] of [...used].sort(([a], [b]) => a.localeCompare(b))) {
       const service = config.services.find((s) => s.id === serviceId);
       if (!service || service.secret === null) continue;
+      if (service.secret.kind === "gh_cli") {
+        items.push(
+          ...(await ghCliItems(
+            host,
+            secrets,
+            config,
+            serviceId,
+            SERVICE_LABEL[serviceId] ?? serviceId,
+            options,
+            members,
+          )),
+        );
+        continue;
+      }
       items.push(
         secretItem(
           secrets,

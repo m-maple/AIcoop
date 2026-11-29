@@ -5,6 +5,7 @@ import type { CompanyConfig } from "@aicoop/shared";
 import type { Logger } from "pino";
 import type { StateDb } from "../db/open.ts";
 import type { AicoopPaths } from "../paths.ts";
+import type { GhCli } from "../secrets/gh-cli.ts";
 
 export interface HoldDeps {
   readonly db: StateDb;
@@ -24,4 +25,6 @@ export interface HoldDeps {
    * 渡されなければ、動いているものとして扱う（拒否側）
    */
   readonly groupBusy?: (groupId: string) => boolean;
+  /** GitHub CLI のログイン（D-81）。再送・要約で、`gh_cli` のサービスの資格を取るときに使う */
+  readonly ghCli?: GhCli;
 }

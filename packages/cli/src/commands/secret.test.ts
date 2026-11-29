@@ -209,6 +209,16 @@ describe("5.2.8・11.5 aicoop secret set の拒否される側：中身を画面
     expectNoLeak(r);
   });
 
+  it("D-81 拒否側：gh_cli は登録する種類ではない（何も保存せず、gh auth login を案内する）", async () => {
+    const r = await cli.run(["secret", "set", "github", "--kind", "gh_cli"], {
+      stdin: new FakeInput({ data: TOKEN }),
+    });
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain("gh auth login");
+    expect(existsSync(secretsPath())).toBe(false);
+    expectNoLeak(r);
+  });
+
   it("使えない ID は、標準入力を読む前に止める", async () => {
     const r = await cli.run(["secret", "set", "../evil", "--kind", "static_token"], {
       stdin: new FakeInput({ data: TOKEN }),

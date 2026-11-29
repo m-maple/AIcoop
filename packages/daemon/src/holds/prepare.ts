@@ -17,6 +17,7 @@
  * 下書き・PR を取れないときは、中身を確かめられないので、保留にしない（ok: false。資格プロキシは拒否する）。
  */
 import type { CompanyConfig, CompiledOperation } from "@aicoop/shared";
+import type { GhCli } from "../secrets/gh-cli.ts";
 import { issueForOperation } from "./credentials.ts";
 import type { SavedHoldRequest } from "./hold-file.ts";
 import { parseMail } from "./mime.ts";
@@ -94,6 +95,8 @@ export interface PrepareHoldInput {
   readonly fetch: typeof fetch;
   readonly now: Date;
   readonly timeoutMs?: number;
+  /** GitHub CLI のログイン（D-81） */
+  readonly ghCli?: GhCli;
 }
 
 export async function prepareHold(input: PrepareHoldInput): Promise<PreparedHold> {
@@ -157,6 +160,7 @@ async function getJson(
     now: input.now,
     timeoutMs: input.timeoutMs ?? FETCH_TIMEOUT_MS,
     ...(githubScope !== undefined && { githubScope }),
+    ...(input.ghCli !== undefined && { ghCli: input.ghCli }),
   });
   if (!issued.ok) return issued;
   const headers: Record<string, string> = { accept: "application/json", "user-agent": "aicoop" };

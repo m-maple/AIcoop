@@ -62,6 +62,7 @@ import { createRelayService, type RelayService } from "../relay/service.ts";
 import { removeStaleRuntimeDirs } from "../run/runtime-files.ts";
 import type { BoxDrivers, RunEnvironment, StartRun } from "../run/types.ts";
 import { createTaskScheduler, type TaskScheduler } from "../scheduler/scheduler.ts";
+import type { GhCli } from "../secrets/gh-cli.ts";
 import { readSecret } from "../secrets/store.ts";
 import { createSettings } from "../settings/service.ts";
 import { createClaudeLogin } from "../setup/claude-login.ts";
@@ -162,6 +163,11 @@ export interface StartDaemonOptions {
    * パスキーの RP（スマホの端末）は、これではなく relay.url で決まる（D-37）
    */
   readonly relayEndpoint?: string;
+  /**
+   * GitHub CLI のログイン（D-81）。実行・保留の再送・準備の確認で、`gh_cli` のサービスの資格を gh から取る。
+   * 既定は使わない（テストで本物の gh を動かさない）。`aicoop daemon` が本物（`createGhCli()`）を差し込む
+   */
+  readonly ghCli?: GhCli;
 }
 
 /** 準備の画面（5.14 の3）が使う、この PC の部品。どれも、なければ daemon のプロセスのもの */
@@ -425,6 +431,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       logger,
       now,
       ...(options.fetch !== undefined && { fetch: options.fetch }),
+      ...(options.ghCli !== undefined && { ghCli: options.ghCli }),
       // 実行の中で作ったタスク（部長のレビュー・on_hold_resolved）を、すぐ順番待ちに乗せる
       onTaskCreated: () => scheduler.kick(),
       // 5.6 の5・6：受け手のタスクが終わったら、依頼票を終える。5.12 の6：道具待ちなら CEO に頼む
@@ -444,6 +451,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       onTaskCreated: () => scheduler.kick(),
       canRun: (cfg, memberId) => checkRunnableMember(cfg, memberId, drivers).ok,
       groupBusy,
+      ...(options.ghCli !== undefined && { ghCli: options.ghCli }),
     };
     // 承認の対象：保留・一時権限（holds/targets.ts）。options で渡したものが同じ種類なら、そちらを使う
     approvalTargets = {
@@ -646,7 +654,11 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
     approvalTargets = { ...approvalTargets, ...settings.targets(), ...options.approvalTargets };
 
     // 準備の画面（5.14 の3）。ログインの状態・イメージの進み具合は、このプロセスのメモリの中だけ
-    const host: ReadinessHost = { ...defaultReadinessHost(now), ...options.setup?.host };
+    const host: ReadinessHost = {
+      ...defaultReadinessHost(now),
+      ...(options.ghCli !== undefined && { gh: options.ghCli }),
+      ...options.setup?.host,
+    };
     const setup = createSetup({
       home,
       secretsPath: paths.secrets,

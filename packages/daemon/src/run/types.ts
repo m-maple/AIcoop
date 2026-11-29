@@ -10,6 +10,7 @@ import type { Logger } from "pino";
 import type { StateDb } from "../db/open.ts";
 import type { HostToolManager } from "../host-tools/manager.ts";
 import type { AicoopPaths } from "../paths.ts";
+import type { GhCli } from "../secrets/gh-cli.ts";
 
 /** 箱の種類ごとのドライバー。無い種類の部署のタスクは、分かりやすい理由で failed にする */
 export type BoxDrivers = Partial<Record<BoxKind, BoxDriver>>;
@@ -42,6 +43,11 @@ export interface RunEnvironment {
   readonly groupBusy?: (groupId: string) => boolean;
   /** ホストの道具（5.12）。なければ generate_image は動いていないものとして扱う */
   readonly hostTools?: HostToolManager;
+  /**
+   * GitHub CLI のログイン（D-81）。`gh_cli` のサービスに資格が登録されていないときに使う。
+   * なければ gh を使わない（`aicoop daemon` が本物を差し込む。テストでは本物の gh を動かさない）
+   */
+  readonly ghCli?: GhCli;
 }
 
 export interface RunRequest {

@@ -132,6 +132,15 @@ export type {
   RunRequest,
   StartRun,
 } from "./run/types.ts";
+// GitHub CLI のログイン（D-81・D-83。aicoop daemon・aicoop check が本物を差し込む）
+export {
+  broadGhScopes,
+  createGhCli,
+  type GhCli,
+  type GhCliOptions,
+  type GhStatus,
+  type GhTokenResult,
+} from "./secrets/gh-cli.ts";
 // 資格の用意（5.2.8 の4、5.4.1）
 export {
   type AnthropicTokenResult,

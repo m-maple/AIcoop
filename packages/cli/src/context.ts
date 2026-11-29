@@ -3,7 +3,7 @@
  * テストでは偽物を差し込む（`src/testing/harness.ts`）。
  */
 import type { BuildImageOptions, BuildImageResult } from "@aicoop/box-gondolin";
-import type { BoxDrivers, ImageBuildRunner } from "@aicoop/daemon";
+import type { BoxDrivers, GhStatus, ImageBuildRunner } from "@aicoop/daemon";
 import type { DaemonEntry } from "./commands/daemon-entry.ts";
 
 export interface OutputStream {
@@ -64,6 +64,11 @@ export interface CliDeps {
   readonly isWsl: () => boolean;
   /** `wslinfo --networking-mode` の答え（`nat`・`mirrored` など）。確かめられなければ null（D-57） */
   readonly wslNetworkingMode: () => string | null;
+  /**
+   * GitHub CLI（gh）のログインの状態（`gh auth status`。D-81・D-83）。アカウント名とスコープだけで、
+   * トークンは読まない
+   */
+  readonly ghStatus: (hostname: string) => Promise<GhStatus>;
   readonly runInTerminal: (
     argv: readonly string[],
   ) => Promise<{ readonly exitCode: number | null; readonly output: string }>;
