@@ -91,6 +91,18 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
   - [ ] macOS（Seatbelt）で `srt` の箱と V-5 を確かめる（SR-9）
   - [ ] 本物のログインの Claude Code を `srt` の箱で動かし、仕事をさせて確かめる（SR-9）
   - [ ] V-8 の CEO の分：本物の Claude Code で、`--settings` の `permissions.deny` と `--allowedTools` が効き、道具ゲートの道具しか使えないことを確かめる（CE-3）
+  - [ ] 組織の変更（設計書 5.15 の2〜4、D-65。2026-11-29 にオーナーが決定）：`shared` に変更の型と確かめ（対象にできない社員・部署・役職、雇えない ID、トリガーの参照、受け手）、変更を重ねた設定と要約（有効な許可の前後・新しく出る警告）。`members.yaml`・`groups.yaml` の、変える項目だけの書き換え（`setup/yaml-edit.ts` と同じ考え）。書いたあとの片付け（タスクの取り消し・保留と申請の却下・一時権限の期限切れ・セッションの削除）
+  - [ ] CEO の組織の提案（設計書 5.11 の7、D-64・D-65）：`propose_org_change`、`org_proposals`（state.db の版を上げる）、承認の対象 `org_change`（PC のブラウザだけ。中継は 404）、承認のときの要約の作り直しと `stale`、期限切れ、CEO への知らせのタスク、`get_status` の役職・雇えるか・提案、雛形の `prompts/roles/ceo.md`、OS の通知とホームの判断待ち
+  - [ ] 組織の画面（設計書 5.15、D-66）：`GET /org`・`POST /org/changes`・`GET /org/proposals`、組織図と有効な許可、採用・解雇・異動・指示書のフォーム、CEO の提案の一覧と承認。S-8 を本物の daemon で通す受け入れテスト（偽の CEO）
+    - [ ] 部署・役職・トリガーのフォーム（設計書 5.15 の7、D-73。2026-11-29 にオーナーが決定）：部署・役職・トリガーの変更の型と確かめ（消せないもの・参照されているもの・E-005・E-007・E-013・E-014）、許可の欄（サービスの操作・パスのパラメーターの glob・`mode`・タグ・「⚠ 制限なし」）、影響を受ける社員ごとの有効な許可の前後の要約、`groups.yaml`・`roles.yaml`・`triggers.yaml` の変える項目だけの書き換え（足す・消す）、`GET /org` のフォームの選択肢、cron の次の3回の時刻、部長の雇用・解雇・担当の変更とレビュー待ちの回し直し、`vm` の `packages` を変えたときのイメージの案内
+- [ ] P5：CLI と同じことを画面で（設計書 5.16、D-63・D-67〜D-72。2026-11-29 にオーナーが決定）
+  - [ ] 止める・起動し直す・読み直す（5.16 の2、D-67）：`POST /shutdown`・`POST /reload` を PC のブラウザのセッションからも受ける、`POST /restart` と `runtime/restart-login.json`、設定の画面の「制御サーバー」
+  - [ ] 修理モード（5.16 の3、D-68）：エラーのある設定で起動する、受ける道を絞る（ほかは 503 `repair_mode`）、直して読み直したら動き始める、E-008 を直すボタン、`aicoop daemon`・`start`・`open` の表示、承認アプリのどの画面にも出す知らせ
+  - [ ] 実行の記録と監査ログの確かめ（5.16 の4・5、D-69）：`GET /tasks/{id}/log`（`cli` の `logs/format.ts` を daemon から使えるところへ移す）、`POST /audit/verify`、タスクの詳細と記録の画面
+  - [ ] 端末と中継（5.16 の6、D-70）：`/pairing/local`・`/pairing/relay`・`/relay` の道を PC のブラウザのセッションからも受ける、承認アプリの中で作る QR コード、確認コードの「同じ」、中継の登録と状態
+  - [ ] 箱のイメージの部署と版（5.16 の7、D-71）：`POST /images/build` の `{group?, claude_version?}` と準備の画面
+  - [ ] 設定の画面のスキル・プリセット・ファイルの削除（5.14 の4、D-72）：`CONFIG_FILE_PATH_PATTERN` を広げる、変更の `delete`、要約と差分
+  - [ ] 9.1 の表の「承認アプリでの同じ操作」がすべてあることを、コマンドの一覧（`cli/src/registry.ts`）から確かめるテスト（5.16 の受け入れ条件）
 - [ ] 本物のログインで仕事をさせての確かめ：V-1 の3、V-4 の仕事中のメモリ、V-7、V-8 のプラグイン・フックの禁止
 
 ## 設計書に記録が必要な決定（未記録）
@@ -453,7 +465,6 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | ST-14 | 状態の呼び名 | 変更の状態は `pending`・`expired`、署名のあとは `applied`（保存した）・`cancelled`（reject で取り消した） | 承認の `subject_status` に返す値。`reject` は「取り消し」 |
 | ST-15 | Bearer・中継から | `requireLocalSession`：クッキーのセッションだけ通す。Bearer は 401 `unauthorized`、それ以外（P3 の中継の呼び手）は 404 `not_found`（いまは中継がないので、来ることはない） | 5.14 の6、D-27 |
 | ST-16 | 資格の値の受け取り | `{id, kind, value}`。value は種類の形のオブジェクト（`validateSecretValue`）か、`static_token`・`anthropic_oauth` ならトークンだけの文字列（前後の空白を除き、中に空白・全角の文字があれば誤り。CLI と同じ）。本文の知らないキーは、名前も出さずに数だけ言う | 11.5。資格をキーの位置に貼ることがある |
-| ST-17 | `approvals.subject_type` | `config_change`・`secret_change` も入る（7.2 の表にない） | 5.8 の3 の payload の type に足したもの |
 | ST-18 | 書いたファイルの権限 | 0644（一時ファイルを `wx` で作って rename）。`secrets.json` は今までどおり 0600 | 設定（yaml・md）は git で管理する前提のふつうのファイル |
 | ST-19 | 承認アプリの道 | `#/settings`（設定）・`#/secrets`（資格）。ナビの最後に「設定」「資格」を足した。ファイルの選択は道に入れない（画面の中の状態） | router の変更を最小にする。パスを道に入れると、確かめる場所が増える |
 | ST-20 | 署名の部品の使い回し | 既存の ApprovalPanel・ConfirmDialog を、文言（見出し・ボタン・結果）を渡せるようにして使う。「保存する」が approve、「取り消す」が reject。設定・資格の確かめと署名は `components/ChangeReview.tsx`（`ConfigChangeReview`・`SecretChangeReview`）にまとめ、準備の画面からも使えるようにした | 署名の手順（要約のハッシュの照合を含む）を1か所に保つ |
