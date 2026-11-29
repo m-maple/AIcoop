@@ -87,11 +87,14 @@ export const realDeps: CliDeps = {
   },
   loadDaemonEntry,
   createDrivers: async (home, platform) => {
+    // CEO（箱なし。5.11）は、ホストの claude をそのまま動かす
+    const { createHostDriver } = await import("@aicoop/daemon");
+    const none = createHostDriver();
     // Gondolin（vm）は Linux・macOS でしか動かない（4.3 の4、11.1）
-    if (platform === "win32") return {};
+    if (platform === "win32") return { none };
     const { createGondolinDriver, imageDir } = await import("@aicoop/box-gondolin");
     const base = imageDir(home);
-    return { vm: createGondolinDriver(existsSync(base) ? { defaultImage: base } : {}) };
+    return { vm: createGondolinDriver(existsSync(base) ? { defaultImage: base } : {}), none };
   },
   buildImage: async (options) => {
     const { buildImage } = await import("@aicoop/box-gondolin");

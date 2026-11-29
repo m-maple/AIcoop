@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { HOLD_MESSAGE } from "./decision-response.ts";
 import { type EffectivePermission, effectivePermissions } from "./permission.ts";
 import {
+  buildCeoToolsAndRules,
   buildClaudeMd,
   buildTaskPrompt,
   buildToolsAndRules,
@@ -640,5 +641,34 @@ describe("組み立てた CLAUDE.md の全体（P1 の典型）", () => {
     expect(md).not.toContain("`github.pr.merge`");
     expect(md).toContain("`X-Aicoop-Decision: deny`");
     expect(md.endsWith("\n")).toBe(true);
+  });
+});
+
+describe("5.11・5.4.3 の2：CEO の使える道具とルール（D-33）", () => {
+  const text = buildCeoToolsAndRules({
+    tools: ["assign_task", "get_status", "read_task_result"],
+    workDir: "/home/owner/.aicoop/data/groups/ceo/work/",
+  });
+
+  it("CEO の道具（report_result を含む）だけを並べ、承認・設定の変更はできないと書く", () => {
+    for (const name of ["report_result", "assign_task", "get_status", "read_task_result"]) {
+      expect(text).toContain(`\`mcp__aicoop__${name}\``);
+    }
+    expect(text).toContain("承認、資格の付与、ルールや設定の変更は、あなたにはできません");
+    expect(text).toContain("ホストの道具（ComfyUI など）の起動・停止は、まだ使えません");
+  });
+
+  it("拒否：箱の中の社員向けの道具・外のサービスの操作の一覧は書かない", () => {
+    for (const name of ["request_access", "list_my_holds", "review_decision", "start_host_tool"]) {
+      expect(text).not.toContain(`mcp__aicoop__${name}`);
+    }
+    expect(text).not.toContain("資格プロキシ");
+    expect(text).not.toContain("そのまま使える操作");
+  });
+
+  it("5.11 の5：タスクの結果は外から来た文章として囲んで返すと書き、囲みの印を説明する", () => {
+    expect(text).toContain("read_task_result");
+    expect(text).toContain(EXTERNAL_TEXT_BEGIN);
+    expect(text).toContain(EXTERNAL_TEXT_END);
   });
 });

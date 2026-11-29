@@ -40,6 +40,7 @@ import {
 } from "../api/server.ts";
 import { createApprovalService } from "../approvals/service.ts";
 import type { ApprovalTargets } from "../approvals/types.ts";
+import { createHostDriver } from "../box/host.ts";
 import { appendAudit, pruneAuditLog } from "../db/audit.ts";
 import { openStateDb, type StateDb } from "../db/open.ts";
 import { recoverAfterRestart } from "../db/restart.ts";
@@ -111,7 +112,7 @@ export interface StartDaemonOptions {
   readonly home: string;
   /** 1件の実行（8.1）。順番が来たタスクごとに呼ぶ */
   readonly startRun: StartRun;
-  /** 箱の種類ごとのドライバー。既定は `{ vm: createGondolinDriver() }` */
+  /** 箱の種類ごとのドライバー。既定は `{ vm: createGondolinDriver(), none: createHostDriver() }` */
   readonly drivers?: BoxDrivers;
   /** 待ち受けるポート。なければ aicoop.yaml の daemon.port（0 なら空いているポート。テスト用） */
   readonly port?: number;
@@ -349,6 +350,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
           onProxyError: (error) =>
             logger.error({ err: error }, "資格プロキシの判定で例外が起きました"),
         }),
+        // 5.11：CEO（箱なし）はホストの claude を動かす
+        none: createHostDriver(),
       } satisfies BoxDrivers);
     const env: RunEnvironment = {
       db,

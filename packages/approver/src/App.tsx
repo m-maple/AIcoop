@@ -27,6 +27,7 @@ import { PendingProvider, usePending } from "./lib/pending.tsx";
 import { toFailure } from "./lib/resource.ts";
 import { navigate, parseRoute, type Route, useRoute } from "./lib/router.ts";
 import { AuditScreen } from "./screens/AuditScreen.tsx";
+import { CeoScreen } from "./screens/CeoScreen.tsx";
 import { DevicesScreen } from "./screens/DevicesScreen.tsx";
 import { GrantScreen } from "./screens/GrantScreen.tsx";
 import { HoldScreen } from "./screens/HoldScreen.tsx";
@@ -378,7 +379,10 @@ function Nav({ route }: { route: Route }) {
   return (
     <nav className="nav" aria-label="画面">
       <ul>
-        {NAV_ITEMS.map((item) => {
+        {NAV_ITEMS.filter(
+          // 5.8 の4 (8)：CEO がいない（A-4）・動かせないときは「CEO に頼む」を出さない（D-33）
+          (item) => item.href !== "#/ceo" || (board.status.data?.ceo ?? null) !== null,
+        ).map((item) => {
           const current = item.match.includes(route.name);
           return (
             <li key={item.href}>
@@ -428,9 +432,9 @@ function RoutedScreen({ route }: { route: Route }) {
     case "devices":
       return <DevicesScreen />;
     case "host-tools":
-      return <LaterScreen kind="host-tools" />;
+      return <LaterScreen />;
     case "ceo":
-      return <LaterScreen kind="ceo" />;
+      return <CeoScreen />;
     case "setup":
       return <SetupScreen />;
     case "settings":

@@ -1124,17 +1124,35 @@ claude -p "<タスク本文>" \
   --mcp-config ~/.aicoop/runtime/<run_id>/etc/mcp.json --strict-mcp-config \
   --settings ~/.aicoop/runtime/<run_id>/etc/ceo-settings.json \
   --allowedTools "mcp__aicoop__*" \
+  --disallowedTools <ceo-settings.json で禁止する道具…> \
   [--resume <session_id>]
 ```
 
-   - 作業ディレクトリは `~/.aicoop/data/groups/ceo/work/`、`HOME` は `~/.aicoop/data/members/ceo/home/` とする。
-   - `ceo-settings.json` では、`Bash`、`Read`、`Edit`、`Write`、`NotebookEdit`、`WebFetch`、`WebSearch` を禁止する。
+   - 作業ディレクトリは `~/.aicoop/data/groups/ceo/work/`、`HOME` は `~/.aicoop/data/members/ceo/home/` とする。Claude Code の設定の場所（`CLAUDE_CONFIG_DIR`）も、このホームの `.claude` にする。
+   - `ceo-settings.json` では、`Bash`、`Read`、`Edit`、`Write`、`NotebookEdit`、`WebFetch`、`WebSearch` を禁止する。ほかにファイルを読む・探す・書く道具とサブエージェント（`Glob`、`Grep`、`LS`、`MultiEdit`、`NotebookRead`、`Task`、`Agent`）も禁止し、同じものを `--disallowedTools` にも並べる。許すのは `mcp__aicoop__*` だけとする。プラグイン・フック・ほかの MCP を止める設定は、管理設定（5.3.8）と同じものを入れる。MCP サーバーは、その実行の道具ゲート（`http://127.0.0.1:<ポート>/*`）だけとする。
+   - `--mcp-config` には、その実行の道具ゲート（`http://127.0.0.1:<ポート>/mcp`）1つだけを、その実行のゲートのトークンつきで書く。CEO専用のポート（5.2.2 の3、5.3.1 の4）は、CEOの実行ごとに開く道具ゲートのポートとする（ポートと実行は1対1なので、呼び出し元は CEO と決まる）。`mcp.json` と `ceo-settings.json` は、オーナーだけが読める（`0600`）ファイルにし、実行が終わったら消す。
    - `--dangerously-skip-permissions` を付けてはならない。
+   - 環境変数は、`HOME`、`CLAUDE_CONFIG_DIR`、`CLAUDE_CODE_OAUTH_TOKEN`（5.4.1）、不要な通信を止めるもの（5.2.7 の2）と、コマンドを探すための最小限（`PATH` など）だけを渡す。制御サーバーの環境変数は引き継がない。
+   - 箱がないので、資格（仮の札）・マウント・資格プロキシはない。CEOは外のサービスを使わない。
+   - CEOの実行は、同時に起動する箱の数（5.1.5）に数えない。部署 `ceo` の中では、1つずつ動く（5.1.3）。
+   - 実行ごとの掃除（5.4.4）とプロンプトの組み立て（5.4.3）は、ほかの社員と同じく行う。「使える道具とルール」には、外のサービスの操作の一覧のかわりに、CEOの立場（できること・できないこと）と、CEOの道具だけを書く。
    - **理由**：CEOはホストで動くので、ファイルを読む・コマンドを実行するといった道具を持つと、`secrets.json` を読めてしまう。CEOにできることは、道具ゲートの道具だけにする。
-3. CEOが使える道具は、`assign_task`、`get_status`、`read_task_result`、`start_host_tool`、`stop_host_tool`、`report_result` とする（5.3.3）。
+3. CEOが使える道具は、`assign_task`、`get_status`、`read_task_result`、`start_host_tool`、`stop_host_tool`、`report_result` とする（5.3.3）。`list_my_holds`・`request_access`・`review_decision` は見せない。
+   - `start_host_tool`・`stop_host_tool` は、ホストの道具（5.12）を作るまで出さない（D-33）。`get_status` の `host_tools` は「まだ使えない」と返す。
+   - `assign_task`：部署 `ceo` と `executives`（部長はレビューだけをする）には振れない。`member` を書くときは、その部署の AI の社員で、この制御サーバーで動かせる社員だけとする。`member` がなく、部署に `intake_member` もなければ `no_intake`（9.3）。入力の上限は、手動のタスク（9.2 の `POST /tasks`）と同じ（目的・完了の条件は2000文字、背景は32000文字、制御文字と文字の向きを変える文字は不可）。作ったタスクのトリガーは `ceo`（5.5.1）、スレッドは 5.4.5 の2 のとおりで、`tasks.source_task_id` に CEO のタスクを残す。背景は、外から来た文章として囲む（CEO はタスクの結果を読んで書くので）。1回の実行で作れるのは20件までとする。
+   - `get_status`：部署と社員（振れるか・動かせるか）、動いている箱、タスクの状態ごとの数と新しい30件（ID・状態・時刻だけ）、保留の数、利用枠、ホストの道具を返す。タスクの中身の文章は返さない（`read_task_result` で囲んで読む）。
+   - `read_task_result`：タスクの目的・完了の条件・背景・要約・失敗の理由と、`files` のうちテキストのものを、外から来た文章の囲み（5.4.3 の4）の中に入れて返す。ファイルは、そのタスクの部署の作業フォルダの中の、リンクでない（リンクを通らない）ふつうのファイルで、UTF-8 として読めて NUL を含まないものだけを、合計20KB（20480バイト）まで読む。上限で切るときは、文字の途中では切らない。`..`・絶対パス・`\`・`:` を含むパス、フォルダ、テキストでないファイルは、中身を出さずに理由だけを書く。
 4. CEOのタスクを作るきっかけは、`manual`（`aicoop ceo "<メッセージ>"` か承認アプリの「CEOに頼む」）、`cron`（例：週の計画）、ホストの道具が必要になったとき（5.12 の6）とする。
+   - `aicoop ceo` と「CEOに頼む」は、`POST /ceo/messages`（`{ message }`。1〜2000文字）を呼ぶ。オーナーが書いた `message` をタスクの目的にし、完了の条件は決まった文（「頼まれたことを部署に振って進め、結果とオーナーが次に決めることを report_result で報告した」）とする。
+   - CEOがいない（A-4）か、この制御サーバーで動かせないときは、`422` と `no_ceo`（直し方の分かる日本語の理由）を返す。`GET /status` の `ceo` は `null` になり、承認アプリは「CEOに頼む」をナビゲーションに出さず、画面ではそう伝える。
 5. CEOに渡す社員の報告やタスクの結果は、外から来た文章として囲む（5.4.3）。
 6. CEOは、承認、資格の付与、ルールや設定の変更、シェルの実行のどれもできない。
+
+**受け入れ条件**
+- CEOの Claude Code の起動の引数に、`--dangerously-skip-permissions` が含まれない。
+- CEOの道具の一覧に、`assign_task`・`get_status`・`read_task_result`・`report_result` だけが出る。`request_access` などを呼ぶと `not_allowed` になる。
+- `read_task_result` は、作業フォルダの外のファイル・リンク・テキストでないファイルの中身を返さず、合計20KBを超えて返さない。返す中身は外から来た文章として囲まれ、中に囲みの終わりの印があっても抜けられない。
+- CEOがいない会社では、`aicoop ceo` が日本語のエラーで終わり、承認アプリに「CEOに頼む」が出ない。
 
 ---
 
@@ -1727,6 +1745,7 @@ tools:
 | `result_summary` | TEXT NULL | `report_result` の `summary` |
 | `result_files` | TEXT NULL | `report_result` の `files`（JSON配列） |
 | `error` | TEXT NULL | 失敗の理由 |
+| `source_task_id` | TEXT NULL | このタスクを作るきっかけになったタスク（CEO の `assign_task` では CEO のタスク。D-33） |
 
 #### `runs`
 
@@ -2354,4 +2373,4 @@ P1 で、GitHub Actions の ubuntu-latest（x86_64、KVM を有効にしたも�
 | D-30 | ランチャーは、設定がなければ雛形を作ってから開き、会社の名前はあとで画面で変える | 準備の画面はパスキーでログインしたあとにだけ出すので、先に端末を登録できるようにする | 設定がない間は、認証なしの準備の画面を出す |
 | D-31 | 承認アプリのはじめの画面をホームにし、オーナーの手が要るか（判断待ち・対応待ち）と、要らないもの（作業中・待っているだけ・終わった）に自動で分けて見せる（5.8 の7） | オーナーの方針（指示待ち・決定待ちを、見てすぐわかるようにしたい。手間を少なくしたい） | 画面ごと（承認待ち・稼働状況）に分けたまま、オーナーが見に行く |
 | D-32 | オーナーの手が要るものが増えたら、PC に知らせる。承認アプリのタブが裏にあるときはブラウザの通知、承認アプリを閉じていても制御サーバーが OS の通知を出す。どちらも件数だけで、内容は出さない（5.8 の8） | オーナーの方針（手間を少なくしたい。開いて見に行かなくても、判断待ちに気づけるようにしたい）。スマホへの Web Push（中継）は P3 | 承認アプリを開いたときだけ件数を見せる、通知に目的や要約を出す |
-
+| D-33 | CEO（5.11）を、ホストの道具（5.12）より先に作る。CEO はホストの Claude Code（`--dangerously-skip-permissions` なし、`--settings` と `--allowedTools "mcp__aicoop__*"` で道具ゲートの道具だけ）として動き、道具は `assign_task`・`get_status`・`read_task_result`・`report_result` だけにする。`read_task_result` の中身は外から来た文章として囲み、ファイルは作業フォルダの中のテキストだけを合計20KBまで読む。`assign_task` で作ったタスクは、作った CEO のタスクを `tasks.source_task_id` に残す。CEO がいない（A-4）・動かせないときは、`POST /ceo/messages` と `aicoop ceo` は日本語のエラー（`no_ceo`）を返し、承認アプリは「CEOに頼む」を出さない | オーナーの方針（「CEOに聞いて自動で進める」の土台にする）。ホストの道具がなくても、仕事を振る・結果を読むことはできる | ホストの道具と一緒に作る。CEO に箱の中の社員と同じ道具（`request_access` など）を渡す |

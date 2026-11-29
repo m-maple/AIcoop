@@ -5,6 +5,8 @@ export { SESSION_COOKIE } from "./approvals/sessions.ts";
 export { APPROVAL_TTL_MS, challengeFor, summarySha256 } from "./approvals/sign.ts";
 export type { ApprovalSubject, ApprovalTarget, ApprovalTargets } from "./approvals/types.ts";
 export { appOrigin, RP_ID } from "./approvals/webauthn.ts";
+// 箱なし（none）のドライバー：CEO（5.11）
+export { createHostDriver, type HostDriverOptions } from "./box/host.ts";
 export { isProcessAlive, readDaemonInfo } from "./daemon/runtime-files.ts";
 // 制御サーバー本体（aicoop daemon）
 export {

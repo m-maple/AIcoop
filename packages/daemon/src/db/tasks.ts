@@ -45,6 +45,8 @@ export interface NewTaskInput {
   readonly holdId?: string | null;
   /** このタスクの時間制限（5.5.5。1〜55） */
   readonly timeoutMinutes: number;
+  /** このタスクを作るきっかけになったタスク（t_...。CEO の assign_task・CEO に聞く。D-33） */
+  readonly sourceTaskId?: string | null;
 }
 
 export class TaskNotFoundError extends Error {
@@ -107,6 +109,9 @@ export function createTask(
   if (input.holdId != null && !isId(input.holdId, "hold")) {
     throw new TypeError("holdId は保留の ID（h_...）にしてください");
   }
+  if (input.sourceTaskId != null && !isId(input.sourceTaskId, "task")) {
+    throw new TypeError("sourceTaskId はタスクの ID（t_...）にしてください");
+  }
   const subject = input.reviewSubject;
   if (
     subject != null &&
@@ -144,6 +149,7 @@ export function createTask(
       resultSummary: null,
       resultFiles: null,
       error: null,
+      sourceTaskId: input.sourceTaskId ?? null,
     };
     db.orm.insert(tasks).values(row).run();
     appendAudit(db, {

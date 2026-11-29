@@ -231,7 +231,7 @@ export class FakeBox implements Box {
       await client.connect(
         new StreamableHTTPClientTransport(
           new URL(`http://127.0.0.1:${spec.network.gatewayPort}/mcp`),
-          { requestInit: { headers: gatewayHeaders(box) } },
+          { requestInit: { headers: gatewayHeaders(box, call.cmd) } },
         ),
       );
       return client;
@@ -315,12 +315,16 @@ export class FakeBox implements Box {
 }
 
 /**
- * 本物の Claude Code と同じく、箱の中の `/etc/aicoop/mcp.json` の `headers`（道具ゲートのトークン）を
- * 読んで使う。mcp.json がなければヘッダーなし（ゲートは 401 を返す）
+ * 本物の Claude Code と同じく、`--mcp-config` の mcp.json の `headers`（道具ゲートのトークン）を
+ * 読んで使う。vm の箱では箱の中のパス（マウントのホスト側を読む）、箱なし（none。CEO）では
+ * ホストのパスそのもの。mcp.json がなければヘッダーなし（ゲートは 401 を返す）
  */
-function gatewayHeaders(box: FakeBox): Record<string, string> {
+function gatewayHeaders(box: FakeBox, cmd: readonly string[]): Record<string, string> {
   try {
-    const config = JSON.parse(readFileSync(box.hostPath("/etc/aicoop/mcp.json"), "utf8")) as {
+    const at = cmd.indexOf("--mcp-config");
+    const path = at >= 0 ? (cmd[at + 1] ?? "/etc/aicoop/mcp.json") : "/etc/aicoop/mcp.json";
+    const hostPath = box.spec.kind === "none" ? path : box.hostPath(path);
+    const config = JSON.parse(readFileSync(hostPath, "utf8")) as {
       mcpServers?: { aicoop?: { headers?: Record<string, string> } };
     };
     return { ...(config.mcpServers?.aicoop?.headers ?? {}) };

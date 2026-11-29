@@ -54,6 +54,7 @@ export function toTaskView(task: Task): TaskView {
     result_summary: task.resultSummary,
     result_files: parseFiles(task.resultFiles),
     error: task.error,
+    source_task_id: task.sourceTaskId,
   };
 }
 

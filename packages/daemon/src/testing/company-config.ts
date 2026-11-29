@@ -139,6 +139,28 @@ export const P2_FILES: CompanyFiles = {
   },
 };
 
+/**
+ * CEO のいる会社（5.11）：既定の小さな会社に、部署 ceo（box: none）・役職 ceo・社員 ceo と、
+ * 役員室と開発部長（CEO が振れない部署の確かめ）を足したもの
+ */
+export const CEO_FILES: CompanyFiles = {
+  groups: {
+    ...DEFAULT_GROUPS,
+    executives: { name: "役員室", box: "vm", ceiling: [] },
+    ceo: { name: "CEO", box: "none", ceiling: [] },
+  },
+  roles: {
+    ...DEFAULT_ROLES,
+    manager: { name: "部長", allow: [] },
+    ceo: { name: "CEO", model: "opus", allow: [] },
+  },
+  members: {
+    ...DEFAULT_MEMBERS,
+    "mgr-dev": { name: "開発部長AI", group: "executives", role: "manager", manages: "dev" },
+    ceo: { name: "CEO AI", group: "ceo", role: "ceo" },
+  },
+};
+
 function writeText(path: string, content: string): void {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, content);

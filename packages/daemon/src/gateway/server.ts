@@ -47,7 +47,8 @@ export type GatewayErrorCode =
   | "not_allowed"
   | "outside_ceiling"
   | "too_long"
-  | "daily_limit";
+  | "daily_limit"
+  | "no_intake";
 
 /** onReport がこれを投げたら、記録せずに not_allowed を返す（例：タスクがもう動いていない） */
 export class ReportRejectedError extends Error {

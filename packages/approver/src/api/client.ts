@@ -14,6 +14,8 @@ import type {
   ApprovalIntentRequest,
   ApprovalIntentResponse,
   CancelTaskResponse,
+  CeoMessageRequest,
+  CeoMessageResponse,
   ClaudeLoginView,
   ConfigIssue,
   CreateConfigChangeRequest,
@@ -206,6 +208,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
     getTask: (id: string) => get<GetTaskResponse>(`/tasks/${seg(id)}`),
     createTask: (req: CreateTaskRequest) => post<CreateTaskResponse>("/tasks", req),
     cancelTask: (id: string) => post<CancelTaskResponse>(`/tasks/${seg(id)}/cancel`),
+    // 5.8 の4 (8)・5.11 の4：CEO に頼む
+    ceoMessage: (req: CeoMessageRequest) => post<CeoMessageResponse>("/ceo/messages", req),
 
     // ---- 保留・一時権限・承認（5.7、5.8 の3） ----
     listHolds: (statuses?: readonly HoldStatus[]) =>

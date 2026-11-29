@@ -39,6 +39,7 @@ export function taskView(overrides: Partial<TaskView> = {}): TaskView {
     result_summary: null,
     result_files: null,
     error: null,
+    source_task_id: null,
     ...overrides,
   };
 }
@@ -122,6 +123,7 @@ export function statusResponse(overrides: Partial<StatusResponse> = {}): StatusR
       },
     ],
     warnings: [],
+    ceo: null,
     ...overrides,
   };
 }

@@ -31,12 +31,12 @@ describe("承認アプリの外枠（5.8）", () => {
   test("ナビゲーションで画面を切り替える。いまの画面には aria-current", async () => {
     renderApp({ routes: PENDING });
     await screen.findByRole("heading", { level: 1, name: /承認待ち/ });
-    await go("#/ceo");
+    await go("#/host-tools");
     const nav = screen.getByRole("navigation", { name: "画面" });
-    expect(within(nav).getByRole("link", { name: "CEO に頼む" }).getAttribute("aria-current")).toBe(
-      "page",
-    );
-    expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("CEO");
+    expect(
+      within(nav).getByRole("link", { name: "ホストの道具" }).getAttribute("aria-current"),
+    ).toBe("page");
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("ホストの道具");
   });
 
   test("途中で 401 が返ったら、ログインの画面に戻して理由を言う", async () => {

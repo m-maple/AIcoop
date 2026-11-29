@@ -66,6 +66,9 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 
 - [ ] P3：中継・スマホの端末の登録・プッシュ通知・`github` トリガー・上流MCP・道具の説明文の固定・スキル
 - [ ] P4：依頼票・CEO（`none`）・ホストの道具（ComfyUI）・`srt` の箱
+  - [x] CEO の土台（設計書 5.11、D-33）：箱なしの実行、`assign_task`・`get_status`・`read_task_result`、`POST /ceo/messages`・`aicoop ceo`・承認アプリの「CEOに頼む」
+  - [ ] 依頼票（5.6）・ホストの道具（5.12。CEO の `start_host_tool`・`stop_host_tool` を含む）・`srt` の箱
+  - [ ] V-8 の CEO の分：本物の Claude Code で、`--settings` の `permissions.deny` と `--allowedTools` が効き、道具ゲートの道具しか使えないことを確かめる（CE-3）
 - [ ] 本物のログインで仕事をさせての確かめ：V-1 の3、V-4 の仕事中のメモリ、V-7、V-8 のプラグイン・フックの禁止
 
 ## 設計書に記録が必要な決定（未記録）
@@ -225,7 +228,7 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | R-3 | GitHub App のトークンのリポジトリ | E(m) の github の項目の `repo` が、すべてワイルドカードなしの値で、同じ owner のときだけ名前で絞る。それ以外（制限のない項目・`*`・複数の owner）は絞らず、資格プロキシの判定で守る | インストールトークンは1つの owner のリポジトリしか名前で指定できない。指示のとおり |
 | R-4 | 資格の発行に失敗したとき・未登録のとき | 発行の失敗（HTTP のエラー、通信できない）は `failed`（箱を起こさない）。未登録は渡さずに警告し、CLAUDE.md の「使える道具とルール」の最後に「登録されていない資格」の節を足す | 失敗したまま動かすと、原因の分からない認証エラーになる |
 | R-5 | 準備の順番 | 道具ゲートを開く → 実行を作る → 掃除 → 資格 → ファイル → 箱 | `runs.gateway_port` が必須、隔離先 `.aicoop-quarantine/<run_id>/` に run_id が要る |
-| R-6 | vm 以外の箱 | `srt`・`none` は、ドライバーが渡されても `failed`（P4） | 起動のしかたが違う（`none` で `--dangerously-skip-permissions` を付けてはならない。5.4.2、5.11） |
+| R-6 | vm 以外の箱 | `srt` は、ドライバーが渡されても `failed`（P4）。`none`（CEO）は D-33 で作った（CE-1〜） | 起動のしかたが違う（`none` で `--dangerously-skip-permissions` を付けてはならない。5.4.2、5.11） |
 | R-7 | 資格プロキシのポートとプロトコル | 既定でないポート（https の 443、http の 80 以外）と、資格を使うサービスへの http は、どの操作にも当てない（`deny`・`no_operation`） | 5.2.4 はポートを見ない。平文で本物の資格を流さない |
 | R-8 | 保留のファイルの形 | 1行目に `{"format":"aicoop-hold/1","method","url","headers","body_bytes"}` の JSON と改行、そのあとに本文。除くヘッダーは `authorization`・`proxy-authorization`・`cookie` と、その資格の `header` | 5.2.6 の1 に形の決めがない |
 | R-9 | 保留の要約（P1） | `{kind, method, host, path, body_bytes}` だけ。5.7.1 の表の要約は P2 で作る | 部長のレビューは P2 |
@@ -502,3 +505,21 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | NT-14 | 差し込みとテスト | `startDaemon` の `desktopNotifier` は既定で出さない（`NO_DESKTOP_NOTIFIER`）。`aicoop daemon` が、`@aicoop/daemon` を読み込んだときの `defaultDesktopNotifier` を差し込む（`DaemonEntry.desktopNotifier`）。テストの偽の本体は持たないので、テストで本物の通知のプロセスは起きない | CLAUDE.md の「テストで本物のプロセスを起こさない」。CI の macOS で osascript が動かない |
 | NT-15 | 止めるスイッチ | `aicoop.yaml` の `notifications.desktop`（真偽値、既定 true。`z.strictObject`）。読み直し（`aicoop reload`・設定の画面の保存）で効く。承認アプリの設定の画面には専用のスイッチを置かず、aicoop.yaml を書き換える（ホームの説明に書いた） | 設定の画面はファイルの編集なので、既存の署名つきの保存（D-28）をそのまま通す |
 | NT-16 | クリックの動き | Windows のトーストは押すとホームを開く。macOS の `display notification` と `notify-send` は、押しても承認アプリを開かない | 依存を足さない（terminal-notifier・D-Bus のアクションなど） |
+
+### CEO（P4 の一部）と CEOに任せる
+
+| # | 内容 | いまの実装 | 理由 |
+|---|---|---|---|
+| CE-1 | ホストの道具の道具 | `start_host_tool`・`stop_host_tool` は道具の一覧に出さない（呼べば `not_allowed`）。`get_status` の `host_tools` は `{available: false, message}`。「使える道具とルール」と雛形の `prompts/roles/ceo.md` にも、まだ使えないと書く | 5.12 はまだない。出して失敗させるより、見せないほうが迷わない |
+| CE-2 | 禁止する道具 | 5.11 の2 の7つに、`Glob`・`Grep`・`LS`・`MultiEdit`・`NotebookRead`・`Task`・`Agent` を足す。`ceo-settings.json` の `permissions.deny` と、起動の引数の `--disallowedTools` の両方に並べる。`permissions.allow` は `mcp__aicoop__*` だけ | `Grep`・`Glob` もファイルを読める。サブエージェントは別の道具を持ちうる。知らない名前を書いても害はない（拒否側） |
+| CE-3 | 本物の Claude Code での確かめ | まだしていない。偽の claude（`testing/fake-host-claude.mjs`）で、引数・環境変数・作業ディレクトリ・道具ゲートを確かめただけ。`--print` で許していない道具を使おうとしたときに、確かめずに断るかどうか（`--allowedTools` の効き方）も、本物で確かめる | V-8：本物のログインが要る |
+| CE-4 | CEO の環境変数 | `HOME`・`CLAUDE_CONFIG_DIR`（ホームの `.claude`）・`CLAUDE_CODE_OAUTH_TOKEN`・`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`・`DISABLE_TELEMETRY`・`DISABLE_ERROR_REPORTING`・`DISABLE_AUTOUPDATER`。箱なしのドライバーが足すのは `PATH`・`SystemRoot`・`PATHEXT`・`TEMP`・`TMP`・`LANG` だけ。`IS_SANDBOX` は付けない | daemon の環境変数（ほかのソフトの資格など）を CEO に見せない。`HOME` だけだと、Claude Code がオーナーの設定を読むかもしれない |
+| CE-5 | 箱なしのドライバー（`daemon/src/box/host.ts`） | `claude` だけを exec できる（ほかは例外）。資格・マウントを渡されたら作らない。シェルを通さずに起こし、POSIX ではプロセスのグループごと止める（SIGTERM、5秒で SIGKILL）。claude がなければ終了コード 127。`aicoop daemon` は Windows でも箱なしのドライバーを持つ（vm はない） | 4.4 の境界。CEO はホストで動くので、動かせるものを1つにする |
+| CE-6 | `assign_task` の範囲 | 部署 `ceo`・`executives` には振れない（`not_allowed`）。`member` はその部署の AI の社員で、この daemon で動かせる者だけ。1回の実行で20件まで（21件目から `not_allowed`） | 部長は CEO から独立したレビュー役（D-08）。CEO が自分に振り続けるのを防ぐ。乗っ取られた結果を読んで振りすぎるのを止める |
+| CE-7 | `assign_task` の背景 | 外から来た文章として囲む（`context_untrusted`。背景が空なら囲まない）。目的・完了の条件は囲まない | CEO は外から来た文章（タスクの結果）を読んで書くので、背景にそれが混ざりうる |
+| CE-8 | CEO のスキル | 渡さない（`runtime/<run_id>/` には `etc/mcp.json`・`etc/ceo-settings.json` だけ。どちらも `0600`） | スキルを読む道具（Read）がない。ホストの `~/.claude/skills` も読ませない |
+| CE-9 | `POST /ceo/messages` | 本文は `{message}` だけ（1〜2000文字、改行とタブ以外の制御文字は不可、知らないキーは不可）。目的 = message、完了の条件は決まった文、背景は空、スレッドは毎回新しい、時間制限は既定。CEO がいない・動かせない：`422 no_ceo`（新しいエラーのコード）。`GET /status` に `ceo: {member_id, name} \| null` を足した | 9.2 の表に形がない。オーナーの文章なので囲まない |
+| CE-10 | 元のタスクの記録 | `tasks.source_task_id`（state.db の版3。索引つき）。`assign_task` では CEO のタスク | `trigger_id` は `triggers.yaml` の ID なので、意味を混ぜない |
+| CE-11 | `get_status` の中身 | タスクは ID・部署・社員・トリガー・状態・時刻・`source_task_id` だけ（目的などの文章は出さない）。部署・社員の名前（オーナーの設定）は出す。保留は数だけ | 文章は囲んで返したい（`read_task_result`）。JSON の中の文章は囲めない |
+| CE-12 | `read_task_result` の細部 | どの部署のタスクも読める（CEO のタスクも）。記録のときに確かめたパス（R-12）も、読むときにもう一度確かめる（`..`・`.`・空の区切り・絶対パス・`\`・`:`・制御文字は読まない。1区切りずつ lstat し、開いたあとも fstat でふつうのファイルか見る）。テキスト：NUL を含まず、UTF-8 として読める。20KB は 20480 バイトで、テキストでないファイルは数えない。ファイルのパスも囲みの中にだけ書き、外には数（`count`・`included`・`truncated`）だけを出す | パスも箱の中で決められる文字列 |
+| CE-13 | 承認アプリの「CEOに頼む」 | ナビゲーションには、`GET /status` の `ceo` が null でないと分かったときだけ出す。画面を直接開いたら、CEO がいないことと、手動のタスクへのリンクを出す。入力は1つ（2000文字まで）。作ったら CEO のタスクの画面へ移る | 5.8 の4 (8)。いない CEO に頼めるように見せない |

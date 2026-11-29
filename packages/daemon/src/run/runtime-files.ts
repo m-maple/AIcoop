@@ -21,6 +21,7 @@ import {
 import { join } from "node:path";
 import { isId } from "@aicoop/shared";
 import type { AicoopPaths } from "../paths.ts";
+import { ceoMcpConfig, ceoSettings } from "./ceo-command.ts";
 import { managedSettings, mcpConfig } from "./managed-settings.ts";
 
 /** ホームの `.claude/` に CLAUDE.md と `{}` の settings.json を書く（毎回上書きする） */
@@ -94,6 +95,34 @@ function copyTree(from: string, to: string): void {
     if (st.isDirectory()) copyTree(source, join(to, name));
     else if (st.isFile()) copyFileSync(source, join(to, name));
   }
+}
+
+/**
+ * CEO（none）の `runtime/<run_id>/etc/`（5.11 の2）：`mcp.json`（その実行の道具ゲートだけ）と
+ * `ceo-settings.json`。どちらもオーナーだけが読める（0600。mcp.json にはゲートのトークンがある）
+ */
+export function prepareCeoRuntimeDir(
+  paths: AicoopPaths,
+  runId: string,
+  options: { readonly gatewayPort: number; readonly gatewayToken: string },
+): { readonly mcpConfigPath: string; readonly settingsPath: string } {
+  const etc = paths.runEtc(runId);
+  mkdirSync(etc, { recursive: true, mode: 0o700 });
+  const mcpConfigPath = join(etc, "mcp.json");
+  const settingsPath = join(etc, "ceo-settings.json");
+  writeFileSync(
+    mcpConfigPath,
+    `${JSON.stringify(ceoMcpConfig(options.gatewayPort, options.gatewayToken), null, 2)}
+`,
+    { mode: 0o600 },
+  );
+  writeFileSync(
+    settingsPath,
+    `${JSON.stringify(ceoSettings(options.gatewayPort), null, 2)}
+`,
+    { mode: 0o600 },
+  );
+  return { mcpConfigPath, settingsPath };
 }
 
 /** 実行の終わりに `runtime/<run_id>/` を消す。何度呼んでもよい */

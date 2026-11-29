@@ -295,6 +295,17 @@ describe("P1 で動かせる社員か", () => {
     }
   });
 
+  it("5.11：CEO（box: none、役職 ceo）は、箱なしのドライバーがあれば動かせる", () => {
+    const config = createTestCompany(dir.path, { transform: withLaterPhaseMembers }).load();
+    const none: BoxDriver = { kind: "none", create: () => Promise.reject(new Error("x")) };
+    const ceo = checkRunnableMember(config, "ceo", { ...drivers, none });
+    expect(ceo.ok && ceo.member.group.id).toBe("ceo");
+    // 拒否：ドライバーがなければ動かせない（日本語の理由）
+    const without = checkRunnableMember(config, "ceo", drivers);
+    expect(without.ok).toBe(false);
+    if (!without.ok) expect(without.message).toMatch(/CEO を動かせません/);
+  });
+
   it("拒否：人間の社員はタスクを作れない", () => {
     const config = createTestCompany(dir.path).load();
     const withHuman: CompanyConfig = {

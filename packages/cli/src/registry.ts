@@ -358,6 +358,28 @@ export const COMMANDS: readonly CommandDef[] = [
     load: () => import("./commands/run.ts"),
   },
   {
+    name: "ceo",
+    section: "work",
+    summary: "CEO に頼む（CEO が部署に仕事を振る）",
+    usage: ['ceo "<メッセージ>" [--json]'],
+    description: [
+      "CEO（部署 ceo の社員。設計書 5.11）に手動のタスクを作ります。CEO は頼みごとを部署に振り、",
+      "結果をまとめて報告します。CEO は承認・資格の付与・設定の変更はできません。",
+      "CEO が設定にいなければ、エラーになります。",
+    ],
+    options: [json("作ったタスク")],
+    positionals: [
+      {
+        name: "message",
+        required: true,
+        description: 'CEO に頼むこと（2000文字まで。空白を含むときは "" で囲む）',
+      },
+    ],
+    examples: [{ command: 'ceo "来週の発表の準備を、部署に振って進めて"', note: "CEO に頼む" }],
+    related: ["tasks", "logs", "run"],
+    load: () => import("./commands/ceo.ts"),
+  },
+  {
     name: "tasks",
     section: "work",
     summary: "タスクの一覧（新しい順）",
