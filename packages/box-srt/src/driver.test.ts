@@ -186,6 +186,7 @@ describe.skipIf(!POSIX)("5.1.4・5.1.7 の4・D-51・D-52：srt の箱で claude
     expect(rec.settingsPath.startsWith(join(tmpParent, "srt-"))).toBe(true);
     expect(rec.settings.network.allowedDomains).toEqual(["api.anthropic.com", "127.0.0.1:41234"]);
     expect(rec.settings.filesystem.denyRead).toEqual([
+      "/",
       join(root, "aicoop"),
       join(root, "owner-home"),
     ]);
@@ -215,6 +216,29 @@ describe.skipIf(!POSIX)("5.1.4・5.1.7 の4・D-51・D-52：srt の箱で claude
     const allowRead = records()[0]?.settings.filesystem.allowRead ?? [];
     expect(allowRead).toContain(dirname(realpathSync(ECHO_CLAUDE)));
     expect(allowRead).toContain(dirname(dirname(realpathSync(process.execPath))));
+  });
+
+  it("D-56：OS の要るもの（/usr など）は読めるようにし、/mnt・/home・/tmp・/var の丸ごとは読めるようにしない", async () => {
+    const box = await create();
+    await run(box, ["claude"], { AICOOP_FAKE_SRT_RECORD: record });
+    const allowRead = records()[0]?.settings.filesystem.allowRead ?? [];
+    expect(allowRead).toContain("/usr");
+    for (const whole of ["/", "/mnt", "/media", "/home", "/root", "/tmp", "/var", "/opt", "/etc"]) {
+      expect(allowRead, whole).not.toContain(whole);
+    }
+  });
+
+  it("D-56：srt 自身の一時フォルダ（ネットワークの橋のソケット）は、ホストの /tmp でなく箱の一時フォルダの中にし、箱から読めるようにする", async () => {
+    const box = await create();
+    await run(box, ["claude"], { AICOOP_FAKE_SRT_RECORD: record });
+    const [rec] = records();
+    const srtTmp = rec?.env.TMPDIR ?? "";
+    // /tmp を読めなくすると、srt が os.tmpdir() に置く橋のソケットが箱の中から見えなくなる
+    expect(srtTmp.startsWith(join(tmpParent, "srt-"))).toBe(true);
+    expect(rec?.settings.filesystem.allowRead).toContain(srtTmp);
+    // 箱の中の TMPDIR（CLAUDE_CODE_TMPDIR）とは別。箱からは書けない
+    expect(srtTmp).not.toBe(rec?.env.CLAUDE_CODE_TMPDIR);
+    expect(rec?.settings.filesystem.allowWrite).not.toContain(srtTmp);
   });
 
   it("拒否：daemon の環境変数は箱に引き継がない（渡したものと PATH などだけ）", async () => {

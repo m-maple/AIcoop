@@ -20,7 +20,7 @@
 | H-1 | `api.anthropic.com` の素通しが、資格プロキシを通らない外への出口になっている（攻撃者の API キー、サーバー側の `web_fetch`・`web_search`）。`web.read` のない部署・srt の箱からも、Claude のトークン・社内データ・非公開リポジトリを持ち出せる | 確かめた（コード）＋推測（API の挙動） |
 | H-2 | `read_task_result` は、確かめてから開くまでにリンクへ差し替えられると、`~/.aicoop/secrets.json` を読んで CEO に返す | 再現した |
 | H-3 | 依頼票の結果の複製（と画像の保存）で、確かめてから作るまでに差し替えられると、作業フォルダの外に、好きな名前・中身の新しいファイルを作れる（`~/.aicoop/services/*.yaml` で署名なしの設定変更、`~/.bash_profile` などでホストでの実行） | 再現した |
-| H-4 | srt の箱から、`~/.aicoop` とオーナーの Linux のホームの外はすべて読める。WSL2 では Windows の C ドライブ（`/mnt/c`）の資格も読める | 確かめた（コードと srt の設定の意味） |
+| H-4 | srt の箱から、`~/.aicoop` とオーナーの Linux のホームの外はすべて読める。WSL2 では Windows の C ドライブ（`/mnt/c`）の資格も読める（**直した**：読み取りを既定で禁止にした。D-56） | 確かめた（コードと srt の設定の意味。WSL2 の実機でも再現し、直したあと読めないことを確かめた） |
 | H-5 | スマホの承認アプリのコードを中継が配るので、中継を乗っ取れば、スマホの中で中身を読み、鍵を持ち出し、承認をだまし取れる（4.5 の決まり4・T-5 と食い違う） | 確かめた（設計とコード） |
 
 もともと抜き取りで確かめてあった3点（CEO に `--dangerously-skip-permissions` を付けない・内側のアドレスを塞ぐ・承認の nonce と期限と要約ハッシュ）は、今回も問題がなかった。資格プロキシの判定そのもの（仮の札が本物になる条件・パスの照合・保留の再送）も固い。穴は、(1) 判定を通らない道（Anthropic の素通し、srt の読み取り）、(2) ホストの制御サーバーが、箱が動いているあいだに箱の作業フォルダを読み書きすること、(3) 中継とローカルの承認アプリの「コードとオリジンを誰が握るか」、(4) 依頼票・Webhook の文章のうち囲んでいない欄、に集まっている。
@@ -89,6 +89,7 @@
 - 攻撃の筋道：srt の読み取りは「既定で全部読めて、`denyRead` だけ読めない」。4.3 の4 のとおり Windows では WSL2 の中で動かすので、Windows のユーザーのフォルダが `/mnt/c/Users/<名前>/` に見える（drvfs は既定で同じユーザーが読める）。そこには、Windows 側の Claude Code のログイン（`.claude/.credentials.json`）、SSH の鍵、`.git-credentials`・`.npmrc`、ほかのアプリのトークンなどが置かれていることが多い。srt の箱は依頼票（5.6）を通じて乗っ取られうる（T-8）。読んだものは、H-1 の出口や、依頼票・`report_result` を通じて外へ出せる。Linux でも `/mnt`・`/media` の外付けのディスク、macOS でも `/Volumes`・`/Users/Shared` が読める。
 - 反する節：D-51 のねらい（Z3 から資格を読めないようにする）、4.5（Z3 は信頼しない）、P-1
 - 直し方の案：読み取りを「既定で禁止、要るものだけ許す」に変える（`denyRead` に `/` を入れ、`/usr`・`/lib*`・`/bin`・`/etc` の要るもの・`/dev` と、いまの許可を足す。sandbox-runtime 0.0.83 でそう書けるかを確かめる）。書けなければ、少なくとも `/mnt`・`/media`・`/run/media`・`/Volumes`・`/Users/Shared` を `denyRead` に足し、「WSL2 で `/mnt/c` が読めない」を V-5 の実機の確かめに入れる。
+- **対応（D-56）**：案のとおり、srt の設定の `denyRead` にいつも `/` を入れ、OS と道具の要るもの（Linux は `/usr`・`/bin`・`/sbin`・`/lib*` と `/etc` の決めた項目、macOS は `/usr`・`/System` など）・ホストの道具のフォルダ・その実行のマウント・一時フォルダ・CA のフォルダだけを許すようにした（`packages/box-srt/src/readable.ts`・`settings.ts`）。sandbox-runtime 0.0.83 は `/` を受け、Linux では `/` の直下の項目を1つずつ隠す（許す一覧が覆わない項目はすべて隠れるので、知らない項目も読めない）。WSL2（Ubuntu 26.04）の実機で、直す前は箱の中から `test -r /mnt/c/Windows/win.ini` が成功し（終了コード 0）、`/etc/hostname`・`/var/lib` も読めたこと、直したあとは `/mnt/c/Windows/win.ini` が読めず（終了コード 1）、`/mnt` が空に見え、ホストの `/tmp`・オーナーのホーム・`/var`・`/opt` も読めず、本物の Claude Code（`claude --version`）・Node.js・git・シェルは動くことを確かめた。結合テスト（`srt.integration.test.ts`）が同じことを確かめ続ける。macOS（Seatbelt）では確かめていない（SR-9）。残るもの：`/sys` は srt が読み取り専用のまま見せる。srt が自分のために書けるようにする `/tmp/claude` は、ホストにあれば箱から読み書きできる（SR-14）
 
 ### H-5 【高】スマホの承認アプリのコードを中継が配るので、中継を乗っ取れば、中身を読み、承認をだまし取れる
 
@@ -266,7 +267,7 @@
 - **箱どうし・ホストへの入口**：道具ゲートは実行ごとのトークン（時間が一定の比較）・Host・Origin を確かめる（`packages/daemon/src/gateway/server.ts:108-130`）。srt の許可リストはポートまで見る（`127.0.0.1:<その実行のポート>`。sandbox-runtime の `domainPortPatternSchema`）。
 - **マウント（vm）**：Gondolin の `RealFSProvider` は、パスを realpath で確かめて根の外を拒み、ハードリンクは根の中のものからだけ作れる。箱からのファイルの要求は1つずつ順に処理するので（`dist/src/vfs/rpc-service.js` の `handleRequest`）、箱の中だけでは「確かめてから開く」のあいだに割り込めない。読み取り専用のマウントは `ReadonlyProvider` で書けない。問題は、ホストの制御サーバー自身の読み書き（H-2・H-3）のほう。
 - **ホームの `.claude/` の掃除（5.4.4）**：`lstat` でリンクを辿らずに消す・移す。マウントの根がリンクなら止める。`projects/` の中のリンクと `memory/` を消す。ホームの直下は `.claude` 以外すべて消す。作業フォルダの直下は大文字・小文字を問わず隔離する（`packages/daemon/src/run/cleanup.ts`）。シンボリックリンク・ハードリンクで、掃除に外のものを消させる・書かせる道は見つからなかった（セッションの中身は L-4）。
-- **srt から `secrets.json`**：`~/.aicoop` 全体が `denyRead` で、その中で読めるのは作業フォルダ・ホーム・その実行の `runtime/<run_id>/etc/`・一時フォルダ・Claude Code と Node.js と srt のフォルダだけ。sandbox-runtime は `--unshare-pid` と新しい `/proc` を使うので、`/proc/<daemon>/fd/` からも読めない。unix ソケットは禁止（`allowAllUnixSockets: false`）。ほかの箱の一時フォルダは `runtime/` の中なので読めない。`~/.aicoop` の外の問題は H-4。
+- **srt から `secrets.json`**：`~/.aicoop` 全体が `denyRead` で、その中で読めるのは作業フォルダ・ホーム・その実行の `runtime/<run_id>/etc/`・一時フォルダ・Claude Code と Node.js と srt のフォルダだけ。sandbox-runtime は `--unshare-pid` と新しい `/proc` を使うので、`/proc/<daemon>/fd/` からも読めない。unix ソケットは禁止（`allowAllUnixSockets: false`）。ほかの箱の一時フォルダは `runtime/` の中なので読めない。`~/.aicoop` の外の問題は H-4（D-56 で、`/` から禁止にした）。
 - **依頼票の複製の元の側**：受け手のファイルを写すのは、受け手の箱を壊したあと（`run/execute.ts` の後片付けのあとに `onTaskFinished`）なので、元の側は差し替えられない。差し替えが効くのは写し先（H-3）。
 
 ### CEO（5.11）
@@ -334,4 +335,4 @@
 
 - 高の5件は、どれも「直すか、残るリスクとして受け入れるか」をオーナーが決める必要がある。H-1・H-5・M-8（CEO を箱に入れる）は設計の決定に関わるので、直す前に 18章へ決定として残す。
 - H-2・H-3 は、「箱が動いているあいだ、制御サーバーはその部署の作業フォルダを読み書きしない（読み書きするのは、制御サーバーだけが触れる場所か、箱を壊したあと）」という1つの決まりで、まとめて塞げる。TK-9・HT-12・CE-12 の書き直しになる。
-- 実機で確かめたいもの：H-4（WSL2 の srt から `/mnt/c` が読めるか）、M-2（ブラウザが `::1` を先に使うか）、M-8（使う版の Claude Code の、確認なしで動く組み込みの道具の一覧）、L-8（macOS の Seatbelt のハードリンク）。V-5・V-8 の実機の確かめに足すとよい。
+- 実機で確かめたいもの：H-4（WSL2 の srt から `/mnt/c` が読めるか。読めたので D-56 で直し、直したあと読めないことを確かめた）、M-2（ブラウザが `::1` を先に使うか）、M-8（使う版の Claude Code の、確認なしで動く組み込みの道具の一覧）、L-8（macOS の Seatbelt のハードリンク）。V-5・V-8 の実機の確かめに足すとよい。

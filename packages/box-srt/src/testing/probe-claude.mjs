@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // 偽の claude（結合テスト用）。本物の srt の箱の中で、届く・届かない・読める・書けるを確かめて、
 // 結果を stdout に1行の JSON で書く。確かめるものは環境変数 AICOOP_PROBE（JSON）で受け取る。
-import { readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { closeSync, openSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 
 const probe = JSON.parse(process.env.AICOOP_PROBE ?? "{}");
@@ -80,6 +81,41 @@ for (const [name, file] of Object.entries(probe.read ?? {})) {
   } catch (error) {
     out.read[name] = error.code ?? "error";
   }
+}
+// 中身は返さず、読めるかだけ（箱の外のファイルの中身を出力に載せない）
+out.canRead = {};
+for (const [name, file] of Object.entries(probe.canRead ?? {})) {
+  try {
+    closeSync(openSync(file, "r"));
+    out.canRead[name] = "ok";
+  } catch (error) {
+    out.canRead[name] = error.code ?? "error";
+  }
+}
+// フォルダの項目の数（名前は返さない）
+out.list = {};
+for (const [name, dir] of Object.entries(probe.list ?? {})) {
+  try {
+    out.list[name] = readdirSync(dir).length;
+  } catch (error) {
+    out.list[name] = error.code ?? "error";
+  }
+}
+// 箱の中で道具を動かす（終了コードと、先頭の1行だけ）
+out.spawn = {};
+for (const [name, argv] of Object.entries(probe.spawn ?? {})) {
+  const [file, ...args] = argv;
+  const result = spawnSync(file, args, { encoding: "utf8", timeout: 20_000 });
+  out.spawn[name] = {
+    status: result.status,
+    error: result.error?.code ?? null,
+    line: (result.stdout ?? "").split("\n")[0].slice(0, 100),
+  };
+}
+try {
+  out.user = userInfo().username;
+} catch (error) {
+  out.user = error.code ?? "error";
 }
 process.stdout.write(`${JSON.stringify(out)}\n`);
 if (process.argv.includes("--sleep")) setInterval(() => {}, 1000);

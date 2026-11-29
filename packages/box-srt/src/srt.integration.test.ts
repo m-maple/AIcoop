@@ -5,15 +5,26 @@
  *
  * 確かめたことは `[V-5]` などを付けて標準出力に書く（16章の記録の根拠にする）。
  */
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Box, type BoxSpec, type ExecLine, isBlockedAddress } from "@aicoop/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createSrtDriver } from "./driver.ts";
+import { createSrtDriver, findOnPath } from "./driver.ts";
 import { type FakeUpstream, startFakeUpstream } from "./testing/https.ts";
 
 const ENABLED = process.env.AICOOP_SRT_IT === "1";
@@ -30,6 +41,23 @@ interface Probe {
   direct: string | null;
   write: Record<string, string>;
   read: Record<string, string>;
+  canRead: Record<string, string>;
+  list: Record<string, number | string>;
+  spawn: Record<string, { status: number | null; error: string | null; line: string }>;
+  user: string;
+}
+
+/** ホストで読めるファイルのうち、最初のもの（なければ null） */
+function firstReadable(paths: readonly string[]): string | null {
+  for (const path of paths) {
+    try {
+      accessSync(path, constants.R_OK);
+      if (statSync(path).isFile()) return path;
+    } catch {
+      // 次を見る
+    }
+  }
+  return null;
 }
 
 describe.skipIf(!ENABLED)("srt の箱（本物の srt）", () => {
@@ -62,6 +90,8 @@ describe.skipIf(!ENABLED)("srt の箱（本物の srt）", () => {
     writeFileSync(join(otherWork, "plan.md"), "開発部の計画");
     writeFileSync(join(root, "owner-home", ".claude", ".credentials.json"), "owner-login");
     writeFileSync(join(etc, "mcp.json"), '{"mcpServers":{}}');
+    // 箱の外（daemon.home・オーナーのホームの外）に見立てたファイル。D-51 では読めた
+    writeFileSync(join(root, "outside.txt"), "outside");
 
     gateway = createServer((req, res) => {
       seen.push(`${req.method} ${req.url}`);
@@ -133,7 +163,11 @@ describe.skipIf(!ENABLED)("srt の箱（本物の srt）", () => {
     return box;
   }
 
-  async function probe(box: Box, args: string[] = []): Promise<Probe> {
+  async function probe(
+    box: Box,
+    args: string[] = [],
+    extra: Record<string, unknown> = {},
+  ): Promise<Probe> {
     const handle = box.exec(["claude", ...args], {
       cwd: work,
       env: {
@@ -161,6 +195,7 @@ describe.skipIf(!ENABLED)("srt の箱（本物の srt）", () => {
             otherWork: join(otherWork, "plan.md"),
             ownerLogin: join(root, "owner-home", ".claude", ".credentials.json"),
           },
+          ...extra,
         }),
       },
     });
@@ -261,6 +296,103 @@ describe.skipIf(!ENABLED)("srt の箱（本物の srt）", () => {
       for (const name of ["secrets", "otherWork", "ownerLogin"]) {
         expect(result.read[name], name).toMatch(/^E[A-Z]+$/);
       }
+    },
+    T,
+  );
+
+  it(
+    "D-56 の拒否：ホストの /tmp・/mnt・オーナーのホーム・リポジトリ・/etc の一覧にないものは読めない",
+    async () => {
+      const canRead: Record<string, string> = {
+        // ホストの /tmp の中の、マウントでないファイル
+        outside: join(root, "outside.txt"),
+        // ホストの道具のフォルダ（testing/）の外の、リポジトリのファイル
+        repo: fileURLToPath(new URL("../package.json", import.meta.url)),
+      };
+      const optional: Record<string, string | null> = {
+        // WSL2 の Windows の C ドライブ（中身は読まない。読めるかだけ）
+        winIni: firstReadable(["/mnt/c/Windows/win.ini"]),
+        ownerHome: firstReadable(
+          [".bashrc", ".profile", ".gitconfig"].map((n) => join(homedir(), n)),
+        ),
+        etcNotListed: firstReadable(["/etc/hostname", "/etc/fstab", "/etc/environment"]),
+        varFile: firstReadable(["/var/log/dpkg.log", "/var/lib/dpkg/status"]),
+      };
+      for (const [name, path] of Object.entries(optional)) if (path !== null) canRead[name] = path;
+      const hostList: Record<string, number> = {};
+      for (const dir of ["/mnt", "/home", "/opt", "/srv", "/var", "/media", "/root"]) {
+        try {
+          hostList[dir] = readdirSync(dir).length;
+        } catch {
+          // ホストでも読めない・無い
+        }
+      }
+      const result = await probe(await createBox(), [], {
+        canRead,
+        list: Object.fromEntries(Object.keys(hostList).map((dir) => [dir, dir])),
+      });
+      console.log(
+        `[D-56] canRead=${JSON.stringify(result.canRead)} list(host)=${JSON.stringify(hostList)} list(box)=${JSON.stringify(result.list)}`,
+      );
+      for (const name of Object.keys(canRead)) {
+        expect(result.canRead[name], name).toMatch(/^E[A-Z]+$/);
+      }
+      // /mnt・/srv・/var・/media・/root は箱の中では空（空の tmpfs）か読めない
+      for (const dir of ["/mnt", "/srv", "/var", "/media", "/root"]) {
+        if (!(dir in hostList)) continue;
+        const seen = result.list[dir];
+        expect(seen === 0 || (typeof seen === "string" && /^E[A-Z]+$/.test(seen)), dir).toBe(true);
+      }
+      // /home・/opt には、許したフォルダ（リポジトリ・Node.js）への道の名前しか見えない
+      for (const dir of ["/home", "/opt"]) {
+        const seen = result.list[dir];
+        if (typeof seen === "number") expect(seen, dir).toBeLessThanOrEqual(1);
+      }
+    },
+    T,
+  );
+
+  it(
+    "D-56：/ から禁止しても、箱の中で Node.js（os.userInfo）・シェル・env・git が動き、作業フォルダを読み書きできる",
+    async () => {
+      const git = findOnPath("git");
+      const result = await probe(await createBox(), [], {
+        spawn: {
+          sh: ["/bin/sh", "-c", "echo sh-ok"],
+          env: ["/usr/bin/env", "true"],
+          ...(git === null ? {} : { git: [git, "--version"] }),
+        },
+        canRead: { etcPasswd: "/etc/passwd" },
+      });
+      console.log(`[D-56] user=${result.user} spawn=${JSON.stringify(result.spawn)}`);
+      expect(result.user).not.toMatch(/^E[A-Z]+$/);
+      expect(result.user).not.toBe("error");
+      expect(result.spawn.sh).toEqual({ status: 0, error: null, line: "sh-ok" });
+      expect(result.spawn.env?.status).toBe(0);
+      if (git !== null) expect(result.spawn.git?.line).toMatch(/^git version /);
+      expect(result.canRead.etcPasswd).toBe("ok");
+      expect(result.write.work).toBe("ok");
+      expect(result.read.etc).toBe('{"mcpServers":{}}');
+    },
+    T,
+  );
+
+  it.skipIf(findOnPath("claude") === null)(
+    "D-56：ホストの本物の Claude Code（claude --version）が、/ から禁止した箱の中で動く",
+    async () => {
+      const box = await createSrtDriver({
+        denyRead: [aicoop, join(root, "owner-home"), homedir()],
+        tmpParent: join(aicoop, "runtime"),
+      }).create(spec());
+      boxes.push(box);
+      const handle = box.exec(["claude", "--version"], { cwd: work, env: { HOME: home } });
+      const lines: ExecLine[] = [];
+      for await (const line of handle) lines.push(line);
+      const code = await handle.exitCode;
+      const out = lines.filter((l) => l.stream === "stdout").map((l) => l.line);
+      console.log(`[D-56] claude --version: exit=${code} ${JSON.stringify(out)}`);
+      expect(code).toBe(0);
+      expect(out.join("\n")).toMatch(/Claude Code/);
     },
     T,
   );

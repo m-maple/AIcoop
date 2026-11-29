@@ -32,6 +32,7 @@ import { createInterface } from "node:readline";
 import { rootCertificates } from "node:tls";
 import type { Box, BoxDriver, BoxSpec, ExecHandle, ExecLine } from "@aicoop/shared";
 import { type SrtProxy, type SrtProxyOptions, startSrtProxy } from "./proxy.ts";
+import { systemReadPaths } from "./readable.ts";
 import { assertSafePath, buildSrtSettings } from "./settings.ts";
 
 /** 箱の中で NO_PROXY を外すのに使う（Linux・macOS のどちらにもある） */
@@ -43,7 +44,7 @@ export const LINUX_REQUIRED_COMMANDS: readonly string[] = Object.freeze(["bwrap"
 export const DARWIN_REQUIRED_COMMANDS: readonly string[] = Object.freeze(["rg"]);
 
 export interface SrtDriverOptions {
-  /** 箱から読めなくするフォルダ（`daemon.home` とオーナーのホーム。D-51） */
+  /** 箱から読めなくするフォルダ（`daemon.home` とオーナーのホーム。D-51）。ほかも `/` から禁止する（D-56） */
   readonly denyRead: readonly string[];
   /**
    * 箱の一時フォルダ（設定ファイルと `TMPDIR`）を作る親のフォルダ。`denyRead` の中にすると、
@@ -118,6 +119,8 @@ export function createSrtDriver(options: SrtDriverOptions): BoxDriver {
       const srt = options.srtCommand ?? defaultSrtCommand();
 
       const allowRead = unique([
+        // D-56：/ から禁止したうえで、OS と道具が動くのに要るものだけを許す
+        ...systemReadPaths(platform, realpathOrNull),
         ...claude.readDirs,
         ...commandDirs(srt),
         ...(options.srtCommand === undefined ? [srtPackageDir()] : []),
@@ -132,6 +135,11 @@ export function createSrtDriver(options: SrtDriverOptions): BoxDriver {
         chmodSync(root, 0o700);
         const tmpDir = join(root, "tmp");
         mkdirSync(tmpDir, { mode: 0o700 });
+        // srt 自身の一時フォルダ（srt のプロセスの TMPDIR）。Linux の srt はネットワークの橋のソケットを
+        // os.tmpdir() に置き、箱の中へ bind するが、そのあとの /tmp の禁止（D-56）で隠れてしまう。
+        // 箱から読めて書けないところに置く（ほかの箱からは daemon.home の中なので読めない）
+        const srtTmpDir = join(root, "srt");
+        mkdirSync(srtTmpDir, { mode: 0o700 });
         proxy = await startSrtProxy({
           network: spec.network,
           secrets: spec.secrets,
@@ -150,7 +158,7 @@ export function createSrtDriver(options: SrtDriverOptions): BoxDriver {
         const settings = buildSrtSettings({
           spec,
           denyRead: options.denyRead,
-          allowRead: [...allowRead, caDir],
+          allowRead: [...allowRead, caDir, srtTmpDir],
           tmpDir,
           proxyPort: proxy.port,
         });
@@ -163,6 +171,7 @@ export function createSrtDriver(options: SrtDriverOptions): BoxDriver {
           settingsPath,
           root,
           tmpDir,
+          srtTmpDir,
           writable: settings.filesystem.allowWrite.filter((p) => p !== tmpDir),
           killWaitMs,
           proxy,
@@ -184,6 +193,8 @@ interface SrtBoxInit {
   readonly settingsPath: string;
   readonly root: string;
   readonly tmpDir: string;
+  /** srt のプロセスの TMPDIR（橋のソケットを置く。箱の中の TMPDIR は tmpDir） */
+  readonly srtTmpDir: string;
   /** 作業ディレクトリにしてよいところ（作業フォルダ・ホーム） */
   readonly writable: readonly string[];
   readonly killWaitMs: number;
@@ -356,6 +367,8 @@ class SrtBox implements Box {
     }
     // srt は箱の中の TMPDIR を CLAUDE_CODE_TMPDIR にする（既定の /tmp/claude は箱どうしで共有になる。D-51）
     env.CLAUDE_CODE_TMPDIR = this.#init.tmpDir;
+    // srt のプロセス自身の一時フォルダ（D-56）。箱の中の TMPDIR は srt が CLAUDE_CODE_TMPDIR に替える
+    env.TMPDIR = this.#init.srtTmpDir;
     return env;
   }
 
@@ -404,6 +417,15 @@ function commandDirs(parts: readonly string[]): string[] {
     }
   }
   return dirs;
+}
+
+/** 実体のパス。無い・読めないときは null */
+function realpathOrNull(path: string): string | null {
+  try {
+    return realpathSync(path);
+  } catch {
+    return null;
+  }
 }
 
 /** この Node.js の入っているところ（`<prefix>/bin/node` の `<prefix>`）。偽の claude・npm 版の claude が使う */

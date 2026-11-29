@@ -5,8 +5,10 @@
  *   `socksProxyPort` に渡す。箱の中からつなげるのはそのポートだけになる（5.1.4、D-54）。許可リスト
  *   （`anthropic_passthrough_hosts` と道具ゲート）は、srt のネットワークの制限を有効にするために書く
  * - 書き込み：作業フォルダ・ホーム（BoxSpec の書き込めるマウント）と、箱の一時フォルダだけ
- * - 読み取り：`daemon.home` とオーナーのホームを禁止し（`denyRead`）、その中ではマウント・一時フォルダ・
- *   ホストの道具（Claude Code・Node.js・srt）のフォルダだけを許す（`allowRead`）
+ * - 読み取り：`/` から禁止し（`denyRead`。`daemon.home` とオーナーのホームも重ねて禁止する）、マウント・一時
+ *   フォルダ・渡されたフォルダ（OS の要るもの（readable.ts）・ホストの道具・CA）だけを許す（`allowRead`。D-56）。
+ *   sandbox-runtime 0.0.83 は、Linux では `/` の直下の項目のうち `allowRead` が覆わないものをすべて隠し
+ *   （`/proc`・`/dev` は箱のもの、`/sys` は読み取り専用）、macOS では Seatbelt で `/` の下を拒否してから許す
  * - 資格は資格プロキシが持ち、この設定ファイルには入れない（D-54）
  *
  * srt はパスにワイルドカード（`*`・`?`・`[`・`]`）があるとパターンとして読むので、そういうパスは使わない（拒否側）。
@@ -79,6 +81,10 @@ export function buildSrtSettings(input: SrtSettingsInput): SrtSettings {
   assertSafePath(input.tmpDir, "一時フォルダのパス");
   for (const path of input.denyRead) assertSafePath(path, "読めなくするパス");
   for (const path of input.allowRead) assertSafePath(path, "読めるようにするパス");
+  // D-56：許すものが、丸ごと禁止する木や、禁止したフォルダそのもの・その上であってはならない
+  for (const path of [...writable, ...readable, input.tmpDir, ...input.allowRead]) {
+    assertNotWhole(path, input.denyRead);
+  }
 
   const passthrough = spec.network.passthroughHosts.map((host) => {
     if (!HOSTNAME.test(host)) {
@@ -97,7 +103,8 @@ export function buildSrtSettings(input: SrtSettingsInput): SrtSettings {
       allowAllUnixSockets: false,
     },
     filesystem: {
-      denyRead: unique(input.denyRead),
+      // D-56：ホストのすべてを既定で禁止する。daemon.home・オーナーのホームも重ねて禁止する
+      denyRead: unique(["/", ...input.denyRead]),
       allowRead: unique([...writable, ...readable, input.tmpDir, ...input.allowRead]),
       allowWrite: unique([...writable, input.tmpDir]),
       denyWrite: [],
@@ -130,6 +137,53 @@ export function assertSafePath(path: string, what: string): void {
     // biome-ignore lint/suspicious/noControlCharactersInRegex: 制御文字を拒否するため
     !/[\u0000-\u001f\u007f]/.test(path);
   if (!ok) throw new TypeError(`${what}が不正です（${JSON.stringify(path)}）`);
+}
+
+/**
+ * 箱から丸ごと読めるようにしてはならない木（D-56）。中のフォルダ（作業フォルダ・道具のフォルダ）は許せるが、
+ * これそのもの・これの上は許さない。`/` は assertSafePath が断る
+ */
+export const NEVER_WHOLE: readonly string[] = Object.freeze([
+  "/mnt",
+  "/media",
+  "/home",
+  "/root",
+  "/tmp",
+  "/var",
+  "/run",
+  "/srv",
+  "/opt",
+  "/snap",
+  "/etc",
+  "/boot",
+  "/lost+found",
+  "/Users",
+  "/Volumes",
+  "/Library",
+  "/Applications",
+  "/Network",
+  "/cores",
+  "/private",
+  "/private/var",
+  "/private/tmp",
+  "/private/etc",
+]);
+
+function assertNotWhole(path: string, denyRead: readonly string[]): void {
+  if (NEVER_WHOLE.some((whole) => isAtOrUnder(whole, path))) {
+    throw new TypeError(
+      `ホストの ${JSON.stringify(path)} を丸ごと箱から読めるようにはできません（D-56）`,
+    );
+  }
+  if (denyRead.some((denied) => isAtOrUnder(denied, path))) {
+    throw new TypeError(
+      `箱から読めなくしたフォルダ（daemon.home・オーナーのホーム）を含む ${JSON.stringify(path)} は、禁止のまま読めるようにできません（D-56）`,
+    );
+  }
+}
+
+function isAtOrUnder(path: string, dir: string): boolean {
+  return path === dir || path.startsWith(`${dir}/`);
 }
 
 function unique(values: readonly string[]): string[] {
