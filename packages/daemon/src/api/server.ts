@@ -46,7 +46,7 @@ import type { RunHandle } from "../run/types.ts";
 import type { Settings } from "../settings/service.ts";
 import type { Setup } from "../setup/service.ts";
 import type { RunnableCheck } from "../triggers/runnable.ts";
-import { actorOf, authenticate, requireBearer } from "./auth.ts";
+import { actorOf, authenticate, requireBearer, requireLocalSession } from "./auth.ts";
 import {
   API_PREFIX,
   type ApiError,
@@ -66,6 +66,8 @@ import {
   type ListTasksResponse,
   MAX_CEO_MESSAGE_CHARS,
   MAX_CONFIG_CHANGE_BODY_BYTES,
+  type QuitInfoResponse,
+  type QuitResponse,
   type ReloadResponse,
   type RunningBoxView,
   type ShutdownResponse,
@@ -117,6 +119,13 @@ export interface ApiControl {
     | { readonly ok: false; readonly issues: readonly ConfigIssue[] };
   /** 応答を返したあとで止め始める */
   shutdown(): void;
+  /** 「AIcoop を終了」の確かめの窓に出すこと（5.14 の7、D-74） */
+  quitInfo(): QuitInfoResponse;
+  /**
+   * 「AIcoop を終了」（D-74・D-75）：監査ログを書き、応答を返したあとで止め始める。止まったあと、WSL2 なら
+   * このディストリも止める。止める途中なら null
+   */
+  quit(actor: `owner:${string}`): Omit<QuitResponse, "ok"> | null;
   /** 端末の登録・ログイン・承認の署名（5.8） */
   readonly approvals: ApprovalService;
   /** 承認アプリの静的ファイル（packages/approver/dist） */
@@ -753,6 +762,24 @@ export function createApiApp(control: ApiControl): Hono {
     control.shutdown();
     const body: ShutdownResponse = { ok: true };
     return c.json(body);
+  });
+
+  // 5.14 の7・D-74：承認アプリの「AIcoop を終了」。PC のブラウザのセッションだけ（Bearer は 401、中継は 404。
+  // クッキーの POST の Origin は authenticate が確かめる）
+  api.get("/quit", requireLocalSession, (c) => {
+    const body: QuitInfoResponse = control.quitInfo();
+    return c.json(body);
+  });
+  api.post("/quit", requireLocalSession, async (c) => {
+    const body = await readJson(c);
+    if (typeof body !== "object" || body === null || Array.isArray(body)) {
+      throw invalid("本文は {} にしてください");
+    }
+    if (Object.keys(body).length > 0) throw invalid("本文は {} にしてください");
+    const result = control.quit(actorOf(c));
+    if (result === null) throw new ApiFailure(409, "invalid_state", "すでに止める途中です");
+    const res: QuitResponse = { ok: true, ...result };
+    return c.json(res);
   });
 
   // 中継（5.9）：状態と、会社の登録（CLI の aicoop relay register・aicoop relay status。D-39）

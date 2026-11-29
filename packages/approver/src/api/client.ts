@@ -54,6 +54,8 @@ import type {
   PairingOptionsResponse,
   PairingRegisterRequest,
   PairingRegisterResponse,
+  QuitInfoResponse,
+  QuitResponse,
   RevokeDeviceResponse,
   SetupCompanyRequest,
   SetupRepositoriesRequest,
@@ -275,5 +277,9 @@ export function createApiClient(options: ApiClientOptions = {}) {
       post<ClaudeLoginView>(`/setup/claude-login/${seg(id)}/cancel`),
     startImageBuild: () => post<ImageBuildView>("/images/build"),
     imageBuild: () => get<GetImageBuildResponse>("/images/build"),
+
+    // ---- 「AIcoop を終了」（5.14 の7、D-74。PC のブラウザだけ） ----
+    quitInfo: () => get<QuitInfoResponse>("/quit"),
+    quit: () => post<QuitResponse>("/quit", {}),
   };
 }

@@ -344,6 +344,21 @@ export interface ShutdownResponse {
   readonly ok: true;
 }
 
+/** `GET /quit`（承認アプリの「AIcoop を終了」の確かめの窓に出すこと。5.14 の7、D-74） */
+export interface QuitInfoResponse {
+  /** 制御サーバーが WSL2 の中で動いているか（もう一度開く案内をスタートメニューにする） */
+  readonly wsl: boolean;
+  /** 止めたあとで、あわせて止める WSL のディストリ（D-75）。止めないなら null */
+  readonly wsl_distro: string | null;
+}
+
+/** `POST /quit`：応答を返してから止まる（D-74） */
+export interface QuitResponse {
+  readonly ok: true;
+  readonly wsl: boolean;
+  readonly wsl_distro: string | null;
+}
+
 // =============================================================================
 // P2：端末の登録・パスキーでのログイン・承認の署名（5.8）、保留と一時権限（5.2.6・5.7）
 // =============================================================================

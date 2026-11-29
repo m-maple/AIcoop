@@ -4,7 +4,13 @@
  * テストでは `CliDeps.loadDaemonEntry` を差し替えて、偽物の本体を使う。
  * シグナル（Ctrl+C）は CLI が受けて `stop()` を呼ぶので、`startDaemon` の `handleSignals` は使わない。
  */
-import type { DaemonHandle, DesktopNotifier, StartDaemonOptions, StartRun } from "@aicoop/daemon";
+import type {
+  DaemonHandle,
+  DesktopNotifier,
+  DistroTerminator,
+  StartDaemonOptions,
+  StartRun,
+} from "@aicoop/daemon";
 import type { ConfigIssue } from "@aicoop/shared";
 
 export type { DaemonHandle, StartDaemonOptions };
@@ -17,6 +23,8 @@ export interface DaemonEntry {
   readonly startRun: StartRun;
   /** この PC の OS の通知（5.8 の8の2）。なければ通知を出さない（テストの偽の本体） */
   readonly desktopNotifier?: () => DesktopNotifier;
+  /** 「AIcoop を終了」のあとで WSL のディストリを止める（D-75）。なければ止めない（テストの偽の本体） */
+  readonly distroTerminator?: () => DistroTerminator;
 }
 
 /** 本体を読み込めなかったときの知らせ（aicoop daemon・aicoop start） */
@@ -27,8 +35,15 @@ export const DAEMON_MISSING_HINTS: readonly string[] = [
 
 export async function loadDaemonEntry(): Promise<DaemonEntry | null> {
   try {
-    const { startDaemon, startRun, defaultDesktopNotifier } = await import("@aicoop/daemon");
-    return { startDaemon, startRun, desktopNotifier: defaultDesktopNotifier };
+    const { startDaemon, startRun, defaultDesktopNotifier, defaultDistroTerminator } = await import(
+      "@aicoop/daemon"
+    );
+    return {
+      startDaemon,
+      startRun,
+      desktopNotifier: defaultDesktopNotifier,
+      distroTerminator: defaultDistroTerminator,
+    };
   } catch {
     return null;
   }

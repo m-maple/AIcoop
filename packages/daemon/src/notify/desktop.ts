@@ -213,7 +213,8 @@ export const NO_DESKTOP_NOTIFIER: DesktopNotifier = {
   notify: async () => false,
 };
 
-function isWslHost(): boolean {
+/** WSL の中か（/proc/version に microsoft。NT-10） */
+export function isWslHost(): boolean {
   try {
     return /microsoft/i.test(readFileSync("/proc/version", "utf8"));
   } catch {

@@ -62,6 +62,10 @@ export async function run(input: CommandInput): Promise<number> {
       setup: { runImageBuild: ctx.deps.runImageBuild },
       // PC への OS の通知（5.8 の8の2。aicoop.yaml の notifications.desktop で止められる）
       ...(entry.desktopNotifier !== undefined && { desktopNotifier: entry.desktopNotifier() }),
+      // 承認アプリの「AIcoop を終了」で止まったあと、WSL2 ならこのディストリも止める（D-75）
+      ...(entry.distroTerminator !== undefined && {
+        distroTerminator: entry.distroTerminator(),
+      }),
     });
   } catch (e) {
     const issues = configIssuesOf(e);
