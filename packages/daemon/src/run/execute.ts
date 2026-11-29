@@ -458,6 +458,12 @@ class RunExecution {
       for (const skill of skills.missing) {
         this.#log.warn({ skill }, `スキル ${skill} が ~/.aicoop/skills/ にないので、渡しません`);
       }
+      for (const file of skills.skipped) {
+        this.#log.warn(
+          { file },
+          "スキルの中のハードリンクは、箱に渡しません（ふつうのファイルにしてください）",
+        );
+      }
     }
 
     // 5.1.7・5.1.4：箱を起こす（none は箱なし：ホストのプロセス。マウント・資格・資格プロキシはない）

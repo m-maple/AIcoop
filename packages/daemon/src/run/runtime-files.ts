@@ -37,6 +37,8 @@ export interface RuntimeDirResult {
   readonly copied: readonly string[];
   /** `~/.aicoop/skills/` に無かった（またはフォルダでなかった）スキル */
   readonly missing: readonly string[];
+  /** 複製しなかったファイル（ハードリンク。`<スキル>/<相対パス>`。SK-1） */
+  readonly skipped: readonly string[];
 }
 
 const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -69,6 +71,7 @@ export function prepareRuntimeDir(
 
   const copied: string[] = [];
   const missing: string[] = [];
+  const skipped: string[] = [];
   for (const name of new Set(skills)) {
     const source = join(paths.skillsDir, name);
     const st = SKILL_NAME.test(name) ? lstatOrNull(source) : null;
@@ -76,24 +79,31 @@ export function prepareRuntimeDir(
       missing.push(name);
       continue;
     }
-    copyTree(source, join(skillsDir, name));
+    copyTree(source, join(skillsDir, name), name, skipped);
     copied.push(name);
   }
-  return { copied, missing };
+  return { copied, missing, skipped };
 }
 
 /**
  * ふつうのファイルとフォルダだけを複製する。リンクは複製しない
  * （箱の中でリンクの先が読めてしまう・ホストのパスを指していることがあるので）。
+ * ハードリンク（ほかの場所にも名前があるファイル）も複製しない（SK-1。`secrets.json` などを指せるので）。
  */
-function copyTree(from: string, to: string): void {
+function copyTree(from: string, to: string, rel: string, skipped: string[]): void {
   mkdirSync(to, { recursive: true });
   for (const name of readdirSync(from)) {
     const source = join(from, name);
     const st = lstatSync(source);
     if (st.isSymbolicLink()) continue;
-    if (st.isDirectory()) copyTree(source, join(to, name));
-    else if (st.isFile()) copyFileSync(source, join(to, name));
+    if (st.isDirectory()) copyTree(source, join(to, name), `${rel}/${name}`, skipped);
+    else if (st.isFile()) {
+      if (st.nlink > 1) {
+        skipped.push(`${rel}/${name}`);
+        continue;
+      }
+      copyFileSync(source, join(to, name));
+    }
   }
 }
 
