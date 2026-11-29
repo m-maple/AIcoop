@@ -198,7 +198,8 @@ describe.skipIf(!POSIX)("5.1.4・5.1.7 の4・D-51・D-52：srt の箱で claude
     // D-52：道具ゲートへの通信を srt のプロキシに通す
     expect(echo.env.NO_PROXY).toBeNull();
     expect(echo.env.no_proxy).toBeNull();
-    expect(echo.env.HTTP_PROXY).toBe("http://localhost:3128");
+    // D-54：srt のプロキシの代わりに、箱の資格プロキシ
+    expect(echo.env.HTTP_PROXY).toBe(`http://localhost:${rec.settings.network.httpProxyPort}`);
     // D-51：一時フォルダは箱ごと。書き込めて、読める
     const tmp = echo.env.CLAUDE_CODE_TMPDIR as string;
     expect(tmp.startsWith(join(tmpParent, "srt-"))).toBe(true);
