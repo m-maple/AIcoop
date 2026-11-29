@@ -16,7 +16,7 @@ import {
 } from "./devices.ts";
 import { ApprovalFailure } from "./errors.ts";
 import { createLogin, type Login } from "./login.ts";
-import { createPairing, type PairingManager } from "./pairing.ts";
+import { createPairing, type PairingManager, type PairingMode } from "./pairing.ts";
 import { createSessionStore } from "./sessions.ts";
 import { createSigner, type Signer } from "./sign.ts";
 import type { ApprovalTargets } from "./types.ts";
@@ -24,6 +24,10 @@ import type { ApprovalTargets } from "./types.ts";
 export interface ApprovalServiceOptions extends ApprovalContext {
   /** 承認される対象（保留・一時権限など）。読むたびに呼ぶ */
   readonly targets: () => ApprovalTargets;
+  /** スマホの端末の登録（`aicoop pair`。中継を使うとき。D-37） */
+  readonly relayPairing?: Extract<PairingMode, { kind: "relay" }>;
+  /** 端末を取り消したとき（中継に device_remove を送る） */
+  readonly onDeviceRevoked?: (device: Device) => void;
 }
 
 export interface LoggedIn {
@@ -33,11 +37,20 @@ export interface LoggedIn {
 
 export interface ApprovalService {
   readonly pairing: PairingManager;
+  /** スマホの端末の登録（中継を使うときだけ） */
+  readonly relayPairing: PairingManager | null;
   readonly login: Login;
   readonly signer: Signer;
   /** クッキーの値から、ログイン中の端末（有効なものだけ）を返す */
   sessionFor(token: string | undefined): LoggedIn | undefined;
   logout(token: string): void;
+  /**
+   * スマホ（中継から来た、その端末）のセッション（D-38）。ログインで作り、端末ごとに1つだけ持つ。
+   * クッキーの代わりに daemon のメモリに置く
+   */
+  startRelaySession(deviceId: string, token: string): void;
+  relaySessionToken(deviceId: string): string | undefined;
+  endRelaySession(deviceId: string): void;
   listDevices(): DeviceView[];
   /** 端末を取り消す。その端末のセッションと、出してあった payload もすぐ捨てる（T-12） */
   revokeDevice(id: string, by: AuditActor): DeviceView;
@@ -49,11 +62,16 @@ export function createApprovalService(options: ApprovalServiceOptions): Approval
   const { db, logger } = options;
   const sessions = createSessionStore(options.now);
   const pairing = createPairing(options);
+  const relayPairing =
+    options.relayPairing === undefined ? null : createPairing(options, options.relayPairing);
+  /** スマホの端末 → セッションのトークン */
+  const relaySessions = new Map<string, string>();
   const login = createLogin(options, sessions);
   const signer = createSigner(options, options.targets);
 
   return {
     pairing,
+    relayPairing,
     login,
     signer,
     sessionFor(token) {
@@ -69,6 +87,17 @@ export function createApprovalService(options: ApprovalServiceOptions): Approval
     logout(token) {
       sessions.remove(token);
     },
+    startRelaySession(deviceId, token) {
+      const old = relaySessions.get(deviceId);
+      if (old !== undefined && old !== token) sessions.remove(old);
+      relaySessions.set(deviceId, token);
+    },
+    relaySessionToken: (deviceId) => relaySessions.get(deviceId),
+    endRelaySession(deviceId) {
+      const token = relaySessions.get(deviceId);
+      if (token !== undefined) sessions.remove(token);
+      relaySessions.delete(deviceId);
+    },
     listDevices: () => listDevices(db).map(toDeviceView),
     revokeDevice(id, by) {
       let device: Device;
@@ -83,7 +112,13 @@ export function createApprovalService(options: ApprovalServiceOptions): Approval
         throw error;
       }
       const removed = sessions.removeDevice(id);
+      relaySessions.delete(id);
       signer.forgetDevice(id);
+      try {
+        options.onDeviceRevoked?.(device);
+      } catch (error) {
+        logger.warn({ err: error, device_id: id }, "中継に端末の取り消しを知らせられませんでした");
+      }
       logger.info({ device_id: id, sessions: removed, by }, "端末を取り消しました");
       return toDeviceView(device);
     },

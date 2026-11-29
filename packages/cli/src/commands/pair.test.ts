@@ -164,12 +164,67 @@ describe("9.1 aicoop pair --local：PC のブラウザを承認アプリの端�
     expect(r.stdout).not.toContain("\u0007");
   });
 
-  it("拒否：--local なしは、スマホの登録が P3 からだと案内する（終了コード 2、daemon に何も送らない）", async () => {
-    const r = await cli.run(["pair"]);
-    expect(r.code).toBe(2);
-    expect(r.stderr).toContain("P3（中継）");
-    expect(r.stderr).toContain("aicoop pair --local");
-    expect(daemon.requests).toHaveLength(0);
+  it("5.8 の2（P3）：--local なしはスマホの登録。QR コードと中継の承認アプリの URL を出し、確認コードを見比べて y で有効にする", async () => {
+    const url = `https://relay.example.test/app/#/pair?relay=1&c=c_01JD6V8X3S0Q5W7KQ9M2T4R6YB&k=${"A".repeat(43)}&code=${CODE}`;
+    daemon.on("POST /pairing/relay", {
+      status: 201,
+      body: { code: CODE, expires_at: "2026-11-28T00:10:00.000Z", url },
+    });
+    let i = 0;
+    daemon.on(`GET /pairing/relay/${CODE}`, () => ({
+      body: {
+        expires_at: "2026-11-28T00:10:00.000Z",
+        cancel_reason: null,
+        ...(i++ === 0
+          ? { status: "waiting", device_name: null, confirm_code: null }
+          : { status: "registered", device_name: "スマホ", confirm_code: "123456" }),
+      },
+    }));
+    daemon.on(`POST /pairing/relay/${CODE}/activate`, {
+      body: { device: { ...DEVICE, kind: "phone", name: "スマホ" } },
+    });
+    const stdin = new FakeInput({ tty: true });
+    const run = cli.start(["pair"], { stdin, tty: true });
+    await until(() => run.stderr.text.includes("[y/N]"), "確かめの問い");
+    expect(run.stdout.text).toContain(url);
+    expect(run.stdout.text).toContain("123456");
+    // QR コード（ブロックの文字）が出る
+    expect(run.stdout.text).toMatch(/[█▀▄]/);
+    expect(paths()).not.toContain(`POST /pairing/relay/${CODE}/activate`);
+    stdin.type("y\n");
+    const r = await run.done;
+    expect(r.code).toBe(0);
+    expect(paths()).toContain(`POST /pairing/relay/${CODE}/activate`);
+    expect(paths()).not.toContain("POST /pairing/local");
+  });
+
+  it("拒否：スマホの登録で N を押すと、有効にせず取り消す", async () => {
+    daemon.on("POST /pairing/relay", {
+      status: 201,
+      body: {
+        code: CODE,
+        expires_at: "2026-11-28T00:10:00.000Z",
+        url: "https://relay.example.test/app/#/pair",
+      },
+    });
+    daemon.on(`GET /pairing/relay/${CODE}`, {
+      body: {
+        expires_at: "2026-11-28T00:10:00.000Z",
+        cancel_reason: null,
+        status: "registered",
+        device_name: "スマホ",
+        confirm_code: "123456",
+      },
+    });
+    daemon.on(`POST /pairing/relay/${CODE}/cancel`, { body: { ok: true } });
+    const stdin = new FakeInput({ tty: true });
+    const run = cli.start(["pair"], { stdin, tty: true });
+    await until(() => run.stderr.text.includes("[y/N]"), "確かめの問い");
+    stdin.type("n\n");
+    const r = await run.done;
+    expect(r.code).toBe(1);
+    expect(paths()).toContain(`POST /pairing/relay/${CODE}/cancel`);
+    expect(paths()).not.toContain(`POST /pairing/relay/${CODE}/activate`);
   });
 
   it("拒否：端末からでなければ始めない（確認コードを見比べて y を押す必要がある）", async () => {

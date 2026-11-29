@@ -1006,6 +1006,8 @@ stateDiagram-v2
    1. PCで `aicoop pair` を実行すると、QRコードを表示する。中身は、中継のURL、`company_id`、PCのX25519公開鍵、1回限りのペアリングコード（10分で失効）である。P2の `aicoop pair --local` は、`localhost` で登録するための1回限りのコードだけを表示する。
    2. スマホでQRコードを読むと、承認アプリがX25519の鍵ペアを作り、パスキー（WebAuthn。RP IDは中継のドメイン、`userVerification: "required"`）を登録する。スマホの公開鍵とパスキーの公開鍵を、PCの公開鍵で暗号化して、中継経由でPCに送る。
    3. PCとスマホの両方に、2つの公開鍵から計算した6桁の確認コードを表示する。オーナーが一致を確かめて、PCの `aicoop pair` で `y` を押すと、端末が有効になる。
+   4. P3 の細かい決まり（D-37）：QRコードは中継の承認アプリの URL（`https://<中継>/app/#/pair?relay=1&c=<company_id>&k=<PCのX25519公開鍵>&code=<コード>`）とする。スマホは、ペアリングの途中の端末（`pair:<乱数>`。5.9）として `/pairing/options`・`/pairing/register` を中継経由で呼ぶ。確認コードは、コード・パスキーの資格情報のIDと公開鍵・スマホのX25519公開鍵から作る。`y` を押すと、PCが端末トークンを作って中継に SHA-256 を登録し、スマホに暗号で渡す。スマホのパスキーのオリジンは `relay.url` のオリジン、PCの端末は `localhost` とし、daemonは端末の種類でどちらで確かめるかを決める。`relay.url` を変えたら、スマホは登録し直す。
+   5. スマホの承認アプリは、9.2 のAPIを中継の `rpc_request` で呼ぶ。PCのブラウザと同じく、パスキーでログインしてから使う（ログインのセッションは daemon のメモリに端末ごとに持つ。D-38）。
 3. **承認の署名**（承認・却下の両方で行う）
    1. スマホで、オーナーが「承認」か「却下」を選ぶ。
    2. スマホからPCへ `approval_intent`（対象の種類、対象のID、決定）を送る。
@@ -1089,9 +1091,17 @@ stateDiagram-v2
 ```
 
    - 暗号：送り手の秘密鍵と受け手の公開鍵からX25519で共有鍵を作り、HKDF-SHA256（`info = "aicoop-v1"`）で鍵を導き、XChaCha20-Poly1305で暗号化する。実装には @noble/curves、@noble/hashes、@noble/ciphers を使う。
-4. **保管**：宛先がつながっていなければ、最大24時間・最大1000通まで保管し、つながったら渡す。上限を超えたら古いものから捨てる。
-5. **Webhook**：`POST https://<中継>/v1/hooks/<company_id>/<hook_token>` で受け、本文とヘッダーをそのまま `webhook` メッセージとしてPCへ渡す（GitHubから来た時点で平文なので、この経路だけは端末どうしの暗号にならない）。PCは `X-Hub-Signature-256` を、PCだけが持つWebhookの秘密で確かめ、合わなければ捨てる。
-6. **プッシュ通知**：PCが `push_hint`（宛先の端末と件数だけ）を送ったときに、中継がVAPID鍵でWeb Pushを送る。
+   - 追加の認証データ（AAD）は `{v, id, from, to, ts, pub?}` の正規化JSONとする（D-35）。中継が宛先・送り手・時刻を書き換えると開けない。
+   - `pub`：ペアリングの途中の端末（`from: "pair:<128ビットの乱数>"`）だけが付ける、その端末のX25519公開鍵（D-35）。
+   - 受け手は、時刻が24時間＋10分より前・5分より先の封筒と、一度受けた封筒（PCは `nonce` を `used_nonces` に残す）を捨てる（D-35）。
+   - 中継は、送り手が認証したつなぎ方と違う封筒・端末から端末への封筒・登録していない端末宛ての封筒を運ばない（D-35）。
+   - 認証：WebSocketにつないだら、はじめのフレームで `{"type":"auth","token":"…"}` を送る。中継は `{"type":"ready"}` を返す。10秒以内に来なければ閉じる（D-35）。
+   - 1フレームは 1 MiB まで（D-35）。
+4. **保管**：宛先がつながっていなければ、最大24時間・最大1000通まで保管し、つながったら渡す。上限を超えたら古いものから捨てる。上限は宛先ごとに数える（D-35）。
+5. **Webhook**：`POST https://<中継>/v1/hooks/<company_id>/<hook_token>` で受け、本文とヘッダーをそのまま `webhook` メッセージとしてPCへ渡す（GitHubから来た時点で平文なので、この経路だけは端末どうしの暗号にならない）。PCは `X-Hub-Signature-256` を、PCだけが持つWebhookの秘密で確かめ、合わなければ捨てる。PCでの確かめは github トリガーが行う（5.5.2、D-40）。中継の受け口はヘッダーと本文をそのまま渡す（D-39）。
+   - 本文は 512 KiB まで（超えたら `413`）。URLのトークンが違えば `404`。PCがつながっていなければ保管して `202`。接続元のIP・クッキーなどのヘッダー（`cookie`・`authorization`・`cf-*`・`x-forwarded-*` など）はPCへ渡さない（D-35）。
+6. **プッシュ通知**：PCが `push_hint`（宛先の端末と件数だけ）を送ったときに、中継がVAPID鍵でWeb Pushを送る。実装は `@block65/webcrypto-web-push`（V-11、D-36）。中身は `{"title":"AIcoop","body":"承認待ちが N 件あります"}` だけとする。端末は、購読の宛先を `push_subscribe` で中継に登録する。
+   - PCは、承認待ち（`pending_owner` の保留と一時権限の申請）に新しいものが増えたら、2秒以内に、有効なスマホの端末へ `push_hint` を送る（件数は、いまの承認待ちの数。起動したときにあったものでは送らない。D-39）。
 7. **自分で建てられる**：中継のコードはリポジトリに含め、`wrangler deploy` で自分のCloudflareアカウントに置ける。公式の中継を有料で提供するかどうかは、本設計の範囲外とする（中継のURLは `relay.url` で変えられる）。
 8. **中継なしで使う**：`relay.url` が空なら、承認アプリはPCの `localhost` だけで使い、`github` トリガーは使えない。
 
@@ -1281,6 +1291,7 @@ claude -p "<タスク本文>" \
 ├── secrets.json            # 本物の資格（0600。gitに入れない）
 ├── state.db                # SQLite（第7章。gitに入れない）
 ├── state/holds/            # 保留したリクエストの本文（gitに入れない）
+├── state/relay.json        # 中継の鍵・会社トークン・WebhookのURLのトークン（0600。gitに入れない。D-39）
 ├── data/                   # 部署の作業フォルダ・社員のホーム（gitに入れない）
 │   ├── groups/<group>/work/
 │   └── members/<member>/home/
@@ -2059,7 +2070,8 @@ sequenceDiagram
 | `aicoop pair [--local]` | 承認アプリの端末を登録する（5.8） | P2 |
 | `aicoop open [--launcher]` | 設定がなければ雛形を作り、制御サーバーを起動して、承認アプリをブラウザで開く。端末がなければ登録から始める（5.14） | P2 |
 | `aicoop devices` / `aicoop devices revoke <id>` | 端末の一覧・取り消し | P2 |
-| `aicoop relay register` | 中継に会社を登録し、会社トークンを得る | P3 |
+| `aicoop relay register [--secret <合言葉>]` | 中継に会社を登録し、会社トークンを得る。GitHub の Webhook の URL を表示する（秘密は `aicoop secret set github-webhook`。D-39・D-40） | P3 |
+| `aicoop relay status` | 中継の URL・登録・つながっているか・Webhook の URL を表示する（D-39） | P3 |
 | `aicoop ceo "<メッセージ>"` | CEOに手動のタスクを作る | P4 |
 | `aicoop host-tool start\|stop <id>` | ホストの道具を起動・停止する | P4 |
 | `aicoop peer add <code>` | ほかの会社の人を人間の社員として登録する | P6 |
@@ -2069,7 +2081,8 @@ sequenceDiagram
 ### 9.2 ローカルHTTP API
 
 - `http://127.0.0.1:7070/api/v1/` で受ける。CLIは `~/.aicoop/runtime/api_token`（`0600`。`aicoop daemon` の起動ごとに作り直す）をBearerトークンとして使う。PCのブラウザの承認アプリは、パスキーでログインしたあとのセッションクッキーを使う。
-- スマホの承認アプリからは、同じAPIを中継の `rpc_request`・`rpc_response` メッセージ（9.4）で呼ぶ。
+- スマホの承認アプリからは、同じAPIを中継の `rpc_request`・`rpc_response` メッセージ（9.4）で呼ぶ。パスキーでログインしたあとだけ受ける（D-38）。準備・設定・資格の道と `localhost` の登録の道は `404`、CLI だけの道は `401` とする。
+- P3 で足した道（D-37・D-39）：`POST /pairing/relay`・`GET /pairing/relay/{code}`・`POST /pairing/relay/{code}/activate`・`POST /pairing/relay/{code}/cancel`（スマホの登録。CLI の Bearer だけ）、`GET /relay`・`POST /relay/register`（中継の状態と登録。CLI の Bearer だけ）。
 
 | メソッドとパス | 中身 |
 |---|---|
@@ -2122,12 +2135,19 @@ sequenceDiagram
 | `event` | PC → 端末 | 状態の変化（タスク・保留・利用枠など）の差分 |
 | `peer_message` | 会社 → 会社 | 人宛ての依頼・結果（5.13）`[P6]` |
 
-暗号化しないメッセージ（中継が中身を見る必要があるもの）は、次の2つだけとする。
+暗号化しないメッセージ（中継が中身を見る必要があるもの）は、次のものだけとする（D-35）。どれも承認の中身・資格・タスクの内容を含まない。
 
 | `type` | 向き | 中身 |
 |---|---|---|
 | `push_hint` | PC → 中継 | `{ device_ids, count }` |
-| `webhook` | 中継 → PC | GitHubから受けた本文とヘッダー |
+| `webhook` | 中継 → PC | GitHubから受けた本文とヘッダー（`{ id, received_at, headers, body }`。`body` は受けたバイト列の base64url） |
+| `auth` / `ready` | PC・端末 → 中継 / 中継 → PC・端末 | 会社トークン・端末トークン / 使えるようになった |
+| `device_add` / `device_remove` / `devices_sync` | PC → 中継 | 端末のIDと端末トークンのSHA-256 / 取り消した端末 / 有効な端末の一覧 |
+| `hook_set` | PC → 中継 | WebhookのURLのトークンのSHA-256 |
+| `pairing_open` / `pairing_close` | PC → 中継 | ペアリングの窓を開ける（期限。15分まで）・閉じる |
+| `push_subscribe` | 端末 → 中継 | Web Pushの購読（`endpoint`（https）と鍵） |
+
+- 暗号の中身の `event` は、P3ではペアリングが済んだ知らせ（`{ type: "event", event: "paired", device_id, device_token }`、PC → ペアリングの途中の端末）だけとする。状態の変化は、承認アプリが `rpc_request` で読み直す。
 
 ---
 
@@ -2230,7 +2250,7 @@ sequenceDiagram
 | 承認アプリ | Vite、React、vite-plugin-pwa | PWAを作る |
 | 中継 | Cloudflare Workers、Durable Objects、wrangler | WebSocketを保ったまま運べる |
 | 暗号 | `@noble/curves`、`@noble/hashes`、`@noble/ciphers` | X25519、HKDF、XChaCha20-Poly1305 |
-| Web Push | Cloudflare Workersで動くVAPID実装 | 実装時に1つ選ぶ（16章 V-11） |
+| Web Push | `@block65/webcrypto-web-push`（MIT） | Web Cryptoだけで動くので、Cloudflare WorkersでもNode.jsでも同じコード（16章 V-11、D-36） |
 | QRコード | qrcode | `aicoop pair` でターミナルに表示する |
 | ID | ulid | 時刻順に並ぶID |
 | テスト | Vitest | |
@@ -2362,6 +2382,7 @@ P1 で、GitHub Actions の ubuntu-latest（x86_64、KVM を有効にしたも�
 | V-8 | **キーを確かめて使っている**（実物で効くかは一部だけ確かめた） | 公式ドキュメント（settings・managed MCP）で確かめたキーだけを使う。管理設定（`/etc/claude-code/managed-settings.json`）：`strictKnownMarketplaces: []`（プラグインのマーケットプレイスを全部禁止）、`allowedMcpServers: [{"serverUrl":"http://aicoop.internal/*"}]` と `allowManagedMcpServersOnly: true`（MCP は道具ゲートだけ）、`enableAllProjectMcpServers: false`、`disableAllHooks: true`（管理設定に書くとすべてのフックを止める）、`env`（`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`・`DISABLE_TELEMETRY`・`DISABLE_ERROR_REPORTING`）、`permissions.deny: ["WebSearch"]`。起動の引数：`--mcp-config /etc/aicoop/mcp.json --strict-mcp-config --disallowedTools WebSearch`。本物の Claude Code（2.1.332、無効なトークン）を vm の箱で起動し、init で MCP サーバーは `aicoop` だけが `connected`、MCP の道具は `mcp__aicoop__report_result` だけ、WebSearch は道具の一覧に無いことを確かめた（CI の `vm e2e`）。プラグイン・フックの禁止が実際に効くかは、本物のログインで仕事をさせるときに確かめる。CEO（5.11）の `--settings`・`--allowedTools` は P4 で確かめる |
 | V-7 | **まだ分からない**（本物のログインが要る） | P2 では、`rate_limit_event` の `utilization` が入っていればそれを記録して見せ、無ければ状態と再開予定時刻だけを見せる（駄目だったときの決定のまま動く形にした）。利用枠で止まったタスクが、再開予定時刻 + 60秒のあとに同じセッションの続きから再開することは、偽の Claude Code で確かめた（S-5、`daemon/s5-acceptance.test.ts`）。再開した実行の始めに Claude Code が `allowed` の `rate_limit_event` を出すかも、本物で確かめる |
 | V-9 | **動く**。駄目だったときの決定は使わない | 公式のネイティブ版の musl 版（`downloads.claude.ai` の `linux-x64-musl`）を Alpine のイメージに入れ、`claude --version` が `2.1.332 (Claude Code)` を返した |
+| V-11 | **選んだ**：`@block65/webcrypto-web-push` 2.0.0（MIT。D-36）。第12章に書いた | Web Crypto（`crypto.subtle`）だけで RFC 8291（aes128gcm）の暗号と RFC 8292（VAPID）の署名を作り、送るのは `fetch` だけなので、Workers でそのまま動く（Node.js の crypto に頼らない）。Node.js 24 で、送るはずの HTTP を受け取り、ブラウザと同じやり方で開いて、本文が「承認待ちが N 件あります」だけであることを確かめた（`packages/relay/src/push.test.ts`）。本物のプッシュのサービス（FCM・APNs など）・本物の Cloudflare・本物のスマホには、まだ送っていない |
 
 ---
 
@@ -2416,6 +2437,11 @@ P1 で、GitHub Actions の ubuntu-latest（x86_64、KVM を有効にしたも�
 | D-32 | オーナーの手が要るものが増えたら、PC に知らせる。承認アプリのタブが裏にあるときはブラウザの通知、承認アプリを閉じていても制御サーバーが OS の通知を出す。どちらも件数だけで、内容は出さない（5.8 の8） | オーナーの方針（手間を少なくしたい。開いて見に行かなくても、判断待ちに気づけるようにしたい）。スマホへの Web Push（中継）は P3 | 承認アプリを開いたときだけ件数を見せる、通知に目的や要約を出す |
 | D-33 | CEO（5.11）を、ホストの道具（5.12）より先に作る。CEO はホストの Claude Code（`--dangerously-skip-permissions` なし、`--settings` と `--allowedTools "mcp__aicoop__*"` で道具ゲートの道具だけ）として動き、道具は `assign_task`・`get_status`・`read_task_result`・`report_result` だけにする。`read_task_result` の中身は外から来た文章として囲み、ファイルは作業フォルダの中のテキストだけを合計20KBまで読む。`assign_task` で作ったタスクは、作った CEO のタスクを `tasks.source_task_id` に残す。CEO がいない（A-4）・動かせないときは、`POST /ceo/messages` と `aicoop ceo` は日本語のエラー（`no_ceo`）を返し、承認アプリは「CEOに頼む」を出さない | オーナーの方針（「CEOに聞いて自動で進める」の土台にする）。ホストの道具がなくても、仕事を振る・結果を読むことはできる | ホストの道具と一緒に作る。CEO に箱の中の社員と同じ道具（`request_access` など）を渡す |
 | D-34 | 承認アプリの対応待ちの、失敗・時間切れ・報告なしで終わったタスクに「CEOに聞いて自動で進める」を付ける（5.8 の7）。押すと、元のタスクの ID だけを入れた決まった文の CEO のタスク（`manual`、`tasks.source_task_id` に元のタスク）を作る。元のタスクの背景・結果・エラーは CEO の本文に入れず、CEO は `read_task_result`（外から来た文章として囲む）で読む。同じ元のタスクで終わっていない CEO のタスクがあれば、それを返す。準備・設定の警告・道具待ち・判断待ちには付けない | オーナーの方針（うまくいかなかったものを、手間を少なく進めたい）。外の文章をワンクリックでオーナーの指示にしない | 元のタスクのエラーや結果を CEO の本文に写す。準備・承認も CEO に任せる |
+| D-35 | 中継の上の決まりを足す（5.9、9.4）。(1) 暗号の AAD は封筒の `{v, id, from, to, ts, pub?}` の正規化JSON とし、中継が宛先・送り手・時刻を書き換えると開けない。(2) PC は、時刻が「24時間＋10分前〜5分先」の外の封筒と、一度受けた封筒（`nonce` を `used_nonces` に `relay:<nonce>` で25時間残す）を捨てる。(3) 中継は、送り手（`from`）が認証したつなぎ方と違う封筒・端末から端末への封筒・登録していない端末宛ての封筒を運ばない。(4) 暗号にしない中継への知らせに、認証（はじめのフレームの `auth`→`ready`）・端末のトークンの登録と取り消し（`device_add`・`device_remove`・`devices_sync`）・Webhook の URL のトークン（`hook_set`）・ペアリングの窓（`pairing_open`・`pairing_close`、15分まで）・プッシュ通知の宛先（`push_subscribe`）を足す。どれも承認の中身・資格・タスクの内容を含まない。(5) ペアリングの途中の端末は `pair:<128ビットの乱数>` を宛先にし、封筒に自分の X25519 公開鍵（`pub`）を付ける。窓が開いているあいだだけ、4つまでつなげる。(6) 1フレーム 1 MiB、Webhook の本文 512 KiB まで。保管は宛先ごとに1000通・24時間。中継が持つトークン（会社・端末・Webhook の URL）は SHA-256 だけ | T-5（中継にできるのは止める・遅らせることだけ）を、書き換え・なりすまし・送り直しにも効かせる。端末のトークン・プッシュの宛先は、中継が知らないと運べない | 封筒の ID を PC のメモリだけで覚える（起動し直すと送り直しが効く）、トークンを WebSocket の URL・ヘッダーに載せる（ログに残る・ブラウザは付けられない） |
+| D-36 | V-11 の結果：Web Push は `@block65/webcrypto-web-push`（MIT。Web Crypto だけで RFC 8291 の aes128gcm と RFC 8292 の VAPID を作る）を使う。中継は、PC の `push_hint` を受けると、宛先の端末のうち購読を登録したものに `{"title":"AIcoop","body":"承認待ちが N 件あります"}` だけを送る（TTL 1時間、urgency high）。購読が 404・410 なら消す。VAPID の鍵は中継の設定（`VAPID_PUBLIC_KEY`・`VAPID_PRIVATE_KEY`・`VAPID_SUBJECT`）に置く | Cloudflare Workers と Node.js で同じコードが動き、依存が小さい。本文を決まった形にして、中継に内容を見せない（5.8 の5） | `web-push`（Node.js の crypto に頼るので Workers で動かない）、自分で RFC 8291 を書く |
+| D-37 | スマホの端末（`kind: phone`）のパスキーは、RP ID を `relay.url` のホスト名、オリジンを `relay.url` のオリジンにする。PC の端末（`kind: pc`）は `localhost` のまま。daemon は端末の種類で、どちらで確かめるかを決める（登録・ログイン・承認の署名のすべて）。`relay.url` を変えたら、スマホは登録し直す。`aicoop pair` の QR コードは中継の承認アプリの URL（`https://<中継>/app/#/pair?relay=1&c=<company_id>&k=<PCのX25519公開鍵>&code=<コード>`。フラグメントなので中継に届かない）とする。スマホは鍵ペアを作り、ペアリングの途中の端末として `/pairing/options`・`/pairing/register` を中継経由で呼ぶ（コードは、はじめに使った端末と鍵に結び付け、ほかからは使わせない）。確認コードは、コード・パスキーの資格情報の ID と公開鍵・スマホの X25519 公開鍵から作る（`v: "aicoop-pair-relay-1"`）。`y` を押すと、PC が端末トークン（32バイトの乱数）を作り、中継に SHA-256 を登録（`device_add`）し、スマホに暗号で渡す（`paired`）。中継に知らせられなければ、端末を取り消す | スマホから使うパスキーは、承認アプリを配るオリジン（中継）にしか結び付けられない（`localhost` のパスキーはスマホで使えない）。中継が鍵を差し替えると確認コードが合わなくなる | スマホのパスキーも `localhost` にする（使えない）、端末トークンを中継が発行する（中継が端末を作れる） |
+| D-38 | スマホの承認アプリは、9.2 の API を中継の `rpc_request` で呼ぶ。daemon は、開けた封筒の送り手（有効なスマホの端末）を呼び手とし、PC のブラウザと同じくパスキーでログインしたあとだけ受ける（ログインのセッションは、クッキーの代わりに daemon のメモリに端末ごとに1つ、8時間）。ログインの options は、PC のブラウザには PC の端末だけ、スマホにはその端末だけを出す。承認の署名の確かめ（5.8 の3）は PC と同じ。準備・設定・資格の道と `localhost` の登録の道は、中継から来たものを道がないもの（`404`）とし、CLI だけの道（Bearer）は `401` とする。呼び手の印は HTTP のヘッダーでなく daemon の中で渡すので、外から名乗れない | 5.8 の3 の確かめを、PC とスマホで1つの実装にする（P-4）。D-27 を中継の呼び手にも効かせる | 端末トークンや暗号だけで、ログインなしに API を使わせる（なくしたスマホから中身を読まれる） |
+| D-39 | `aicoop relay register` は daemon の API（`POST /relay/register`、Bearer だけ）を通し、daemon が中継の `POST /v1/companies`（`company_id`。中継に `REGISTRATION_SECRET` があれば `Authorization: Bearer`）で会社トークンを受け取る。同じ会社の2回目は `409`。PC の X25519 秘密鍵・会社トークン・Webhook の URL のトークンは `~/.aicoop/state/relay.json`（0600）に置き、`secrets.json` には置かない。Webhook の URL を表示する（秘密は D-40 の資格 `github-webhook` で、オーナーが決めて GitHub と PC に登録する）。中継から来た `webhook` は、ヘッダーと本文のバイト列をそのまま github トリガー（D-40。署名・送り直し・イベントを確かめる）に渡す。承認待ち（`pending_owner` の保留と一時権限の申請）に新しいものが増えたら、2秒以内に、有効なスマホの端末（32台まで）へ `push_hint`（件数はいまの承認待ちの数）を送る。起動したときにあったものでは送らない | 中継の資格はサービスの資格（箱に仮の札を渡すもの）と違い、資格の画面に出したり、箱に関わらせたりしない。Webhook の確かめは github トリガーの1か所にまとめる（T-5）。11.2 の5秒以内 | 会社トークンを `secrets.json` に置く、Webhook の秘密を中継に持たせる、中継の受け口でも署名を確かめる（二重） |
 | D-40 | `github` トリガー（5.5.1・5.5.2）は、中継が渡した Webhook（ヘッダーと本文そのまま）を、PC が次の順で確かめてからタスクにする。本文は 1 MiB まで → `X-GitHub-Event`・`X-GitHub-Delivery`・`X-Hub-Signature-256` が1つずつある → 資格 `github-webhook`（`static_token`）を秘密として HMAC-SHA256 を確かめる（資格がなければ、すべて捨てる）→ 配達ID（`X-GitHub-Delivery`）を `github_deliveries`（7.2）に記録し、すでにあれば捨てる → 6.6 の表のイベントだけ → 送り主が Bot（`sender.type: Bot`）なら捨てる → `filter` で絞る。`github` のタスクの背景は、いつも外から来た文章として囲む。`*` の変数は `thread` に加えて `task.purpose`・`task.done_when` にも書けない（E-013）。`relay.url` が空なら動かさない（5.9 の8） | 署名を確かめる前には何も記録しない（偽の配達IDで本物を止めさせない）。Webhook の署名には時刻が入らないので、送り直しは配達IDで止める。AI 社員が GitHub App で書いたコメント・PR で、自分を起こし続けない。目的と完了の条件は囲まないので、外の人の文章を入れない | 中継を信じて署名を確かめない、`*` の変数を目的に入れて目的の行だけ囲む、Bot のイベントも受ける |
 | D-41 | 上流MCP（5.3.4）：道具ゲートは、実行を始めるとき（箱を起こす前）に、その役職の `tools` が指す上流MCPサーバーにだけ、MCPクライアント（Streamable HTTP）としてつなぎ、`tools/list` を読む。上流の資格（`mcp_servers.yaml` の `secret`。`static_token`）は、道具ゲートから `Authorization: Bearer` で送るだけにし、箱・`mcp.json`・ログには出さない。見せる名前は `<上流のID>__<道具名>`（箱の中では `mcp__aicoop__<上流のID>__<道具名>`）とし、その全体が `^[A-Za-z0-9_-]{1,64}$` に合わない道具は見せない。見せる一覧は、その実行のあいだ変えない。つなげない・一覧を読めない上流は、その実行では道具を出さずに続ける（ログに警告）。呼び出しの結果は、上流の `content` と `isError` をそのまま返す。上流に届かない・60秒で答えないときは、9.3 の `upstream_unavailable` を返す | 箱を起こす前に一覧を決めると、Claude Code が見る一覧と、説明文の固定（5.3.5）の確かめが1回で済む。Claude Code の道具の名前の制約に合わせる。上流が止まっていても、ほかの仕事は進める | 実行のあいだ上流につなぎっぱなしで一覧を読み直す、上流が止まっていたら実行を失敗にする |
 | D-42 | 道具の説明文の固定（5.3.5）：ハッシュは `{name, description, inputSchema}`（`description` がなければ空の文字）の正規化JSONの SHA-256 とする。初めて見たときは、ハッシュと定義を `tool_pins` に記録して見せる。記録と違えば見せず、変わったあとのハッシュと定義を `tool_pins` に書いて、承認の対象 `tool_pin`（ID は `<上流のID>.<道具名>`）にする。承認アプリの承認待ちとホームの「あなたの判断待ち」に出し、制御サーバーの OS の通知（5.8 の8の2）でも数える。承認すると新しいハッシュと定義を記録し、次の実行から見せる。却下すると見せないままにし、同じハッシュでは知らせ直さない（さらに変われば、また知らせる）。上流が記録した説明文に戻れば、そのまま見せる。承認の要約には、上流の ID・道具名・前と後の定義を入れる | 何が変わったかを見てから決められる。同じ変化で何度も知らせない。daemon を起動し直しても承認待ちが消えない | 承認待ちをメモリだけに持つ、却下したものも毎回知らせる、変わった道具を前の説明文のまま見せ続ける |

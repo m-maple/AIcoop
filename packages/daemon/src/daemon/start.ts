@@ -54,6 +54,7 @@ import { createDaemonLogger, type LineStream, pruneOldLogs } from "../log.ts";
 import { type DesktopNotifier, NO_DESKTOP_NOTIFIER } from "../notify/desktop.ts";
 import { startDesktopNotifications } from "../notify/watch.ts";
 import { aicoopPaths } from "../paths.ts";
+import { createRelayService, type RelayService } from "../relay/service.ts";
 import { removeStaleRuntimeDirs } from "../run/runtime-files.ts";
 import type { BoxDrivers, RunEnvironment, StartRun } from "../run/types.ts";
 import { createTaskScheduler, type TaskScheduler } from "../scheduler/scheduler.ts";
@@ -147,6 +148,11 @@ export interface StartDaemonOptions {
    * `aicoop daemon` が、この PC の本物（`defaultDesktopNotifier`）を差し込む
    */
   readonly desktopNotifier?: DesktopNotifier;
+  /**
+   * 中継へつなぐ先（既定は aicoop.yaml の relay.url）。テストで 127.0.0.1 の中継につなぐとき。
+   * パスキーの RP（スマホの端末）は、これではなく relay.url で決まる（D-37）
+   */
+  readonly relayEndpoint?: string;
 }
 
 /** 準備の画面（5.14 の3）が使う、この PC の部品。どれも、なければ daemon のプロセスのもの */
@@ -414,6 +420,22 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       logger,
     });
 
+    // 中継（5.9）：スマホの端末・プッシュ通知・GitHub の Webhook
+    const relay: RelayService = createRelayService({
+      db,
+      logger,
+      now,
+      timers,
+      statePath: paths.relayState,
+      companyId: () => config.aicoop.company.id,
+      relayUrl: () => config.aicoop.relay.url,
+      ...(options.relayEndpoint !== undefined ? { endpoint: options.relayEndpoint } : {}),
+      fetch: options.fetch ?? globalThis.fetch,
+      // 中継から来た GitHub の Webhook（5.9 の5）は、そのまま github トリガーへ（D-40。下で作る）
+      onWebhook: (request) => handleGithubWebhook(request),
+    });
+    undo.push(() => relay.stop());
+
     // 端末の登録・ログイン・承認の署名（5.8）。状態はこのプロセスのメモリの中だけ
     const approvals = createApprovalService({
       db,
@@ -421,8 +443,12 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       now,
       port: () => port,
       company: () => config.aicoop.company,
+      relayUrl: () => config.aicoop.relay.url,
       targets: () => approvalTargets,
+      relayPairing: relay.pairingMode,
+      onDeviceRevoked: (device) => relay.deviceRevoked(device),
     });
+    relay.setPairing(approvals.relayPairing, approvals);
 
     const canRun = (memberId: string) => checkRunnableMember(config, memberId, drivers);
     const buildTriggers = (): TriggerSet =>
@@ -486,6 +512,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
           if (maintenanceTimer !== undefined) timers.clearTimeout(maintenanceTimer);
           if (holdTimer !== undefined) timers.clearTimeout(holdTimer);
           stopNotifications();
+          relay.stop();
           triggers.stop();
           await scheduler.stop(
             options.stopTimeoutMs === undefined ? {} : { timeoutMs: options.stopTimeoutMs },
@@ -542,6 +569,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       config = next;
       warnings = result.warnings;
       configLoadedAt = now().toISOString();
+      relay.refresh();
       appendAudit(db, {
         actor,
         kind: "config.load",
@@ -637,9 +665,15 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       approverDir: options.approverDir ?? defaultApproverDir(),
       settings,
       setup,
+      relay,
     };
 
-    server = createApiServer(createApiApp(control));
+    const apiApp = createApiApp(control);
+    relay.setDispatcher(
+      async (request, env) => apiApp.fetch(request, env),
+      () => port,
+    );
+    server = createApiServer(apiApp);
     const wanted = options.port ?? config.aicoop.daemon.port;
     try {
       port = await listenApi(server, wanted);
@@ -680,6 +714,9 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
     };
     writePrivateFile(paths.daemonInfo, `${JSON.stringify(info, null, 2)}\n`);
     undo.push(() => rmSync(paths.daemonInfo, { force: true }));
+
+    // 中継につなぐ（relay.url と登録がそろっていれば）
+    relay.refresh();
 
     // 6. トリガー・順番待ち
     triggers = buildTriggers();

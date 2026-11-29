@@ -1,0 +1,26 @@
+{
+  "name": "@aicoop/relay",
+  "version": "0.0.0",
+  "private": true,
+  "description": "AIcoop の中継（Cloudflare Workers・Durable Objects）。中身を読めない暗号文を運び、Web Push と GitHub の Webhook を扱う（設計書 5.9）",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./node": "./src/node.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@aicoop/shared": "workspace:*",
+    "@block65/webcrypto-web-push": "^2.0.0",
+    "@hono/node-server": "^2.1.11",
+    "hono": "^4.13.22",
+    "ulid": "^3.0.2",
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.2"
+  }
+}

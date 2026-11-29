@@ -1,14 +1,19 @@
 /**
- * 端末の登録（5.8 の2。P2 は `aicoop pair --local`）：ペアリングのコードと端末の名前 →
+ * 端末の登録（5.8 の2）：ペアリングのコードと端末の名前 →
  * `/pairing/options` → パスキーを作る → `/pairing/register` → 6桁の確認コードを大きく出す。
  * オーナーが PC のターミナルの数字と同じか確かめて、ターミナルで y を押すと端末が有効になる。
+ *
+ * - PC のブラウザ（`aicoop pair --local`）：localhost の API をそのまま呼ぶ
+ * - スマホ（`aicoop pair` の QR コード。D-37）：QR コードの会社と PC の公開鍵で、ペアリングのトンネルを作り、
+ *   同じ2つの道を中継経由で呼ぶ。PC で y が押されると、端末のトークンが届き、この画面が進む
  */
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
 import { ErrorBox } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
 import { PasskeyFailure, passkeyMessage } from "../lib/passkeys.ts";
 import { toFailure } from "../lib/resource.ts";
+import type { RelayInvite } from "../lib/router.ts";
 
 /** 端末の名前：1〜40文字、制御文字・向きを変える文字なし（CL-10 と同じ考え方） */
 export function deviceNameProblem(name: string): string | null {
@@ -23,14 +28,40 @@ export function deviceNameProblem(name: string): string | null {
 
 type Problem = { kind: "api"; error: ApiFailure } | { kind: "text"; message: string };
 
-export function PairScreen({ code: initialCode }: { readonly code: string | null }) {
+export function PairScreen({
+  code: initialCode,
+  relay: invite = null,
+}: {
+  readonly code: string | null;
+  readonly relay?: RelayInvite | null;
+}) {
   const app = useApp();
   const [code, setCode] = useState(initialCode ?? "");
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
   const [confirmCode, setConfirmCode] = useState<string | null>(null);
+  const [paired, setPaired] = useState(false);
   const supported = app.passkeys.supported();
+  const phone = app.relay !== null;
+
+  useEffect(() => {
+    if (app.relay === null) return;
+    return app.relay.onPaired(() => setPaired(true));
+  }, [app.relay]);
+
+  if (phone && invite === null) {
+    return (
+      <>
+        <h1>このスマホを登録する</h1>
+        <p>
+          PC のターミナルで <code>aicoop pair</code> を実行し、出てきた QR
+          コードをこのスマホのカメラで読んでください（QR コードの URL
+          から開くと、登録の画面になります）。
+        </p>
+      </>
+    );
+  }
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -47,6 +78,8 @@ export function PairScreen({ code: initialCode }: { readonly code: string | null
     setBusy(true);
     setProblem(null);
     try {
+      // スマホ：QR コードの PC の公開鍵で、ペアリングのトンネルを作る（この端末の鍵ペアもここで作る）
+      if (app.relay !== null && invite !== null) app.relay.beginPairing(invite);
       const { options } = await app.api.pairingOptions({ code: c, device_name: name.trim() });
       const response = await app.passkeys.register(options);
       const res = await app.api.pairingRegister({ code: c, response });
@@ -61,6 +94,51 @@ export function PairScreen({ code: initialCode }: { readonly code: string | null
       setBusy(false);
     }
   };
+
+  if (phone && paired) {
+    return (
+      <>
+        <h1>このスマホを登録しました</h1>
+        <p className="notice notice-info" role="status">
+          <span aria-hidden="true">✓ </span>
+          PC で登録が確かめられました。
+        </p>
+        <p>
+          <a href="#/home">パスキーでログイン</a>
+          してください。ホーム画面に追加すると、承認待ちの通知が届きます（iPhone
+          はホーム画面に追加したときだけ）。
+        </p>
+      </>
+    );
+  }
+
+  if (confirmCode !== null && phone) {
+    const digits = confirmCode.replace(/(\d{3})(?=\d)/g, "$1 ");
+    return (
+      <>
+        <h1>このスマホを登録する</h1>
+        <section className="card confirm-code" aria-labelledby="confirm-heading">
+          <h2 id="confirm-heading">確認コード</h2>
+          <p className="big-code">
+            <span aria-hidden="true">{digits}</span>
+            <span className="sr-only">{confirmCode.split("").join(" ")}</span>
+          </p>
+          <p>
+            PC のターミナル（<code>aicoop pair</code>）に出ている数字と同じか確かめて、<kbd>y</kbd>
+            を押してください。押すと、この画面が進みます。
+          </p>
+          <p className="notice notice-warn">
+            <span aria-hidden="true">⚠ </span>
+            数字が違うときは <kbd>n</kbd>{" "}
+            を押してください（中継かほかの誰かが、入れ替わろうとしているかもしれません）。
+          </p>
+          <p className="muted" role="status">
+            PC での確かめを待っています…
+          </p>
+        </section>
+      </>
+    );
+  }
 
   if (confirmCode !== null) {
     const digits = confirmCode.replace(/(\d{3})(?=\d)/g, "$1 ");

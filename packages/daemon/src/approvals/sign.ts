@@ -33,19 +33,11 @@ import { eq, lt } from "drizzle-orm";
 import { appendAudit } from "../db/audit.ts";
 import { writeTransaction } from "../db/open.ts";
 import { approvals, usedNonces } from "../db/schema.ts";
-import { type ApprovalContext, isRecord, objectBody } from "./context.ts";
+import { type ApprovalContext, isRecord, objectBody, relyingPartyFor } from "./context.ts";
 import { advanceSignCount, getActiveDevice } from "./devices.ts";
 import { ApprovalFailure, approvalError, invalidInput } from "./errors.ts";
 import type { ApprovalTarget, ApprovalTargets } from "./types.ts";
-import {
-  appOrigin,
-  base64url,
-  RP_ID,
-  randomBase64url,
-  sha256,
-  sha256Hex,
-  verifyAssertion,
-} from "./webauthn.ts";
+import { base64url, randomBase64url, sha256, sha256Hex, verifyAssertion } from "./webauthn.ts";
 
 /** 署名の期限（5.8 の3の3：issued_at + 2分） */
 export const APPROVAL_TTL_MS = 2 * 60 * 1000;
@@ -186,7 +178,7 @@ export function createSigner(ctx: ApprovalContext, targets: () => ApprovalTarget
       const json = canonicalJson(payload);
       const digest = sha256(json);
       const options = await generateAuthenticationOptions({
-        rpID: RP_ID,
+        rpID: relyingPartyFor(ctx, device.kind).id,
         challenge: new Uint8Array(digest),
         allowCredentials: [{ id: device.webauthnCredentialId }],
         userVerification: "required",
@@ -237,12 +229,14 @@ export function createSigner(ctx: ApprovalContext, targets: () => ApprovalTarget
       const target = targetFor(payload.type);
       if (target === undefined) throw approvalError("not_pending", MSG.notPending);
 
-      // 5. 署名
+      // 5. 署名（RP は端末の種類で決まる。スマホは中継のドメイン。D-37）
+      const rp = relyingPartyFor(ctx, device.kind);
       const { newCounter } = await verifyAssertion(
         body.response,
         {
           challenge: intent.challenge,
-          origin: appOrigin(ctx.port()),
+          origin: rp.origin,
+          rpId: rp.id,
           credential: {
             id: device.webauthnCredentialId,
             publicKey: device.webauthnPublicKey,

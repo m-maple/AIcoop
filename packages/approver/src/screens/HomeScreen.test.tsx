@@ -141,7 +141,8 @@ describe("5.8 の4 (12)・5.8 の7 ホーム", () => {
     await waitFor(() =>
       expect(within(nav).getByRole("link", { name: /ホーム/ }).textContent).toContain("3"),
     );
-    expect(document.title).toBe("（3）AIcoop 承認");
+    // タブの題名は描いたあとの effect で変わるので、待って確かめる
+    await waitFor(() => expect(document.title).toBe("（3）AIcoop 承認"));
   });
 });
 

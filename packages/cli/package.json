@@ -18,6 +18,10 @@
     "@aicoop/box-gondolin": "workspace:*",
     "@aicoop/daemon": "workspace:*",
     "@aicoop/shared": "workspace:*",
+    "qrcode": "^1.5.4",
     "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@types/qrcode": "^1.5.6"
   }
 }

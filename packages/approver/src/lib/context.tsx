@@ -8,6 +8,7 @@ import type { ApiClient } from "../api/client.ts";
 import type { SnapshotCache } from "./cache.ts";
 import type { BrowserNotifier } from "./notify.ts";
 import type { Passkeys } from "./passkeys.ts";
+import type { RelayClient } from "./relay.ts";
 
 export interface AppDeps {
   readonly fetch: typeof fetch;
@@ -22,6 +23,8 @@ export interface AppDeps {
   readonly hiddenPollMs?: number | null;
   /** ブラウザの通知（5.8 の8の1）。既定は通知に対応していないもの */
   readonly notifier?: BrowserNotifier;
+  /** 中継から開いたスマホの承認アプリ（D-37・D-38）。PC のブラウザでは null */
+  readonly relay?: RelayClient | null;
 }
 
 export interface Session {
@@ -37,6 +40,8 @@ export interface AppContextValue {
   readonly pollMs: number | null;
   readonly hiddenPollMs: number | null;
   readonly notifier: BrowserNotifier;
+  /** 中継から開いたスマホの承認アプリなら、そのつなぎ方（PC のブラウザでは null） */
+  readonly relay: RelayClient | null;
   readonly cache: SnapshotCache;
   /** この端末のストレージ（読み書きできなければ null） */
   readonly storage: Storage | null;

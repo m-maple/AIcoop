@@ -30,9 +30,45 @@ export type Caller =
       readonly deviceId: string;
       readonly expiresAt: Date;
       readonly token: string;
+    }
+  | {
+      /**
+       * スマホの承認アプリ：中継の `rpc_request`（9.4）で来て、端末どうしの暗号でその端末と分かったもの。
+       * パスキーでログインしたあと（D-38）。セッションは daemon のメモリに端末ごとに持つ
+       */
+      readonly kind: "relay";
+      readonly deviceId: string;
+      readonly expiresAt: Date;
+      readonly token: string;
     };
 
 const callers = new WeakMap<Request, Caller>();
+
+/** 中継から来た要求（`relay/rpc.ts` が作る）：暗号を開けた端末と、その端末のセッション（あれば） */
+export interface RelayOrigin {
+  readonly deviceId: string;
+  readonly sessionToken: string | undefined;
+}
+
+/** 中継から来た要求の印を置く、Hono の env のキー（HTTP のサーバーの env には無い） */
+const RELAY_ENV = Symbol("aicoop.relay");
+
+/**
+ * 中継から来た要求を `app.fetch(request, env)` で渡すときの env（`relay/service.ts` だけが使う）。
+ * 印は HTTP のヘッダーではなく、daemon の中で渡す env に置くので、外から中継の呼び手を名乗ることはできない
+ * （本文の上限の確かめが Request を作り直しても、印は消えない）
+ */
+export function relayEnv(origin: RelayOrigin): Record<symbol, RelayOrigin> {
+  return { [RELAY_ENV]: origin };
+}
+
+/** 中継から来た要求なら、その端末 */
+export function relayOriginOf(c: Context): RelayOrigin | undefined {
+  const env = c.env as Record<symbol, unknown> | undefined;
+  if (typeof env !== "object" || env === null) return undefined;
+  const origin = env[RELAY_ENV];
+  return typeof origin === "object" && origin !== null ? (origin as RelayOrigin) : undefined;
+}
 
 /** 認証の確かめを通ったリクエストの呼び手 */
 export function callerOf(c: Context): Caller | undefined {
@@ -42,7 +78,9 @@ export function callerOf(c: Context): Caller | undefined {
 /** 監査ログの actor：CLI なら `owner:cli`、承認アプリならログイン中の端末 `owner:<device_id>` */
 export function actorOf(c: Context): `owner:${string}` {
   const caller = callerOf(c);
-  return caller?.kind === "cookie" ? `owner:${caller.deviceId}` : "owner:cli";
+  return caller?.kind === "cookie" || caller?.kind === "relay"
+    ? `owner:${caller.deviceId}`
+    : "owner:cli";
 }
 
 function errorBody(code: ApiErrorCode, message: string): ApiError {
@@ -100,6 +138,29 @@ export interface AuthOptions {
 /** Bearer トークンか、セッションクッキーで認証する（認証なしの道より後ろに置く） */
 export function authenticate(options: AuthOptions): MiddlewareHandler {
   return async (c, next) => {
+    // 中継から来た要求（スマホ）：暗号で分かった端末の、パスキーでログインしたセッションだけ（D-38）。
+    // Bearer・クッキーには切り替えない
+    const relay = relayOriginOf(c);
+    if (relay !== undefined) {
+      const session =
+        relay.sessionToken === undefined
+          ? undefined
+          : options.approvals.sessionFor(relay.sessionToken);
+      if (session === undefined || session.device.id !== relay.deviceId) {
+        return c.json(
+          errorBody("unauthorized", "ログインしていません。パスキーでログインし直してください"),
+          401,
+        );
+      }
+      callers.set(c.req.raw, {
+        kind: "relay",
+        deviceId: relay.deviceId,
+        expiresAt: session.expiresAt,
+        token: relay.sessionToken as string,
+      });
+      return next();
+    }
+
     const header = c.req.header("authorization");
     if (header !== undefined) {
       const m = /^bearer ([A-Za-z0-9_-]+)$/i.exec(header);
@@ -159,9 +220,10 @@ export const requireBearer: MiddlewareHandler = async (c, next) => {
   return next();
 };
 
-/** この道は承認アプリ（パスキーでログインしたセッション）だけ */
+/** この道は承認アプリ（パスキーでログインしたセッション。PC のクッキーか、スマホの中継）だけ */
 export const requireCookie: MiddlewareHandler = async (c, next) => {
-  if (callerOf(c)?.kind !== "cookie") {
+  const kind = callerOf(c)?.kind;
+  if (kind !== "cookie" && kind !== "relay") {
     return c.json(
       errorBody(
         "unauthorized",
@@ -199,10 +261,22 @@ export const requireLocalSession: MiddlewareHandler = async (c, next) => {
   return c.json(errorBody("not_found", "その道はありません"), 404);
 };
 
-/** 認証なしの道の POST：`Origin` が承認アプリのオリジンでなければ 403 */
+/**
+ * 認証なしの道の POST：`Origin` が承認アプリのオリジンでなければ 403。
+ * 中継から来た要求（スマホ）は、端末どうしの暗号でその端末と分かっているので、`Origin` は見ない（ログイン）
+ */
 export function requireSameOrigin(port: () => number): MiddlewareHandler {
   return async (c, next) => {
+    if (relayOriginOf(c) !== undefined) return next();
     if (!sameOrigin(c, port())) return c.json(forbiddenOrigin(port()), 403);
     return next();
   };
 }
+
+/** この PC の localhost だけの道（`aicoop pair --local` のブラウザの側）：中継から来たものは、道がないもの */
+export const rejectRelay: MiddlewareHandler = async (c, next) => {
+  if (relayOriginOf(c) !== undefined) {
+    return c.json(errorBody("not_found", "その道はありません"), 404);
+  }
+  return next();
+};

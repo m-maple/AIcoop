@@ -26,21 +26,22 @@ import type {
   StartLocalPairingResponse,
 } from "@aicoop/shared/api";
 import { generateRegistrationOptions } from "@simplewebauthn/server";
-import { type ApprovalContext, objectBody } from "./context.ts";
+import { type ApprovalContext, objectBody, relyingPartyFor } from "./context.ts";
 import {
   addDevice,
   credentialInUse,
+  type Device,
   DeviceError,
   listDevices,
   MAX_DEVICE_NAME_CHARS,
   normalizeDeviceName,
+  revokeDevice,
   toDeviceView,
 } from "./devices.ts";
 import { ApprovalFailure, approvalError, invalidInput } from "./errors.ts";
 import {
   appOrigin,
   type RegisteredCredential,
-  RP_ID,
   SUPPORTED_ALGORITHM_IDS,
   sha256,
   verifyRegistration,
@@ -68,6 +69,10 @@ type InternalStatus = "waiting" | "registered" | "activated" | "cancelled";
 
 interface Pairing {
   readonly code: string;
+  /** 中継のペアリング：はじめに options を送ってきた、ペアリングの途中の端末（RL-11） */
+  pairId: string | null;
+  /** 中継のペアリング：その端末の X25519 公開鍵 */
+  x25519: string | null;
   readonly expiresAt: number;
   status: InternalStatus;
   cancelReason: PairingCancelReason | null;
@@ -90,31 +95,74 @@ export function normalizePairingCode(value: unknown): string | null {
   return CODE.test(v) ? v : null;
 }
 
-/** 確認コード：パスキーの資格情報の ID・公開鍵とコードから決まる6桁（5.8 の2の3） */
-export function confirmCodeFor(code: string, credentialId: string, publicKey: string): string {
+/**
+ * 確認コード：パスキーの資格情報の ID・公開鍵とコードから決まる6桁（5.8 の2の3）。
+ * 中継のペアリングでは、スマホの X25519 公開鍵も入れる（中継が鍵を差し替えると数字が変わる。D-37）
+ */
+export function confirmCodeFor(
+  code: string,
+  credentialId: string,
+  publicKey: string,
+  x25519?: string,
+): string {
   const digest = sha256(
-    canonicalJson({
-      v: "aicoop-pair-local-1",
-      code,
-      credential_id: credentialId,
-      public_key: publicKey,
-    }),
+    canonicalJson(
+      x25519 === undefined
+        ? { v: "aicoop-pair-local-1", code, credential_id: credentialId, public_key: publicKey }
+        : {
+            v: "aicoop-pair-relay-1",
+            code,
+            credential_id: credentialId,
+            public_key: publicKey,
+            x25519_public_key: x25519,
+          },
+    ),
   );
   return String(digest.readUInt32BE(0) % 1_000_000).padStart(6, "0");
 }
 
+/** 中継から来た、ペアリングの途中の端末（`relay/` が封筒を開けて渡す） */
+export interface PairingPeer {
+  readonly pairId: string;
+  readonly x25519: string;
+}
+
+/**
+ * ペアリングのやり方。`local`：`aicoop pair --local`（PC の localhost。P2）。
+ * `relay`：`aicoop pair`（スマホ。中継のドメインの RP。D-37）
+ */
+export type PairingMode =
+  | { readonly kind: "local" }
+  | {
+      readonly kind: "relay";
+      /** QR コードに入れる URL（コードを入れて作る） */
+      readonly urlFor: (displayCode: string, expiresAt: Date) => string;
+      /** 窓を開けた・閉じた（中継に pairing_open・pairing_close を送る） */
+      readonly onOpen: (expiresAt: Date) => void;
+      readonly onClose: () => void;
+      /** 端末を有効にした（端末のトークンを作って、中継とスマホに知らせる）。例外なら端末を取り消す */
+      readonly onActivated: (device: Device, peer: PairingPeer) => void;
+    };
+
 export interface PairingManager {
   start(): StartLocalPairingResponse;
   status(code: string): LocalPairingStatusResponse;
-  options(body: unknown): Promise<PairingOptionsResponse>;
-  register(body: unknown): Promise<PairingRegisterResponse>;
+  /** `peer`：中継のペアリングのときの、ペアリングの途中の端末（local では渡さない） */
+  options(body: unknown, peer?: PairingPeer): Promise<PairingOptionsResponse>;
+  register(body: unknown, peer?: PairingPeer): Promise<PairingRegisterResponse>;
   /** オーナーが y を押した（Bearer） */
   activate(code: string): DeviceView;
   cancel(code: string): void;
 }
 
-export function createPairing(ctx: ApprovalContext): PairingManager {
+export function createPairing(
+  ctx: ApprovalContext,
+  mode: PairingMode = { kind: "local" },
+): PairingManager {
   const { db, now, logger } = ctx;
+  const relay = mode.kind === "relay" ? mode : null;
+  /** パスキーの RP（local は localhost、relay は中継のドメイン） */
+  const rp = () => relyingPartyFor(ctx, relay === null ? "pc" : "phone");
   const pairings = new Map<string, Pairing>();
   let failures = 0;
 
@@ -133,6 +181,24 @@ export function createPairing(ctx: ApprovalContext): PairingManager {
     p.cancelReason = status === "cancelled" ? (reason ?? "cancelled") : null;
     p.endedAt = now().getTime();
     p.challenge = null;
+    if (relay !== null && status === "cancelled") relay.onClose();
+  };
+
+  /** 中継のペアリング：はじめに来た端末にコードを結び付け、ほかの端末からは使わせない（RL-11） */
+  const bindPeer = (p: Pairing, peer: PairingPeer | undefined) => {
+    if (relay === null) {
+      if (peer !== undefined) throw approvalError("pairing_invalid", INVALID_CODE);
+      return;
+    }
+    if (peer === undefined) throw approvalError("pairing_invalid", INVALID_CODE);
+    if (p.pairId === null) {
+      p.pairId = peer.pairId;
+      p.x25519 = peer.x25519;
+      return;
+    }
+    if (p.pairId !== peer.pairId || p.x25519 !== peer.x25519) {
+      throw approvalError("pairing_invalid", INVALID_CODE);
+    }
   };
 
   const prune = () => {
@@ -188,6 +254,8 @@ export function createPairing(ctx: ApprovalContext): PairingManager {
       } while (pairings.has(code));
       const p: Pairing = {
         code,
+        pairId: null,
+        x25519: null,
         expiresAt: now().getTime() + PAIRING_TTL_MS,
         status: "waiting",
         cancelReason: null,
@@ -198,10 +266,22 @@ export function createPairing(ctx: ApprovalContext): PairingManager {
         confirmCode: null,
       };
       pairings.set(code, p);
+      const expiresAt = new Date(p.expiresAt);
+      if (relay !== null) {
+        // 中継の窓を開けてから、QR コードの URL を出す
+        rp();
+        relay.onOpen(expiresAt);
+        logger.info("スマホの端末の登録（aicoop pair）を始めました");
+        return {
+          code: display(code),
+          expires_at: expiresAt.toISOString(),
+          url: relay.urlFor(display(code), expiresAt),
+        };
+      }
       logger.info("端末の登録（aicoop pair --local）を始めました");
       return {
         code: display(code),
-        expires_at: new Date(p.expiresAt).toISOString(),
+        expires_at: expiresAt.toISOString(),
         url: `${appOrigin(ctx.port())}/app/#/pair`,
       };
     },
@@ -219,9 +299,10 @@ export function createPairing(ctx: ApprovalContext): PairingManager {
       };
     },
 
-    async options(raw) {
+    async options(raw, peer) {
       const body = objectBody(raw, ["code", "device_name"]);
       const p = forBrowser(body.code);
+      bindPeer(p, peer);
       if (statusOf(p) !== "waiting") {
         throw new ApprovalFailure(409, "invalid_state", "このコードでは、もう登録が済んでいます");
       }
@@ -234,7 +315,7 @@ export function createPairing(ctx: ApprovalContext): PairingManager {
       const company = ctx.company();
       const options = await generateRegistrationOptions({
         rpName: `AIcoop（${company.name}）`,
-        rpID: RP_ID,
+        rpID: rp().id,
         userName: "owner",
         userDisplayName: `オーナー（${company.name}）`,
         // 同じ会社のオーナーは、どの端末でも同じ利用者として扱う
@@ -250,9 +331,10 @@ export function createPairing(ctx: ApprovalContext): PairingManager {
       return { options: options as unknown as PairingOptionsResponse["options"] };
     },
 
-    async register(raw) {
+    async register(raw, peer) {
       const body = objectBody(raw, ["code", "response"]);
       const p = forBrowser(body.code);
+      bindPeer(p, peer);
       const challenge = p.challenge;
       if (statusOf(p) !== "waiting" || challenge === null) {
         throw new ApprovalFailure(
@@ -263,9 +345,10 @@ export function createPairing(ctx: ApprovalContext): PairingManager {
       }
       // チャレンジは1回限り（失敗しても使い回させない）
       p.challenge = null;
+      const party = rp();
       const credential = await verifyRegistration(
         body.response,
-        { challenge, origin: appOrigin(ctx.port()) },
+        { challenge, origin: party.origin, rpId: party.id },
         REGISTER_FAILED,
       );
       if (!isOpen(p) || p.status !== "waiting")
@@ -278,7 +361,12 @@ export function createPairing(ctx: ApprovalContext): PairingManager {
         );
       }
       p.credential = credential;
-      p.confirmCode = confirmCodeFor(p.code, credential.credentialId, credential.publicKey);
+      p.confirmCode = confirmCodeFor(
+        p.code,
+        credential.credentialId,
+        credential.publicKey,
+        relay === null ? undefined : (p.x25519 ?? undefined),
+      );
       p.status = "registered";
       logger.info("端末のパスキーが登録されました。CLI で確認コードを確かめてください");
       return { confirm_code: p.confirmCode };
@@ -305,10 +393,11 @@ export function createPairing(ctx: ApprovalContext): PairingManager {
           db,
           {
             name: p.deviceName,
-            kind: "pc",
+            kind: relay === null ? "pc" : "phone",
             credentialId: p.credential.credentialId,
             publicKey: p.credential.publicKey,
             signCount: p.credential.counter,
+            ...(relay !== null && p.x25519 !== null ? { x25519PublicKey: p.x25519 } : {}),
           },
           "owner:cli",
         );
@@ -319,7 +408,18 @@ export function createPairing(ctx: ApprovalContext): PairingManager {
         }
         throw error;
       }
+      if (relay !== null && p.pairId !== null && p.x25519 !== null) {
+        try {
+          relay.onActivated(device, { pairId: p.pairId, x25519: p.x25519 });
+        } catch (error) {
+          // 中継・スマホに知らせられなければ、有効にしたままにしない（拒否側）
+          revokeDevice(db, device.id, "owner:cli");
+          end(p, "cancelled");
+          throw error;
+        }
+      }
       end(p, "activated");
+      relay?.onClose();
       logger.info({ device_id: device.id }, "端末を有効にしました");
       return toDeviceView(device);
     },

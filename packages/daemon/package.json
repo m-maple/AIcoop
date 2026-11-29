@@ -26,6 +26,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@aicoop/relay": "workspace:*",
     "@types/better-sqlite3": "^9.6.0"
   }
 }

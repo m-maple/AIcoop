@@ -6,6 +6,7 @@ import type { TaskView } from "@aicoop/shared/api";
 import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
 import { AskCeoButton, AskedForNote } from "../components/AskCeo.tsx";
+import { PushPanel } from "../components/PushPanel.tsx";
 import { SafeText } from "../components/text.tsx";
 import {
   Badge,
@@ -210,6 +211,7 @@ function Item({ item, lane }: { readonly item: BoardItem; readonly lane: LaneId 
 }
 
 export function HomeScreen() {
+  const app = useApp();
   const board = useBoard();
   const { reload } = board.setup;
   // 準備の確認は数秒ごとには読まないので、ホームを開くたびに読み直す
@@ -280,7 +282,7 @@ export function HomeScreen() {
       <p className="muted small">
         分け方：あなたの手が要るものを上の2つに、要らないものを下の3つに、自動で入れています。「確認した」はこの端末にだけ覚えます。
       </p>
-      <NotificationPanel />
+      {app.relay !== null ? <PushPanel /> : <NotificationPanel />}
     </>
   );
 }

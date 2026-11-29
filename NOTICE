@@ -19,6 +19,15 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 - @modelcontextprotocol/sdk  MIT License         https://github.com/modelcontextprotocol/typescript-sdk
 - pino                       MIT License         https://github.com/pinojs/pino
 - @simplewebauthn/server     MIT License         https://github.com/MasterKale/SimpleWebAuthn
+- @noble/curves・@noble/hashes・@noble/ciphers
+                             MIT License         https://github.com/paulmillr/noble-curves など
+- qrcode                     MIT License         https://github.com/soldair/node-qrcode
+
+中継（Cloudflare Workers）に組み込むもの
+
+- @block65/webcrypto-web-push MIT License        https://github.com/block65/webcrypto-web-push
+- ws（Node.js で中継を動かすときだけ）
+                             MIT License         https://github.com/websockets/ws
 
 承認アプリ（PWA）に組み込むもの
 

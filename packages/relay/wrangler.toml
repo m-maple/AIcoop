@@ -1,0 +1,30 @@
+# AIcoop の中継（設計書 5.9 の7：自分の Cloudflare アカウントに `wrangler deploy` で置ける）。
+#
+# 置き方：
+#   1. pnpm --filter @aicoop/approver build        # 承認アプリ（スマホ用）を作る
+#   2. npx wrangler secret put VAPID_PRIVATE_KEY     # プッシュ通知の鍵（README の作り方を見る）
+#   3. （任意）npx wrangler secret put REGISTRATION_SECRET  # ほかの人に会社を登録させない合言葉
+#   4. npx wrangler deploy
+#   5. aicoop.yaml の relay.url に、置いた中継の URL（https://...）を書き、aicoop relay register
+name = "aicoop-relay"
+main = "src/worker.ts"
+compatibility_date = "2026-11-01"
+
+[vars]
+# プッシュ通知の VAPID の公開鍵（非圧縮の P-256、base64url）と連絡先
+VAPID_PUBLIC_KEY = ""
+VAPID_SUBJECT = "mailto:owner@example.com"
+
+[assets]
+directory = "../approver/dist"
+binding = "ASSETS"
+# /app/* は Worker が受けて、セキュリティのヘッダーを付けてから配る
+run_worker_first = true
+
+[[durable_objects.bindings]]
+name = "COMPANY"
+class_name = "CompanyObject"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["CompanyObject"]

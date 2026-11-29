@@ -40,6 +40,7 @@ import { tasks } from "../db/schema.ts";
 import { cancelTask, createTask, getTask, InvalidTaskTransitionError } from "../db/tasks.ts";
 import { getUsageState, type UsageState } from "../db/usage.ts";
 import type { AicoopPaths } from "../paths.ts";
+import { RelayError, type RelayService } from "../relay/service.ts";
 import type { RunHandle } from "../run/types.ts";
 import type { Settings } from "../settings/service.ts";
 import type { Setup } from "../setup/service.ts";
@@ -121,6 +122,8 @@ export interface ApiControl {
   readonly settings: Settings;
   /** 準備の画面（5.14 の3） */
   readonly setup: Setup;
+  /** 中継（5.9。`aicoop relay register`・状態） */
+  readonly relay?: RelayService;
 }
 
 /** 道の中で投げて、決まった形の失敗を返す */
@@ -704,6 +707,32 @@ export function createApiApp(control: ApiControl): Hono {
     control.shutdown();
     const body: ShutdownResponse = { ok: true };
     return c.json(body);
+  });
+
+  // 中継（5.9）：状態と、会社の登録（CLI の aicoop relay register・aicoop relay status。D-39）
+  api.get("/relay", requireBearer, (c) => {
+    if (control.relay === undefined) throw new ApiFailure(404, "not_found", "その道はありません");
+    return c.json({ relay: control.relay.status() });
+  });
+  api.post("/relay/register", requireBearer, async (c) => {
+    if (control.relay === undefined) throw new ApiFailure(404, "not_found", "その道はありません");
+    const body = await readJson(c);
+    const b = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+    if (Object.keys(b).some((k) => k !== "registration_secret")) {
+      throw invalid("書けるのは registration_secret だけです");
+    }
+    const secret = b.registration_secret;
+    if (secret !== undefined && (typeof secret !== "string" || secret.length > 512)) {
+      throw invalid("registration_secret は512文字までの文字列にしてください");
+    }
+    try {
+      return c.json({ relay: await control.relay.register(secret as string | undefined) }, 201);
+    } catch (error) {
+      if (error instanceof RelayError) {
+        throw new ApiFailure(error.status === 502 ? 422 : 409, "invalid_state", error.message);
+      }
+      throw error;
+    }
   });
 
   // 端末の登録（CLI）・ログイン中の端末・端末・承認の署名（5.8）

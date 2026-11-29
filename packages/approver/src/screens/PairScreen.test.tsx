@@ -1,5 +1,6 @@
-import { fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
+import type { RelayClient } from "../lib/relay.ts";
 import { fail, ok } from "../testing/fake-api.ts";
 import { renderApp } from "../testing/render.tsx";
 import { installFakeWebAuthn, removeWebAuthn } from "../testing/webauthn.ts";
@@ -150,5 +151,61 @@ describe("5.8 の2 端末の登録（aicoop pair --local：/pairing/options → 
     fill("K7P-2QX", "PC\u{202E}");
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(api.count("POST /pairing/options")).toBe(0);
+  });
+});
+
+describe("5.8 の2（P3：スマホ）・D-37：中継から開いた承認アプリでの登録（aicoop pair の QR コード）", () => {
+  function fakeRelayClient() {
+    const listeners: Array<(e: never) => void> = [];
+    const begun: unknown[] = [];
+    const client: RelayClient = {
+      fetch: (() => Promise.reject(new TypeError("x"))) as unknown as typeof fetch,
+      paired: () => false,
+      beginPairing: (invite) => void begun.push(invite),
+      onPaired: (l) => {
+        listeners.push(l as never);
+        return () => {};
+      },
+      subscribePush: async () => {},
+      forget: () => {},
+    };
+    const fire = () =>
+      act(() => {
+        for (const l of listeners) l({} as never);
+      });
+    return { client, begun, fire };
+  }
+  const INVITE = { companyId: "c_01JD6V8X3S0Q5W7KQ9M2T4R6YB", pcPublicKey: "A".repeat(43) };
+
+  test("QR コードの会社と PC の公開鍵でペアリングを始め、確認コードを出す。PC で y が押されると、ログインへ進む", async () => {
+    installFakeWebAuthn();
+    const relay = fakeRelayClient();
+    renderApp({
+      me: null,
+      relay: relay.client,
+      hash: `#/pair?relay=1&c=${INVITE.companyId}&k=${INVITE.pcPublicKey}&code=ABCDE-FGHJK`,
+      routes: {
+        "POST /pairing/options": ok(OPTIONS),
+        "POST /pairing/register": ok({ confirm_code: "482913" }),
+      },
+    });
+    await screen.findByRole("heading", { level: 1, name: "この端末を登録する" });
+    fireEvent.change(screen.getByLabelText(/この端末の名前/), { target: { value: "スマホ" } });
+    fireEvent.click(screen.getByRole("button", { name: "パスキーを作って登録する" }));
+    await screen.findByRole("region", { name: "確認コード" });
+    expect(relay.begun).toEqual([INVITE]);
+    expect(screen.getByText(/PC での確かめを待っています/)).toBeTruthy();
+    await relay.fire();
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "このスマホを登録しました" }),
+    ).toBeTruthy();
+  });
+
+  test("QR コードから開いていない（会社・PC の鍵がない）ときは、コードを入れさせず、aicoop pair の QR コードを読むよう案内する", async () => {
+    const relay = fakeRelayClient();
+    renderApp({ me: null, relay: relay.client, hash: "#/pair?code=ABCDE-FGHJK" });
+    await screen.findByRole("heading", { level: 1, name: "このスマホを登録する" });
+    expect(screen.queryByLabelText("ペアリングのコード")).toBeNull();
+    expect(relay.begun).toEqual([]);
   });
 });

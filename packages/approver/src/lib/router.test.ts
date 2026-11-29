@@ -56,14 +56,26 @@ describe("ハッシュのルーター（サーバーのルートに依存しな�
     expect(parseRoute("#/setup/claude")).toMatchObject({ name: "not-found" });
     expect(parseRoute("#/secrets")).toEqual({ name: "secrets" });
     expect(parseRoute("#/settings/groups.yaml")).toMatchObject({ name: "not-found" });
-    expect(parseRoute("#/pair")).toEqual({ name: "pair", code: null });
-    expect(parseRoute("#/pair?code=ABCDE-FGHJK")).toEqual({ name: "pair", code: "ABCDE-FGHJK" });
+    expect(parseRoute("#/pair")).toEqual({ name: "pair", code: null, relay: null });
+    expect(parseRoute("#/pair?code=ABCDE-FGHJK")).toEqual({
+      name: "pair",
+      code: "ABCDE-FGHJK",
+      relay: null,
+    });
   });
 
   test("5.14 の2の3：#/pair?code= のコードは、ペアリングのコードの形（Crockford の base32 10文字）だけ受け取る", () => {
     // aicoop open が出す形・打った形（ハイフンなし・小文字）は、表示の形（ABCDE-FGHJK）にそろえる
-    expect(parseRoute("#/pair?code=0123456789")).toEqual({ name: "pair", code: "01234-56789" });
-    expect(parseRoute("#/pair?code=abcde-fghjk")).toEqual({ name: "pair", code: "ABCDE-FGHJK" });
+    expect(parseRoute("#/pair?code=0123456789")).toEqual({
+      name: "pair",
+      code: "01234-56789",
+      relay: null,
+    });
+    expect(parseRoute("#/pair?code=abcde-fghjk")).toEqual({
+      name: "pair",
+      code: "ABCDE-FGHJK",
+      relay: null,
+    });
     // 形が違うものは入れない（画面は開くが、コード欄は空）
     for (const bad of [
       "AB12-CD34", // 短い
@@ -76,8 +88,35 @@ describe("ハッシュのルーター（サーバーのルートに依存しな�
       "",
       "ABCDEFGHJK".repeat(5),
     ]) {
-      expect(parseRoute(`#/pair?code=${bad}`), bad).toEqual({ name: "pair", code: null });
+      expect(parseRoute(`#/pair?code=${bad}`), bad).toEqual({
+        name: "pair",
+        code: null,
+        relay: null,
+      });
     }
+  });
+
+  test("5.8 の2（P3）・D-37：aicoop pair の QR コードの URL から、会社と PC の公開鍵を読む。形が違えば読まない", () => {
+    const k = "A".repeat(43);
+    const c = "c_01JD6V8X3S0Q5W7KQ9M2T4R6YB";
+    expect(parseRoute(`#/pair?relay=1&c=${c}&k=${k}&code=ABCDE-FGHJK`)).toEqual({
+      name: "pair",
+      code: "ABCDE-FGHJK",
+      relay: { companyId: c, pcPublicKey: k },
+    });
+    for (const bad of [
+      `#/pair?c=${c}&k=${k}`,
+      `#/pair?relay=1&c=x&k=${k}`,
+      `#/pair?relay=1&c=${c}&k=short`,
+      `#/pair?relay=1&c=${c}&k=${k}%3D`,
+    ]) {
+      expect((parseRoute(bad) as { relay: unknown }).relay, bad).toBeNull();
+    }
+    expect(
+      parseRoute(
+        hrefOf({ name: "pair", code: "ABCDE-FGHJK", relay: { companyId: c, pcPublicKey: k } }),
+      ),
+    ).toEqual({ name: "pair", code: "ABCDE-FGHJK", relay: { companyId: c, pcPublicKey: k } });
   });
 
   test("ID の形でないもの・種類の違う ID は、見つからない画面（API に渡さない）", () => {
@@ -93,6 +132,6 @@ describe("ハッシュのルーター（サーバーのルートに依存しな�
     expect(hrefOf({ name: "grant", id: G })).toBe(`#/pending/grant/${G}`);
     expect(hrefOf({ name: "task", id: T })).toBe(`#/tasks/${T}`);
     expect(hrefOf({ name: "pending" })).toBe("#/pending");
-    expect(hrefOf({ name: "pair", code: null })).toBe("#/pair");
+    expect(hrefOf({ name: "pair", code: null, relay: null })).toBe("#/pair");
   });
 });
