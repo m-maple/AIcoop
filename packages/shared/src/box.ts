@@ -53,9 +53,9 @@ export interface BoxSecret {
 export interface NetworkPolicy {
   /** Anthropic 宛て（5.2.7）。中身を開かずに素通しする */
   readonly passthroughHosts: readonly string[];
-  /** 道具ゲートのポート（5.3.1）。vm では `aicoop.internal:80` をここへ向ける */
+  /** 道具ゲートのポート（5.3.1）。vm では `aicoop.internal:80` を、srt では `127.0.0.1:<ポート>` をここへ向ける */
   readonly gatewayPort: number;
-  /** 資格プロキシ（vm のみ）。箱から外へ出る HTTP/HTTPS のリクエストごとに呼ばれる */
+  /** 資格プロキシ（vm・srt。D-54）。箱から外へ出る HTTP/HTTPS のリクエストごとに呼ばれる */
   readonly onRequest: (req: ProxiedRequest) => Promise<ProxyDecision>;
 }
 

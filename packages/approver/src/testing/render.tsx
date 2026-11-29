@@ -1,6 +1,7 @@
 /**
  * テスト用：承認アプリ全体を、偽の API・偽のパスキー・決まった時計で描く。
  */
+import type { MeResponse } from "@aicoop/shared/api";
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
 import { App } from "../App.tsx";
@@ -21,7 +22,7 @@ export interface RenderOptions {
   readonly hash?: string;
   readonly routes?: Record<string, FakeHandler>;
   /** ログインしていない（`/auth/me` が 401）なら null */
-  readonly me?: typeof ME | null;
+  readonly me?: MeResponse | null;
   readonly storage?: Storage;
   readonly now?: () => number;
   readonly api?: FakeApi;

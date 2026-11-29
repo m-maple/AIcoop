@@ -103,7 +103,10 @@ export interface ApprovalHarness {
   login(auth: SoftAuthenticator): Promise<string>;
 }
 
-export function approvalHarness(): ApprovalHarness {
+export function approvalHarness(
+  opts: { readonly localPasskey?: boolean | (() => boolean) } = {},
+): ApprovalHarness {
+  const { localPasskey } = opts;
   const { db, clock } = memoryDb();
   const hold = fakeTarget(db);
   const targets: ApprovalTargets = { hold };
@@ -114,6 +117,9 @@ export function approvalHarness(): ApprovalHarness {
     port: () => TEST_PORT,
     company: () => TEST_COMPANY,
     targets: () => targets,
+    ...(localPasskey !== undefined && {
+      localPasskey: typeof localPasskey === "function" ? localPasskey : () => localPasskey,
+    }),
   });
   return {
     db,

@@ -9,8 +9,6 @@ import { cleanBlock } from "./text.ts";
 /** ID ごとに、決まった直し方（メッセージに書ききれないもの） */
 const FIX_HINTS: Readonly<Record<string, string>> = {
   "E-002": "box: none の部署（ceo）には、役職 ceo の社員を1人だけ置いてください",
-  "E-003":
-    "box: srt の部署の社員には、サービスの操作を許可できません。操作が要るなら、その部署を box: vm にしてください",
   "E-004":
     "部長（role: manager）は group: executives に置き、manages に担当の部署を1つ書いてください",
   "E-005":

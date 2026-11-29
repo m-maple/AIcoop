@@ -17,7 +17,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { aicoopPaths } from "../paths.ts";
 import { createStartRun } from "../run/execute.ts";
 import { setSecret } from "../secrets/store.ts";
-import { type Browser, browser } from "../testing/browser.ts";
+import { type Browser, browser, sessionFromSetCookie } from "../testing/browser.ts";
 import { P2_FILES, writeCompanyFiles } from "../testing/company-config.ts";
 import { FakeBoxDriver, type FakeClaude, fakeEvents } from "../testing/fake-box.ts";
 import { base64url, fakeServices, rfc2822 } from "../testing/fake-services.ts";
@@ -349,6 +349,41 @@ describe("P3 の完了条件：S-1（メール作成AIの送信が保留にな�
       tamper = null;
     }
     expect((await api({ path: `/holds/${holdId}` })).json.hold.status).toBe("pending_owner");
+  }, 30_000);
+
+  it("5.8 の9・D-60〜D-62 拒否：スマホ（中継）からは、パスキーなしのログイン・確定の道を使えない（PC のパスキーなしのセッションに出した payload も、スマホでは効かない）", async () => {
+    // PC はパスキーなし（既定）。トークンは CLI の Bearer だけが出せる
+    const issued = await api({ method: "POST", path: "/auth/local/token", body: {} });
+    expect(issued.status, JSON.stringify(issued.json)).toBe(201);
+    const token = issued.json.token as string;
+    // スマホから: 道がないもの（404）。トークンは使われない
+    expect((await mobile.get("/auth/local")).status).toBe(404);
+    expect((await mobile.post("/auth/local/login", { token })).status).toBe(404);
+    expect((await mobile.post("/auth/local/token", {})).status).toBe(401);
+    // PC のブラウザで、同じトークンでパスキーなしのセッションを作り、payload を出す
+    const login = await owner.post("/auth/local/login", { token });
+    expect(login.status).toBe(200);
+    owner.session = sessionFromSetCookie(login);
+    const local = await owner.post("/approvals/intent", {
+      type: "hold",
+      id: holdId,
+      decision: "approve",
+    });
+    expect(local.status, local.text).toBe(200);
+    expect(local.json.options).toBeNull();
+    // スマホ（パスキーでログインした端末）が、その payload を確定・署名しようとしても効かない
+    const confirm = await mobile.post("/approvals/confirm", { payload: local.json.payload });
+    expect(confirm.status).toBe(404);
+    const mine = await phoneIntent(holdId);
+    const response = mobile.auth.getAssertion(mine.options);
+    const assert = await mobile.post("/approvals/assert", {
+      payload: local.json.payload,
+      response,
+    });
+    expect(assert.status).toBe(400);
+    expect(assert.json.error).toBe("payload_mismatch");
+    expect((await api({ path: `/holds/${holdId}` })).json.hold.status).toBe("pending_owner");
+    owner.session = null;
   }, 30_000);
 
   it("5.8 の受け入れ条件：表示したものと違う payload（書き換えたもの）に署名しても、PC が拒否する", async () => {

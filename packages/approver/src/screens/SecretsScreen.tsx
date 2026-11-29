@@ -26,6 +26,7 @@ import {
   SECRET_KINDS,
   secretValue,
 } from "../lib/secret-form.ts";
+import { signPhrase } from "../lib/sign-words.ts";
 
 export function SecretsScreen() {
   const app = useApp();
@@ -92,7 +93,7 @@ export function SecretsScreen() {
       <p>
         AI
         社員が使うサービスの資格（トークンなど）を登録・置き換え・削除します。資格の中身は、この画面にも
-        記録にも出しません。どの変更も、パスキーで署名してから保存します。
+        記録にも出しません。どの変更も、{signPhrase(app.passkeyless)}してから保存します。
       </p>
 
       <section aria-labelledby="secrets-heading">
@@ -215,7 +216,8 @@ export function SecretsScreen() {
             変更を作る
           </button>
           <p className="muted small">
-            押すと、入力した中身はすぐにこの画面から消します。そのあと、パスキーで署名するまで資格は変わりません。
+            押すと、入力した中身はすぐにこの画面から消します。そのあと、
+            {signPhrase(app.passkeyless)}するまで資格は変わりません。
           </p>
         </form>
         {problem !== null && (

@@ -499,7 +499,7 @@ describe("6.10 設定の検証", () => {
     });
   });
 
-  describe("E-003：box: srt の部署", () => {
+  describe("D-53：box: srt の部署にもサービスの操作を許可できる（E-003 は外した）", () => {
     const design = (role: RoleInput, ceiling: GroupInput["ceiling"] = []) => ({
       groups: { ...baseGroups, design: { name: "デザイン部", box: "srt", ceiling } as GroupInput },
       roles: { ...baseRoles, image: role },
@@ -509,25 +509,14 @@ describe("6.10 設定の検証", () => {
       },
     });
 
-    it("srt の部署の社員の役職が、サービスの操作を許可していなければ通る", () => {
-      expectClean(check(design({ name: "画像担当", allow: [] })));
+    it("srt の部署の社員の役職が web.read を許可していても、部署の上限にあれば通る", () => {
+      expectClean(
+        check(design({ name: "画像担当", allow: [{ op: "web.read" }] }, [{ op: "web.read" }])),
+      );
     });
 
-    it("srt の部署の社員の役職が web.read を許可していたらエラー", () => {
-      const [issue] = expectError(
-        check(design({ name: "画像担当", allow: [{ op: "web.read" }] })),
-        "E-003",
-      );
-      expect(issue?.path).toBe("members.design-image.role");
-      expect(issue?.message).toContain("資格プロキシを通らない");
-    });
-
-    it("srt の部署の上限（ceiling）が空でなければエラー（一時権限で操作が足せてしまう）", () => {
-      const [issue] = expectError(
-        check(design({ name: "画像担当" }, [{ op: "web.read" }])),
-        "E-003",
-      );
-      expect(issue?.path).toBe("groups.design.ceiling");
+    it("srt の部署の上限（ceiling）が空でなくても通る", () => {
+      expectClean(check(design({ name: "画像担当" }, [{ op: "web.read" }])));
     });
   });
 

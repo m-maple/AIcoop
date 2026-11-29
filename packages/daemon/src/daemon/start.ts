@@ -387,7 +387,13 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         // 5.11：CEO（箱なし）はホストの claude を動かす
         none: createHostDriver(),
         // 5.1.2・D-50：srt の箱（Linux・macOS。Windows は WSL2 の中で動かす）
-        ...(process.platform === "win32" ? {} : { srt: createDaemonSrtDriver(home) }),
+        ...(process.platform === "win32"
+          ? {}
+          : {
+              srt: createDaemonSrtDriver(home, (error) =>
+                logger.error({ err: error }, "資格プロキシの判定で例外が起きました"),
+              ),
+            }),
       } satisfies BoxDrivers);
     // 5.12：ホストの道具。起動したら、道具待ちのタスクを順番待ちに戻す
     hostTools = createHostToolManager({
@@ -469,6 +475,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       targets: () => approvalTargets,
       relayPairing: relay.pairingMode,
       onDeviceRevoked: (device) => relay.deviceRevoked(device),
+      // 5.8 の9・D-60：PC のブラウザでパスキーが要るか（読み直しのたびに変わる）
+      localPasskey: () => config.aicoop.approver.local_passkey,
     });
     relay.setPairing(approvals.relayPairing, approvals);
 

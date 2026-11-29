@@ -11,6 +11,7 @@ import type {
   ApiErrorCode,
   ApprovalAssertRequest,
   ApprovalAssertResponse,
+  ApprovalConfirmRequest,
   ApprovalIntentRequest,
   ApprovalIntentResponse,
   AskCeoResponse,
@@ -42,6 +43,8 @@ import type {
   ListTasksResponse,
   ListTicketsResponse,
   ListToolPinsResponse,
+  LocalLoginModeResponse,
+  LocalLoginRequest,
   LoginOptionsResponse,
   LoginVerifyRequest,
   LoginVerifyResponse,
@@ -200,6 +203,9 @@ export function createApiClient(options: ApiClientOptions = {}) {
     logout: () => post<LogoutResponse>("/auth/logout"),
     loginOptions: () => post<LoginOptionsResponse>("/auth/login/options"),
     loginVerify: (req: LoginVerifyRequest) => post<LoginVerifyResponse>("/auth/login/verify", req),
+    // 5.8 の9の2・D-61：PC のパスキーなしのログイン
+    localMode: () => get<LocalLoginModeResponse>("/auth/local"),
+    localLogin: (req: LocalLoginRequest) => post<MeResponse>("/auth/local/login", req),
     pairingOptions: (req: PairingOptionsRequest) =>
       post<PairingOptionsResponse>("/pairing/options", req),
     pairingRegister: (req: PairingRegisterRequest) =>
@@ -234,6 +240,9 @@ export function createApiClient(options: ApiClientOptions = {}) {
       post<ApprovalIntentResponse>("/approvals/intent", req),
     approvalAssert: (req: ApprovalAssertRequest) =>
       post<ApprovalAssertResponse>("/approvals/assert", req),
+    // 5.8 の9の3・D-62：パスキーなしのセッションで、確かめの窓のあとに確定する
+    approvalConfirm: (req: ApprovalConfirmRequest) =>
+      post<ApprovalAssertResponse>("/approvals/confirm", req),
 
     // ---- 利用枠・記録・端末 ----
     usage: () => get<UsageResponse>("/usage"),

@@ -81,9 +81,11 @@ export function ConfigChangeReview(props: ConfigChangeReviewProps) {
     <section className="change-review" aria-labelledby="change-heading">
       <h2 id="change-heading">差分</h2>
       <p className="muted small">
-        保存するには、この差分を確かめてから、パスキーで署名します（権限が広がるかどうかに関わらず、
-        すべての保存で署名します）。この変更は{" "}
-        {formatDateTime(props.expiresAt, { now: app.now(), timeZone: app.timeZone })} まで有効です。
+        {app.passkeyless
+          ? "保存するには、この差分を確かめてから、確かめの窓で確定します（権限が広がるかどうかに関わらず、すべての保存で確かめます）。"
+          : "保存するには、この差分を確かめてから、パスキーで署名します（権限が広がるかどうかに関わらず、すべての保存で署名します）。"}
+        この変更は {formatDateTime(props.expiresAt, { now: app.now(), timeZone: app.timeZone })}{" "}
+        まで有効です。
       </p>
       {summary.files.map((f) => (
         <div key={f.path} className="change-file">
@@ -120,10 +122,10 @@ export function ConfigChangeReview(props: ConfigChangeReviewProps) {
             </p>
           </>
         }
-        approveLabel="パスキーで署名して保存する"
+        approveLabel="保存する"
         rejectTitle="この変更を取り消しますか？"
         rejectBody={<p>ファイルは書き換えません。</p>}
-        rejectLabel="パスキーで署名して取り消す"
+        rejectLabel="取り消す"
         onSettled={props.onSettled}
         statusText={statusText}
         {...SAVE_TEXTS}
@@ -162,7 +164,8 @@ export function SecretChangeReview(props: SecretChangeReviewProps) {
         {what}。資格の中身は、この画面にも要約にも出しません。
       </p>
       <p className="muted small">
-        パスキーで署名するまで、資格は変わりません。この変更は{" "}
+        {app.passkeyless ? "確かめの窓で確定するまで" : "パスキーで署名するまで"}
+        、資格は変わりません。この変更は{" "}
         {formatDateTime(props.expiresAt, { now: app.now(), timeZone: app.timeZone })} まで有効です。
       </p>
       <ApprovalPanel
@@ -178,10 +181,10 @@ export function SecretChangeReview(props: SecretChangeReviewProps) {
               "動いている実行には、すでに渡したトークンが残ります（最長1時間）。"}
           </p>
         }
-        approveLabel="パスキーで署名して保存する"
+        approveLabel="保存する"
         rejectTitle="この資格の変更を取り消しますか？"
         rejectBody={<p>資格は変えません。</p>}
-        rejectLabel="パスキーで署名して取り消す"
+        rejectLabel="取り消す"
         onSettled={props.onSettled}
         statusText={statusText}
         {...SAVE_TEXTS}

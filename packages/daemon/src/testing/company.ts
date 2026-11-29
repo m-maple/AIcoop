@@ -22,14 +22,33 @@ export interface TestCompany {
 }
 
 /**
+ * 雛形の開発部・営業部を `box: vm` にする（雛形では box を書かず srt。D-53）。開発部は、雛形のコメントの
+ * memory_mib・cpus・packages も外す。
+ * このヘルパーを使う既存のテストは vm の箱（偽のドライバー）を前提にしているため
+ */
+/** 雛形の開発部の、コメントにしてある vm の行（box・memory_mib・cpus・packages） */
+const VM_LINES = /^( {4})# ((?:box: vm|memory_mib: |cpus: |packages: ).*)$/gm;
+
+export function templateGroupsAsVm(target: string, text: string): string {
+  if (target !== "groups.yaml") return text;
+  const next = text
+    .replace(VM_LINES, "$1$2")
+    .replace('    name: "営業部"\n', '    name: "営業部"\n    box: vm\n');
+  if (next === text) throw new Error("雛形の groups.yaml を box: vm にできません");
+  return next;
+}
+
+/**
  * `aicoop init` がするように、雛形を置き換えて `home` に置く。
  * `files` に書いたファイルは、雛形のかわりにその中身にする（home からの相対パス → 中身）。
+ * `box` が `"vm"`（既定）なら、雛形の開発部・営業部を `box: vm` にする（`templateGroupsAsVm`）
  */
 export function createTestCompany(
   home: string,
   opts: {
     readonly transform?: (target: string, text: string) => string;
     readonly files?: Readonly<Record<string, string>>;
+    readonly box?: "vm" | "template";
   } = {},
 ): TestCompany {
   const companyId = newId("company");
@@ -40,7 +59,8 @@ export function createTestCompany(
     writeFileSync(path, text);
   };
   for (const file of initTemplateFiles()) {
-    const text = renderInitTemplate(file.target, readFileSync(file.source, "utf8"), values);
+    const rendered = renderInitTemplate(file.target, readFileSync(file.source, "utf8"), values);
+    const text = (opts.box ?? "vm") === "vm" ? templateGroupsAsVm(file.target, rendered) : rendered;
     write(file.target, opts.transform ? opts.transform(file.target, text) : text);
   }
   for (const [relative, text] of Object.entries(opts.files ?? {})) write(relative, text);

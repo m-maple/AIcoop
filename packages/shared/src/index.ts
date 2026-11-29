@@ -1,3 +1,4 @@
+export { isBlockedAddress } from "./address.ts";
 export {
   AUDIT_MIN_RETENTION_DAYS,
   type AuditActor,
