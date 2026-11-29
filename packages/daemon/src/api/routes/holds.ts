@@ -1,5 +1,5 @@
 /**
- * ローカルAPI（9.2）の保留と一時権限：`GET /holds`・`GET /holds/{id}`・`GET /grants`。
+ * ローカルAPI（9.2）の保留と一時権限と依頼票：`GET /holds`・`GET /holds/{id}`・`GET /grants`・`GET /tickets`。
  *
  * 形は `@aicoop/shared/api` の `ListHoldsResponse`・`GetHoldResponse`・`ListGrantsResponse`。
  * 認証（Bearer・クッキー）と Host の確かめは、server.ts の前段で済んでいる。
@@ -14,7 +14,9 @@ import type {
   GetHoldResponse,
   ListGrantsResponse,
   ListHoldsResponse,
+  ListTicketsResponse,
   ListToolPinsResponse,
+  TicketView,
 } from "@aicoop/shared/api";
 import type { Context, Hono } from "hono";
 import { GRANT_STATUSES, type GrantStatus, isGrantStatus, listGrants } from "../../db/grants.ts";
@@ -26,6 +28,13 @@ import {
   listHolds,
 } from "../../db/holds.ts";
 import type { StateDb } from "../../db/open.ts";
+import {
+  isTicketStatus,
+  listTickets,
+  TICKET_STATUSES,
+  type Ticket,
+  type TicketStatus,
+} from "../../db/tickets.ts";
 import { listToolPinViews } from "../../gateway/tool-pin-approvals.ts";
 import { toGrantView, toHoldDetailView, toHoldView } from "../../holds/views.ts";
 import type { AicoopPaths } from "../../paths.ts";
@@ -114,4 +123,45 @@ export function registerHoldRoutes(api: Hono, deps: HoldRoutesDeps): void {
     };
     return c.json(body);
   });
+
+  // 9.2：依頼票の一覧（5.6）
+  api.get("/tickets", (c) => {
+    const statuses = parseStatuses<TicketStatus>(
+      c.req.query("status"),
+      TICKET_STATUSES,
+      isTicketStatus,
+    );
+    if (!statuses.ok) return fail(c, 400, { error: "invalid_input", message: statuses.message });
+    const limit = parseLimit(c.req.query("limit"));
+    if (!limit.ok) return fail(c, 400, { error: "invalid_input", message: limit.message });
+    const body: ListTicketsResponse = {
+      tickets: listTickets(deps.db, {
+        ...(statuses.value !== undefined && { statuses: statuses.value }),
+        limit: limit.value,
+      }).map(toTicketView),
+    };
+    return c.json(body);
+  });
+}
+
+export function toTicketView(t: Ticket): TicketView {
+  return {
+    id: t.id,
+    from_group: t.fromGroup,
+    from_member: t.fromMember,
+    from_task_id: t.fromTaskId,
+    from_thread: t.fromThread,
+    to_group: t.toGroup,
+    purpose: t.purpose,
+    context: t.context,
+    done_when: t.doneWhen,
+    reply_as: t.replyAs,
+    depth: t.depth,
+    thread: t.thread,
+    status: t.status,
+    assigned_member: t.assignedMember,
+    manager_comment: t.managerComment,
+    created_at: t.createdAt,
+    done_at: t.doneAt,
+  };
 }

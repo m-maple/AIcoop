@@ -167,8 +167,10 @@ export const tickets = sqliteTable(
     assignedMember: text("assigned_member"),
     createdAt: text("created_at").notNull(),
     doneAt: text("done_at"),
+    /** 部長のコメント（版4。却下の理由を依頼元に届ける。D-45） */
+    managerComment: text("manager_comment"),
   },
-  (t) => [index("tickets_status").on(t.status)],
+  (t) => [index("tickets_status").on(t.status), index("tickets_from").on(t.fromGroup, t.createdAt)],
 );
 
 export const approvals = sqliteTable("approvals", {

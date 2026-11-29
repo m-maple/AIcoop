@@ -12,8 +12,7 @@
  *
  * 引数は CEO（Z2：半分だけ信頼する）から来る。型・上限に合わないものは invalid_input にする。
  */
-import { closeSync, fstatSync, lstatSync, openSync, readSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import {
   type CompanyConfig,
   fenceExternalText,
@@ -32,6 +31,7 @@ import type { StateDb } from "../db/open.ts";
 import { tasks } from "../db/schema.ts";
 import { createTask, getTask, listTasks, type Task, taskResultFiles } from "../db/tasks.ts";
 import { getUsageState } from "../db/usage.ts";
+import { safeSegments, walkToFile } from "../files/safe-files.ts";
 import type { AicoopPaths } from "../paths.ts";
 import { hasUnsafeChar } from "./report-result.ts";
 import type { GatewayTool, GatewayToolResult } from "./server.ts";
@@ -468,7 +468,7 @@ export function readResultFiles(
       skip("作業フォルダの中のパスでないので読みませんでした");
       continue;
     }
-    const resolved = walk(workDir, segments);
+    const resolved = walkToFile(workDir, segments);
     if (typeof resolved !== "string") {
       skip(resolved.note);
       continue;
@@ -486,34 +486,6 @@ export function readResultFiles(
     out.push({ path, text: read.text, note: null, truncated: read.truncated });
   }
   return out;
-}
-
-function safeSegments(path: string): string[] | null {
-  if (path === "" || path.length > 4096) return null;
-  if (path.startsWith("/") || path.includes("\\") || /[\p{Cc}\p{Cf}]/u.test(path)) return null;
-  if (path.includes(":")) return null;
-  const segments = path.split("/");
-  if (segments.some((s) => s === "" || s === "." || s === "..")) return null;
-  return segments;
-}
-
-function walk(workDir: string, segments: readonly string[]): string | { note: string } {
-  let current = workDir;
-  for (const [i, segment] of segments.entries()) {
-    current = join(current, segment);
-    let st: ReturnType<typeof lstatSync>;
-    try {
-      st = lstatSync(current);
-    } catch {
-      return { note: "ありません" };
-    }
-    if (st.isSymbolicLink()) return { note: "リンクなので読みませんでした" };
-    const last = i === segments.length - 1;
-    if (!last && !st.isDirectory()) return { note: "ありません" };
-    if (last && st.isDirectory()) return { note: "フォルダなので中身は読みませんでした" };
-    if (last && !st.isFile()) return { note: "ふつうのファイルでないので読みませんでした" };
-  }
-  return current;
 }
 
 /** 先頭から `max` バイトまで読み、テキストなら返す。テキストでなければ null */

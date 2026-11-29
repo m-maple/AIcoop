@@ -163,6 +163,66 @@ export const CEO_FILES: CompanyFiles = {
   },
 };
 
+/**
+ * 依頼票の会社（5.6、S-3）：開発部 → マーケ部 → デザイン部 → 営業部 と一方向に依頼できる。
+ * - マーケ部 marketing には部長 mgr-marketing がいる（依頼票は部長のレビューを通る）
+ * - デザイン部 design・営業部 sales には部長がいない（intake_member に振る）
+ * - 受け手のいない部署 solo（部長も intake_member もいない）
+ */
+export const TICKET_FILES: CompanyFiles = {
+  groups: {
+    dev: {
+      name: "開発部",
+      box: "vm",
+      intake_member: "dev-implementer",
+      can_request: ["marketing", "solo"],
+      ceiling: [{ op: "github.repo.read", params: { repo: ["myorg/*"] } }],
+    },
+    marketing: {
+      name: "マーケ部",
+      box: "vm",
+      intake_member: "marketing-sns",
+      can_request: ["design"],
+      ceiling: [{ op: "web.read" }],
+    },
+    design: {
+      name: "デザイン部",
+      box: "vm",
+      intake_member: "design-image",
+      can_request: ["sales"],
+    },
+    sales: {
+      name: "営業部",
+      box: "vm",
+      intake_member: "sales-researcher",
+      ceiling: [{ op: "web.read" }],
+    },
+    solo: { name: "受け手のいない部署", box: "vm" },
+    executives: { name: "役員室", box: "vm", ceiling: [] },
+  },
+  roles: {
+    implementer: { name: "実装担当", allow: [{ op: "github.repo.read" }] },
+    sns: { name: "SNS担当", allow: [{ op: "web.read" }] },
+    analyst: { name: "分析担当", allow: [{ op: "web.read" }] },
+    designer: { name: "デザイン担当", allow: [] },
+    researcher: { name: "調査担当", allow: [{ op: "web.read" }] },
+    manager: { name: "部長", allow: [] },
+  },
+  members: {
+    "dev-implementer": { name: "実装AI", group: "dev", role: "implementer" },
+    "marketing-sns": { name: "SNS担当AI", group: "marketing", role: "sns" },
+    "marketing-analyst": { name: "分析AI", group: "marketing", role: "analyst" },
+    "design-image": { name: "画像AI", group: "design", role: "designer" },
+    "sales-researcher": { name: "調査AI", group: "sales", role: "researcher" },
+    "mgr-marketing": {
+      name: "マーケ部長AI",
+      group: "executives",
+      role: "manager",
+      manages: "marketing",
+    },
+  },
+};
+
 function writeText(path: string, content: string): void {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, content);

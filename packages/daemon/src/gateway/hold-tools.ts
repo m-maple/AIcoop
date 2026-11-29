@@ -8,6 +8,7 @@
  * どの道具も、その実行の Claude Code が動いているあいだだけ受け付ける（`active`。report_result と同じ）。
  * 引数は箱の中から来る（Z3）。型・上限に合わないものは invalid_input にする。
  */
+import { ID_PATTERN } from "@aicoop/shared";
 import { listGrants } from "../db/grants.ts";
 import { listHolds } from "../db/holds.ts";
 import { requestAccess, requestAccessInputSchema } from "../holds/access.ts";
@@ -68,18 +69,24 @@ function reviewDecisionTool(ctx: HoldToolsContext): GatewayTool {
   return {
     name: "review_decision",
     description:
-      "担当する部署の、保留（h_...）・一時権限の申請（g_...）のレビュー結果を返します。pass は「オーナーの承認に進める」で、承認ではありません。reject は却下です。comment（理由）は必須です。",
+      "担当する部署の、保留（h_...）・一時権限の申請（g_...）・依頼票（k_...）のレビュー結果を返します。保留・申請の pass は「オーナーの承認に進める」で、承認ではありません。依頼票の pass は「受ける」で、assign_to（受け手の社員ID）が要ります。reject は却下です。comment（理由）は必須です。",
     inputSchema: {
       type: "object",
       properties: {
-        item_id: { type: "string", description: "保留（h_...）か一時権限の申請（g_...）の ID" },
+        item_id: {
+          type: "string",
+          description: "保留（h_...）・一時権限の申請（g_...）・依頼票（k_...）の ID",
+        },
         decision: { type: "string", enum: ["pass", "reject"] },
         comment: {
           type: "string",
           maxLength: MAX_COMMENT_CHARS,
           description: `理由（必須。${MAX_COMMENT_CHARS}文字まで）。オーナーに見せます`,
         },
-        assign_to: { type: "string", description: "依頼票のときだけ（P4 から）" },
+        assign_to: {
+          type: "string",
+          description: "依頼票を pass するときだけ（必須）。依頼先の部署の社員ID",
+        },
       },
       required: ["item_id", "decision", "comment"],
       additionalProperties: false,
@@ -95,7 +102,9 @@ function reviewDecisionTool(ctx: HoldToolsContext): GatewayTool {
       if (unknown.length > 0)
         return invalid("使える引数は item_id・decision・comment・assign_to だけです");
       if (typeof a.item_id !== "string" || !/^[hgk]_[0-9A-Z]{26}$/.test(a.item_id)) {
-        return invalid("item_id は保留（h_...）か一時権限の申請（g_...）の ID にしてください");
+        return invalid(
+          "item_id は保留（h_...）・一時権限の申請（g_...）・依頼票（k_...）の ID にしてください",
+        );
       }
       if (a.decision !== "pass" && a.decision !== "reject") {
         return invalid("decision は pass か reject にしてください");
@@ -113,11 +122,18 @@ function reviewDecisionTool(ctx: HoldToolsContext): GatewayTool {
       if (a.assign_to !== undefined && !a.item_id.startsWith("k_")) {
         return invalid("assign_to は依頼票（k_...）のときだけ書けます");
       }
+      if (
+        a.assign_to !== undefined &&
+        (typeof a.assign_to !== "string" || !ID_PATTERN.test(a.assign_to))
+      ) {
+        return invalid("assign_to は社員ID（英小文字・数字・ハイフン）で書いてください");
+      }
       const outcome = reviewDecision(ctx.deps, {
         managerId: ctx.memberId,
         itemId: a.item_id,
         decision: a.decision,
         comment,
+        ...(typeof a.assign_to === "string" && { assignTo: a.assign_to }),
       });
       if (!outcome.ok) return outcome;
       return {
@@ -126,15 +142,20 @@ function reviewDecisionTool(ctx: HoldToolsContext): GatewayTool {
           ok: true,
           item_id: outcome.itemId,
           status: outcome.status,
-          message:
-            outcome.status === "pending_owner"
-              ? "オーナーの承認に進めました（まだ承認されていません）。report_result で、レビューしたことを報告してください。"
-              : "却下しました。report_result で、レビューしたことを報告してください。",
+          message: REVIEW_MESSAGES[outcome.status] ?? REVIEW_MESSAGES.rejected,
         },
       };
     }),
   };
 }
+
+const REVIEW_MESSAGES: Readonly<Record<string, string>> = {
+  pending_owner:
+    "オーナーの承認に進めました（まだ承認されていません）。report_result で、レビューしたことを報告してください。",
+  accepted:
+    "依頼票を受けました。受け手の社員にタスクを作りました。report_result で、レビューしたことを報告してください。",
+  rejected: "却下しました。report_result で、レビューしたことを報告してください。",
+};
 
 // ---- list_my_holds ----
 
