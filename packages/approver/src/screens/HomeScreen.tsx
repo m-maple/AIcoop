@@ -23,7 +23,7 @@ import { type NotifyPermission, readNotifyOff, writeNotifyOff } from "../lib/not
 import { useNow } from "../lib/polling.ts";
 import { hrefOf } from "../lib/router.ts";
 import { deadline } from "../lib/time.ts";
-import { GrantLine, HoldLine } from "./PendingScreen.tsx";
+import { GrantLine, HoldLine, ToolPinLine } from "./PendingScreen.tsx";
 
 interface LaneInfo {
   readonly id: LaneId;
@@ -174,6 +174,15 @@ function Item({ item, lane }: { readonly item: BoardItem; readonly lane: LaneId 
           className={`pending-item board-link lane-${lane}`}
         >
           <GrantLine grant={item.grant} />
+        </a>
+      );
+    case "tool_pin":
+      return (
+        <a
+          href={hrefOf({ name: "tool-pin", id: item.pin.id })}
+          className={`pending-item board-link lane-${lane}`}
+        >
+          <ToolPinLine pin={item.pin} />
         </a>
       );
     case "setup":
