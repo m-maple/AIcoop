@@ -1,11 +1,13 @@
 /**
  * srt（Anthropic sandbox-runtime）に `--settings` で渡す、箱ごとの設定（5.1.4、5.1.7 の4、D-50・D-51）。
  *
- * - ネットワーク：許可リストは `anthropic_passthrough_hosts` と道具ゲート（`127.0.0.1:<ポート>`）だけ（5.1.4）
+ * - ネットワーク：srt 自身のプロキシは使わず、箱の資格プロキシ（proxy.ts）のポートを `httpProxyPort`・
+ *   `socksProxyPort` に渡す。箱の中からつなげるのはそのポートだけになる（5.1.4、D-54）。許可リスト
+ *   （`anthropic_passthrough_hosts` と道具ゲート）は、srt のネットワークの制限を有効にするために書く
  * - 書き込み：作業フォルダ・ホーム（BoxSpec の書き込めるマウント）と、箱の一時フォルダだけ
  * - 読み取り：`daemon.home` とオーナーのホームを禁止し（`denyRead`）、その中ではマウント・一時フォルダ・
  *   ホストの道具（Claude Code・Node.js・srt）のフォルダだけを許す（`allowRead`）
- * - 資格は受け取らない（srt の通信は資格プロキシを通らない。5.1.2、5.2.2 の2）
+ * - 資格は資格プロキシが持ち、この設定ファイルには入れない（D-54）
  *
  * srt はパスにワイルドカード（`*`・`?`・`[`・`]`）があるとパターンとして読むので、そういうパスは使わない（拒否側）。
  * srt の箱はホストのパスをそのまま使う（5.1.7 の4）ので、ホストと箱の中で違うパスのマウントは作れない。
@@ -22,6 +24,8 @@ export interface SrtSettingsInput {
   readonly allowRead: readonly string[];
   /** 箱の一時フォルダ（`TMPDIR`。書き込める） */
   readonly tmpDir: string;
+  /** 箱の資格プロキシのポート（`127.0.0.1`。D-54） */
+  readonly proxyPort: number;
 }
 
 /** srt の設定ファイルの中身（使うキーだけ） */
@@ -29,6 +33,8 @@ export interface SrtSettings {
   readonly network: {
     readonly allowedDomains: readonly string[];
     readonly deniedDomains: readonly string[];
+    readonly httpProxyPort: number;
+    readonly socksProxyPort: number;
     readonly allowLocalBinding: false;
     readonly allowAllUnixSockets: false;
   };
@@ -51,11 +57,8 @@ export function buildSrtSettings(input: SrtSettingsInput): SrtSettings {
   if (spec.kind !== "srt") {
     throw new TypeError(`この箱のドライバーは srt だけを作ります（kind: ${String(spec.kind)}）`);
   }
-  if (spec.secrets.length > 0) {
-    // 値は出さない（5.2.8、11.5）
-    throw new TypeError(
-      "srt の箱には資格を渡せません（srt の通信は資格プロキシを通らないので、サービスの操作を許可できません。5.1.2）",
-    );
+  if (!Number.isInteger(input.proxyPort) || input.proxyPort < 1 || input.proxyPort > 65535) {
+    throw new RangeError("資格プロキシのポートが不正です");
   }
 
   const writable: string[] = [];
@@ -88,6 +91,8 @@ export function buildSrtSettings(input: SrtSettingsInput): SrtSettings {
     network: {
       allowedDomains: unique([...passthrough, gatewayAllowEntry(spec.network.gatewayPort)]),
       deniedDomains: [],
+      httpProxyPort: input.proxyPort,
+      socksProxyPort: input.proxyPort,
       allowLocalBinding: false,
       allowAllUnixSockets: false,
     },

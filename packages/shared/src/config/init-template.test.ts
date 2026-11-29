@@ -70,9 +70,9 @@ describe("aicoop init の雛形（6.1、9.1）", () => {
     if (!result.ok) return;
     const { config } = result;
     expect(config.aicoop.company).toEqual({ id: values.companyId, name: values.companyName });
-    // P1 で有効なのは box: vm の部署だけ
+    // D-53：部署は box を書かず、既定の srt で動く
     expect(Object.values(config.groups).map((g) => g.box)).toEqual(
-      Object.values(config.groups).map(() => "vm"),
+      Object.values(config.groups).map(() => "srt"),
     );
     // cron トリガーの例は、止めた状態で入れておく
     expect(config.triggers.length).toBeGreaterThan(0);

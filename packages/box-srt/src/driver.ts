@@ -10,7 +10,9 @@
  * - 動かせるのは `claude` だけ。作業ディレクトリは書き込めるマウント（作業フォルダ・ホーム）の中だけ
  * - 環境変数は、渡されたものと PATH・LANG だけ。daemon の環境変数は引き継がない
  * - 止めるときは、子のプロセスのグループごと止める（SIGTERM、待っても終わらなければ SIGKILL）
- * - 壊すときは、箱の一時フォルダ（設定ファイルを含む）を消す
+ * - 箱ごとに資格プロキシ（proxy.ts、D-54）を開き、srt の `httpProxyPort`・`socksProxyPort` にそのポートを渡す。
+ *   箱の環境変数には、仮の札・CA の証明書のパス・git の資格ヘルパー（5.1.8 の5）を入れる
+ * - 壊すときは、仮の札を無効にしてプロキシを閉じ、箱の一時フォルダ（設定ファイル・CA の証明書を含む）を消す
  */
 import { type ChildProcess, spawn } from "node:child_process";
 import {
@@ -27,7 +29,9 @@ import {
 import { createRequire } from "node:module";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
+import { rootCertificates } from "node:tls";
 import type { Box, BoxDriver, BoxSpec, ExecHandle, ExecLine } from "@aicoop/shared";
+import { type SrtProxy, type SrtProxyOptions, startSrtProxy } from "./proxy.ts";
 import { assertSafePath, buildSrtSettings } from "./settings.ts";
 
 /** 箱の中で NO_PROXY を外すのに使う（Linux・macOS のどちらにもある） */
@@ -58,7 +62,27 @@ export interface SrtDriverOptions {
   readonly platform?: NodeJS.Platform;
   /** SIGTERM のあと、SIGKILL にするまで待つ時間（ミリ秒、既定 5000） */
   readonly killWaitMs?: number;
+  /** 資格プロキシの判定（`network.onRequest`）・外への送信で例外が起きたときに呼ぶ。ログ用 */
+  readonly onProxyError?: (error: unknown) => void;
+  /** テスト用：資格プロキシの名前の引き方・届いてはならないアドレス・信じる CA を差し替える */
+  readonly proxy?: Pick<
+    SrtProxyOptions,
+    "resolve" | "isBlocked" | "upstreamCa" | "passthroughPort"
+  >;
 }
+
+/** 箱に CA を信じさせる環境変数（D-54）。NODE_EXTRA_CA_CERTS は足すだけなので CA だけ、ほかは丸ごと差し替えるので束 */
+const CA_ONLY_ENV = ["NODE_EXTRA_CA_CERTS"] as const;
+const CA_BUNDLE_ENV = [
+  "SSL_CERT_FILE",
+  "CURL_CA_BUNDLE",
+  "REQUESTS_CA_BUNDLE",
+  "GIT_SSL_CAINFO",
+] as const;
+
+/** vm のイメージ（box-gondolin の GIT_CONFIG。5.1.8 の3）と同じ資格ヘルパー */
+const GIT_CREDENTIAL_HELPER =
+  '!f() { test "$1" = get || exit 0; echo username=x-access-token; echo "password=$GITHUB_TOKEN"; }; f';
 
 /** daemon の環境変数のうち、srt に引き継ぐもの（コマンドを探すためだけ） */
 const INHERITED_ENV = ["PATH", "LANG"] as const;
@@ -103,15 +127,32 @@ export function createSrtDriver(options: SrtDriverOptions): BoxDriver {
 
       mkdirSync(options.tmpParent, { recursive: true });
       const root = mkdtempSync(join(options.tmpParent, "srt-"));
+      let proxy: SrtProxy | null = null;
       try {
         chmodSync(root, 0o700);
         const tmpDir = join(root, "tmp");
         mkdirSync(tmpDir, { mode: 0o700 });
+        proxy = await startSrtProxy({
+          network: spec.network,
+          secrets: spec.secrets,
+          ...(options.onProxyError === undefined ? {} : { onError: options.onProxyError }),
+          ...options.proxy,
+        });
+        // CA の証明書（秘密鍵は置かない）。箱からは読めるが、書き込めるところの外
+        const caDir = join(root, "ca");
+        mkdirSync(caDir, { mode: 0o700 });
+        const caPath = join(caDir, "aicoop-box-ca.pem");
+        const bundlePath = join(caDir, "ca-bundle.pem");
+        writeFileSync(caPath, proxy.caCertPem, { mode: 0o600 });
+        writeFileSync(bundlePath, `${[proxy.caCertPem.trim(), ...rootCertificates].join("\n")}\n`, {
+          mode: 0o600,
+        });
         const settings = buildSrtSettings({
           spec,
           denyRead: options.denyRead,
-          allowRead,
+          allowRead: [...allowRead, caDir],
           tmpDir,
+          proxyPort: proxy.port,
         });
         const settingsPath = join(root, "srt-settings.json");
         writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
@@ -124,8 +165,11 @@ export function createSrtDriver(options: SrtDriverOptions): BoxDriver {
           tmpDir,
           writable: settings.filesystem.allowWrite.filter((p) => p !== tmpDir),
           killWaitMs,
+          proxy,
+          boxEnv: boxEnv(proxy.placeholders, caPath, bundlePath),
         });
       } catch (error) {
+        await proxy?.close();
         rmSync(root, { recursive: true, force: true });
         throw error;
       }
@@ -143,6 +187,28 @@ interface SrtBoxInit {
   /** 作業ディレクトリにしてよいところ（作業フォルダ・ホーム） */
   readonly writable: readonly string[];
   readonly killWaitMs: number;
+  readonly proxy: SrtProxy;
+  /** ドライバーが箱に入れる環境変数（仮の札・CA・git の資格ヘルパー）。BoxSpec.env より強い */
+  readonly boxEnv: Readonly<Record<string, string>>;
+}
+
+function boxEnv(
+  placeholders: Readonly<Record<string, string>>,
+  caPath: string,
+  bundlePath: string,
+): Record<string, string> {
+  const env: Record<string, string> = { ...placeholders };
+  for (const name of CA_ONLY_ENV) env[name] = caPath;
+  for (const name of CA_BUNDLE_ENV) env[name] = bundlePath;
+  if (Object.hasOwn(placeholders, "GITHUB_TOKEN")) {
+    // 空の helper でほかの資格ヘルパーを消してから、仮の札を返す資格ヘルパーを足す（5.1.8 の3）
+    env.GIT_CONFIG_COUNT = "2";
+    env.GIT_CONFIG_KEY_0 = "credential.https://github.com.helper";
+    env.GIT_CONFIG_VALUE_0 = "";
+    env.GIT_CONFIG_KEY_1 = "credential.https://github.com.helper";
+    env.GIT_CONFIG_VALUE_1 = GIT_CREDENTIAL_HELPER;
+  }
+  return env;
 }
 
 class SrtBox implements Box {
@@ -162,6 +228,11 @@ class SrtBox implements Box {
   ): ExecHandle {
     if (this.#destroying !== null) throw new Error("箱はもう壊されています");
     if (cmd[0] !== "claude") throw new Error("srt の箱で動かせるのは claude だけです");
+    for (const name of Object.keys(opts.env ?? {})) {
+      if (Object.hasOwn(this.#init.proxy.placeholders, name)) {
+        throw new Error(`環境変数 ${name} は資格（secrets）と同じ名前なので渡せません`);
+      }
+    }
     if (!this.#isWorkDir(opts.cwd)) {
       throw new Error("作業ディレクトリは、箱の作業フォルダかホームの中にしてください");
     }
@@ -246,7 +317,12 @@ class SrtBox implements Box {
       try {
         await this.kill();
       } finally {
-        rmSync(this.#init.root, { recursive: true, force: true });
+        try {
+          this.#init.proxy.revoke();
+          await this.#init.proxy.close();
+        } finally {
+          rmSync(this.#init.root, { recursive: true, force: true });
+        }
       }
     })();
     return this.#destroying;
@@ -261,7 +337,7 @@ class SrtBox implements Box {
     return this.#init.writable.some((dir) => cwd === dir || cwd.startsWith(`${dir}/`));
   }
 
-  /** srt に渡す環境変数：PATH・LANG ＋ 箱の環境変数 ＋ exec の環境変数 ＋ 箱の一時フォルダ */
+  /** srt に渡す環境変数：PATH・LANG ＋ 箱の環境変数 ＋ ドライバーの環境変数 ＋ exec の環境変数 ＋ 箱の一時フォルダ */
   #env(execEnv: Readonly<Record<string, string>> | undefined): Record<string, string> {
     const env: Record<string, string> = {};
     for (const name of INHERITED_ENV) {
@@ -270,6 +346,7 @@ class SrtBox implements Box {
     }
     for (const [name, value] of [
       ...Object.entries(this.#init.spec.env),
+      ...Object.entries(this.#init.boxEnv),
       ...Object.entries(execEnv ?? {}),
     ]) {
       if (!ENV_NAME.test(name) || typeof value !== "string" || value.includes("\u0000")) {

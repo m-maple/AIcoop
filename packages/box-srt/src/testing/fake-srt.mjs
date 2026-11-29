@@ -2,6 +2,7 @@
 // 偽の srt（ドライバーの単体テスト用）。箱には閉じ込めない。
 // - `--settings <path> -- <command...>` を受け取り、設定と引数を AICOOP_FAKE_SRT_RECORD のファイルに1行の JSON で足す
 // - 本物の srt と同じく、箱の中の NO_PROXY に 127.0.0.1 を入れる（ドライバーが外すことを確かめるため）
+// - 本物の srt と同じく、HTTP_PROXY を設定の httpProxyPort に向ける
 // - コマンドの先頭の `/usr/bin/env -u A -u B` は、ここで同じことをする（Windows・macOS でも動くように）
 import { spawn } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
@@ -21,7 +22,7 @@ const env = {
   ...process.env,
   NO_PROXY: "localhost,127.0.0.1",
   no_proxy: "localhost,127.0.0.1",
-  HTTP_PROXY: "http://localhost:3128",
+  HTTP_PROXY: `http://localhost:${settings.network?.httpProxyPort ?? 3128}`,
 };
 if (command[0] === "/usr/bin/env") {
   let i = 1;

@@ -15,7 +15,16 @@ export function srtDriverOptions(
   return { denyRead: [...new Set([paths.home, ownerHome])], tmpParent: paths.runtimeDir };
 }
 
-/** `daemon.home`（`~/.aicoop`）を受け取って、srt の箱のドライバーを作る */
-export function createDaemonSrtDriver(home: string): BoxDriver {
-  return createSrtDriver(srtDriverOptions(aicoopPaths(home)));
+/**
+ * `daemon.home`（`~/.aicoop`）を受け取って、srt の箱のドライバーを作る。
+ * `onProxyError` は、資格プロキシ（D-54）の判定・外への送信で例外が起きたときに呼ぶ（ログ用）
+ */
+export function createDaemonSrtDriver(
+  home: string,
+  onProxyError?: (error: unknown) => void,
+): BoxDriver {
+  return createSrtDriver({
+    ...srtDriverOptions(aicoopPaths(home)),
+    ...(onProxyError === undefined ? {} : { onProxyError }),
+  });
 }

@@ -11,13 +11,17 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Box, BoxSpec, ExecLine } from "@aicoop/shared";
+import { type Box, type BoxSpec, type ExecLine, isBlockedAddress } from "@aicoop/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createSrtDriver } from "./driver.ts";
+import { type FakeUpstream, startFakeUpstream } from "./testing/https.ts";
 
 const ENABLED = process.env.AICOOP_SRT_IT === "1";
 const PROBE = fileURLToPath(new URL("./testing/probe-claude.mjs", import.meta.url));
 const T = 60_000;
+/** 偽の外のサービスの名前（資格プロキシの名前の引き方を差し替えて 127.0.0.1 に向ける） */
+const SERVICE = "api.service.test";
+const REAL = "ghp_REAL_SECRET_FOR_SRT_IT";
 
 interface Probe {
   args: string[];
@@ -39,7 +43,9 @@ describe.skipIf(!ENABLED)("srt の箱（本物の srt）", () => {
   let other: Server;
   let gatewayPort: number;
   let otherPort: number;
+  let upstream: FakeUpstream;
   const seen: string[] = [];
+  const decided: string[] = [];
   const boxes: Box[] = [];
 
   beforeAll(async () => {
@@ -66,12 +72,14 @@ describe.skipIf(!ENABLED)("srt の箱（本物の srt）", () => {
     await new Promise<void>((r) => other.listen(0, "127.0.0.1", r));
     gatewayPort = (gateway.address() as AddressInfo).port;
     otherPort = (other.address() as AddressInfo).port;
+    upstream = await startFakeUpstream();
   });
 
   afterAll(async () => {
     for (const box of boxes.splice(0)) await box.destroy();
     await new Promise<void>((r) => gateway.close(() => r()));
     await new Promise<void>((r) => other.close(() => r()));
+    await upstream.close();
     rmSync(root, { recursive: true, force: true });
   });
 
@@ -87,11 +95,24 @@ describe.skipIf(!ENABLED)("srt の箱（本物の srt）", () => {
         { hostPath: etc, guestPath: etc, readOnly: true },
       ],
       env: {},
-      secrets: [],
+      secrets: [{ env: "GITHUB_TOKEN", hosts: [SERVICE], value: REAL }],
       network: {
         passthroughHosts: ["api.anthropic.com"],
         gatewayPort,
-        onRequest: async () => ({ action: "forward" }),
+        // 5.2.4 の代わり：偽のサービスだけ通し、ほかは拒否する
+        onRequest: async (req) => {
+          decided.push(
+            `${req.method} ${req.protocol}://${req.host}:${req.port}${req.path} ${req.headers.authorization ?? ""}`,
+          );
+          return req.host === SERVICE
+            ? { action: "forward" }
+            : {
+                action: "respond",
+                status: 403,
+                headers: { "x-aicoop-decision": "deny", "content-type": "application/json" },
+                body: '{"aicoop":"deny","operation":null,"reason":"not_allowed"}',
+              };
+        },
       },
     };
   }
@@ -101,6 +122,12 @@ describe.skipIf(!ENABLED)("srt の箱（本物の srt）", () => {
       denyRead: [aicoop, join(root, "owner-home")],
       tmpParent: join(aicoop, "runtime"),
       claudeCommand: [process.execPath, PROBE],
+      // 偽のサービスは 127.0.0.1 にいるので、その名前だけ 127.0.0.1 に向け、そこにだけ届くことにする
+      proxy: {
+        resolve: async (host) => (host === SERVICE ? ["127.0.0.1"] : ["192.0.2.1"]),
+        isBlocked: (ip) => ip !== "127.0.0.1" && isBlockedAddress(ip),
+        upstreamCa: [upstream.caPem],
+      },
     }).create(spec());
     boxes.push(box);
     return box;
@@ -118,6 +145,13 @@ describe.skipIf(!ENABLED)("srt の箱（本物の srt）", () => {
             gateway: `http://127.0.0.1:${gatewayPort}/mcp`,
             otherPort: `http://127.0.0.1:${otherPort}/`,
             external: "http://example.com/",
+            externalTls: "https://example.com/",
+            service: {
+              url: `https://${SERVICE}:${upstream.port}/repos/a/b?token=\${GITHUB_TOKEN}`,
+              // 箱の中で、環境変数の仮の札に置き換える（probe-claude.mjs）
+              // biome-ignore lint/suspicious/noTemplateCurlyInString: 箱の中で置き換える目印
+              headers: { authorization: "Bearer ${GITHUB_TOKEN}" },
+            },
           },
           directPort: gatewayPort,
           write: { work, home, etc, otherWork, aicoop },
@@ -166,6 +200,34 @@ describe.skipIf(!ENABLED)("srt の箱（本物の srt）", () => {
       expect(result.fetch.otherPort?.text).not.toBe("other-ok");
       expect(result.fetch.otherPort?.status ?? 0).not.toBe(200);
       expect(result.fetch.external?.status ?? 0).not.toBe(200);
+    },
+    T,
+  );
+
+  it(
+    "D-54・5.2.1：箱の中の HTTPS は資格プロキシで判定され、forward なら hosts 宛てのヘッダーだけ仮の札が本物になる",
+    async () => {
+      decided.length = 0;
+      const before = upstream.seen.length;
+      const result = await probe(await createBox());
+      const placeholder = result.env.GITHUB_TOKEN ?? "";
+      console.log(
+        `[D-54] service=${JSON.stringify(result.fetch.service)} externalTls=${JSON.stringify(result.fetch.externalTls)} decided=${decided.length}`,
+      );
+      expect(placeholder).toMatch(/^GONDOLIN_SECRET_[0-9a-f]{48}$/);
+      expect(result.env.NODE_EXTRA_CA_CERTS).not.toBeNull();
+      expect(result.fetch.service).toEqual({ status: 200, text: "upstream-ok" });
+      const got = upstream.seen.slice(before);
+      expect(got).toHaveLength(1);
+      expect(got[0]?.headers.authorization).toBe(`Bearer ${REAL}`);
+      // 本文・クエリでは置き換えない（5.2.1 の3）
+      expect(got[0]?.url).toBe(`/repos/a/b?token=${placeholder}`);
+      // 判定は仮の札だけを見る
+      expect(decided.some((d) => d.includes(`${SERVICE}:${upstream.port}/repos/a/b`))).toBe(true);
+      expect(decided.join("\n")).not.toContain(REAL);
+      // 判定で拒否した宛先には届かない
+      expect(result.fetch.externalTls?.status).toBe(403);
+      expect(JSON.stringify(result)).not.toContain(REAL);
     },
     T,
   );

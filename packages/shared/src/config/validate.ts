@@ -387,15 +387,6 @@ class Checker {
           `部署 ${id} の社員はサービスを直接使わないので、ceiling は空（[]）にしてください`,
         );
       }
-      if (g.box === "srt" && g.ceiling.length > 0) {
-        this.error(
-          "E-003",
-          src,
-          `${at}.ceiling`,
-          "box: srt の箱の通信は資格プロキシを通らないので、一時権限で操作が足されてもルールで守れません。ceiling を空（[]）にするか、box: vm にしてください",
-        );
-      }
-
       if (g.intake_member !== undefined) {
         const m = this.members[g.intake_member];
         if (m === undefined) {
@@ -582,16 +573,6 @@ class Checker {
           src,
           `${at}.group`,
           `box: none（箱なし）の部署 ${m.group} で動けるのは CEO だけです。役職 ${m.role} の社員は、箱のある部署に移してください`,
-        );
-      }
-
-      // E-003：srt の部署の社員は、サービスの操作を1つも許可されない
-      if (group?.box === "srt" && role !== undefined && role.allow.length > 0) {
-        this.error(
-          "E-003",
-          src,
-          `${at}.role`,
-          `box: srt の部署 ${m.group} の社員なのに、役職 ${m.role} がサービスの操作を許可しています（${role.allow.map((a) => a.op).join("、")}）。srt の箱の通信は資格プロキシを通らないので、ルールで守れません。役職の allow を空にするか、部署を box: vm にしてください`,
         );
       }
 

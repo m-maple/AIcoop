@@ -16,20 +16,39 @@ const out = {
   write: {},
   read: {},
 };
-for (const name of ["NO_PROXY", "no_proxy", "HTTP_PROXY", "HOME", "TMPDIR", "AICOOP_DAEMON_ONLY"]) {
+for (const name of [
+  "NO_PROXY",
+  "no_proxy",
+  "HTTP_PROXY",
+  "HOME",
+  "TMPDIR",
+  "AICOOP_DAEMON_ONLY",
+  "GITHUB_TOKEN",
+  "NODE_EXTRA_CA_CERTS",
+]) {
   out.env[name] = process.env[name] ?? null;
 }
 
-async function tryFetch(url) {
+/** `${NAME}` を箱の中の環境変数に置き換える（仮の札をヘッダーに入れるため） */
+const expand = (text) =>
+  text.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, n) => process.env[n] ?? "");
+
+async function tryFetch(target) {
+  const { url, headers = {} } = typeof target === "string" ? { url: target } : target;
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+    const res = await fetch(expand(url), {
+      headers: Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, expand(v)])),
+      signal: AbortSignal.timeout(10_000),
+    });
     return { status: res.status, text: (await res.text()).slice(0, 200) };
   } catch (error) {
     return { error: String(error?.cause?.message ?? error?.message ?? error) };
   }
 }
 
-for (const [name, url] of Object.entries(probe.fetch ?? {})) out.fetch[name] = await tryFetch(url);
+for (const [name, target] of Object.entries(probe.fetch ?? {})) {
+  out.fetch[name] = await tryFetch(target);
+}
 
 // プロキシを通さずに直接つなぐ（箱の中の 127.0.0.1 は箱自身）
 if (probe.directPort) {

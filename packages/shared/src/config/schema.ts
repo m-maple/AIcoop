@@ -209,7 +209,8 @@ const alpinePackageSchema = z
 
 export const groupSchema = z.strictObject({
   name: displayNameSchema,
-  box: boxKindSchema,
+  // 書かなければ srt（D-53）。microVM は box: vm と書いた部署だけ
+  box: boxKindSchema.default("srt"),
   memory_mib: intIn(512, 16384, 2048),
   cpus: intIn(1, 8, 2),
   packages: z.array(alpinePackageSchema).default([]),

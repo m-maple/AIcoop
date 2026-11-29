@@ -1,0 +1,436 @@
+import { createServer, type Server } from "node:http";
+import { type AddressInfo, connect } from "node:net";
+import {
+  type BoxSecret,
+  isBlockedAddress,
+  type ProxiedRequest,
+  type ProxyDecision,
+} from "@aicoop/shared";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createBoxCa } from "./ca.ts";
+import { type SrtProxy, type SrtProxyOptions, startSrtProxy } from "./proxy.ts";
+import {
+  ConnectRefused,
+  connectTunnel,
+  type FakeUpstream,
+  httpsViaProxy,
+  httpViaProxy,
+  startFakeUpstream,
+} from "./testing/https.ts";
+
+const REAL = "ghp_REALSECRETVALUE0123456789";
+const SERVICE = "api.service.test";
+const OTHER = "other.test";
+const PASSTHROUGH = "api.anthropic.test";
+const SHARED_CA = createBoxCa();
+
+let upstream: FakeUpstream;
+let gateway: Server;
+let gatewayPort: number;
+let gatewaySeen: string[];
+let proxies: SrtProxy[];
+let decided: ProxiedRequest[];
+let decide: (req: ProxiedRequest) => Promise<ProxyDecision>;
+
+beforeEach(async () => {
+  upstream = await startFakeUpstream();
+  gatewaySeen = [];
+  gateway = createServer((req, res) => {
+    gatewaySeen.push(`${req.method} ${req.url} ${req.headers.authorization ?? ""}`);
+    res.end("gateway-ok");
+  });
+  await new Promise<void>((r) => gateway.listen(0, "127.0.0.1", r));
+  gatewayPort = (gateway.address() as AddressInfo).port;
+  proxies = [];
+  decided = [];
+  decide = async () => ({ action: "forward" });
+});
+
+afterEach(async () => {
+  for (const p of proxies.splice(0)) await p.close();
+  await upstream.close();
+  gateway.closeAllConnections();
+  await new Promise<void>((r) => gateway.close(() => r()));
+});
+
+const github: BoxSecret = { env: "GITHUB_TOKEN", hosts: [SERVICE], value: REAL };
+
+async function start(over: Partial<SrtProxyOptions> = {}): Promise<SrtProxy> {
+  const proxy = await startSrtProxy({
+    network: {
+      passthroughHosts: [PASSTHROUGH],
+      gatewayPort,
+      onRequest: async (req) => {
+        decided.push(req);
+        return decide(req);
+      },
+    },
+    secrets: [github],
+    // テストの偽のサービスは 127.0.0.1 にいるので、そこだけ届くことにする
+    resolve: async (host) =>
+      host === "internal.test"
+        ? ["10.0.0.5"]
+        : host === "mixed.test"
+          ? ["127.0.0.1", "10.1.2.3"]
+          : ["127.0.0.1"],
+    isBlocked: (ip) => ip !== "127.0.0.1" && isBlockedAddress(ip),
+    upstreamCa: [upstream.caPem],
+    passthroughPort: upstream.port,
+    // 鍵を作るのは遅いので、テストでは1つの CA を使い回す
+    ca: SHARED_CA,
+    ...over,
+  });
+  proxies.push(proxy);
+  return proxy;
+}
+
+function viaProxy(
+  proxy: SrtProxy,
+  input: Omit<Parameters<typeof httpsViaProxy>[0], "proxyPort" | "ca" | "port"> & { port?: number },
+) {
+  return httpsViaProxy({
+    proxyPort: proxy.port,
+    ca: proxy.caCertPem,
+    port: upstream.port,
+    ...input,
+  });
+}
+
+describe("D-54：srt の箱の資格プロキシ", () => {
+  it("5.2.1 の1：仮の札は GONDOLIN_SECRET_<48桁の16進> で、箱ごとに違い、本物を含まない", async () => {
+    const a = await start();
+    const b = await start();
+    const pa = a.placeholders.GITHUB_TOKEN ?? "";
+    expect(pa).toMatch(/^GONDOLIN_SECRET_[0-9a-f]{48}$/);
+    expect(pa).not.toContain(REAL);
+    expect(b.placeholders.GITHUB_TOKEN).not.toBe(pa);
+  });
+
+  it("5.2.1 の2：判定が forward のときだけ、hosts 宛ての HTTPS のヘッダーで仮の札が本物に置き換わる。判定は仮の札だけを見る", async () => {
+    const proxy = await start();
+    const placeholder = proxy.placeholders.GITHUB_TOKEN ?? "";
+    const res = await viaProxy(proxy, {
+      host: SERVICE,
+      path: "/repos/a/b",
+      headers: { authorization: `Bearer ${placeholder}` },
+    });
+    expect(res.status).toBe(200);
+    expect(res.body).toBe("upstream-ok");
+    expect(decided).toHaveLength(1);
+    expect(decided[0]).toMatchObject({
+      method: "GET",
+      protocol: "https",
+      host: SERVICE,
+      port: upstream.port,
+      path: "/repos/a/b",
+    });
+    expect(decided[0]?.headers.authorization).toBe(`Bearer ${placeholder}`);
+    expect(JSON.stringify(decided[0]?.headers)).not.toContain(REAL);
+    expect(upstream.seen[0]?.headers.authorization).toBe(`Bearer ${REAL}`);
+    expect(upstream.seen[0]?.host).toBe(SERVICE);
+  });
+
+  it("5.2.1 の2：Basic 認証の中の仮の札も置き換わる", async () => {
+    const proxy = await start();
+    const placeholder = proxy.placeholders.GITHUB_TOKEN ?? "";
+    const basic = Buffer.from(`x-access-token:${placeholder}`).toString("base64");
+    await viaProxy(proxy, { host: SERVICE, headers: { authorization: `Basic ${basic}` } });
+    const sent = String(upstream.seen[0]?.headers.authorization);
+    expect(Buffer.from(sent.replace(/^Basic /, ""), "base64").toString()).toBe(
+      `x-access-token:${REAL}`,
+    );
+  });
+
+  it("5.2.1 の4 の拒否：資格の hosts 以外の宛先では、仮の札は置き換わらない", async () => {
+    const proxy = await start();
+    const placeholder = proxy.placeholders.GITHUB_TOKEN ?? "";
+    await viaProxy(proxy, { host: OTHER, headers: { authorization: `Bearer ${placeholder}` } });
+    expect(upstream.seen[0]?.host).toBe(OTHER);
+    expect(upstream.seen[0]?.headers.authorization).toBe(`Bearer ${placeholder}`);
+    expect(JSON.stringify(upstream.seen)).not.toContain(REAL);
+  });
+
+  it("5.2.1 の3 の拒否：本文とクエリの仮の札は置き換わらない", async () => {
+    const proxy = await start();
+    const placeholder = proxy.placeholders.GITHUB_TOKEN ?? "";
+    await viaProxy(proxy, {
+      host: SERVICE,
+      method: "POST",
+      path: `/x?token=${placeholder}`,
+      headers: { "content-type": "text/plain" },
+      body: `token=${placeholder}`,
+    });
+    expect(upstream.seen[0]?.url).toBe(`/x?token=${placeholder}`);
+    expect(upstream.seen[0]?.body).toBe(`token=${placeholder}`);
+    expect(JSON.stringify(upstream.seen)).not.toContain(REAL);
+  });
+
+  it("拒否：平文の HTTP では、hosts 宛てでも置き換えない（判定はする）", async () => {
+    const plain = createServer((req, res) => {
+      res.end(String(req.headers.authorization));
+    });
+    await new Promise<void>((r) => plain.listen(0, "127.0.0.1", r));
+    try {
+      const proxy = await start();
+      const placeholder = proxy.placeholders.GITHUB_TOKEN ?? "";
+      const port = (plain.address() as AddressInfo).port;
+      const res = await httpViaProxy({
+        proxyPort: proxy.port,
+        url: `http://${SERVICE}:${port}/p`,
+        headers: { authorization: `Bearer ${placeholder}` },
+      });
+      expect(res.body).toBe(`Bearer ${placeholder}`);
+      expect(decided[0]).toMatchObject({ protocol: "http", host: SERVICE, port, path: "/p" });
+    } finally {
+      plain.closeAllConnections();
+      await new Promise<void>((r) => plain.close(() => r()));
+    }
+  });
+
+  it("5.2.5：判定が respond なら外へ送らず、その応答を箱へ返す", async () => {
+    decide = async () => ({
+      action: "respond",
+      status: 403,
+      headers: { "x-aicoop-decision": "deny", "content-type": "application/json" },
+      body: '{"aicoop":"deny","operation":null,"reason":"no_operation"}',
+    });
+    const proxy = await start();
+    const res = await viaProxy(proxy, { host: SERVICE });
+    expect(res.status).toBe(403);
+    expect(res.headers["x-aicoop-decision"]).toBe("deny");
+    expect(JSON.parse(res.body)).toMatchObject({ reason: "no_operation" });
+    expect(upstream.seen).toHaveLength(0);
+  });
+
+  it("拒否：判定が例外を投げたら、外へ送らず 403（proxy_error）", async () => {
+    decide = async () => {
+      throw new Error("壊れた");
+    };
+    const errors: unknown[] = [];
+    const proxy = await start({ onError: (e) => errors.push(e) });
+    const res = await viaProxy(proxy, { host: SERVICE });
+    expect(res.status).toBe(403);
+    expect(JSON.parse(res.body)).toEqual({
+      aicoop: "deny",
+      operation: null,
+      reason: "proxy_error",
+    });
+    expect(upstream.seen).toHaveLength(0);
+    expect(errors).toHaveLength(1);
+  });
+
+  it("拒否：判定が知らない形を返したら、外へ送らない", async () => {
+    decide = async () => ({ action: "allow" }) as unknown as ProxyDecision;
+    const proxy = await start();
+    const res = await viaProxy(proxy, { host: SERVICE });
+    expect(res.status).toBe(403);
+    expect(upstream.seen).toHaveLength(0);
+  });
+
+  it("5.2.6：判定が本文を読んでから forward しても、外へ同じ本文が届く", async () => {
+    let read = "";
+    decide = async (req) => {
+      read = Buffer.from(await req.readBody()).toString();
+      return { action: "forward" };
+    };
+    const proxy = await start();
+    await viaProxy(proxy, { host: SERVICE, method: "POST", body: "hello-body" });
+    expect(read).toBe("hello-body");
+    expect(decided[0]?.bodyBytes).toBe(10);
+    expect(upstream.seen[0]?.body).toBe("hello-body");
+  });
+
+  it("拒否：箱が本物の値を送っても、判定には仮の札しか見えず、hosts 以外の宛先には本物が出ない", async () => {
+    const proxy = await start();
+    const placeholder = proxy.placeholders.GITHUB_TOKEN ?? "";
+    await viaProxy(proxy, { host: OTHER, headers: { "x-leak": `token ${REAL}` } });
+    expect(decided[0]?.headers["x-leak"]).toBe(`token ${placeholder}`);
+    expect(upstream.seen[0]?.headers["x-leak"]).toBe(`token ${placeholder}`);
+    expect(JSON.stringify(upstream.seen)).not.toContain(REAL);
+  });
+
+  it("リダイレクトは追わずに箱へ返す（次のリクエストとして判定する）", async () => {
+    upstream.reply(302, { location: `https://${OTHER}/next` });
+    const proxy = await start();
+    const placeholder = proxy.placeholders.GITHUB_TOKEN ?? "";
+    const res = await viaProxy(proxy, {
+      host: SERVICE,
+      headers: { authorization: `Bearer ${placeholder}` },
+    });
+    expect(res.status).toBe(302);
+    expect(res.headers.location).toBe(`https://${OTHER}/next`);
+    expect(upstream.seen).toHaveLength(1);
+    expect(decided).toHaveLength(1);
+  });
+
+  it("5.1.4 の拒否：引いたアドレスが内部のアドレスなら、forward でも 403（blocked_address）", async () => {
+    const proxy = await start();
+    for (const host of ["internal.test", "mixed.test"]) {
+      const res = await viaProxy(proxy, { host });
+      expect(res.status, host).toBe(403);
+      expect(JSON.parse(res.body), host).toMatchObject({ reason: "blocked_address" });
+    }
+    expect(upstream.seen).toHaveLength(0);
+  });
+
+  it("5.1.4 の拒否：既定の判定では、ループバックの宛先（道具ゲート以外のポート）にも届かない", async () => {
+    const proxy = await start({ isBlocked: undefined, resolve: undefined });
+    const res = await httpsViaProxy({
+      proxyPort: proxy.port,
+      ca: proxy.caCertPem,
+      host: "127.0.0.1",
+      port: upstream.port,
+    });
+    expect(res.status).toBe(403);
+    expect(JSON.parse(res.body)).toMatchObject({ reason: "blocked_address" });
+    expect(upstream.seen).toHaveLength(0);
+    const plain = await httpViaProxy({
+      proxyPort: proxy.port,
+      url: `http://127.0.0.1:${upstream.port}/`,
+    });
+    expect(plain.status).toBe(403);
+  });
+
+  it("5.2.7：素通しの宛先は中身を開かずにつなぐ（箱は本物のサービスの証明書を見る。判定しない）", async () => {
+    const proxy = await start();
+    const res = await httpsViaProxy({
+      proxyPort: proxy.port,
+      ca: upstream.caPem,
+      host: PASSTHROUGH,
+      port: upstream.port,
+      headers: { authorization: "Bearer real-anthropic-token" },
+    });
+    expect(res.status).toBe(200);
+    expect(decided).toHaveLength(0);
+    expect(upstream.seen[0]?.headers.authorization).toBe("Bearer real-anthropic-token");
+  });
+
+  it("拒否：素通しの宛先でも、ほかのポートには CONNECT させない", async () => {
+    const proxy = await start();
+    await expect(connectTunnel(proxy.port, `${PASSTHROUGH}:${upstream.port + 1}`)).rejects.toThrow(
+      ConnectRefused,
+    );
+  });
+
+  it("拒否：素通しでない宛先は、プロキシの CA でしか TLS がつながらない（中身を開いている）", async () => {
+    const proxy = await start();
+    await expect(
+      httpsViaProxy({
+        proxyPort: proxy.port,
+        ca: upstream.caPem,
+        host: SERVICE,
+        port: upstream.port,
+      }),
+    ).rejects.toThrow();
+    expect(upstream.seen).toHaveLength(0);
+  });
+
+  it("5.3.1 の3：道具ゲート（127.0.0.1:<ポート>）へは、平文の HTTP でも CONNECT でも判定せずに届く", async () => {
+    const proxy = await start({ isBlocked: undefined });
+    const res = await httpViaProxy({
+      proxyPort: proxy.port,
+      url: `http://127.0.0.1:${gatewayPort}/mcp`,
+      headers: { authorization: "Bearer gw-token" },
+    });
+    expect(res.body).toBe("gateway-ok");
+    const socket = await connectTunnel(proxy.port, `127.0.0.1:${gatewayPort}`);
+    const body = await new Promise<string>((resolve) => {
+      let out = "";
+      socket.on("data", (c: Buffer) => {
+        out += c.toString();
+      });
+      socket.on("end", () => resolve(out));
+      socket.write("GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    });
+    expect(body).toContain("gateway-ok");
+    expect(gatewaySeen).toEqual(["GET /mcp Bearer gw-token", "GET /mcp "]);
+    expect(decided).toHaveLength(0);
+  });
+
+  it("拒否：CONNECT の宛先と SNI が違えば TLS をつながない", async () => {
+    const proxy = await start();
+    await expect(viaProxy(proxy, { host: SERVICE, servername: OTHER })).rejects.toThrow();
+    expect(decided).toHaveLength(0);
+  });
+
+  it("拒否：CONNECT の宛先と Host が違えば 403（invalid_request）で、判定もしない", async () => {
+    const proxy = await start();
+    const res = await viaProxy(proxy, { host: SERVICE, headers: { host: OTHER } });
+    expect(res.status).toBe(403);
+    expect(JSON.parse(res.body)).toMatchObject({ reason: "invalid_request" });
+    expect(decided).toHaveLength(0);
+    expect(upstream.seen).toHaveLength(0);
+  });
+
+  it("判定と外へ送るパスは同じに正規化する（.. を解く）", async () => {
+    const proxy = await start();
+    await viaProxy(proxy, { host: SERVICE, path: "/repos/a/../b/x?q=1" });
+    expect(decided[0]?.path).toBe("/repos/b/x?q=1");
+    expect(upstream.seen[0]?.url).toBe("/repos/b/x?q=1");
+  });
+
+  it("拒否：絶対形式でない平文のリクエストと、https の絶対形式は 403（invalid_request）", async () => {
+    const proxy = await start();
+    for (const path of ["/", `https://${SERVICE}/`]) {
+      const res = await new Promise<number>((resolve, reject) => {
+        const socket = connect(proxy.port, "127.0.0.1", () => {
+          socket.write(`GET ${path} HTTP/1.1\r\nHost: ${SERVICE}\r\nConnection: close\r\n\r\n`);
+        });
+        let out = "";
+        socket.on("data", (c: Buffer) => {
+          out += c.toString();
+        });
+        socket.on("end", () => resolve(Number(out.split(" ")[1])));
+        socket.on("error", reject);
+      });
+      expect(res, path).toBe(403);
+    }
+    expect(decided).toHaveLength(0);
+  });
+
+  it("拒否：SOCKS で話しかけても、何も返さずに切る", async () => {
+    const proxy = await start();
+    const reply = await new Promise<Buffer>((resolve) => {
+      const chunks: Buffer[] = [];
+      const socket = connect(proxy.port, "127.0.0.1", () => socket.write(Buffer.from([5, 1, 0])));
+      socket.on("data", (c: Buffer) => chunks.push(c));
+      socket.on("close", () => resolve(Buffer.concat(chunks)));
+      socket.on("error", () => {});
+    });
+    expect(reply.includes(Buffer.from([5, 0]))).toBe(false);
+    expect(decided).toHaveLength(0);
+  });
+
+  it("5.1.3 の2：revoke のあとは、仮の札を送っても本物にならない", async () => {
+    const proxy = await start();
+    const placeholder = proxy.placeholders.GITHUB_TOKEN ?? "";
+    proxy.revoke();
+    await viaProxy(proxy, { host: SERVICE, headers: { authorization: `Bearer ${placeholder}` } });
+    expect(upstream.seen[0]?.headers.authorization).toBe("Bearer");
+    expect(JSON.stringify(upstream.seen)).not.toContain(REAL);
+  });
+
+  it("close のあとは、つなげない", async () => {
+    const proxy = await start();
+    const port = proxy.port;
+    await proxy.close();
+    proxies = proxies.filter((p) => p !== proxy);
+    await expect(connectTunnel(port, `${SERVICE}:443`)).rejects.toThrow();
+  });
+
+  it.each([
+    [{ env: "BAD NAME", hosts: [SERVICE], value: REAL }],
+    [{ env: "GITHUB_TOKEN", hosts: ["*.github.com"], value: REAL }],
+    [{ env: "GITHUB_TOKEN", hosts: [""], value: REAL }],
+    [{ env: "GITHUB_TOKEN", hosts: [SERVICE], value: "" }],
+    [{ env: "GITHUB_TOKEN", hosts: [SERVICE], value: `${REAL}\r\nx-evil: 1` }],
+  ])("拒否：不正な資格（%j）では作らず、エラーに本物の値を出さない", async (secret) => {
+    const error = await start({ secrets: [secret] }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(String((error as Error).message)).not.toContain(REAL);
+  });
+
+  it("拒否：同じ環境変数の資格が2つあれば作らない", async () => {
+    await expect(start({ secrets: [github, github] })).rejects.toThrow(/重なって/);
+  });
+});

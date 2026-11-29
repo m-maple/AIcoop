@@ -2,12 +2,12 @@
 
 自分のPCの中に「AIの会社」を作り、部署に分かれたAI社員に、営業・開発・マーケティング・デザインの仕事をさせるOSSです。
 
-- AI社員には本物の資格（トークンやパスワード）を一切渡しません。箱（microVM）に閉じ込め、外への通信はすべて資格プロキシがルールで判定します。
+- AI社員には本物の資格（トークンやパスワード）を一切渡しません。箱（既定はコンテナのような `srt`、強く閉じ込めたい部署は microVM の `vm`）に閉じ込め、外への通信はすべて資格プロキシがルールで判定します。
 - メール送信や main へのマージのような外に出る大事な操作は、オーナーがスマホでパスキー署名して承認してから実行されます。
 - 公式の Claude Code を、そのままオーナー本人のサブスクの枠で動かします。
 
 > **状態：P1〜P4（設計書 14章）をコードとテストのうえで作り終えたところです。**
-> AI社員は箱（`vm` の microVM か `srt`）の中で公式の Claude Code として動き、外への通信は資格プロキシのルールで判定されます。
+> AI社員は箱（既定の `srt` か、`box: vm` と書いた部署の microVM）の中で公式の Claude Code として動き、外への通信は資格プロキシのルールで判定されます。
 > 重い操作は保留され、部長AIのレビューのあと、オーナーが承認アプリ（PC かスマホ）でパスキーで署名して承認したときだけ1回送られます。
 > 中継とスマホからの承認・プッシュ通知・GitHub のトリガー・上流MCP（P3）、部署間の依頼・CEO・ホストの道具（ComfyUI）・`srt` の箱（P4）もできています。
 > まだ確かめていないもの：Cloudflare への中継の公開、実際のスマホでのパスキーとプッシュ通知、本物の GitHub の Webhook、本物の ComfyUI、本物の Claude のログインで仕事をさせること（設計書 16章、`docs/development.md`）。P5（仕上げ）はこれからです。
@@ -18,13 +18,14 @@
 
 ## 使い方（P1）
 
-必要なもの：Node.js 24 LTS、pnpm 11。vm の箱を動かすには、Linux（KVM が使えること）か macOS と、QEMU。
-Linux では、イメージを作る道具（`mke2fs`・`cpio`・`lz4`）も要ります（Debian・Ubuntu なら `sudo apt install qemu-system-x86 e2fsprogs cpio lz4`）。足りないものは `aicoop check` が教えます。
+必要なもの：Node.js 24 LTS、pnpm 11、Linux か macOS、この PC に入れた Claude Code（`claude`）。
+既定の箱（`srt`）には、Linux では bubblewrap・socat・ripgrep（Debian・Ubuntu なら `sudo apt install bubblewrap socat ripgrep`）、macOS では ripgrep が要ります。
+`box: vm` と書いた部署（microVM）を動かすときだけ、QEMU と、Linux では KVM・イメージを作る道具（`mke2fs`・`cpio`・`lz4`。`sudo apt install qemu-system-x86 e2fsprogs cpio lz4`）が要ります。足りないものは `aicoop check` が教えます。
 
 Windows では、WSL2 の中で動かします（設計書 4.3。Windows 11 の WSL2 で箱が動くことを確かめました。16章 V-3）。
 
 1. 管理者のターミナルで `wsl --install` を実行し、再起動して、Ubuntu のユーザー名とパスワードを決める
-2. Ubuntu の中で、上の apt のパッケージと Node.js 24・pnpm 11 を入れ、`sudo usermod -aG kvm $USER` のあと、Windows 側で `wsl --shutdown` して開き直す
+2. Ubuntu の中で、上の apt のパッケージと Node.js 24・pnpm 11・Claude Code を入れる。`vm` の部署を使うなら、`sudo usermod -aG kvm $USER` のあと、Windows 側で `wsl --shutdown` して開き直す
 3. リポジトリは Ubuntu の中（`~/AIcoop` など）に clone する。`/mnt/c/...`（Windows の C ドライブ）は読み書きが遅い。設定の置き場所（`AICOOP_HOME`）も `/mnt/c` に置かない（既定では `chmod 600` が効かず、`secrets.json` の確かめ（E-008）で止まる）
 4. （ランチャーを使うなら）`aicoop` コマンドを Ubuntu の `/usr/local/bin` に置き、Windows 側で `scripts/windows/install.ps1` を実行する（下の「Windows のランチャー」）
 
@@ -64,7 +65,7 @@ aicoop login                        # Claude にログインする（ブラウ�
 aicoop secret set github --kind github_app < github-app.json  # GitHub App の資格
 #   （かんたんに試すなら、fine-grained の個人アクセストークンを --kind static_token で登録してもよい）
 aicoop check                        # 設定のエラー・警告と、動かす準備を確かめる
-aicoop image build                  # vm の箱のイメージを作る（数分）
+aicoop image build                  # box: vm の部署があるときだけ：vm の箱のイメージを作る（数分）
 aicoop start                        # 制御サーバーを裏で起動する
 
 aicoop run dev-implementer --purpose "README の誤字を直す" --done-when "PR を出して URL を報告した"
@@ -127,7 +128,7 @@ aicoop/
 │   ├── shared/        ✅ 型、設定のスキーマ（zod）と検証、ルールの判定、正規化JSON、ローカルAPI の型
 │   ├── daemon/        ✅ 制御サーバー・資格プロキシ・道具ゲート・ローカルAPI・承認の署名の確かめ
 │   ├── box-gondolin/  ✅ BoxDriver: vm（ベースイメージも、ここの image.ts で作る）
-│   ├── box-srt/          BoxDriver: srt（P4）
+│   ├── box-srt/       ✅ BoxDriver: srt（既定の箱。資格プロキシも、ここの proxy.ts）
 │   ├── cli/           ✅ aicoop コマンド
 │   ├── approver/      ✅ 承認アプリ（PWA）
 │   └── relay/            中継（Cloudflare Worker。P3）
