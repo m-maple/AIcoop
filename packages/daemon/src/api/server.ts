@@ -39,6 +39,7 @@ import { listRunsForTask } from "../db/runs.ts";
 import { tasks } from "../db/schema.ts";
 import { cancelTask, createTask, getTask, InvalidTaskTransitionError } from "../db/tasks.ts";
 import { getUsageState, type UsageState } from "../db/usage.ts";
+import type { HostToolInfo, HostToolManager } from "../host-tools/manager.ts";
 import type { AicoopPaths } from "../paths.ts";
 import type { RunHandle } from "../run/types.ts";
 import type { Settings } from "../settings/service.ts";
@@ -58,6 +59,8 @@ import {
   type CreateTaskRequest,
   type CreateTaskResponse,
   type GetTaskResponse,
+  type HostToolActionResponse,
+  type HostToolView,
   type ListAuditResponse,
   type ListTasksResponse,
   MAX_CEO_MESSAGE_CHARS,
@@ -121,6 +124,18 @@ export interface ApiControl {
   readonly settings: Settings;
   /** 準備の画面（5.14 の3） */
   readonly setup: Setup;
+  /** ホストの道具（5.12） */
+  readonly hostTools: HostToolManager;
+}
+
+export function toHostToolView(t: HostToolInfo): HostToolView {
+  return {
+    id: t.id,
+    status: t.status,
+    started_at: t.startedAt,
+    started_by: t.startedBy,
+    message: t.message,
+  };
 }
 
 /** 道の中で投げて、決まった形の失敗を返す */
@@ -435,9 +450,40 @@ export function createApiApp(control: ApiControl): Hono {
       triggers: control.triggers(),
       warnings: control.warnings(),
       ceo: ceoView(config, control),
+      host_tools: control.hostTools.list().map(toHostToolView),
     };
     return c.json(body);
   });
+
+  // 5.12 の2・9.2：オーナーがホストの道具を起動・停止する
+  for (const action of ["start", "stop"] as const) {
+    api.post(`/host-tools/:id/${action}`, async (c) => {
+      const id = c.req.param("id");
+      const tool = /^[a-z0-9-]{1,40}$/.test(id) ? control.hostTools.state(id) : undefined;
+      if (tool === undefined) {
+        throw new ApiFailure(
+          404,
+          "not_found",
+          `ホストの道具「${id}」は登録されていません（host_tools.yaml）`,
+        );
+      }
+      const raw = await c.req.text();
+      if (raw.trim() !== "" && raw.trim() !== "{}") {
+        throw new ApiFailure(400, "invalid_input", "本文は {} だけにしてください");
+      }
+      const by = actorOf(c);
+      if (action === "start") {
+        const after = control.hostTools.startInBackground(id, by);
+        logger.info({ tool: id, by }, "オーナーがホストの道具を起動します");
+        const body: HostToolActionResponse = { tool: toHostToolView(after) };
+        return c.json(body, 202);
+      }
+      const after = await control.hostTools.stop(id, by);
+      logger.info({ tool: id, by }, "オーナーがホストの道具を止めました");
+      const body: HostToolActionResponse = { tool: toHostToolView(after) };
+      return c.json(body);
+    });
+  }
 
   api.get("/tasks", (c) => {
     const statusParam = c.req.query("status");

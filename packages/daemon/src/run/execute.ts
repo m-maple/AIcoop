@@ -55,6 +55,7 @@ import {
 import { setUsageState } from "../db/usage.ts";
 import { ceoToolNamesFor, ceoTools } from "../gateway/ceo-tools.ts";
 import { holdToolNamesFor, holdTools } from "../gateway/hold-tools.ts";
+import { imageToolNamesFor, imageTools } from "../gateway/image-tools.ts";
 import {
   type Gateway,
   openGateway,
@@ -196,6 +197,8 @@ class RunExecution {
   #deadline: number | null = null;
   #lastRateLimit: Extract<ReturnType<typeof parseStreamLine>, { kind: "rate_limit" }> | null = null;
   #lastResult: Extract<ReturnType<typeof parseStreamLine>, { kind: "result" }> | null = null;
+  /** generate_image が host_tool_not_running を返した道具（5.12 の6。実行が終わったら道具待ちにする） */
+  #hostToolMissing: string | null = null;
 
   constructor(
     env: RunEnvironment,
@@ -348,6 +351,24 @@ class RunExecution {
           task: this.#task,
           active: () => this.#acceptsCalls(),
         }),
+        // 5.12：generate_image（役職の tools に generate_image を持つ社員だけ）
+        ...(this.#env.hostTools === undefined
+          ? []
+          : imageTools({
+              config: () => this.#config,
+              paths: this.#env.paths,
+              hostTools: this.#env.hostTools,
+              memberId: member.id,
+              roleTools: member.role.tools,
+              groupId: this.#groupId,
+              taskId: this.#task.id,
+              guestWorkDir: GUEST_PATHS.work,
+              active: () => this.#acceptsCalls(),
+              onHostToolMissing: (toolId) => {
+                this.#hostToolMissing ??= toolId;
+              },
+              logger: this.#log,
+            })),
         // 5.11 の3：CEO の道具（役職 ceo だけ）
         ...ceoTools({
           db,
@@ -360,6 +381,7 @@ class RunExecution {
           active: () => this.#acceptsCalls(),
           logger: this.#log,
           ...(this.#env.onTaskCreated !== undefined && { onTaskCreated: this.#env.onTaskCreated }),
+          ...(this.#env.hostTools !== undefined && { hostTools: this.#env.hostTools }),
         }),
       ],
       logger: this.#log,
@@ -427,6 +449,7 @@ class RunExecution {
             tools: [
               ...holdToolNamesFor(member.role.id),
               ...ticketToolNamesFor(this.#config, member.id),
+              ...(this.#env.hostTools === undefined ? [] : imageToolNamesFor(member.role.tools)),
             ],
             workDir: GUEST_PATHS.work,
           }) + missingSecretsNote(prepared.missing);
@@ -667,6 +690,10 @@ class RunExecution {
   /** 7. 結果を決める */
   #decide(): Outcome {
     if (this.#cancel !== null) return this.#stoppedOutcome();
+    // 5.12 の6：ホストの道具が止まっていたら、道具待ち（利用枠で止まったなら、利用枠を先に。HT-9）
+    if (this.#hostToolMissing !== null) {
+      return this.#usageLimit() ?? { status: "blocked_host_tool" };
+    }
     if (this.#timedOut) return { status: "timeout" };
     if (this.#reported) return { status: "done" };
 

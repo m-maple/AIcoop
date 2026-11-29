@@ -31,6 +31,7 @@ import type {
   GetTaskResponse,
   GrantStatusView,
   HoldStatus,
+  HostToolActionResponse,
   ImageBuildView,
   ListAuditResponse,
   ListConfigFilesResponse,
@@ -221,6 +222,9 @@ export function createApiClient(options: ApiClientOptions = {}) {
     getHold: (id: string) => get<GetHoldResponse>(`/holds/${seg(id)}`),
     listGrants: (statuses?: readonly GrantStatusView[]) =>
       get<ListGrantsResponse>(`/grants${query({ status: statuses })}`),
+    // 5.12 の2・9.2：ホストの道具の起動・停止
+    startHostTool: (id: string) => post<HostToolActionResponse>(`/host-tools/${seg(id)}/start`, {}),
+    stopHostTool: (id: string) => post<HostToolActionResponse>(`/host-tools/${seg(id)}/stop`, {}),
     // 9.2・5.6：依頼票の一覧
     listTickets: () => get<ListTicketsResponse>("/tickets?limit=50"),
     approvalIntent: (req: ApprovalIntentRequest) =>

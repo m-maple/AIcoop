@@ -32,7 +32,7 @@ import { DevicesScreen } from "./screens/DevicesScreen.tsx";
 import { GrantScreen } from "./screens/GrantScreen.tsx";
 import { HoldScreen } from "./screens/HoldScreen.tsx";
 import { HomeScreen } from "./screens/HomeScreen.tsx";
-import { LaterScreen } from "./screens/LaterScreen.tsx";
+import { HostToolsScreen } from "./screens/HostToolsScreen.tsx";
 import { LoginScreen } from "./screens/LoginScreen.tsx";
 import { NewTaskScreen } from "./screens/NewTaskScreen.tsx";
 import { PairScreen } from "./screens/PairScreen.tsx";
@@ -432,7 +432,7 @@ function RoutedScreen({ route }: { route: Route }) {
     case "devices":
       return <DevicesScreen />;
     case "host-tools":
-      return <LaterScreen />;
+      return <HostToolsScreen />;
     case "ceo":
       return <CeoScreen />;
     case "setup":

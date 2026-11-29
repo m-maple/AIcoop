@@ -160,6 +160,29 @@ export interface StatusResponse {
    * （承認アプリは「CEOに頼む」を出さない。D-33）
    */
   readonly ceo: CeoView | null;
+  /** ホストの道具（5.12）。host_tools.yaml に登録したものだけ */
+  readonly host_tools: readonly HostToolView[];
+}
+
+/** ホストの道具の状態（7.2 の host_tool_state、5.12） */
+export type HostToolStatus = "stopped" | "starting" | "running" | "stopping" | "refused";
+
+export interface HostToolView {
+  readonly id: string;
+  readonly status: HostToolStatus;
+  readonly started_at: string | null;
+  /** 起動した者（`owner:<device_id>`・`owner:cli`・`member:<id>`） */
+  readonly started_by: string | null;
+  /** 起動できなかった・止まった理由（refused なら 5.12 の3 のどれに反したか） */
+  readonly message: string | null;
+}
+
+/**
+ * `POST /host-tools/{id}/start`（202。起動は裏で進む。結果は `GET /status` の host_tools で見る）・
+ * `POST /host-tools/{id}/stop`（200。止まるまで待つ）。本文は `{}`
+ */
+export interface HostToolActionResponse {
+  readonly tool: HostToolView;
 }
 
 export interface CeoView {

@@ -26,6 +26,8 @@ export interface CompanyFiles {
   readonly triggers?: Yaml[];
   /** prompts/ からの相対パス → 中身（会社と役職のものは足りなければ足す） */
   readonly prompts?: Record<string, string>;
+  /** host_tools.yaml の tools（書かなければ host_tools.yaml を置かない） */
+  readonly hostTools?: Yaml;
   /** スキル名 → （スキルのフォルダからの相対パス → 中身） */
   readonly skills?: Record<string, Record<string, string>>;
 }
@@ -221,6 +223,27 @@ export const TICKET_FILES: CompanyFiles = {
   },
 };
 
+/**
+ * ホストの道具の会社（5.12、S-6）：デザイン部（画像AI は generate_image を持つ。文章AI は持たない）と CEO。
+ * host_tools.yaml（偽の ComfyUI）は、テストごとにポートを決めて `hostTools` で足す
+ */
+export const HOST_TOOL_FILES: CompanyFiles = {
+  groups: {
+    design: { name: "デザイン部", box: "vm", intake_member: "design-image" },
+    ceo: { name: "CEO", box: "none", ceiling: [] },
+  },
+  roles: {
+    image: { name: "画像担当", allow: [], tools: ["generate_image"] },
+    writer: { name: "文章担当", allow: [] },
+    ceo: { name: "CEO", model: "opus", allow: [] },
+  },
+  members: {
+    "design-image": { name: "画像AI", group: "design", role: "image" },
+    "design-writer": { name: "文章AI", group: "design", role: "writer" },
+    ceo: { name: "CEO AI", group: "ceo", role: "ceo" },
+  },
+};
+
 function writeText(path: string, content: string): void {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, content);
@@ -236,6 +259,11 @@ export function writeCompanyFiles(home: string, files: CompanyFiles = {}): void 
   writeText(join(home, "groups.yaml"), stringify({ groups: files.groups ?? DEFAULT_GROUPS }));
   writeText(join(home, "roles.yaml"), stringify({ roles }));
   writeText(join(home, "members.yaml"), stringify({ members: files.members ?? DEFAULT_MEMBERS }));
+  if (files.hostTools !== undefined) {
+    writeText(join(home, "host_tools.yaml"), stringify({ tools: files.hostTools }));
+  } else {
+    rmSync(join(home, "host_tools.yaml"), { force: true });
+  }
   if (files.triggers !== undefined) {
     writeText(join(home, "triggers.yaml"), stringify({ triggers: files.triggers }));
   } else {
