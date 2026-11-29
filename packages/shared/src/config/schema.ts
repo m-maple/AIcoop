@@ -191,6 +191,8 @@ export const aicoopFileSchema = z.strictObject({
     .prefault({}),
   /** 5.8 の8の2：制御サーバーが OS の通知を出すか（D-32） */
   notifications: z.strictObject({ desktop: z.boolean().default(true) }).prefault({}),
+  /** 5.8 の9・D-60：true なら PC のブラウザでもパスキーが要る（既定はパスキーなし） */
+  approver: z.strictObject({ local_passkey: z.boolean().default(false) }).prefault({}),
 });
 export type AicoopFile = z.output<typeof aicoopFileSchema>;
 

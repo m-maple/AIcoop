@@ -5,6 +5,7 @@
  * - 期限は作ってから8時間（延ばさない）。daemon を起動し直すと、すべてのセッションが消える
  * - 端末を取り消したら、その端末のセッションはすぐ消す（T-12）
  * - 持てるのは 32 個まで。超えたら古いものから消す
+ * - 端末のないセッション（`deviceId: null`）は、PC のパスキーなしのセッション（5.8 の9、D-61）
  */
 import { randomBase64url, sha256Hex } from "./webauthn.ts";
 
@@ -15,12 +16,13 @@ export const MAX_SESSIONS = 32;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 
 export interface Session {
-  readonly deviceId: string;
+  /** null なら、PC のパスキーなしのセッション（端末なし） */
+  readonly deviceId: string | null;
   readonly expiresAt: Date;
 }
 
 export interface SessionStore {
-  create(deviceId: string): { readonly token: string; readonly expiresAt: Date };
+  create(deviceId: string | null): { readonly token: string; readonly expiresAt: Date };
   /** 有効なセッション（期限内）。なければ undefined */
   resolve(token: string | undefined): Session | undefined;
   remove(token: string): void;
@@ -30,7 +32,7 @@ export interface SessionStore {
 
 export function createSessionStore(now: () => Date): SessionStore {
   /** トークンのハッシュ → セッション（入れた順） */
-  const sessions = new Map<string, { deviceId: string; expiresAt: number }>();
+  const sessions = new Map<string, { deviceId: string | null; expiresAt: number }>();
 
   const prune = () => {
     const t = now().getTime();

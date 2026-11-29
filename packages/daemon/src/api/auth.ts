@@ -2,7 +2,8 @@
  * ローカルAPI の認証（9.2）：CLI の Bearer トークンと、承認アプリのセッションクッキー。
  *
  * - `Authorization` があれば Bearer として確かめる（違えばクッキーは見ずに 401）
- * - なければクッキー `aicoop_session` を確かめる（有効な端末のセッションだけ）
+ * - なければクッキー `aicoop_session` を確かめる（有効な端末のセッションと、PC のパスキーなしのセッション。
+ *   後者は `approver.local_passkey: false` のときだけ。5.8 の9、D-61）
  * - クッキーで来たリクエストは、`Sec-Fetch-Site` があれば `same-origin`・`none` だけを受ける。
  *   状態を変えるもの（GET・HEAD 以外）は、`Origin` が `http://localhost:<port>` でなければ 403（CSRF 対策）
  * - 認証なしの道（ペアリング・ログイン）の POST も、`Origin` を同じように確かめる（`requireSameOrigin`）
@@ -28,6 +29,15 @@ export type Caller =
   | {
       readonly kind: "cookie";
       readonly deviceId: string;
+      readonly expiresAt: Date;
+      readonly token: string;
+    }
+  | {
+      /**
+       * PC のブラウザの、パスキーなしのセッション（5.8 の9、D-61）。端末はない。
+       * `aicoop open` が出した1回限りのトークンで作ったもの（クッキーは端末のセッションと同じ）
+       */
+      readonly kind: "local";
       readonly expiresAt: Date;
       readonly token: string;
     }
@@ -75,9 +85,13 @@ export function callerOf(c: Context): Caller | undefined {
   return callers.get(c.req.raw);
 }
 
-/** 監査ログの actor：CLI なら `owner:cli`、承認アプリならログイン中の端末 `owner:<device_id>` */
+/**
+ * 監査ログの actor：CLI なら `owner:cli`、承認アプリならログイン中の端末 `owner:<device_id>`、
+ * PC のパスキーなしのセッションなら `owner:local`（D-61）
+ */
 export function actorOf(c: Context): `owner:${string}` {
   const caller = callerOf(c);
+  if (caller?.kind === "local") return "owner:local";
   return caller?.kind === "cookie" || caller?.kind === "relay"
     ? `owner:${caller.deviceId}`
     : "owner:cli";
@@ -184,18 +198,25 @@ export function authenticate(options: AuthOptions): MiddlewareHandler {
 
     for (const value of sessionCookies(c.req.header("cookie"))) {
       const session = options.approvals.sessionFor(value);
-      if (session === undefined) continue;
+      // パスキーなしのセッション（`approver.local_passkey: true` なら undefined。D-61）
+      const local = session === undefined ? options.approvals.localSessionFor(value) : undefined;
+      if (session === undefined && local === undefined) continue;
       const port = options.port();
       if (!fetchSiteOk(c)) return c.json(forbiddenOrigin(port), 403);
       if (!SAFE_METHODS.has(c.req.method) && !sameOrigin(c, port)) {
         return c.json(forbiddenOrigin(port), 403);
       }
-      callers.set(c.req.raw, {
-        kind: "cookie",
-        deviceId: session.device.id,
-        expiresAt: session.expiresAt,
-        token: value,
-      });
+      callers.set(
+        c.req.raw,
+        session !== undefined
+          ? {
+              kind: "cookie",
+              deviceId: session.device.id,
+              expiresAt: session.expiresAt,
+              token: value,
+            }
+          : { kind: "local", expiresAt: (local as { expiresAt: Date }).expiresAt, token: value },
+      );
       return next();
     }
 
@@ -220,10 +241,13 @@ export const requireBearer: MiddlewareHandler = async (c, next) => {
   return next();
 };
 
-/** この道は承認アプリ（パスキーでログインしたセッション。PC のクッキーか、スマホの中継）だけ */
+/**
+ * この道は承認アプリ（パスキーでログインしたセッション。PC のクッキーか、スマホの中継。
+ * PC のパスキーなしのセッションも含む。D-61）だけ
+ */
 export const requireCookie: MiddlewareHandler = async (c, next) => {
   const kind = callerOf(c)?.kind;
-  if (kind !== "cookie" && kind !== "relay") {
+  if (kind !== "cookie" && kind !== "relay" && kind !== "local") {
     return c.json(
       errorBody(
         "unauthorized",
@@ -247,7 +271,8 @@ export const requireCookie: MiddlewareHandler = async (c, next) => {
  */
 export const requireLocalSession: MiddlewareHandler = async (c, next) => {
   const caller = callerOf(c);
-  if (caller?.kind === "cookie") return next();
+  // PC のブラウザ：パスキーでログインした端末か、パスキーなしのセッション（D-61）
+  if (caller?.kind === "cookie" || caller?.kind === "local") return next();
   if (caller?.kind === "bearer") {
     return c.json(
       errorBody(
@@ -272,6 +297,23 @@ export function requireSameOrigin(port: () => number): MiddlewareHandler {
     return next();
   };
 }
+
+/**
+ * この道は、PC のパスキーなしのセッションだけ（`POST /approvals/confirm`。D-62）。
+ * 中継から来たものは道がないもの（404）。端末のセッション・CLI の Bearer は 401
+ */
+export const requirePasskeylessSession: MiddlewareHandler = async (c, next) => {
+  const caller = callerOf(c);
+  if (caller?.kind === "local") return next();
+  if (caller?.kind === "relay") return c.json(errorBody("not_found", "その道はありません"), 404);
+  return c.json(
+    errorBody(
+      "unauthorized",
+      "この操作は、PC のブラウザでパスキーなしで開いた承認アプリ（aicoop open）からだけできます。パスキーでログインした端末は、パスキーで署名してください",
+    ),
+    401,
+  );
+};
 
 /** この PC の localhost だけの道（`aicoop pair --local` のブラウザの側）：中継から来たものは、道がないもの */
 export const rejectRelay: MiddlewareHandler = async (c, next) => {

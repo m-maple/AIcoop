@@ -30,6 +30,11 @@ export type Route =
       /** スマホの登録（`aicoop pair` の QR コード）なら、会社と PC の公開鍵（D-37） */
       readonly relay: RelayInvite | null;
     }
+  /**
+   * PC のパスキーなしのログイン（5.8 の9の2、D-61）。`aicoop open` が開く。
+   * トークンは base64url の43文字だけ受け取る（形が違えば null）
+   */
+  | { readonly name: "local-login"; readonly token: string | null }
   | { readonly name: "not-found"; readonly hash: string };
 
 /** 承認の対象 tool_pin の ID（daemon の形と同じ：上流のID . 道具名） */
@@ -102,6 +107,14 @@ export function parseRoute(hash: string): Route {
         code: pairCode(new URLSearchParams(queryPart).get("code")),
         relay: relayInvite(new URLSearchParams(queryPart)),
       };
+    case "local-login": {
+      if (b !== undefined) return notFound;
+      const token = new URLSearchParams(queryPart).get("token");
+      return {
+        name: "local-login",
+        token: token !== null && /^[A-Za-z0-9_-]{43}$/.test(token) ? token : null,
+      };
+    }
     case "status":
     case "usage":
     case "audit":
@@ -140,6 +153,9 @@ export function hrefOf(route: Route): string {
         return `#/pair?${q.toString()}`;
       }
       return route.code === null ? "#/pair" : `#/pair?code=${encodeURIComponent(route.code)}`;
+    case "local-login":
+      // トークンは道の書き方に戻さない（履歴・リンクに残さない）
+      return "#/local-login";
     case "not-found":
       return "#/pending";
     default:

@@ -469,6 +469,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       targets: () => approvalTargets,
       relayPairing: relay.pairingMode,
       onDeviceRevoked: (device) => relay.deviceRevoked(device),
+      // 5.8 の9・D-60：PC のブラウザでパスキーが要るか（読み直しのたびに変わる）
+      localPasskey: () => config.aicoop.approver.local_passkey,
     });
     relay.setPairing(approvals.relayPairing, approvals);
 

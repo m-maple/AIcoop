@@ -135,3 +135,20 @@ describe("ハッシュのルーター（サーバーのルートに依存しな�
     expect(hrefOf({ name: "pair", code: null, relay: null })).toBe("#/pair");
   });
 });
+
+describe("5.8 の9の2・D-61：パスキーなしのログインの道（#/local-login?token=）", () => {
+  test("トークンの形（base64url の43文字）のものだけ受け取る", () => {
+    const token = "A".repeat(43);
+    expect(parseRoute(`#/local-login?token=${token}`)).toEqual({ name: "local-login", token });
+    for (const bad of ["", "A".repeat(42), "A".repeat(44), `${"A".repeat(42)}+`, "../x"]) {
+      expect(parseRoute(`#/local-login?token=${encodeURIComponent(bad)}`), bad).toEqual({
+        name: "local-login",
+        token: null,
+      });
+    }
+    expect(parseRoute("#/local-login")).toEqual({ name: "local-login", token: null });
+    expect(parseRoute("#/local-login/x")).toMatchObject({ name: "not-found" });
+    // トークンを道の書き方（href）に戻さない（履歴・リンクに残さない）
+    expect(hrefOf({ name: "local-login", token })).toBe("#/local-login");
+  });
+});

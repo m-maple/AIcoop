@@ -33,6 +33,7 @@ import { ErrorBox, LoadFailed, Loading } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
 import { toFailure, useResource } from "../lib/resource.ts";
 import { kindLabel, SECRET_FIELDS, secretValue } from "../lib/secret-form.ts";
+import { signPhrase } from "../lib/sign-words.ts";
 
 const STEP_TITLE: Readonly<Record<SetupStepId, string>> = {
   company: "会社の名前",
@@ -333,7 +334,7 @@ function ClaudeLogin({
         AI 社員は、オーナーの Claude
         のサブスクの枠で動きます（5.4.1）。ここからログインすると、制御サーバーが
         <code>claude setup-token</code> で1年有効のトークンを作り、資格 <code>anthropic</code>{" "}
-        として登録します（パスキーで署名してから）。トークンはこの画面には出ません。
+        として登録します（{signPhrase(app.passkeyless)}してから）。トークンはこの画面には出ません。
       </p>
 
       {login?.state === "waiting_code" ? (
@@ -566,7 +567,8 @@ function GitHubSecretForm({
           GitHub の資格の変更を作る
         </button>
         <p className="muted small">
-          押すと、入力した中身はすぐにこの画面から消します。パスキーで署名するまで資格は変わりません。
+          押すと、入力した中身はすぐにこの画面から消します。{signPhrase(app.passkeyless)}
+          するまで資格は変わりません。
         </p>
       </form>
       {problem !== null && (

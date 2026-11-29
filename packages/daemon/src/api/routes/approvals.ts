@@ -6,8 +6,11 @@
  * |---|---|
  * | `POST /pairing/options`・`POST /pairing/register` | なし（1回限りのコードが鍵）。`Origin` を確かめる |
  * | `POST /auth/login/options`・`POST /auth/login/verify` | なし。`Origin` を確かめる |
+ * | `GET /auth/local`・`POST /auth/local/login`（パスキーなしのログイン。D-61） | なし。`Origin` を確かめる。中継からは 404 |
+ * | `POST /auth/local/token`（パスキーなしのログインのトークン。D-61） | Bearer だけ |
+ * | `POST /approvals/confirm`（パスキーなしの確定。D-62） | パスキーなしのセッションだけ |
  * | `POST /pairing/local`・`GET /pairing/local/{code}`・`POST /pairing/local/{code}/activate`・`/cancel` | Bearer だけ |
- * | `GET /auth/me`・`POST /auth/logout`・`POST /approvals/intent`・`POST /approvals/assert` | クッキーだけ |
+ * | `GET /auth/me`・`POST /auth/logout`・`POST /approvals/intent`・`POST /approvals/assert` | クッキーだけ（assert は端末だけ） |
  * | `GET /devices`・`POST /devices/{id}/revoke` | Bearer・クッキー |
  *
  * セッションクッキー `aicoop_session`：HttpOnly・SameSite=Strict・Path=/api/v1・Max-Age は期限まで（8時間）。
@@ -18,6 +21,8 @@ import type {
   ApiError,
   CancelPairingResponse,
   ListDevicesResponse,
+  LocalLoginModeResponse,
+  LocalLoginTokenResponse,
   LoginVerifyResponse,
   LogoutResponse,
   MeResponse,
@@ -38,6 +43,7 @@ import {
   relayOriginOf,
   requireBearer,
   requireCookie,
+  requirePasskeylessSession,
   requireSameOrigin,
 } from "../auth.ts";
 
@@ -106,6 +112,27 @@ export function publicApprovalRoutes(options: ApprovalRoutesOptions): Hono {
     c.json(await approvals.pairing.register(await jsonBody(c))),
   );
 
+  // PC のブラウザのパスキーなしのログイン（5.8 の9、D-61）。中継から来たものは道がないもの
+  app.get("/auth/local", rejectRelay, (c) => {
+    const body: LocalLoginModeResponse = { passkey_required: approvals.passkeyRequired() };
+    return c.json(body);
+  });
+  app.post("/auth/local/login", rejectRelay, origin, async (c) => {
+    const result = approvals.localLogin.login(await jsonBody(c));
+    setCookie(c, SESSION_COOKIE, result.token, {
+      httpOnly: true,
+      sameSite: "Strict",
+      path: COOKIE_PATH,
+      maxAge: Math.floor(SESSION_TTL_MS / 1000),
+    });
+    const body: MeResponse = {
+      device: null,
+      method: "local_session",
+      expires_at: result.expiresAt.toISOString(),
+    };
+    return c.json(body);
+  });
+
   app.post("/auth/login/options", origin, async (c) => {
     const relay = relayOriginOf(c);
     return c.json(
@@ -165,6 +192,16 @@ export function protectedApprovalRoutes(options: ApprovalRoutesOptions): Hono {
     return c.json(body);
   });
 
+  // ---- パスキーなしのログインのトークン（CLI の aicoop open。D-61） ----
+  app.post("/auth/local/token", requireBearer, (c) => {
+    const issued = approvals.localLogin.issue();
+    const body: LocalLoginTokenResponse = {
+      token: issued.token,
+      expires_at: issued.expiresAt.toISOString(),
+    };
+    return c.json(body, 201);
+  });
+
   // ---- スマホの端末の登録（CLI の aicoop pair。中継を使うとき。D-37） ----
   const relayPairing = (): PairingManager => {
     if (approvals.relayPairing === null) {
@@ -193,6 +230,14 @@ export function protectedApprovalRoutes(options: ApprovalRoutesOptions): Hono {
   // ---- ログイン中の端末（承認アプリ） ----
   app.get("/auth/me", requireCookie, (c) => {
     const caller = callerOf(c);
+    if (caller?.kind === "local") {
+      const body: MeResponse = {
+        device: null,
+        method: "local_session",
+        expires_at: caller.expiresAt.toISOString(),
+      };
+      return c.json(body);
+    }
     const session =
       caller?.kind === "cookie" || caller?.kind === "relay"
         ? approvals.sessionFor(caller.token)
@@ -202,13 +247,14 @@ export function protectedApprovalRoutes(options: ApprovalRoutesOptions): Hono {
     }
     const body: MeResponse = {
       device: toDeviceView(session.device),
+      method: "passkey",
       expires_at: session.expiresAt.toISOString(),
     };
     return c.json(body);
   });
   app.post("/auth/logout", requireCookie, (c) => {
     const caller = callerOf(c);
-    if (caller?.kind === "cookie") approvals.logout(caller.token);
+    if (caller?.kind === "cookie" || caller?.kind === "local") approvals.logout(caller.token);
     if (caller?.kind === "relay") {
       approvals.endRelaySession(caller.deviceId);
       const body: LogoutResponse = { ok: true };
@@ -239,12 +285,20 @@ export function protectedApprovalRoutes(options: ApprovalRoutesOptions): Hono {
   // ---- 承認の署名（承認アプリ。5.8 の3） ----
   app.post("/approvals/intent", requireCookie, async (c) => {
     const caller = callerOf(c);
+    // PC のパスキーなしのセッション：端末なしで payload を作る（options は null。D-62）
+    if (caller?.kind === "local")
+      return c.json(await approvals.signer.intent(null, await jsonBody(c)));
     if (caller?.kind !== "cookie" && caller?.kind !== "relay")
       throw new ApprovalFailure(401, "unauthorized", "ログインしていません");
     return c.json(await approvals.signer.intent(caller.deviceId, await jsonBody(c)));
   });
+  // PC のパスキーなしのセッションでの確定（5.8 の9の3、D-62）
+  app.post("/approvals/confirm", requirePasskeylessSession, async (c) =>
+    c.json(await approvals.signer.confirm(await jsonBody(c))),
+  );
   app.post("/approvals/assert", requireCookie, async (c) => {
     const caller = callerOf(c);
+    // パスキーの署名は端末のセッションだけ（パスキーなしのセッションは confirm。D-62）
     if (caller?.kind !== "cookie" && caller?.kind !== "relay")
       throw new ApprovalFailure(401, "unauthorized", "ログインしていません");
     return c.json(await approvals.signer.assert(caller.deviceId, await jsonBody(c)));
