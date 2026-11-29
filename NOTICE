@@ -12,6 +12,8 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 - ulid                       MIT License         https://github.com/ulid/javascript
 - croner                     MIT License         https://github.com/hexagon/croner
 - @earendil-works/gondolin   Apache-2.0          https://github.com/earendil-works/gondolin
+- @anthropic-ai/sandbox-runtime
+                             Apache-2.0          https://github.com/anthropics/sandbox-runtime
 - better-sqlite3             MIT License         https://github.com/WiseLibs/better-sqlite3
 - drizzle-orm                Apache-2.0          https://github.com/drizzle-team/drizzle-orm
 - hono                       MIT License         https://github.com/honojs/hono

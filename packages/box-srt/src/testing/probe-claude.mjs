@@ -1,0 +1,66 @@
+#!/usr/bin/env node
+// 偽の claude（結合テスト用）。本物の srt の箱の中で、届く・届かない・読める・書けるを確かめて、
+// 結果を stdout に1行の JSON で書く。確かめるものは環境変数 AICOOP_PROBE（JSON）で受け取る。
+import { readFileSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const probe = JSON.parse(process.env.AICOOP_PROBE ?? "{}");
+const out = {
+  type: "probe",
+  args: process.argv.slice(2),
+  env: {},
+  fetch: {},
+  direct: null,
+  write: {},
+  read: {},
+};
+for (const name of ["NO_PROXY", "no_proxy", "HTTP_PROXY", "HOME", "TMPDIR", "AICOOP_DAEMON_ONLY"]) {
+  out.env[name] = process.env[name] ?? null;
+}
+
+async function tryFetch(url) {
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+    return { status: res.status, text: (await res.text()).slice(0, 200) };
+  } catch (error) {
+    return { error: String(error?.cause?.message ?? error?.message ?? error) };
+  }
+}
+
+for (const [name, url] of Object.entries(probe.fetch ?? {})) out.fetch[name] = await tryFetch(url);
+
+// プロキシを通さずに直接つなぐ（箱の中の 127.0.0.1 は箱自身）
+if (probe.directPort) {
+  out.direct = await new Promise((resolve) => {
+    const socket = connect({ host: "127.0.0.1", port: probe.directPort });
+    socket.setTimeout(5000, () => {
+      socket.destroy();
+      resolve("timeout");
+    });
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve("connected");
+    });
+    socket.once("error", (error) => resolve(error.code ?? "error"));
+  });
+}
+
+for (const [name, dir] of Object.entries({ ...(probe.write ?? {}), tmp: tmpdir() })) {
+  try {
+    writeFileSync(join(dir, "aicoop-probe.txt"), "x");
+    out.write[name] = "ok";
+  } catch (error) {
+    out.write[name] = error.code ?? "error";
+  }
+}
+for (const [name, file] of Object.entries(probe.read ?? {})) {
+  try {
+    out.read[name] = readFileSync(file, "utf8").slice(0, 100);
+  } catch (error) {
+    out.read[name] = error.code ?? "error";
+  }
+}
+process.stdout.write(`${JSON.stringify(out)}\n`);
+if (process.argv.includes("--sleep")) setInterval(() => {}, 1000);

@@ -72,14 +72,17 @@ import { checkRunnableMember } from "../triggers/runnable.ts";
 import { ceoClaudeArgv, ceoExecEnv } from "./ceo-command.ts";
 import { BOX_ENV, claudeArgv, claudeExecEnv, isSafeSessionId } from "./claude-command.ts";
 import { cleanupBeforeRun } from "./cleanup.ts";
-import { GUEST_PATHS, vmMounts } from "./mounts.ts";
+import { GUEST_PATHS, srtMounts, vmMounts } from "./mounts.ts";
 import { createRedactor, type Redactor } from "./redact.ts";
 import {
   prepareCeoRuntimeDir,
   prepareRuntimeDir,
+  prepareSrtRuntimeDir,
+  type RuntimeDirResult,
   removeRuntimeDir,
   writeHomeClaudeFiles,
 } from "./runtime-files.ts";
+import { srtClaudeArgv, srtExecEnv } from "./srt-command.ts";
 import { parseStreamLine, usageLimitInResult } from "./stream-json.ts";
 import type { CancelReason, RunEnvironment, RunHandle, RunOutcome, StartRun } from "./types.ts";
 
@@ -292,11 +295,6 @@ class RunExecution {
       );
     }
     const kind = member.group.box;
-    if (kind === "srt") {
-      throw new RunFailure(
-        `部署「${this.#groupId}」の箱の種類 srt は、まだ使えません（P4 で対応します）。groups.yaml でこの部署の box を vm にしてください`,
-      );
-    }
     // 5.11 の1：箱なし（none）で動けるのは CEO（役職 ceo）だけ（設定の検証 E-002 と重ねて確かめる）
     if (kind === "none" && member.role.id !== "ceo") {
       throw new RunFailure(
@@ -304,18 +302,20 @@ class RunExecution {
       );
     }
     this.#kind = kind;
-    const driver = kind === "none" ? this.#env.drivers.none : this.#env.drivers.vm;
+    const driver = Object.hasOwn(this.#env.drivers, kind) ? this.#env.drivers[kind] : undefined;
     if (driver === undefined) {
       throw new RunFailure(
         kind === "none"
           ? "この daemon では CEO（箱なし）を動かせません（箱なしのドライバーがありません）"
-          : "この PC では vm の箱を動かせません（vm の箱のドライバーがありません）。Gondolin は Linux（KVM が使えること）と macOS で動きます。Windows では WSL2 の中で aicoop daemon を動かしてください",
+          : kind === "srt"
+            ? "この PC では srt の箱を動かせません（srt の箱のドライバーがありません）。srt は Linux と macOS で動きます。Windows では WSL2 の中で aicoop daemon を動かしてください"
+            : "この PC では vm の箱を動かせません（vm の箱のドライバーがありません）。Gondolin は Linux（KVM が使えること）と macOS で動きます。Windows では WSL2 の中で aicoop daemon を動かしてください",
       );
     }
     const anthropic = readAnthropicToken(this.#env.paths.secrets);
     if (!anthropic.ok) throw new RunFailure(anthropic.error);
     this.#redact = createRedactor([anthropic.token]);
-    const image = kind === "none" ? undefined : this.#image(member);
+    const image = kind === "vm" ? this.#image(member) : undefined;
     const prompts = this.#prompts();
     this.#checkStop();
 
@@ -380,7 +380,9 @@ class RunExecution {
               roleTools: member.role.tools,
               groupId: this.#groupId,
               taskId: this.#task.id,
-              guestWorkDir: GUEST_PATHS.work,
+              // srt の箱はホストのパスで動くので、保存した画像のパスもホストのパスで返す（5.1.7 の4）
+              guestWorkDir:
+                kind === "srt" ? this.#env.paths.groupWork(this.#groupId) : GUEST_PATHS.work,
               active: () => this.#acceptsCalls(),
               onHostToolMissing: (toolId) => {
                 this.#hostToolMissing ??= toolId;
@@ -445,10 +447,17 @@ class RunExecution {
             grants: activeGrantsFor(db, member.id),
             now: this.#now(),
           });
+    // srt の箱には資格を渡さない（srt の通信は資格プロキシを通らない。5.1.2・5.2.2 の2）。
+    // 設定の検証（E-003）を通っていても、許可が残っていれば動かさない（SR-3。拒否側）
+    if (kind === "srt" && effective.length > 0) {
+      throw new RunFailure(
+        `社員「${member.id}」の部署「${this.#groupId}」は srt の箱ですが、サービスの操作の許可（一時権限を含む）があります。srt の箱の通信は資格プロキシを通らないので動かせません。部署を box: vm にするか、許可を外してください`,
+      );
+    }
     const prepared =
-      kind === "none"
-        ? { secrets: [], missing: [], realValues: [] }
-        : await this.#prepareSecrets(effective);
+      kind === "vm"
+        ? await this.#prepareSecrets(effective)
+        : { secrets: [], missing: [], realValues: [] };
     // 道具ゲートのトークンは本物の資格ではないが、ホストのほかのプロセスに知られないようログでは伏せる
     this.#redact = createRedactor([
       anthropic.token,
@@ -476,10 +485,12 @@ class RunExecution {
               ...(this.#env.hostTools === undefined ? [] : imageToolNamesFor(member.role.tools)),
               ...(upstream?.names ?? []),
             ],
-            workDir: GUEST_PATHS.work,
+            // B-16：srt の箱はホストのパスで動く（5.1.7 の4）
+            workDir: kind === "srt" ? hostWork : GUEST_PATHS.work,
           }) + missingSecretsNote(prepared.missing);
     writeHomeClaudeFiles(hostHome, buildClaudeMd({ ...prompts, toolsAndRules }));
     let ceoFiles: { mcpConfigPath: string; settingsPath: string } | null = null;
+    let srtFiles: { mcpConfigPath: string; settingsPath: string } | null = null;
     if (kind === "none") {
       // 5.11 の2：runtime/<run_id>/etc/mcp.json と ceo-settings.json（スキルは渡さない。CE-8）
       ceoFiles = prepareCeoRuntimeDir(this.#env.paths, run.id, {
@@ -487,9 +498,22 @@ class RunExecution {
         gatewayToken: this.#gateway.token,
       });
     } else {
-      const skills = prepareRuntimeDir(this.#env.paths, run.id, member.role.skills, {
-        gatewayToken: this.#gateway.token,
-      });
+      // vm：runtime/<run_id>/ の mcp.json・管理設定・スキル（マウントする）。
+      // srt：runtime/<run_id>/etc/ の mcp.json・settings.json、スキルはホームへ複製（5.1.7 の4）
+      let skills: RuntimeDirResult;
+      if (kind === "srt") {
+        const files = prepareSrtRuntimeDir(this.#env.paths, run.id, member.role.skills, {
+          gatewayPort: this.#gateway.port,
+          gatewayToken: this.#gateway.token,
+          homeDir: hostHome,
+        });
+        srtFiles = files;
+        skills = files;
+      } else {
+        skills = prepareRuntimeDir(this.#env.paths, run.id, member.role.skills, {
+          gatewayToken: this.#gateway.token,
+        });
+      }
       for (const skill of skills.missing) {
         this.#log.warn({ skill }, `スキル ${skill} が ~/.aicoop/skills/ にないので、渡しません`);
       }
@@ -524,42 +548,68 @@ class RunExecution {
               }),
             },
           }
-        : {
-            groupId: this.#groupId,
-            memberId: member.id,
-            runId: run.id,
-            kind: "vm",
-            memoryMiB: member.group.memory_mib,
-            cpus: member.group.cpus,
-            ...(image === undefined ? {} : { image }),
-            mounts: vmMounts(this.#env.paths, {
-              runId: run.id,
+        : kind === "srt"
+          ? {
+              // 5.1.4・5.1.7 の4：ホストのパスのまま。資格・資格プロキシはない（通信は srt の許可リストで絞る）
               groupId: this.#groupId,
               memberId: member.id,
-            }),
-            env: { ...BOX_ENV },
-            secrets: prepared.secrets,
-            network: {
-              passthroughHosts: [...this.#config.aicoop.anthropic_passthrough_hosts],
-              gatewayPort: this.#gateway.port,
-              onRequest: createProxyHandler({
-                db,
-                paths: this.#env.paths,
-                config: this.#config,
+              runId: run.id,
+              kind: "srt",
+              mounts: srtMounts(this.#env.paths, {
                 runId: run.id,
-                taskId: this.#task.id,
+                groupId: this.#groupId,
                 memberId: member.id,
-                thread: this.#task.thread,
-                logger: this.#log,
-                now: this.#now,
-                active: () => this.#claudeActive,
-                fetch: holdDeps.fetch,
-                ...(this.#env.onTaskCreated !== undefined && {
-                  onTaskCreated: this.#env.onTaskCreated,
-                }),
               }),
-            },
-          };
+              env: {},
+              secrets: [],
+              network: {
+                passthroughHosts: [...this.#config.aicoop.anthropic_passthrough_hosts],
+                gatewayPort: this.#gateway.port,
+                // srt の箱には資格プロキシがない。呼ばれても外へは通さない（拒否側）
+                onRequest: async () => ({
+                  action: "respond",
+                  status: 403,
+                  headers: { "content-type": "application/json" },
+                  body: '{"aicoop":"deny","operation":null,"reason":"not_allowed"}',
+                }),
+              },
+            }
+          : {
+              groupId: this.#groupId,
+              memberId: member.id,
+              runId: run.id,
+              kind: "vm",
+              memoryMiB: member.group.memory_mib,
+              cpus: member.group.cpus,
+              ...(image === undefined ? {} : { image }),
+              mounts: vmMounts(this.#env.paths, {
+                runId: run.id,
+                groupId: this.#groupId,
+                memberId: member.id,
+              }),
+              env: { ...BOX_ENV },
+              secrets: prepared.secrets,
+              network: {
+                passthroughHosts: [...this.#config.aicoop.anthropic_passthrough_hosts],
+                gatewayPort: this.#gateway.port,
+                onRequest: createProxyHandler({
+                  db,
+                  paths: this.#env.paths,
+                  config: this.#config,
+                  runId: run.id,
+                  taskId: this.#task.id,
+                  memberId: member.id,
+                  thread: this.#task.thread,
+                  logger: this.#log,
+                  now: this.#now,
+                  active: () => this.#claudeActive,
+                  fetch: holdDeps.fetch,
+                  ...(this.#env.onTaskCreated !== undefined && {
+                    onTaskCreated: this.#env.onTaskCreated,
+                  }),
+                }),
+              },
+            };
     try {
       this.#box = await driver.create(spec);
     } catch (error) {
@@ -568,7 +618,9 @@ class RunExecution {
         this.#redact(
           kind === "none"
             ? `CEO の Claude Code を用意できませんでした（${shortMessage(error)}）`
-            : `箱（vm）を起動できませんでした（${shortMessage(error)}）。aicoop image build で箱のイメージを作ったか、この PC で KVM（Linux）・仮想化（macOS）が使えるかを確かめてください`,
+            : kind === "srt"
+              ? `箱（srt）を起動できませんでした（${shortMessage(error)}）`
+              : `箱（vm）を起動できませんでした（${shortMessage(error)}）。aicoop image build で箱のイメージを作ったか、この PC で KVM（Linux）・仮想化（macOS）が使えるかを確かめてください`,
         ),
       );
     }
@@ -610,15 +662,28 @@ class RunExecution {
             mcpConfigPath: ceoFiles.mcpConfigPath,
             settingsPath: ceoFiles.settingsPath,
           })
-        : claudeArgv({
-            prompt,
-            model: member.role.model,
-            maxTurns: member.role.max_turns,
-            resume: session,
-          });
+        : srtFiles !== null
+          ? srtClaudeArgv({
+              prompt,
+              model: member.role.model,
+              maxTurns: member.role.max_turns,
+              resume: session,
+              mcpConfigPath: srtFiles.mcpConfigPath,
+              settingsPath: srtFiles.settingsPath,
+            })
+          : claudeArgv({
+              prompt,
+              model: member.role.model,
+              maxTurns: member.role.max_turns,
+              resume: session,
+            });
     const execEnv =
-      kind === "none" ? ceoExecEnv(anthropic.token, hostHome) : claudeExecEnv(anthropic.token);
-    this.#execCwd = kind === "none" ? hostWork : GUEST_PATHS.work;
+      kind === "none"
+        ? ceoExecEnv(anthropic.token, hostHome)
+        : kind === "srt"
+          ? srtExecEnv(anthropic.token, hostHome)
+          : claudeExecEnv(anthropic.token);
+    this.#execCwd = kind === "vm" ? GUEST_PATHS.work : hostWork;
     await this.#runClaude(this.#box, argv(resume), execEnv);
     // 5.4.5 の5 の考え方：前のセッションのファイルが無い・読めないなら、新しいセッションで1回だけやり直す
     if (resume !== null && this.#resumeMissing()) {

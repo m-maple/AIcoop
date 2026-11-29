@@ -1037,7 +1037,7 @@ describe("始められないときは、直し方の分かる日本語の error 
     expect(listRunsForTask(t.db, outcome.taskId)).toEqual([]);
   });
 
-  it("srt・none の箱（P4）", async () => {
+  it("srt の箱のドライバーがない（この PC では srt が動かない）", async () => {
     t.reloadConfig({
       groups: { ...DEFAULT_GROUPS, design: { name: "デザイン部", box: "srt", ceiling: [] } },
       roles: { ...DEFAULT_ROLES, image: { name: "画像担当", allow: [] } },
@@ -1046,7 +1046,7 @@ describe("始められないときは、直し方の分かる日本語の error 
         "design-image": { name: "画像AI", group: "design", role: "image" },
       },
     });
-    await failsWith(/srt.*P4/, { memberId: "design-image" });
+    await failsWith(/srt の箱を動かせません.*WSL2/, { memberId: "design-image" });
   });
 
   it("Claude のログインの資格（anthropic）が無い", async () => {

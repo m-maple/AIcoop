@@ -11,7 +11,7 @@
  *   SNS担当AI の受信箱に届き、返しのタスクで投稿 → 投稿は重い操作（保留）→ マーケ部長AI の pass →
  *   オーナーの承認のあとに1回だけ送られる
  *
- * デザイン部の箱は、設計書の例では srt だが、srt の箱はまだないので vm で動かす（P4-1）。
+ * デザイン部の箱は、設計書の例（6.3）と同じ srt（P4-1。srt の箱は D-50）。偽の箱なので、srt のドライバーの中身は box-srt の結合テストで確かめる。
  */
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -63,8 +63,8 @@ const P4_FILES: CompanyFiles = {
       can_request: ["design"],
       ceiling: [{ op: "sns.post.create", mode: "hold" }],
     },
-    // 設計書の例では srt（P4-1）
-    design: { name: "デザイン部", box: "vm", intake_member: "design-image", can_request: [] },
+    // 設計書の例（6.3）と同じ srt（P4-1）
+    design: { name: "デザイン部", box: "srt", intake_member: "design-image", can_request: [] },
     executives: { name: "役員室", box: "vm", ceiling: [] },
     ceo: { name: "CEO", box: "none", ceiling: [] },
   },
@@ -91,6 +91,8 @@ const P4_FILES: CompanyFiles = {
 
 interface Seen {
   readonly member: string;
+  /** 動いた箱の種類 */
+  readonly kind: string;
   readonly prompt: string;
   readonly notes: Record<string, unknown>;
 }
@@ -109,12 +111,14 @@ const textOf = (result: unknown) =>
     ((result as { content: { text: string }[] }).content[0] as { text: string }).text,
   ) as Record<string, unknown>;
 const imagesOf = (result: unknown) =>
-  ((textOf(result).images as string[] | undefined) ?? []).map((p) => p.replace(/^\/work\//, ""));
+  ((textOf(result).images as string[] | undefined) ?? []).map((p) =>
+    p.replace(/^.*[\\/]design[\\/]work\//, "").replace(/^\/work\//, ""),
+  );
 
 const claude: FakeClaude = async (c) => {
   const prompt = promptOf(c.cmd);
   const notes: Record<string, unknown> = {};
-  seen.push({ member: c.spec.memberId, prompt, notes });
+  seen.push({ member: c.spec.memberId, kind: c.spec.kind, prompt, notes });
   c.emit(fakeEvents.init(`sess-${c.spec.memberId}-${seen.length}`));
   const write = (rel: string, text: string) => {
     const path = c.hostPath(`/work/${rel}`);
@@ -297,7 +301,11 @@ beforeAll(async () => {
   daemon = await startDaemon({
     home,
     startRun: createStartRun({ stopWaitMs: 2000 }),
-    drivers: { vm: new FakeBoxDriver(claude), none: new FakeBoxDriver(claude, "none") },
+    drivers: {
+      vm: new FakeBoxDriver(claude),
+      srt: new FakeBoxDriver(claude, "srt"),
+      none: new FakeBoxDriver(claude, "none"),
+    },
     port: 0,
     fetch: snsFetch,
   });
@@ -352,6 +360,9 @@ describe("P4 の完了条件：S-6（オーナーが CEO に頼み、CEO が部�
       result_files: [`images/${designId}/1.png`],
     });
     const design = seen.filter((s) => s.member === "design-image");
+    // P4-1：デザイン部は srt の箱で動く
+    expect(design.map((s) => s.kind)).toEqual(design.map(() => "srt"));
+    expect(design.length).toBeGreaterThan(0);
     expect(textOf(design[0]?.notes.image)).toMatchObject({ error: "host_tool_not_running" });
     expect(imagesOf(design[1]?.notes.image)).toEqual([`images/${designId}/1.png`]);
     const png = readFileSync(

@@ -1,0 +1,61 @@
+import { describe, expect, it } from "vitest";
+import { srtClaudeArgv, srtClaudeSettings, srtExecEnv } from "./srt-command.ts";
+
+const input = {
+  prompt: "絵を描く",
+  model: "sonnet",
+  maxTurns: 50,
+  resume: null,
+  mcpConfigPath: "/home/o/.aicoop/runtime/r_1/etc/mcp.json",
+  settingsPath: "/home/o/.aicoop/runtime/r_1/etc/settings.json",
+};
+
+describe("5.4.2：srt の箱の起動のしかた", () => {
+  it("mcp.json と settings.json はホストのパス。--dangerously-skip-permissions を付ける", () => {
+    const argv = srtClaudeArgv(input);
+    const at = (flag: string) => argv[argv.indexOf(flag) + 1];
+    expect(argv[0]).toBe("claude");
+    expect(at("-p")).toBe("絵を描く");
+    expect(at("--mcp-config")).toBe(input.mcpConfigPath);
+    expect(at("--settings")).toBe(input.settingsPath);
+    expect(argv).toContain("--strict-mcp-config");
+    expect(argv).toContain("--dangerously-skip-permissions");
+    expect(at("--disallowedTools")).toBe("WebSearch");
+    expect(argv).not.toContain("/etc/aicoop/mcp.json");
+    expect(argv).not.toContain("--resume");
+    expect(srtClaudeArgv({ ...input, resume: "abc-123" }).slice(-2)).toEqual([
+      "--resume",
+      "abc-123",
+    ]);
+  });
+
+  it("拒否：設定のパス・モデル・セッションIDが不正なら起動しない", () => {
+    expect(() => srtClaudeArgv({ ...input, settingsPath: "--evil" })).toThrow(/パス/);
+    expect(() => srtClaudeArgv({ ...input, mcpConfigPath: "" })).toThrow(/パス/);
+    expect(() => srtClaudeArgv({ ...input, model: "x; rm" })).toThrow(/モデル/);
+    expect(() => srtClaudeArgv({ ...input, resume: "../x" })).toThrow(/セッション/);
+  });
+});
+
+describe("5.3.8 の1：srt の箱の --settings", () => {
+  it("MCP は道具ゲート（127.0.0.1:<ポート>）だけ。プラグイン・フック・WebSearch を止める", () => {
+    expect(srtClaudeSettings(41234)).toMatchObject({
+      strictKnownMarketplaces: [],
+      allowedMcpServers: [{ serverUrl: "http://127.0.0.1:41234/*" }],
+      allowManagedMcpServersOnly: true,
+      enableAllProjectMcpServers: false,
+      disableAllHooks: true,
+      permissions: { deny: ["WebSearch"] },
+    });
+    expect(() => srtClaudeSettings(0)).toThrow(/ポート/);
+  });
+
+  it("環境変数：HOME は社員のホーム、IS_SANDBOX は付けない", () => {
+    const env = srtExecEnv("tok", "/home/o/.aicoop/data/members/m/home");
+    expect(env.HOME).toBe("/home/o/.aicoop/data/members/m/home");
+    expect(env.CLAUDE_CONFIG_DIR).toBe("/home/o/.aicoop/data/members/m/home/.claude");
+    expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe("tok");
+    expect(env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBe("1");
+    expect(env).not.toHaveProperty("IS_SANDBOX");
+  });
+});

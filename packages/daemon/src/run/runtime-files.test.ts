@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -17,6 +18,7 @@ import { managedSettings, mcpConfig } from "./managed-settings.ts";
 import { GUEST_PATHS, vmMounts } from "./mounts.ts";
 import {
   prepareRuntimeDir,
+  prepareSrtRuntimeDir,
   removeRuntimeDir,
   removeStaleRuntimeDirs,
   writeHomeClaudeFiles,
@@ -127,8 +129,54 @@ describe("6.1・8.6：制御サーバーが落ちて残った runtime/<run_id>/ 
     expect(readdirSync(paths.runtimeDir).sort()).toEqual(["api_token", "daemon.json", "notes"]);
   });
 
+  it("D-51：srt の箱の一時フォルダ（srt-XXXXXX）も消す。似た名前のものは触らない", () => {
+    write(join(paths.runtimeDir, "srt-Ab12Cd", "tmp", "x"), "x");
+    write(join(paths.runtimeDir, "srt-keep-me", "x"), "x");
+    write(join(paths.runtimeDir, "srt-", "x"), "x");
+    expect(removeStaleRuntimeDirs(paths)).toEqual(["srt-Ab12Cd"]);
+    expect(readdirSync(paths.runtimeDir).sort()).toEqual(["srt-", "srt-keep-me"]);
+  });
+
   it("runtime/ がなくてもよい", () => {
     expect(removeStaleRuntimeDirs(paths)).toEqual([]);
+  });
+});
+
+describe("5.1.7 の4・5.4.2：srt の箱の runtime/<run_id>/etc/", () => {
+  it("mcp.json（127.0.0.1:<ポート>）と settings.json を 0600 で書き、スキルはホームの .claude/skills/ へ複製する", () => {
+    write(join(paths.skillsDir, "drawing", "SKILL.md"), "描き方");
+    const runId = newId("run");
+    const home = paths.memberHome("design-image");
+    const result = prepareSrtRuntimeDir(paths, runId, ["drawing", "nothing"], {
+      gatewayPort: 45678,
+      gatewayToken: "tok_123",
+      homeDir: home,
+    });
+    expect(result.mcpConfigPath).toBe(join(paths.runEtc(runId), "mcp.json"));
+    expect(result.settingsPath).toBe(join(paths.runEtc(runId), "settings.json"));
+    expect(JSON.parse(readFileSync(result.mcpConfigPath, "utf8"))).toEqual({
+      mcpServers: {
+        aicoop: {
+          type: "http",
+          url: "http://127.0.0.1:45678/mcp",
+          headers: { Authorization: "Bearer tok_123" },
+        },
+      },
+    });
+    expect(JSON.parse(readFileSync(result.settingsPath, "utf8")).allowedMcpServers).toEqual([
+      { serverUrl: "http://127.0.0.1:45678/*" },
+    ]);
+    expect(readFileSync(join(home, ".claude", "skills", "drawing", "SKILL.md"), "utf8")).toBe(
+      "描き方",
+    );
+    expect(result.missing).toEqual(["nothing"]);
+    // vm の箱のためのもの（管理設定・スキルのマウント元）は作らない
+    expect(existsSync(paths.runManaged(runId))).toBe(false);
+    expect(existsSync(paths.runSkills(runId))).toBe(false);
+    if (process.platform !== "win32") {
+      expect(statSync(result.mcpConfigPath).mode & 0o777).toBe(0o600);
+      expect(statSync(result.settingsPath).mode & 0o777).toBe(0o600);
+    }
   });
 });
 

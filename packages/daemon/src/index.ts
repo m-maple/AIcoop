@@ -7,6 +7,8 @@ export type { ApprovalSubject, ApprovalTarget, ApprovalTargets } from "./approva
 export { appOrigin, RP_ID } from "./approvals/webauthn.ts";
 // 箱なし（none）のドライバー：CEO（5.11）
 export { createHostDriver, type HostDriverOptions } from "./box/host.ts";
+// srt の箱のドライバー（D-50・D-51）
+export { createDaemonSrtDriver } from "./box/srt.ts";
 export { isProcessAlive, readDaemonInfo } from "./daemon/runtime-files.ts";
 // 制御サーバー本体（aicoop daemon）
 export {

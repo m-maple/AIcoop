@@ -123,3 +123,33 @@ jobs:
         env:
           AICOOP_VM_IT_IMAGE: "1"
         run: pnpm vitest run packages/box-gondolin/src/vm.integration.test.ts --reporter=verbose
+
+  # srt の箱（Anthropic sandbox-runtime）を本当に作る結合テスト（16章 V-5、5.1.4、5.1.7 の4、D-50〜D-52）。
+  # Ubuntu 24.04 以降は、権限のないユーザー名前空間を AppArmor が絞っているので外す（sandbox-runtime の README）
+  srt-integration:
+    name: srt integration (sandbox-runtime, V-5)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: bubblewrap・socat・ripgrep を入れる
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap socat ripgrep
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          # Ubuntu の AppArmor の bwrap-userns-restrict は、bwrap の中の入れ子の名前空間から権限を外す
+          # （srt の seccomp の道具が動かない）ので、このランナーでは外す
+          if [ -f /etc/apparmor.d/bwrap-userns-restrict ]; then
+            sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict || true
+          fi
+          bwrap --version
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: 結合テスト
+        env:
+          AICOOP_SRT_IT: "1"
+        run: pnpm vitest run packages/box-srt packages/daemon/src/run/execute-srt.integration.test.ts --reporter=verbose

@@ -2,8 +2,8 @@
  * いまの daemon でタスクを作って動かせる社員か（API の `POST /tasks` と、cron トリガーで同じ判定をする）。
  *
  * 動かせるのは、AI の社員で、その社員が動く部署（部長は役員室。5.1.1）の箱の種類に
- * ドライバーがあるものだけ。ドライバーは `vm` と、CEO の `none`（5.11。役職 ceo だけ）なので、
- * `srt`（P4）・人間の社員（P6）・設定にいない社員は、日本語の理由をつけて断る。
+ * ドライバーがあるものだけ。ドライバーは `vm`・`srt`（D-50。Windows にはない）と、CEO の `none`
+ * （5.11。役職 ceo だけ）。ドライバーのない箱の社員・人間の社員（P6）・設定にいない社員は、日本語の理由をつけて断る。
  */
 import { type CompanyConfig, type ResolvedMember, resolveMember } from "@aicoop/shared";
 import type { BoxDrivers } from "../run/types.ts";

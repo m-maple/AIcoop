@@ -18,6 +18,27 @@ export const GUEST_PATHS = {
   mcpConfig: "/etc/aicoop/mcp.json",
 } as const;
 
+/**
+ * srt の箱の「マウント」（5.1.7 の4）。ホストのパスをそのまま使うので、ホストと箱の中は同じパス。
+ * 書き込めるのは作業フォルダとホームだけ。その実行の etc（mcp.json・settings.json）は読めるだけ。
+ * スキル・管理設定はマウントしない（スキルはホームへ複製、管理設定は `--settings`）
+ */
+export function srtMounts(
+  paths: AicoopPaths,
+  run: { readonly runId: string; readonly groupId: string; readonly memberId: string },
+): Mount[] {
+  const same = (path: string, readOnly: boolean): Mount => ({
+    hostPath: path,
+    guestPath: path,
+    readOnly,
+  });
+  return [
+    same(paths.groupWork(run.groupId), false),
+    same(paths.memberHome(run.memberId), false),
+    same(paths.runEtc(run.runId), true),
+  ];
+}
+
 export function vmMounts(
   paths: AicoopPaths,
   run: { readonly runId: string; readonly groupId: string; readonly memberId: string },
