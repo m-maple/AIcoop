@@ -5,6 +5,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
 import { App } from "../App.tsx";
 import type { AppDeps } from "../lib/context.tsx";
+import type { BrowserNotifier } from "../lib/notify.ts";
 import { createPasskeys } from "../lib/passkeys.ts";
 import { createFakeApi, type FakeApi, type FakeHandler, memoryStorage, ok } from "./fake-api.ts";
 import { ME, NOW } from "./fixtures.ts";
@@ -25,6 +26,9 @@ export interface RenderOptions {
   readonly api?: FakeApi;
   /** 読み直しの間隔（既定 null：読み直さない） */
   readonly pollMs?: number | null;
+  readonly hiddenPollMs?: number | null;
+  /** ブラウザの通知（既定：対応していない） */
+  readonly notifier?: BrowserNotifier;
 }
 
 export function renderApp(options: RenderOptions = {}) {
@@ -45,6 +49,8 @@ export function renderApp(options: RenderOptions = {}) {
     now: options.now ?? (() => NOW),
     timeZone: "Asia/Tokyo",
     pollMs: options.pollMs ?? null,
+    ...(options.hiddenPollMs !== undefined && { hiddenPollMs: options.hiddenPollMs }),
+    ...(options.notifier !== undefined && { notifier: options.notifier }),
   };
   const view = render(<App deps={deps} />);
   return { ...view, api, storage };

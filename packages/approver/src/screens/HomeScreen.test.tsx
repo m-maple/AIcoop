@@ -1,6 +1,7 @@
 import type { TaskView } from "@aicoop/shared/api";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
+import type { BrowserNotifier } from "../lib/notify.ts";
 import { type FakeRequest, fail, memoryStorage, ok } from "../testing/fake-api.ts";
 import {
   HOUR,
@@ -213,5 +214,92 @@ describe("5.8 の7「やり直す」（タスクの詳細から）", () => {
     await go(`#/tasks/${RUNNING.id}`);
     await screen.findByRole("button", { name: /このタスクを取り消す/ });
     expect(screen.queryByRole("link", { name: "同じ中身でやり直す" })).toBeNull();
+  });
+});
+
+function notifierStub(initial: "default" | "granted" | "denied" | "unsupported") {
+  let permission = initial;
+  const shown: { title: string; body: string; onClick: () => void }[] = [];
+  let requests = 0;
+  const notifier: BrowserNotifier = {
+    permission: () => permission,
+    request: async () => {
+      requests++;
+      permission = "granted";
+      return permission;
+    },
+    show: (n, onClick) => {
+      shown.push({ ...n, onClick });
+    },
+  };
+  return { notifier, shown, requests: () => requests };
+}
+
+describe("5.8 の8の1：PC への通知（ホーム）", () => {
+  test("開いただけでは許可を求めない。ボタンを押したときだけ求め、オンになったと言う", async () => {
+    const n = notifierStub("default");
+    renderApp({ hash: "#/home", routes: routes([]), notifier: n.notifier });
+    const panel = await screen.findByRole("region", { name: "PC への通知" });
+    expect(n.requests()).toBe(0);
+    fireEvent.click(within(panel).getByRole("button", { name: "通知を許可する" }));
+    await waitFor(() => expect(n.requests()).toBe(1));
+    expect(await within(panel).findByText(/通知はオンです/)).toBeTruthy();
+  });
+
+  test("この端末で止めて、また始められる（この端末に覚える）", async () => {
+    const n = notifierStub("granted");
+    const storage = memoryStorage();
+    renderApp({ hash: "#/home", routes: routes([]), notifier: n.notifier, storage });
+    const panel = await screen.findByRole("region", { name: "PC への通知" });
+    fireEvent.click(within(panel).getByRole("button", { name: "この端末で通知を止める" }));
+    expect(await within(panel).findByText(/この端末では通知を止めています/)).toBeTruthy();
+    expect(storage.getItem("aicoop.approver.notify.off")).toBe("1");
+    fireEvent.click(within(panel).getByRole("button", { name: "通知を再開する" }));
+    expect(await within(panel).findByText(/通知はオンです/)).toBeTruthy();
+  });
+
+  test("ブロックされている・対応していないときは、そう言う（ボタンは出さない）", async () => {
+    const denied = notifierStub("denied");
+    const view = renderApp({ hash: "#/home", routes: routes([]), notifier: denied.notifier });
+    const panel = await screen.findByRole("region", { name: "PC への通知" });
+    expect(panel.textContent).toContain("ブロック");
+    expect(within(panel).queryByRole("button")).toBeNull();
+    view.unmount();
+    renderApp({ hash: "#/home", routes: routes([]) });
+    expect((await screen.findByRole("region", { name: "PC への通知" })).textContent).toContain(
+      "対応していません",
+    );
+  });
+
+  test("タブが見えていないあいだに判断待ちが増えたら、件数だけの通知を出し、押すとホームを開く", async () => {
+    const n = notifierStub("granted");
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => "hidden",
+    });
+    try {
+      const all = routes([FAILED]);
+      const { api } = renderApp({
+        hash: "#/status",
+        routes: { ...all, "GET /holds": ok({ holds: [] }) },
+        notifier: n.notifier,
+        pollMs: 50,
+        hiddenPollMs: 50,
+      });
+      await screen.findByRole("navigation", { name: "画面" });
+      await waitFor(() => expect(api.count("GET /holds")).toBeGreaterThan(1));
+      expect(n.shown).toEqual([]);
+      api.on("GET /holds", ok({ holds: [holdView(MAIL_HOLD)] }));
+      await waitFor(() => expect(n.shown).toHaveLength(1), { timeout: 3000 });
+      expect(n.shown[0]?.body).toBe("あなたの判断待ちが 2 件あります");
+      expect(JSON.stringify(n.shown)).not.toContain("ご挨拶");
+      n.shown[0]?.onClick();
+      await waitFor(() => expect(window.location.hash).toBe("#/home"));
+    } finally {
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        get: () => "visible",
+      });
+    }
   });
 });

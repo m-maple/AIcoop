@@ -189,6 +189,8 @@ export const aicoopFileSchema = z.strictObject({
   runtimes: z
     .strictObject({ local_llm: emptyOr(urlSchema({ https: true, http: "any" })).default("") })
     .prefault({}),
+  /** 5.8 の8の2：制御サーバーが OS の通知を出すか（D-32） */
+  notifications: z.strictObject({ desktop: z.boolean().default(true) }).prefault({}),
 });
 export type AicoopFile = z.output<typeof aicoopFileSchema>;
 

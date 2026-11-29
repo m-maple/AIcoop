@@ -49,6 +49,8 @@ import { pruneResolvedHoldFiles } from "../holds/prune.ts";
 import { recoverReplays } from "../holds/replay.ts";
 import { createHoldTargets } from "../holds/targets.ts";
 import { createDaemonLogger, type LineStream, pruneOldLogs } from "../log.ts";
+import { type DesktopNotifier, NO_DESKTOP_NOTIFIER } from "../notify/desktop.ts";
+import { startDesktopNotifications } from "../notify/watch.ts";
 import { aicoopPaths } from "../paths.ts";
 import { removeStaleRuntimeDirs } from "../run/runtime-files.ts";
 import type { BoxDrivers, RunEnvironment, StartRun } from "../run/types.ts";
@@ -131,6 +133,11 @@ export interface StartDaemonOptions {
   readonly approverDir?: string;
   /** 準備の画面（5.14 の3）が使う、この PC の部品 */
   readonly setup?: SetupOptions;
+  /**
+   * PC への OS の通知（5.8 の8の2）。既定は出さない（テストで本物の通知を出さない）。
+   * `aicoop daemon` が、この PC の本物（`defaultDesktopNotifier`）を差し込む
+   */
+  readonly desktopNotifier?: DesktopNotifier;
 }
 
 /** 準備の画面（5.14 の3）が使う、この PC の部品。どれも、なければ daemon のプロセスのもの */
@@ -244,6 +251,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
   let triggers: TriggerSet;
   let maintenanceTimer: TimerHandle | undefined;
   let holdTimer: TimerHandle | undefined;
+  let stopNotifications: () => void = () => {};
   let info: DaemonInfo;
   let drivers: BoxDrivers;
   let approvalTargets: ApprovalTargets;
@@ -422,6 +430,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
           }
           if (maintenanceTimer !== undefined) timers.clearTimeout(maintenanceTimer);
           if (holdTimer !== undefined) timers.clearTimeout(holdTimer);
+          stopNotifications();
           triggers.stop();
           await scheduler.stop(
             options.stopTimeoutMs === undefined ? {} : { timeoutMs: options.stopTimeoutMs },
@@ -636,6 +645,21 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       holdTimer = timers.setTimeout(checkHoldExpiry, HOLD_EXPIRY_INTERVAL_MS);
     };
     checkHoldExpiry();
+    // PC への通知（5.8 の8の2）：判断待ちと、うまく終わらなかったタスクが増えたら知らせる
+    const notifier = options.desktopNotifier ?? NO_DESKTOP_NOTIFIER;
+    if (notifier.kind !== "none") {
+      const notifications = startDesktopNotifications({
+        db,
+        timers,
+        now,
+        enabled: () => config.aicoop.notifications.desktop,
+        notify: (message) => notifier.notify(message),
+        // パスキーは localhost でしか使えないので、127.0.0.1 ではなく localhost（OP-7）
+        url: () => `http://localhost:${port}/app/#/home`,
+        logger,
+      });
+      stopNotifications = () => notifications.stop();
+    }
     if (options.handleSignals) {
       process.on("SIGINT", signalHandler);
       process.on("SIGTERM", signalHandler);

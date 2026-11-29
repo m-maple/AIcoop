@@ -43,7 +43,21 @@ describe("6.2 aicoop.yaml", () => {
       relay: { url: "" },
       humans: { daily_limit: 3 },
       runtimes: { local_llm: "" },
+      notifications: { desktop: true },
     });
+  });
+
+  it("5.8 の8の2・6.2：notifications.desktop を false にすると、制御サーバーの通知を止められる", () => {
+    const c = ok("aicoop.yaml", { company: COMPANY, notifications: { desktop: false } });
+    expect(c.notifications.desktop).toBe(false);
+  });
+
+  it.each([
+    ["notifications.desktop", { notifications: { desktop: "false" } }],
+    ["notifications.desktop", { notifications: { desktop: 0 } }],
+    ["notifications", { notifications: { dekstop: false } }],
+  ])("6.10 E-013：notifications の誤り（%s）は黙って無視しない", (path, over) => {
+    expectE013("aicoop.yaml", { company: COMPANY, ...over }, path);
   });
 
   it("6.2：設計書の例をそのまま読める", () => {
@@ -61,6 +75,7 @@ describe("6.2 aicoop.yaml", () => {
       relay: { url: "" },
       humans: { daily_limit: 3, intake_member: "ceo" },
       runtimes: { local_llm: "" },
+      notifications: { desktop: true },
     });
     expect(c.daemon.home).toBe("~/.aicoop");
     expect(c.humans.intake_member).toBe("ceo");

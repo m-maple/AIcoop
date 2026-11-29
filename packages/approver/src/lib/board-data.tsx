@@ -19,6 +19,11 @@ export interface BoardValue {
   readonly board: Board;
   /** まだ1つも読めていない */
   readonly loading: boolean;
+  /**
+   * 分類の材料（保留・申請・タスク・稼働状況）がすべて読めた（5.8 の8の1：通知の比べ始め）。
+   * 準備の確認は数秒ごとには読まない（見えていないと読まない）ので、待たない
+   */
+  readonly complete: boolean;
   readonly staleSince: number | null;
   readonly errors: readonly { readonly what: string; readonly error: ApiFailure }[];
   readonly status: Resource<StatusResponse>;
@@ -44,13 +49,16 @@ export function BoardProvider({ children }: { readonly children: ReactNode }) {
   const pending = usePending();
   const active = useResource<ListTasksResponse>(
     () => app.api.listTasks({ statuses: ACTIVE, limit: 500 }),
-    { key: "board:active" },
+    { key: "board:active", pollWhenHidden: true },
   );
   const ended = useResource<ListTasksResponse>(
     () => app.api.listTasks({ statuses: ENDED, limit: 100 }),
-    { key: "board:ended" },
+    { key: "board:ended", pollWhenHidden: true },
   );
-  const status = useResource(() => app.api.status(), { key: "board:status" });
+  const status = useResource(() => app.api.status(), {
+    key: "board:status",
+    pollWhenHidden: true,
+  });
   // 準備の確認はディスクを見るので、数秒ごとには読まない（ホームを開いたときに読み直す）
   const setup = useResource(() => app.api.setup(), { key: "board:setup", poll: false });
 
@@ -84,6 +92,12 @@ export function BoardProvider({ children }: { readonly children: ReactNode }) {
   const value: BoardValue = {
     board,
     loading: active.data === undefined && ended.data === undefined && pending.ownerCount === null,
+    complete:
+      pending.holds.data !== undefined &&
+      pending.grants.data !== undefined &&
+      active.data !== undefined &&
+      ended.data !== undefined &&
+      status.data !== undefined,
     staleSince: stales.length > 0 ? Math.min(...stales) : null,
     errors: [
       ...pending.errors,

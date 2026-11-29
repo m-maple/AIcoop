@@ -60,6 +60,8 @@ export async function run(input: CommandInput): Promise<number> {
       logToStdout: !background,
       // 準備の画面（5.14 の3の4）のイメージ作り。Gondolin は daemon から直接呼ばない（4.4）
       setup: { runImageBuild: ctx.deps.runImageBuild },
+      // PC への OS の通知（5.8 の8の2。aicoop.yaml の notifications.desktop で止められる）
+      ...(entry.desktopNotifier !== undefined && { desktopNotifier: entry.desktopNotifier() }),
     });
   } catch (e) {
     const issues = configIssuesOf(e);

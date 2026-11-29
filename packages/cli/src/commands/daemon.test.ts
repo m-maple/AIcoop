@@ -111,6 +111,27 @@ describe("9.1 aicoop daemon：前面で動かし、Ctrl+C で止める", () => {
     }
   });
 
+  it("5.8 の8の2：本体が持つ、この PC の OS の通知を daemon に差し込む（なければ渡さない）", async () => {
+    const notifier = { kind: "notify-send" as const, notify: async () => true };
+    const withNotifier: DaemonEntry = { ...fake.entry, desktopNotifier: () => notifier };
+    const other = createTestCli({ deps: { loadDaemonEntry: async () => withNotifier } });
+    try {
+      await other.run(["init"]);
+      const running = other.start(["daemon"]);
+      await waitFor(() => fake.calls.length > 0);
+      expect(fake.calls[0]?.desktopNotifier).toBe(notifier);
+      other.interrupts.fire();
+      await running.done;
+    } finally {
+      other.cleanup();
+    }
+    const plain = cli.start(["daemon"]);
+    await waitFor(() => fake.calls.length > 1);
+    expect(fake.calls[1]?.desktopNotifier).toBeUndefined();
+    cli.interrupts.fire();
+    await plain.done;
+  });
+
   it("--background ならログを logs/ に（logToStdout: false）", async () => {
     const running = cli.start(["daemon", "--background"]);
     await waitFor(() => fake.calls.length > 0);
