@@ -2,11 +2,14 @@
  * 開発用（`pnpm --filter @aicoop/approver dev` で `http://localhost:5173/app/?mock`）：
  * 制御サーバーなしで画面を見るための偽の API とパスキー。本番のビルドには入らない（main.tsx が
  * `import.meta.env.DEV` のときだけ読む）。
+ * `?mock=local` なら、PC のパスキーなしのセッション（5.8 の9）として振る舞う（承認は確かめの窓で確定）。
  */
+import { canonicalJson, sha256Base64Url, sha256Hex } from "../lib/canonical.ts";
 import type { Passkeys } from "../lib/passkeys.ts";
 import {
   auditEntry,
   holdView,
+  LOCAL_ME,
   MAIL_HOLD,
   MANAGER_HOLD,
   ME,
@@ -27,6 +30,9 @@ function json(status: number, body: unknown): Response {
 }
 
 export function mockFetch(): typeof fetch {
+  const local = new URLSearchParams(window.location.search).get("mock") === "local";
+  /** 作った設定・資格の変更の要約（承認の payload の summary_sha256 のもと） */
+  const changes = new Map<string, unknown>();
   const holds = [
     {
       ...MAIL_HOLD,
@@ -66,7 +72,47 @@ export function mockFetch(): typeof fetch {
     if (hold !== undefined) return json(200, { hold });
     switch (`${method} ${path}`) {
       case "GET /auth/me":
-        return json(200, ME);
+        return json(200, local ? LOCAL_ME : ME);
+      case "GET /auth/local":
+        return json(200, { passkey_required: !local });
+      case "POST /auth/local/login":
+        return json(200, LOCAL_ME);
+      // 5.8 の3・9：署名（パスキー）か確定（パスキーなし）。要約のハッシュは確かめない偽物
+      case "POST /approvals/intent": {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        const payload = {
+          ...body,
+          company_id: "c_01JQ0000000000000000000001",
+          summary_sha256: await sha256Hex(
+            canonicalJson(
+              changes.get(String(body.id)) ?? holds.find((h) => h.id === body.id)?.summary ?? null,
+            ),
+          ),
+          issued_at: new Date().toISOString(),
+          expires_at: new Date(Date.now() + 120_000).toISOString(),
+          nonce: "bW9jaw",
+        };
+        const challenge = await sha256Base64Url(canonicalJson(payload));
+        const options = { challenge, allowCredentials: [{ id: "bW9jaw", type: "public-key" }] };
+        return json(200, { payload, options: local ? null : options });
+      }
+      case "POST /approvals/confirm":
+      case "POST /approvals/assert": {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          payload?: { type?: string; id?: string; decision?: string };
+        };
+        return json(200, {
+          approval: {
+            id: "a_01JQ0000000000000000000009",
+            subject_type: body.payload?.type,
+            subject_id: body.payload?.id,
+            decision: body.payload?.decision,
+            device_id: local ? "local_session" : THIS_DEVICE.id,
+            verified_at: new Date().toISOString(),
+          },
+          subject_status: body.payload?.decision === "approve" ? "approved" : "rejected",
+        });
+      }
       case "GET /holds":
         return json(200, { holds: [...holds.map(holdView), MANAGER_HOLD] });
       case "GET /grants":
@@ -194,18 +240,20 @@ export function mockFetch(): typeof fetch {
           files: Array<{ path: string; content: string; base_sha256: string | null }>;
         };
         const file = body.files[0];
+        const summary = {
+          files: [
+            {
+              path: file?.path ?? "",
+              before_sha256: file?.base_sha256 ?? null,
+              after_sha256: "d".repeat(64),
+              diff: `--- a/${file?.path}\n+++ b/${file?.path}\n@@ -1,4 +1,4 @@\n groups:\n   dev:\n-    name: 開発部\n+    name: 開発本部\n     box: vm\n`,
+            },
+          ],
+        };
+        changes.set("x_01JQ0000000000000000000009", summary);
         return json(201, {
           id: "x_01JQ0000000000000000000009",
-          summary: {
-            files: [
-              {
-                path: file?.path ?? "",
-                before_sha256: file?.base_sha256 ?? null,
-                after_sha256: "d".repeat(64),
-                diff: `--- a/${file?.path}\n+++ b/${file?.path}\n@@ -1,4 +1,4 @@\n groups:\n   dev:\n-    name: 開発部\n+    name: 開発本部\n     box: vm\n`,
-              },
-            ],
-          },
+          summary,
           warnings: [
             { code: "W-001", message: "役職の allow に、部署の ceiling にない操作があります" },
           ],
@@ -220,6 +268,11 @@ export function mockFetch(): typeof fetch {
           ],
         });
       case "POST /secrets/changes":
+        changes.set("x_01JQ0000000000000000000008", {
+          id: "github",
+          kind: "static_token",
+          action: "replace",
+        });
         return json(201, {
           id: "x_01JQ0000000000000000000008",
           summary: { id: "github", kind: "static_token", action: "replace" },

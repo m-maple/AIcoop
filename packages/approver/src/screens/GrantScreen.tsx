@@ -133,7 +133,7 @@ export function GrantScreen({ id }: { readonly id: string }) {
           decidable={decidable}
           displayedSummary={{ value: grant.summary }}
           approveTitle="この一時権限を承認しますか？"
-          approveLabel="パスキーで署名して承認する"
+          approveLabel="承認する"
           approveBody={
             <>
               <p>
@@ -153,7 +153,7 @@ export function GrantScreen({ id }: { readonly id: string }) {
             </>
           }
           rejectTitle="この一時権限を却下しますか？"
-          rejectLabel="パスキーで署名して却下する"
+          rejectLabel="却下する"
           rejectBody={
             <p>却下すると、権限は増えません。社員の次の実行に「却下」の結果が届きます。</p>
           }

@@ -22,6 +22,7 @@ import { SafeText } from "../components/text.tsx";
 import { ErrorBox, LoadFailed, Loading, TimeText } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
 import { toFailure, useResource } from "../lib/resource.ts";
+import { signPhrase } from "../lib/sign-words.ts";
 import { formatBytes } from "../lib/summary.ts";
 
 interface Editing {
@@ -115,8 +116,9 @@ export function SettingsScreen() {
       <h1>設定</h1>
       <p>
         設定のファイル（<code>~/.aicoop</code> の yaml と <code>prompts/</code> の
-        md）を書き換えます。保存の前に設定の全体を確かめ、差分を見てから、パスキーで署名して保存します。
-        保存したら、設定を読み直します（<code>aicoop reload</code> と同じ）。
+        md）を書き換えます。保存の前に設定の全体を確かめ、差分を見てから、
+        {signPhrase(app.passkeyless)}して保存します。 保存したら、設定を読み直します（
+        <code>aicoop reload</code> と同じ）。
       </p>
 
       <section aria-labelledby="files-heading">

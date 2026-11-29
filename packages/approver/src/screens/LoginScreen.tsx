@@ -1,13 +1,18 @@
 /**
  * パスキーでのログイン（9.2）：`/auth/login/options` → パスキー → `/auth/login/verify`。
  * 通ると daemon がセッションのクッキー（aicoop_session）を付ける。
+ *
+ * PC のブラウザで、パスキーなし（`GET /auth/local` の passkey_required が false。5.8 の9、D-60）なら、
+ * パスキーのログインのかわりに、aicoop open で開き直す案内を出す。読めなければ（古い制御サーバー）
+ * パスキーのログインにする。スマホ（中継）は、いつもパスキー
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
 import { ErrorBox } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
 import { localhostAppUrl, PasskeyFailure, passkeyMessage } from "../lib/passkeys.ts";
 import { toFailure } from "../lib/resource.ts";
+import { LocalOpenGuide } from "./LocalLoginScreen.tsx";
 
 type Problem = { kind: "api"; error: ApiFailure } | { kind: "passkey"; message: string };
 
@@ -17,6 +22,22 @@ export function LoginScreen({ reason }: { readonly reason: string | null }) {
   const [problem, setProblem] = useState<Problem | null>(null);
   const supported = app.passkeys.supported();
   const wrongHost = window.location.hostname !== "localhost";
+  const { api, relay } = app;
+  const [mode, setMode] = useState<"checking" | "passkey" | "local">(
+    relay !== null ? "passkey" : "checking",
+  );
+
+  useEffect(() => {
+    if (relay !== null) return;
+    let alive = true;
+    api.localMode().then(
+      (r) => alive && setMode(r.passkey_required ? "passkey" : "local"),
+      () => alive && setMode("passkey"),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [api, relay]);
 
   const login = async () => {
     setBusy(true);
@@ -25,7 +46,7 @@ export function LoginScreen({ reason }: { readonly reason: string | null }) {
       const { options } = await app.api.loginOptions();
       const response = await app.passkeys.authenticate(options);
       const session = await app.api.loginVerify({ response });
-      app.onLoggedIn(session);
+      app.onLoggedIn({ ...session, method: "passkey" });
     } catch (e) {
       if (e instanceof PasskeyFailure) {
         setProblem({ kind: "passkey", message: passkeyMessage(e, "login") });
@@ -36,6 +57,15 @@ export function LoginScreen({ reason }: { readonly reason: string | null }) {
       setBusy(false);
     }
   };
+
+  if (mode === "checking") {
+    return (
+      <p className="muted" role="status">
+        ログインのしかたを確かめています…
+      </p>
+    );
+  }
+  if (mode === "local") return <LocalOpenGuide reason={reason} />;
 
   return (
     <>

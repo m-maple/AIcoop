@@ -44,7 +44,21 @@ describe("6.2 aicoop.yaml", () => {
       humans: { daily_limit: 3 },
       runtimes: { local_llm: "" },
       notifications: { desktop: true },
+      approver: { local_passkey: false },
     });
+  });
+
+  it("5.8 の9・6.2・D-60：approver.local_passkey は既定 false（PC はパスキーなし）。true にすると PC でもパスキーが要る", () => {
+    const c = ok("aicoop.yaml", { company: COMPANY, approver: { local_passkey: true } });
+    expect(c.approver.local_passkey).toBe(true);
+  });
+
+  it.each([
+    ["approver.local_passkey", { approver: { local_passkey: "true" } }],
+    ["approver.local_passkey", { approver: { local_passkey: 1 } }],
+    ["approver", { approver: { localPasskey: true } }],
+  ])("6.10 E-013：approver の誤り（%s）は黙って無視しない（拒否側）", (path, over) => {
+    expectE013("aicoop.yaml", { company: COMPANY, ...over }, path);
   });
 
   it("5.8 の8の2・6.2：notifications.desktop を false にすると、制御サーバーの通知を止められる", () => {
@@ -76,6 +90,7 @@ describe("6.2 aicoop.yaml", () => {
       humans: { daily_limit: 3, intake_member: "ceo" },
       runtimes: { local_llm: "" },
       notifications: { desktop: true },
+      approver: { local_passkey: false },
     });
     expect(c.daemon.home).toBe("~/.aicoop");
     expect(c.humans.intake_member).toBe("ceo");

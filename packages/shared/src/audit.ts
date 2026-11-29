@@ -82,6 +82,8 @@ export interface AuditDataMap {
     readonly subject_type: string;
     readonly decision: "approve" | "reject";
     readonly device_id: string;
+    /** PC のパスキーなしのセッションで確定したもの（5.8 の9、D-62。device_id は local_session） */
+    readonly method?: "local_session";
   };
   /** 読み込んだ設定ファイルごとの SHA-256（ファイル名 → ハッシュ） */
   "config.load": { readonly files: Readonly<Record<string, string>> };
