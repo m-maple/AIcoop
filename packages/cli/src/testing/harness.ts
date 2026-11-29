@@ -167,6 +167,7 @@ export function createTestCli(options: TestCliOptions = {}): TestCli {
     canAccess: () => false,
     launchDetached: async () => false,
     isWsl: () => false,
+    wslNetworkingMode: () => null,
     runInTerminal: async () => {
       throw new Error("テストでは runInTerminal を差し込んでください");
     },

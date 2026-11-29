@@ -4,6 +4,7 @@
  */
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
+import { defaultWindowsHost } from "../host-tools/windows.ts";
 import type { ReadinessHost } from "./readiness.ts";
 
 /** PATH から実行ファイルを探す（見つからなければ null） */
@@ -42,5 +43,6 @@ export function defaultReadinessHost(now: () => Date): ReadinessHost {
     which: (command) => which(command),
     canAccess,
     now,
+    windowsHost: defaultWindowsHost(),
   };
 }

@@ -291,6 +291,37 @@ describe("D-54：srt の箱の資格プロキシ", () => {
     expect(plain.status).toBe(403);
   });
 
+  it("D-57 の拒否：WSL の網を mirrored にしても、箱から ComfyUI（127.0.0.1・localhost のポート）には届かない", async () => {
+    // mirrored では、Windows の側の ComfyUI が WSL の 127.0.0.1 に見える。資格プロキシがループバックを断る
+    let seen = 0;
+    const comfyui = createServer((_req, res) => {
+      seen += 1;
+      res.end("{}");
+    });
+    await new Promise<void>((r) => comfyui.listen(0, "127.0.0.1", r));
+    const comfyPort = (comfyui.address() as AddressInfo).port;
+    try {
+      const proxy = await start({ isBlocked: undefined, resolve: undefined });
+      for (const host of ["127.0.0.1", "localhost", "[::1]"]) {
+        const res = await httpViaProxy({
+          proxyPort: proxy.port,
+          url: `http://${host}:${comfyPort}/system_stats`,
+        });
+        expect(res.status, host).toBe(403);
+      }
+      const tls = await httpsViaProxy({
+        proxyPort: proxy.port,
+        ca: proxy.caCertPem,
+        host: "localhost",
+        port: comfyPort,
+      });
+      expect(tls.status).toBe(403);
+      expect(seen).toBe(0);
+    } finally {
+      await new Promise<void>((r) => comfyui.close(() => r()));
+    }
+  });
+
   it("5.2.7：素通しの宛先は中身を開かずにつなぐ（箱は本物のサービスの証明書を見る。判定しない）", async () => {
     const proxy = await start();
     const res = await httpsViaProxy({

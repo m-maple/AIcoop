@@ -135,6 +135,42 @@ describe("aicoop check の「準備の確認」（エラーにはしない）", 
     expect((await cli.run(["check"])).stdout).not.toContain("aicoop image build");
   });
 
+  it("D-57：runs_on: windows の ComfyUI があり、WSL の網が nat なら、mirrored にする直し方を出す", async () => {
+    const tool = [
+      "tools:",
+      "  comfyui:",
+      "    runs_on: windows",
+      '    health: "http://127.0.0.1:8188/system_stats"',
+      "    custom_nodes_dir: 'C:\\ComfyUI\\custom_nodes'",
+      "",
+    ].join("\n");
+    const run = async (mode: string | null) => {
+      const c = createTestCli({ deps: { isWsl: () => true, wslNetworkingMode: () => mode } });
+      try {
+        await c.run(["init", "--name", "テスト商会"]);
+        writeFileSync(join(c.home, "host_tools.yaml"), tool);
+        const r = await c.run(["check", "--json"]);
+        const items = JSON.parse(r.stdout).readiness as {
+          id: string;
+          ok: boolean;
+          hint?: string;
+        }[];
+        return items.find((x) => x.id === "host_tool:comfyui");
+      } finally {
+        c.cleanup();
+      }
+    };
+    const nat = await run("nat");
+    expect(nat?.ok).toBe(false);
+    expect(nat?.hint).toContain("networkingMode=mirrored");
+    expect((await run("mirrored"))?.ok).toBe(true);
+    // ComfyUI を Windows の側で使わなければ、項目を出さない
+    const ids = JSON.parse((await cli.run(["check", "--json"])).stdout).readiness.map(
+      (x: { id: string }) => x.id,
+    );
+    expect(ids).not.toContain("host_tool:comfyui");
+  });
+
   it("vm のイメージがなければ aicoop image build を案内し、あれば版を出す", async () => {
     useVm(cli.home);
     expect((await cli.run(["check"])).stdout).toContain("aicoop image build");

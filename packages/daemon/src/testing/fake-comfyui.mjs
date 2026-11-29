@@ -5,7 +5,7 @@
  * 使い方：node fake-comfyui.mjs --listen 127.0.0.1 --port <ポート> [--record <ファイル>] [--slow-start <ミリ秒>]
  *   [--history-polls <回数>] [--fail]
  *
- * - `GET /system_stats`：200（`--slow-start` のあいだは 503）
+ * - `GET /system_stats`：200（`--slow-start` のあいだは 503）。`system.argv` に起動の引数（`--no-argv` なら出さない）
  * - `POST /prompt`：受けたワークフローを `--record` のファイルに1行の JSON で足し、`{ prompt_id }` を返す
  * - `GET /history/<prompt_id>`：`--history-polls` 回目までは `{}`（まだ）、そのあとは画像1枚の出力。
  *   `--fail` なら status_str が error
@@ -44,7 +44,11 @@ const server = createServer((req, res) => {
   };
   if (req.method === "GET" && url.pathname === "/system_stats") {
     if (Date.now() - startedAt < slowStart) return json(503, { error: "starting" });
-    return json(200, { system: { os: "fake" }, devices: [] });
+    // 本物の ComfyUI と同じく、起動の引数（sys.argv：スクリプトと引数）を返す。--no-argv なら返さない
+    const system = args.includes("--no-argv")
+      ? { os: "fake" }
+      : { os: "fake", argv: ["main.py", ...args] };
+    return json(200, { system, devices: [] });
   }
   if (req.method === "POST" && url.pathname === "/prompt") {
     const chunks = [];

@@ -33,7 +33,11 @@ import { tasks } from "../db/schema.ts";
 import { createTask, getTask, listTasks, type Task, taskResultFiles } from "../db/tasks.ts";
 import { getUsageState } from "../db/usage.ts";
 import { openSameFile, safeSegments, walkToFileStat } from "../files/safe-files.ts";
-import type { HostToolInfo, HostToolManager } from "../host-tools/manager.ts";
+import {
+  type HostToolInfo,
+  type HostToolManager,
+  HostToolNotManagedError,
+} from "../host-tools/manager.ts";
 import type { AicoopPaths } from "../paths.ts";
 import { hasUnsafeChar } from "./report-result.ts";
 import type { GatewayTool, GatewayToolResult } from "./server.ts";
@@ -138,8 +142,19 @@ function hostToolTool(ctx: CeoToolsContext, action: "start" | "stop"): GatewayTo
       }
       if (manager === undefined) return notActive;
       const by = `member:${ctx.memberId}` as const;
-      const after =
-        action === "start" ? await manager.start(a.name, by) : await manager.stop(a.name, by);
+      let after: HostToolInfo;
+      try {
+        after =
+          action === "start" ? await manager.start(a.name, by) : await manager.stop(a.name, by);
+      } catch (error) {
+        // D-57：Windows の側の ComfyUI（runs_on: windows）は、aicoop が起動・停止しない
+        if (!(error instanceof HostToolNotManagedError)) throw error;
+        return {
+          ok: false,
+          code: "not_allowed",
+          message: `${error.message}。起動・停止が要るなら、オーナーに伝えてください`,
+        };
+      }
       ctx.logger?.info(
         { tool: a.name, status: after.status },
         `CEO がホストの道具を${action === "start" ? "起動" : "停止"}しました`,

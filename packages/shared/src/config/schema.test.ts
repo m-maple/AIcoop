@@ -586,7 +586,7 @@ describe("6.9 host_tools.yaml", () => {
   };
 
   it("6.9：設計書の例を読める", () => {
-    expect(ok("host_tools.yaml", { tools: { comfyui } }).tools.comfyui?.start[0]).toBe(
+    expect(ok("host_tools.yaml", { tools: { comfyui } }).tools.comfyui?.start?.[0]).toBe(
       "~/ComfyUI/.venv/bin/python",
     );
   });
@@ -609,5 +609,71 @@ describe("6.9 host_tools.yaml", () => {
     ],
   ])("6.10 E-013：%s", (path, input) => {
     expectE013("host_tools.yaml", input, path);
+  });
+
+  it("D-57：runs_on を書かなければ local（今までどおり。~/ のパスも書ける）", () => {
+    expect(ok("host_tools.yaml", { tools: { comfyui } }).tools.comfyui?.runs_on).toBe("local");
+  });
+
+  it.each([
+    ["start", { start: undefined }],
+    ["cwd", { cwd: undefined }],
+  ])("6.10 E-013：runs_on: local では %s が要る", (path, over) => {
+    expectE013(
+      "host_tools.yaml",
+      { tools: { comfyui: { ...comfyui, ...over } } },
+      `tools.comfyui.${path}`,
+    );
+  });
+
+  const windows = {
+    runs_on: "windows",
+    health: "http://127.0.0.1:8188/system_stats",
+    custom_nodes_dir: "C:\\ComfyUI_windows_portable\\ComfyUI\\custom_nodes",
+  };
+
+  it("6.9・D-58：runs_on: windows の例を読める（start・cwd は書かない）", () => {
+    const tool = ok("host_tools.yaml", { tools: { comfyui: windows } }).tools.comfyui;
+    expect(tool?.runs_on).toBe("windows");
+    expect(tool?.start).toBeUndefined();
+    expect(tool?.custom_nodes_dir).toBe("C:\\ComfyUI_windows_portable\\ComfyUI\\custom_nodes");
+  });
+
+  it("D-58：custom_nodes_dir はドライブの直下・小文字のドライブも書ける", () => {
+    for (const dir of ["d:\\", "C:\\Program Files\\ComfyUI\\custom_nodes"]) {
+      ok("host_tools.yaml", { tools: { comfyui: { ...windows, custom_nodes_dir: dir } } });
+    }
+  });
+
+  it.each([
+    ["start", { start: ["C:\\py\\python.exe", "main.py"] }, "aicoop は起動しない"],
+    ["cwd", { cwd: "C:\\ComfyUI" }, "aicoop は起動しない"],
+    ["stop", { stop: "SIGTERM" }, "aicoop は止めない"],
+    ["start_timeout_seconds", { start_timeout_seconds: 60 }, "aicoop は起動しない"],
+    ["custom_nodes_dir", { custom_nodes_dir: "/mnt/c/ComfyUI/custom_nodes" }, "WSL のパス"],
+    ["custom_nodes_dir", { custom_nodes_dir: "~/ComfyUI/custom_nodes" }, "~"],
+    ["custom_nodes_dir", { custom_nodes_dir: "custom_nodes" }, "相対パス"],
+    ["custom_nodes_dir", { custom_nodes_dir: "C:/ComfyUI/custom_nodes" }, "/ の区切り"],
+    ["custom_nodes_dir", { custom_nodes_dir: "C:\\ComfyUI\\..\\x" }, ".."],
+    ["custom_nodes_dir", { custom_nodes_dir: "C:\\.\\x" }, "."],
+    ["custom_nodes_dir", { custom_nodes_dir: "\\\\server\\share\\x" }, "UNC"],
+    ["custom_nodes_dir", { custom_nodes_dir: "\\\\?\\C:\\x" }, "\\\\?\\"],
+    ["custom_nodes_dir", { custom_nodes_dir: "C:custom_nodes" }, "ドライブの相対パス"],
+    ["custom_nodes_dir", { custom_nodes_dir: "C:\\ComfyUI\\" }, "末尾の \\"],
+    ["custom_nodes_dir", { custom_nodes_dir: "C:\\Comfy\\\\UI" }, "続いた \\"],
+    ["custom_nodes_dir", { custom_nodes_dir: "C:\\Comfy|UI" }, "使えない文字"],
+    ["custom_nodes_dir", { custom_nodes_dir: 'C:\\Comfy"UI' }, "引用符"],
+    ["custom_nodes_dir", { custom_nodes_dir: "C:\\ComfyUI." }, "末尾の ."],
+    ["custom_nodes_dir", { custom_nodes_dir: "C:\\Comfy\tUI" }, "制御文字"],
+    ["custom_nodes_dir", { custom_nodes_dir: undefined }, "必須"],
+    ["health", { health: "http://localhost:8188/system_stats" }, "localhost（127.0.0.1 だけ）"],
+    ["health", { health: "http://[::1]:8188/system_stats" }, "::1"],
+    ["runs_on", { runs_on: "wsl" }, "知らない値"],
+  ])("6.10 E-013・D-58 の拒否：%s に %j", (path, over, _why) => {
+    expectE013(
+      "host_tools.yaml",
+      { tools: { comfyui: { ...windows, ...over } } },
+      `tools.comfyui.${path}`,
+    );
   });
 });

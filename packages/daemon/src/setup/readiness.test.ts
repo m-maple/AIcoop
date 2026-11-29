@@ -156,6 +156,65 @@ describe("D-55：使う箱の前提だけを確かめる", () => {
   });
 });
 
+describe("D-57：Windows の側の ComfyUI の前提（runs_on: windows のときだけ）", () => {
+  const windowsTool = {
+    comfyui: {
+      runs_on: "windows",
+      health: "http://127.0.0.1:8188/system_stats",
+      custom_nodes_dir: "C:\\ComfyUI\\custom_nodes",
+    },
+  };
+  const config = () => loadTestCompany(home, { hostTools: windowsTool });
+  const wsl = (networkingMode: string | null, isWsl = true) => ({
+    isWsl: () => isWsl,
+    networkingMode: () => networkingMode,
+  });
+
+  it("WSL の網が mirrored なら済み", async () => {
+    const items = await checkHostReadiness(host({ windowsHost: wsl("mirrored") }), home, config());
+    expect(byId(items, "host_tool:comfyui")).toMatchObject({ ok: true });
+  });
+
+  it("拒否：WSL の網が nat なら、.wslconfig に networkingMode=mirrored を書く直し方を出す", async () => {
+    const items = await checkHostReadiness(host({ windowsHost: wsl("nat") }), home, config());
+    const item = byId(items, "host_tool:comfyui");
+    expect(item?.ok).toBe(false);
+    expect(item?.message).toContain("nat");
+    expect(item?.hint).toContain("networkingMode=mirrored");
+    expect(item?.hint).toContain("wsl --shutdown");
+  });
+
+  it("拒否：WSL の中でない・網の設定を確かめられない・この PC のことが分からないなら、済んでいない", async () => {
+    for (const windowsHost of [wsl("mirrored", false), wsl(null), undefined]) {
+      const items = await checkHostReadiness(
+        host(windowsHost === undefined ? {} : { windowsHost }),
+        home,
+        config(),
+      );
+      expect(byId(items, "host_tool:comfyui")?.ok).toBe(false);
+    }
+  });
+
+  it("runs_on: windows でなければ、項目を出さない（網の設定も確かめない）", async () => {
+    let asked = false;
+    const items = await checkHostReadiness(
+      host({
+        windowsHost: {
+          isWsl: () => true,
+          networkingMode: () => {
+            asked = true;
+            return "nat";
+          },
+        },
+      }),
+      home,
+      loadTestCompany(home),
+    );
+    expect(byId(items, "host_tool:comfyui")).toBeUndefined();
+    expect(asked).toBe(false);
+  });
+});
+
 describe("5.14 の3の1：会社の名前", () => {
   it("雛形の名前（わたしの会社）のままなら済んでいない", () => {
     expect(companyNameItem(DEFAULT_COMPANY_NAME).ok).toBe(false);

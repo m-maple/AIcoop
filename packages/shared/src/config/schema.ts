@@ -11,6 +11,7 @@ import type { BoxKind } from "../box.ts";
 import type { ParseResult } from "../config-issue.ts";
 import { permissionItemSchema } from "../permission.ts";
 import { configErrorMap, zodIssuesToConfigIssues } from "./messages.ts";
+import { isWindowsAbsolutePath } from "./windows-path.ts";
 
 // ---- ID と共通の値 ----
 
@@ -400,18 +401,69 @@ export const mcpServersFileSchema = z.strictObject({
 
 // ---- 6.9 host_tools.yaml [P4] ----
 
-export const comfyuiSchema = z.strictObject({
-  start: z.array(z.string().min(1)).min(1),
-  cwd: z.string().min(1),
-  // ホストの中の道具なので、ループバックの宛先だけ
-  health: urlSchema({ https: false, http: "loopback" }),
-  stop: z.enum(["SIGTERM", "SIGINT", "SIGKILL"]).default("SIGTERM"),
-  start_timeout_seconds: intIn(1, 600, 120),
-  custom_nodes_dir: z.string().min(1),
-  allowed_custom_nodes: z.array(z.string().min(1)).default([]),
-  /** 書いていなければ `<home>/host_tools/comfyui/presets`（6.1） */
-  presets_dir: z.string().min(1).optional(),
-});
+export const comfyuiSchema = z
+  .strictObject({
+    /**
+     * `local`：daemon が `start` で起動し、止める（既定）。
+     * `windows`：Windows にじかに入れた ComfyUI に、WSL2 の中の aicoop が API でつなぐだけ（起動・停止しない。D-57）
+     */
+    runs_on: z.enum(["local", "windows"]).default("local"),
+    /** `runs_on: local` では必須、`windows` では書けない */
+    start: z.array(z.string().min(1)).min(1).optional(),
+    /** `runs_on: local` では必須、`windows` では書けない */
+    cwd: z.string().min(1).optional(),
+    // ホストの中の道具なので、ループバックの宛先だけ
+    health: urlSchema({ https: false, http: "loopback" }),
+    /** 書いていなければ SIGTERM。`runs_on: windows` では書けない */
+    stop: z.enum(["SIGTERM", "SIGINT", "SIGKILL"]).optional(),
+    /** 書いていなければ 120 秒。`runs_on: windows` では書けない */
+    start_timeout_seconds: z.number().int().min(1).max(600).optional(),
+    custom_nodes_dir: z.string().min(1),
+    allowed_custom_nodes: z.array(z.string().min(1)).default([]),
+    /** 書いていなければ `<home>/host_tools/comfyui/presets`（6.1） */
+    presets_dir: z.string().min(1).optional(),
+  })
+  .superRefine((tool, ctx) => {
+    if (tool.runs_on === "local") {
+      for (const key of ["start", "cwd"] as const) {
+        if (tool[key] === undefined) {
+          ctx.addIssue({
+            code: "custom",
+            path: [key],
+            message: `${key} を書いてください（aicoop が ComfyUI を起動するのに使います）。Windows で起動した ComfyUI に API でつなぐだけなら runs_on: windows と書きます`,
+          });
+        }
+      }
+      return;
+    }
+    // D-58：aicoop は起動・停止しないので、そのためのキーは書けない（黙って無視しない）
+    for (const key of ["start", "cwd", "stop", "start_timeout_seconds"] as const) {
+      if (tool[key] !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: [key],
+          message: `runs_on: windows では ${key} は書けません（aicoop は Windows の ComfyUI を起動・停止しません。Windows で起動してください）`,
+        });
+      }
+    }
+    // D-58：custom_nodes_dir は Windows の絶対パス。迷う書き方は拒否側に倒す
+    if (!isWindowsAbsolutePath(tool.custom_nodes_dir)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["custom_nodes_dir"],
+        message:
+          "runs_on: windows では、custom_nodes_dir を Windows の絶対パス（C:\\... の形。\\ の区切りで、. や .. を含まない）で書いてください",
+      });
+    }
+    if (parseUrl(tool.health)?.hostname !== "127.0.0.1") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["health"],
+        message:
+          "runs_on: windows では、health のホストを 127.0.0.1 にしてください（ComfyUI は Windows の 127.0.0.1 だけで待ち受けます）",
+      });
+    }
+  });
 export type ComfyuiConfig = z.output<typeof comfyuiSchema>;
 
 export const hostToolsFileSchema = z.strictObject({

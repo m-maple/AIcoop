@@ -53,6 +53,7 @@ import { recoverReplays } from "../holds/replay.ts";
 import { createHoldTargets } from "../holds/targets.ts";
 import { handleBlockedTask, requeueBlocked } from "../host-tools/blocked.ts";
 import { createHostToolManager, type HostToolManager } from "../host-tools/manager.ts";
+import type { WindowsHost } from "../host-tools/windows.ts";
 import { createDaemonLogger, type LineStream, pruneOldLogs } from "../log.ts";
 import { type DesktopNotifier, NO_DESKTOP_NOTIFIER } from "../notify/desktop.ts";
 import { startDesktopNotifications } from "../notify/watch.ts";
@@ -133,6 +134,10 @@ export interface StartDaemonOptions {
   readonly logToStdout?: boolean | LineStream;
   /** 時刻の元（テスト用） */
   readonly now?: () => Date;
+  /** Windows の側の ComfyUI（runs_on: windows）を確かめるための、この PC のこと（テスト用。D-57・D-58） */
+  readonly windowsHost?: WindowsHost;
+  /** Windows の側の ComfyUI の health を見る間隔（ミリ秒。テスト用。既定 10000。D-59） */
+  readonly hostToolPollMs?: number;
   /** 実行が外へ HTTP を送るときの fetch（テスト用。RunEnvironment に渡す） */
   readonly fetch?: typeof fetch;
   /** SIGINT・SIGTERM を受けたら止める（`aicoop daemon` は true にする） */
@@ -403,6 +408,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       logger,
       now,
       onRunning: (id) => requeueBlocked(holdDeps, id),
+      ...(options.windowsHost !== undefined && { windows: options.windowsHost }),
+      ...(options.hostToolPollMs !== undefined && { externalPollMs: options.hostToolPollMs }),
     });
     // SEC-1：その部署のタスクを順番待ちから取り出してから、実行が終わって外すまでを「箱が動いている」とする
     // （CEO の none は数えない）。そのあいだ、制御サーバーはその部署の作業フォルダを読み書きしない

@@ -62,6 +62,8 @@ export interface CliDeps {
   readonly launchDetached: (argv: readonly string[]) => Promise<boolean>;
   /** WSL の中で動いているか（/proc/version に microsoft） */
   readonly isWsl: () => boolean;
+  /** `wslinfo --networking-mode` の答え（`nat`・`mirrored` など）。確かめられなければ null（D-57） */
+  readonly wslNetworkingMode: () => string | null;
   readonly runInTerminal: (
     argv: readonly string[],
   ) => Promise<{ readonly exitCode: number | null; readonly output: string }>;

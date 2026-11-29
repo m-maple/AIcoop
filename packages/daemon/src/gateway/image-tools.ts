@@ -104,11 +104,21 @@ async function generate(ctx: ImageToolsContext, args: unknown): Promise<GatewayT
   if (comfy === undefined) {
     return fail("not_allowed", "ComfyUI が登録されていないので、画像は作れません");
   }
-  if (!ctx.hostTools.isRunning(TOOL_ID)) {
+  // runs_on: windows の ComfyUI は、送る前に毎回確かめる（D-58）
+  const ready = await ctx.hostTools.ready(TOOL_ID);
+  if (!ready.ok && ready.code === "not_allowed") {
+    return fail(
+      "not_allowed",
+      `ComfyUI が確かめに通らないので、使えません。オーナーに次を伝えてください：${ready.message}`,
+    );
+  }
+  if (!ready.ok) {
     ctx.onHostToolMissing(TOOL_ID);
     return fail(
       "host_tool_not_running",
-      "ComfyUI が動いていません。このタスクは、ComfyUI が起動するまで待ちになります（CEO に起動を頼みます）。いまの作業を report_result にまとめて終えてください",
+      comfy.runs_on === "windows"
+        ? "ComfyUI に届きません。このタスクは、オーナーが Windows で ComfyUI を起動するまで待ちになります。いまの作業を report_result にまとめて終えてください"
+        : "ComfyUI が動いていません。このタスクは、ComfyUI が起動するまで待ちになります（CEO に起動を頼みます）。いまの作業を report_result にまとめて終えてください",
     );
   }
 

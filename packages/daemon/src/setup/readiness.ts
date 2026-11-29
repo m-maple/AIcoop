@@ -9,6 +9,7 @@
  * - vm のイメージ（5.1.8）：ベースと、packages を書いた vm の部署のもの
  * - この OS で箱が動くか（4.3 の4、11.1）：Windows は WSL2。vm の部署があれば Linux の KVM・QEMU・
  *   イメージを作る道具、srt の部署があれば srt の使うコマンド（SR-6）。使わない箱の前提は確かめない（D-55）
+ * - `host_tools.yaml` の ComfyUI が `runs_on: windows` なら、WSL2 の中で、WSL の網が mirrored か（D-57）
  *
  * 資格の中身は読まない（種類だけを見る）。項目の文にも入れない（5.2.8、11.5）。
  */
@@ -23,6 +24,7 @@ import {
   type SecretKind,
 } from "@aicoop/shared";
 import { PLACEHOLDER_GITHUB_OWNER, type SetupItem } from "@aicoop/shared/api";
+import { type WindowsHost, windowsHostProblems } from "../host-tools/windows.ts";
 import { aicoopPaths } from "../paths.ts";
 import { listSecrets, SecretStoreError } from "../secrets/store.ts";
 
@@ -37,6 +39,11 @@ export interface ReadinessHost {
   /** ファイルが読み書きできるか（/dev/kvm） */
   canAccess(path: string): boolean;
   now(): Date;
+  /**
+   * `runs_on: windows` の ComfyUI の前提（D-57）を確かめるときに使う。WSL の中か・WSL の網の設定。
+   * なければ確かめられないので、済んでいないとする
+   */
+  readonly windowsHost?: Pick<WindowsHost, "isWsl" | "networkingMode">;
 }
 
 export interface ReadinessOptions {
@@ -398,7 +405,31 @@ export async function checkHostReadiness(
 
   items.push(...imageItems(home, config));
   items.push(...osItems(host, boxUse(config)));
+  if (config?.hostTools.comfyui?.runs_on === "windows") items.push(windowsComfyuiItem(host));
   return items;
+}
+
+/** D-57：Windows の側の ComfyUI に、WSL の中の aicoop から届くか（WSL2 の中・網が mirrored） */
+function windowsComfyuiItem(host: ReadinessHost): ReadinessItem {
+  const id = "host_tool:comfyui";
+  if (host.windowsHost === undefined) {
+    return {
+      id,
+      ok: false,
+      message: "Windows の側の ComfyUI（runs_on: windows）に届くかを確かめられません",
+    };
+  }
+  const [problem] = windowsHostProblems({
+    isWsl: host.windowsHost.isWsl(),
+    networkingMode: host.windowsHost.networkingMode(),
+  });
+  return problem === undefined
+    ? {
+        id,
+        ok: true,
+        message: "WSL の網が mirrored なので、Windows の側の ComfyUI（127.0.0.1）に届きます",
+      }
+    : { id, ok: false, message: problem.message, hint: problem.hint };
 }
 
 /** 会社の名前（5.14 の3の1）。雛形の「わたしの会社」のままなら、済んでいない（D-30） */
