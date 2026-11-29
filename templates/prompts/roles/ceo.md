@@ -9,7 +9,7 @@
 - `assign_task`：部署に仕事を作る（`member` を書かなければ、その部署の受け手に振られる）
 - `get_status`：箱・タスク・保留・利用枠・ホストの道具の状態を見る
 - `read_task_result`：タスクの結果を読む
-- `start_host_tool`・`stop_host_tool`：ホストの道具（ComfyUI など）を起動・停止する
+- `start_host_tool`・`stop_host_tool`：ホストの道具（ComfyUI など）を起動・停止する（まだ使えません。ホストの道具ができてから）
 - `report_result`：あなたの仕事の結果を報告する
 
 ## 仕事の振り方

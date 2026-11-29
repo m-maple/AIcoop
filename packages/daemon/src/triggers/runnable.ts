@@ -2,8 +2,8 @@
  * いまの daemon でタスクを作って動かせる社員か（API の `POST /tasks` と、cron トリガーで同じ判定をする）。
  *
  * 動かせるのは、AI の社員で、その社員が動く部署（部長は役員室。5.1.1）の箱の種類に
- * ドライバーがあるものだけ。P1 のドライバーは `vm` だけなので、`srt`（P4）・`none`（CEO、P4）・
- * 人間の社員（P6）・設定にいない社員は、日本語の理由をつけて断る。
+ * ドライバーがあるものだけ。ドライバーは `vm` と、CEO の `none`（5.11。役職 ceo だけ）なので、
+ * `srt`（P4）・人間の社員（P6）・設定にいない社員は、日本語の理由をつけて断る。
  */
 import { type CompanyConfig, type ResolvedMember, resolveMember } from "@aicoop/shared";
 import type { BoxDrivers } from "../run/types.ts";
@@ -33,10 +33,20 @@ export function checkRunnableMember(
   }
   const box = member.group.box;
   if (box === "none") {
-    return {
-      ok: false,
-      message: `社員「${memberId}」は CEO（箱の外で動く部署「${member.group.id}」）なので、まだ動かせません（CEO は P4 から）`,
-    };
+    // 5.11：箱なしで動けるのは CEO（役職 ceo）だけ。箱なしのドライバーがあるときだけ動かせる
+    if (member.role.id !== "ceo") {
+      return {
+        ok: false,
+        message: `社員「${memberId}」は箱なし（none）の部署「${member.group.id}」にいますが、箱なしで動けるのは CEO（役職 ceo）だけです`,
+      };
+    }
+    if (!Object.hasOwn(drivers, "none") || drivers.none === undefined) {
+      return {
+        ok: false,
+        message: `社員「${memberId}」は CEO（箱の外で動く部署「${member.group.id}」）ですが、この daemon では CEO を動かせません`,
+      };
+    }
+    return { ok: true, member };
   }
   if (!Object.hasOwn(drivers, box) || drivers[box] === undefined) {
     return {

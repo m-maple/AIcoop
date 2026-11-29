@@ -21,6 +21,8 @@ import {
   isId,
   isTaskStatus,
   isTerminalTaskStatus,
+  type ResolvedMember,
+  resolveMember,
   TASK_STATUSES,
   type TaskStatus,
   timeoutMinutesFor,
@@ -49,11 +51,14 @@ import {
   type ApiErrorCode,
   type AuditEntryView,
   type CancelTaskResponse,
+  type CeoMessageResponse,
+  type CeoView,
   type CreateTaskRequest,
   type CreateTaskResponse,
   type GetTaskResponse,
   type ListAuditResponse,
   type ListTasksResponse,
+  MAX_CEO_MESSAGE_CHARS,
   MAX_CONFIG_CHANGE_BODY_BYTES,
   type ReloadResponse,
   type RunningBoxView,
@@ -260,6 +265,72 @@ function parseCreateTask(body: unknown): CreateTaskRequest {
   };
 }
 
+/** CEO に頼んだタスクの完了の条件（CE-9） */
+export const CEO_MESSAGE_DONE_WHEN =
+  "頼まれたことを部署に振って進め、結果とオーナーが次に決めることを report_result で報告した";
+
+/** 役職 ceo の社員（設定の検証で1人まで。A-4 で0人もある） */
+export function findCeo(config: CompanyConfig): ResolvedMember | undefined {
+  for (const id of Object.keys(config.members)) {
+    const member = resolveMember(config, id);
+    if (member?.role.id === "ceo") return member;
+  }
+  return undefined;
+}
+
+function ceoView(config: CompanyConfig, control: ApiControl): CeoView | null {
+  const ceo = findCeo(config);
+  if (ceo === undefined || !control.canRun(ceo.id).ok) return null;
+  return { member_id: ceo.id, name: ceo.member.name };
+}
+
+/** CEO がいて、この daemon で動かせること。そうでなければ 422 no_ceo（日本語の理由） */
+function requireCeo(config: CompanyConfig, control: ApiControl): ResolvedMember {
+  const ceo = findCeo(config);
+  if (ceo === undefined) {
+    throw new ApiFailure(
+      422,
+      "no_ceo",
+      "CEO がいません。CEO に頼むには、groups.yaml に部署 ceo（box: none）を、roles.yaml に役職 ceo を、members.yaml に CEO を足して、aicoop reload してください",
+    );
+  }
+  const check = control.canRun(ceo.id);
+  if (!check.ok) throw new ApiFailure(422, "no_ceo", check.message);
+  return ceo;
+}
+
+function parseCeoMessage(body: unknown): string {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    throw invalid("本文は JSON のオブジェクトにしてください");
+  }
+  const b = body as Record<string, unknown>;
+  const unknown = Object.keys(b).filter((k) => k !== "message");
+  if (unknown.length > 0)
+    throw invalid(`知らないキーがあります：${unknown.join("、")}（書けるのは message）`);
+  return text(b, "message", "CEO に頼むこと", {
+    required: true,
+    max: MAX_CEO_MESSAGE_CHARS,
+  }) as string;
+}
+
+/** 本文を JSON として読む（Content-Type も確かめる） */
+async function readJson(c: Context): Promise<unknown> {
+  const type = c.req.header("content-type") ?? "";
+  if (!/^application\/json(?:\s*;|$)/i.test(type)) {
+    throw new ApiFailure(
+      415,
+      "invalid_input",
+      "本文は JSON（Content-Type: application/json）で送ってください",
+    );
+  }
+  const raw = await c.req.text();
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw invalid("本文を JSON として読めません");
+  }
+}
+
 function requireTaskId(id: string): string {
   if (!isId(id, "task")) throw new ApiFailure(404, "not_found", "そのタスクはありません");
   return id;
@@ -351,6 +422,7 @@ export function createApiApp(control: ApiControl): Hono {
       holds: { pending: pending.n },
       triggers: control.triggers(),
       warnings: control.warnings(),
+      ceo: ceoView(config, control),
     };
     return c.json(body);
   });
@@ -420,6 +492,33 @@ export function createApiApp(control: ApiControl): Hono {
     logger.info({ task_id: task.id, member: task.memberId }, "手動のタスクを作りました");
     control.taskCreated();
     const body: CreateTaskResponse = { task: toTaskView(task) };
+    return c.json(body, 201);
+  });
+
+  // 5.11 の4・9.2：CEO への手動のタスク（aicoop ceo、承認アプリの「CEOに頼む」）
+  api.post("/ceo/messages", async (c) => {
+    const parsed = await readJson(c);
+    const message = parseCeoMessage(parsed);
+    const config = control.config();
+    const ceo = requireCeo(config, control);
+    const task = createTask(
+      db,
+      {
+        memberId: ceo.id,
+        groupId: ceo.group.id,
+        triggerKind: "manual",
+        purpose: message,
+        context: "",
+        // オーナーが自分で書いた文章なので、外から来た文章としては囲まない
+        contextUntrusted: false,
+        doneWhen: CEO_MESSAGE_DONE_WHEN,
+        timeoutMinutes: timeoutMinutesFor(config),
+      },
+      { actor: actorOf(c) },
+    );
+    logger.info({ task_id: task.id, member: task.memberId }, "CEO に手動のタスクを作りました");
+    control.taskCreated();
+    const body: CeoMessageResponse = { task: toTaskView(task) };
     return c.json(body, 201);
   });
 

@@ -47,6 +47,8 @@ export type ApiErrorCode =
   | "invalid_input"
   /** 知らない社員・人間の社員など、タスクを作れない相手 */
   | "unknown_member"
+  /** CEO（役職 ceo の社員）が設定にいない・この daemon で動かせない（5.11、D-33） */
+  | "no_ceo"
   /** その状態ではできない（終わったタスクの取り消しなど） */
   | "invalid_state"
   /** 設定にエラーがある（reload・設定の画面の変更） */
@@ -93,6 +95,8 @@ export interface TaskView {
   readonly result_summary: string | null;
   readonly result_files: readonly string[] | null;
   readonly error: string | null;
+  /** このタスクを作るきっかけになったタスク（CEO の assign_task・CEO に聞く。D-33） */
+  readonly source_task_id: string | null;
 }
 
 export interface RunView {
@@ -151,7 +155,30 @@ export interface StatusResponse {
   readonly triggers: readonly TriggerView[];
   /** 設定の警告（6.10 の W-xxx） */
   readonly warnings: readonly ConfigIssue[];
+  /**
+   * CEO（5.11）。設定にいて、この daemon で動かせるときだけ。いなければ null
+   * （承認アプリは「CEOに頼む」を出さない。D-33）
+   */
+  readonly ceo: CeoView | null;
 }
+
+export interface CeoView {
+  readonly member_id: string;
+  readonly name: string;
+}
+
+/** `POST /ceo/messages`（CEO への手動のタスク。9.1 の aicoop ceo、5.8 の4 の (8)）。201 */
+export interface CeoMessageRequest {
+  /** オーナーの頼みごと（1〜2000文字）。CEO のタスクの目的になる */
+  readonly message: string;
+}
+
+export interface CeoMessageResponse {
+  readonly task: TaskView;
+}
+
+/** CEO に頼むメッセージの長さの上限（文字） */
+export const MAX_CEO_MESSAGE_CHARS = 2000;
 
 /** `GET /tasks?status=<状態,状態>&limit=<1〜500、既定100>`。新しい順 */
 export interface ListTasksResponse {

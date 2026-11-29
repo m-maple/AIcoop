@@ -244,6 +244,7 @@ export function task(overrides: Partial<TaskView> = {}): TaskView {
     result_summary: "PR #12 を出しました。",
     result_files: ["notes/readme.md"],
     error: null,
+    source_task_id: null,
     ...overrides,
   };
 }
@@ -304,6 +305,7 @@ export function status(overrides: Partial<StatusResponse> = {}): StatusResponse 
       },
     ],
     warnings: [],
+    ceo: null,
     ...overrides,
   };
 }

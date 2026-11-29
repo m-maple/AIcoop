@@ -53,7 +53,24 @@ export function mockFetch(): typeof fetch {
       case "GET /grants":
         return json(200, { grants: [PUSH_GRANT] });
       case "GET /status":
-        return json(200, status());
+        return json(200, status({ ceo: { member_id: "ceo", name: "CEO AI" } }));
+      // 5.8 の4 (8) CEO に頼む
+      case "POST /ceo/messages": {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { message?: string };
+        return json(201, {
+          task: task({
+            id: "t_01JQ0000000000000000000020",
+            member_id: "ceo",
+            group_id: "ceo",
+            status: "queued",
+            purpose: body.message ?? "",
+            started_at: null,
+            ended_at: null,
+            result_summary: null,
+            result_files: null,
+          }),
+        });
+      }
       case "GET /tasks": {
         // ホーム（5.8 の7）で、どの列にも何か入るように
         const all = [

@@ -36,8 +36,13 @@ export const tasks = sqliteTable(
     /** JSON の配列 */
     resultFiles: text("result_files"),
     error: text("error"),
+    /** このタスクを作るきっかけになったタスク（CEO の assign_task・CEO に聞く。D-33） */
+    sourceTaskId: text("source_task_id"),
   },
-  (t) => [index("tasks_status_order").on(t.status, t.priority, t.createdAt)],
+  (t) => [
+    index("tasks_status_order").on(t.status, t.priority, t.createdAt),
+    index("tasks_source").on(t.sourceTaskId),
+  ],
 );
 
 export type RunEndReason = "exited" | "timeout" | "killed" | "daemon_restart";

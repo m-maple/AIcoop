@@ -23,6 +23,7 @@ import {
   type Box,
   type BoxKind,
   type BoxSpec,
+  buildCeoToolsAndRules,
   buildClaudeMd,
   buildTaskPrompt,
   buildToolsAndRules,
@@ -52,6 +53,7 @@ import {
   transitionTask,
 } from "../db/tasks.ts";
 import { setUsageState } from "../db/usage.ts";
+import { ceoToolNamesFor, ceoTools } from "../gateway/ceo-tools.ts";
 import { holdToolNamesFor, holdTools } from "../gateway/hold-tools.ts";
 import {
   type Gateway,
@@ -64,11 +66,17 @@ import { holdResultsForRun } from "../holds/results.ts";
 import { createProxyHandler } from "../proxy/decide.ts";
 import { CredentialError, prepareBoxSecrets, readAnthropicToken } from "../secrets/issue.ts";
 import { checkRunnableMember } from "../triggers/runnable.ts";
+import { ceoClaudeArgv, ceoExecEnv } from "./ceo-command.ts";
 import { BOX_ENV, claudeArgv, claudeExecEnv, isSafeSessionId } from "./claude-command.ts";
 import { cleanupBeforeRun } from "./cleanup.ts";
 import { GUEST_PATHS, vmMounts } from "./mounts.ts";
 import { createRedactor, type Redactor } from "./redact.ts";
-import { prepareRuntimeDir, removeRuntimeDir, writeHomeClaudeFiles } from "./runtime-files.ts";
+import {
+  prepareCeoRuntimeDir,
+  prepareRuntimeDir,
+  removeRuntimeDir,
+  writeHomeClaudeFiles,
+} from "./runtime-files.ts";
 import { parseStreamLine, usageLimitInResult } from "./stream-json.ts";
 import type { CancelReason, RunEnvironment, RunHandle, RunOutcome, StartRun } from "./types.ts";
 
@@ -170,6 +178,10 @@ class RunExecution {
   #redact: Redactor = createRedactor([]);
 
   #gateway: Gateway | null = null;
+  /** 箱の種類（社員を確かめたあとで決まる。監査ログ box.lifecycle に書く） */
+  #kind: BoxKind = "vm";
+  /** Claude Code の作業ディレクトリ（vm は箱の中の /work、none はホストの作業フォルダ） */
+  #execCwd: string = GUEST_PATHS.work;
   #box: Box | null = null;
   #exitCode: number | null = null;
   #endReason: RunEndReason = "exited";
@@ -274,23 +286,30 @@ class RunExecution {
       );
     }
     const kind = member.group.box;
-    if (kind !== "vm") {
+    if (kind === "srt") {
       throw new RunFailure(
-        kind === "srt"
-          ? `部署「${this.#groupId}」の箱の種類 srt は、まだ使えません（P4 で対応します）。groups.yaml でこの部署の box を vm にしてください`
-          : `箱の種類 none（CEO）の実行は、まだ使えません（P4 で対応します）`,
+        `部署「${this.#groupId}」の箱の種類 srt は、まだ使えません（P4 で対応します）。groups.yaml でこの部署の box を vm にしてください`,
       );
     }
-    const driver = this.#env.drivers.vm;
+    // 5.11 の1：箱なし（none）で動けるのは CEO（役職 ceo）だけ（設定の検証 E-002 と重ねて確かめる）
+    if (kind === "none" && member.role.id !== "ceo") {
+      throw new RunFailure(
+        `箱なし（none）の部署「${this.#groupId}」で動けるのは CEO（役職 ceo）だけです。社員「${member.id}」を箱のある部署に移してください`,
+      );
+    }
+    this.#kind = kind;
+    const driver = kind === "none" ? this.#env.drivers.none : this.#env.drivers.vm;
     if (driver === undefined) {
       throw new RunFailure(
-        "この PC では vm の箱を動かせません（vm の箱のドライバーがありません）。Gondolin は Linux（KVM が使えること）と macOS で動きます。Windows では WSL2 の中で aicoop daemon を動かしてください",
+        kind === "none"
+          ? "この daemon では CEO（箱なし）を動かせません（箱なしのドライバーがありません）"
+          : "この PC では vm の箱を動かせません（vm の箱のドライバーがありません）。Gondolin は Linux（KVM が使えること）と macOS で動きます。Windows では WSL2 の中で aicoop daemon を動かしてください",
       );
     }
     const anthropic = readAnthropicToken(this.#env.paths.secrets);
     if (!anthropic.ok) throw new RunFailure(anthropic.error);
     this.#redact = createRedactor([anthropic.token]);
-    const image = this.#image(member);
+    const image = kind === "none" ? undefined : this.#image(member);
     const prompts = this.#prompts();
     this.#checkStop();
 
@@ -314,12 +333,27 @@ class RunExecution {
       taskId: this.#task.id,
       workDir: this.#env.paths.groupWork(this.#groupId),
       onReport: (result) => this.#onReport(result),
-      tools: holdTools({
-        deps: holdDeps,
-        memberId: member.id,
-        roleId: member.role.id,
-        active: () => this.#acceptsCalls(),
-      }),
+      tools: [
+        ...holdTools({
+          deps: holdDeps,
+          memberId: member.id,
+          roleId: member.role.id,
+          active: () => this.#acceptsCalls(),
+        }),
+        // 5.11 の3：CEO の道具（役職 ceo だけ）
+        ...ceoTools({
+          db,
+          paths: this.#env.paths,
+          config: () => this.#config,
+          memberId: member.id,
+          roleId: member.role.id,
+          taskId: this.#task.id,
+          canRun: holdDeps.canRun,
+          active: () => this.#acceptsCalls(),
+          logger: this.#log,
+          ...(this.#env.onTaskCreated !== undefined && { onTaskCreated: this.#env.onTaskCreated }),
+        }),
+      ],
       logger: this.#log,
     });
     const resume = this.#resumeSessionId();
@@ -328,7 +362,7 @@ class RunExecution {
       taskId: this.#task.id,
       groupId: this.#groupId,
       memberId: member.id,
-      boxKind: "vm",
+      boxKind: kind,
       gatewayPort: this.#gateway.port,
       logDir: this.#env.paths.runLogsDir,
       sessionId: resume,
@@ -354,12 +388,18 @@ class RunExecution {
       );
     }
 
-    // 5.2.8：資格を用意する
-    const effective = effectivePermissionsFor(this.#config, member.id, {
-      grants: activeGrantsFor(db, member.id),
-      now: this.#now(),
-    });
-    const prepared = await this.#prepareSecrets(effective);
+    // 5.2.8：資格を用意する（CEO は外のサービスを使わないので、資格を渡さない。5.11）
+    const effective =
+      kind === "none"
+        ? []
+        : effectivePermissionsFor(this.#config, member.id, {
+            grants: activeGrantsFor(db, member.id),
+            now: this.#now(),
+          });
+    const prepared =
+      kind === "none"
+        ? { secrets: [], missing: [], realValues: [] }
+        : await this.#prepareSecrets(effective);
     // 道具ゲートのトークンは本物の資格ではないが、ホストのほかのプロセスに知られないようログでは伏せる
     this.#redact = createRedactor([anthropic.token, ...prepared.realValues, this.#gateway.token]);
     for (const service of prepared.missing) {
@@ -368,66 +408,102 @@ class RunExecution {
     this.#checkStop();
 
     // 5.4.3・5.1.7：ファイルを書く
+    const hostWork = this.#env.paths.groupWork(this.#groupId);
+    const hostHome = this.#env.paths.memberHome(member.id);
     const toolsAndRules =
-      buildToolsAndRules({
-        catalog: this.#config.catalog,
-        effective,
-        tools: holdToolNamesFor(member.role.id),
-        workDir: GUEST_PATHS.work,
-      }) + missingSecretsNote(prepared.missing);
-    writeHomeClaudeFiles(
-      this.#env.paths.memberHome(member.id),
-      buildClaudeMd({ ...prompts, toolsAndRules }),
-    );
-    const skills = prepareRuntimeDir(this.#env.paths, run.id, member.role.skills, {
-      gatewayToken: this.#gateway.token,
-    });
-    for (const skill of skills.missing) {
-      this.#log.warn({ skill }, `スキル ${skill} が ~/.aicoop/skills/ にないので、渡しません`);
+      kind === "none"
+        ? buildCeoToolsAndRules({ tools: ceoToolNamesFor(member.role.id), workDir: hostWork })
+        : buildToolsAndRules({
+            catalog: this.#config.catalog,
+            effective,
+            tools: holdToolNamesFor(member.role.id),
+            workDir: GUEST_PATHS.work,
+          }) + missingSecretsNote(prepared.missing);
+    writeHomeClaudeFiles(hostHome, buildClaudeMd({ ...prompts, toolsAndRules }));
+    let ceoFiles: { mcpConfigPath: string; settingsPath: string } | null = null;
+    if (kind === "none") {
+      // 5.11 の2：runtime/<run_id>/etc/mcp.json と ceo-settings.json（スキルは渡さない。CE-8）
+      ceoFiles = prepareCeoRuntimeDir(this.#env.paths, run.id, {
+        gatewayPort: this.#gateway.port,
+        gatewayToken: this.#gateway.token,
+      });
+    } else {
+      const skills = prepareRuntimeDir(this.#env.paths, run.id, member.role.skills, {
+        gatewayToken: this.#gateway.token,
+      });
+      for (const skill of skills.missing) {
+        this.#log.warn({ skill }, `スキル ${skill} が ~/.aicoop/skills/ にないので、渡しません`);
+      }
     }
 
-    // 5.1.7・5.1.4：箱を起こす
-    const spec: BoxSpec = {
-      groupId: this.#groupId,
-      memberId: member.id,
-      runId: run.id,
-      kind: "vm",
-      memoryMiB: member.group.memory_mib,
-      cpus: member.group.cpus,
-      ...(image === undefined ? {} : { image }),
-      mounts: vmMounts(this.#env.paths, {
-        runId: run.id,
-        groupId: this.#groupId,
-        memberId: member.id,
-      }),
-      env: { ...BOX_ENV },
-      secrets: prepared.secrets,
-      network: {
-        passthroughHosts: [...this.#config.aicoop.anthropic_passthrough_hosts],
-        gatewayPort: this.#gateway.port,
-        onRequest: createProxyHandler({
-          db,
-          paths: this.#env.paths,
-          config: this.#config,
-          runId: run.id,
-          taskId: this.#task.id,
-          memberId: member.id,
-          thread: this.#task.thread,
-          logger: this.#log,
-          now: this.#now,
-          active: () => this.#claudeActive,
-          fetch: holdDeps.fetch,
-          ...(this.#env.onTaskCreated !== undefined && { onTaskCreated: this.#env.onTaskCreated }),
-        }),
-      },
-    };
+    // 5.1.7・5.1.4：箱を起こす（none は箱なし：ホストのプロセス。マウント・資格・資格プロキシはない）
+    const spec: BoxSpec =
+      kind === "none"
+        ? {
+            groupId: this.#groupId,
+            memberId: member.id,
+            runId: run.id,
+            kind: "none",
+            mounts: [],
+            env: {},
+            secrets: [],
+            network: {
+              passthroughHosts: [...this.#config.aicoop.anthropic_passthrough_hosts],
+              gatewayPort: this.#gateway.port,
+              // 箱なしには資格プロキシがない。呼ばれても外へは通さない（拒否側）
+              onRequest: async () => ({
+                action: "respond",
+                status: 403,
+                headers: { "content-type": "application/json" },
+                body: '{"aicoop":"deny","operation":null,"reason":"not_allowed"}',
+              }),
+            },
+          }
+        : {
+            groupId: this.#groupId,
+            memberId: member.id,
+            runId: run.id,
+            kind: "vm",
+            memoryMiB: member.group.memory_mib,
+            cpus: member.group.cpus,
+            ...(image === undefined ? {} : { image }),
+            mounts: vmMounts(this.#env.paths, {
+              runId: run.id,
+              groupId: this.#groupId,
+              memberId: member.id,
+            }),
+            env: { ...BOX_ENV },
+            secrets: prepared.secrets,
+            network: {
+              passthroughHosts: [...this.#config.aicoop.anthropic_passthrough_hosts],
+              gatewayPort: this.#gateway.port,
+              onRequest: createProxyHandler({
+                db,
+                paths: this.#env.paths,
+                config: this.#config,
+                runId: run.id,
+                taskId: this.#task.id,
+                memberId: member.id,
+                thread: this.#task.thread,
+                logger: this.#log,
+                now: this.#now,
+                active: () => this.#claudeActive,
+                fetch: holdDeps.fetch,
+                ...(this.#env.onTaskCreated !== undefined && {
+                  onTaskCreated: this.#env.onTaskCreated,
+                }),
+              }),
+            },
+          };
     try {
       this.#box = await driver.create(spec);
     } catch (error) {
       this.#log.error({ err: this.#safeError(error) }, "箱を起動できませんでした");
       throw new RunFailure(
         this.#redact(
-          `箱（vm）を起動できませんでした（${shortMessage(error)}）。aicoop image build で箱のイメージを作ったか、この PC で KVM（Linux）・仮想化（macOS）が使えるかを確かめてください`,
+          kind === "none"
+            ? `CEO の Claude Code を用意できませんでした（${shortMessage(error)}）`
+            : `箱（vm）を起動できませんでした（${shortMessage(error)}）。aicoop image build で箱のイメージを作ったか、この PC で KVM（Linux）・仮想化（macOS）が使えるかを確かめてください`,
         ),
       );
     }
@@ -460,13 +536,24 @@ class RunExecution {
       }),
     });
     const argv = (session: string | null) =>
-      claudeArgv({
-        prompt,
-        model: member.role.model,
-        maxTurns: member.role.max_turns,
-        resume: session,
-      });
-    const execEnv = claudeExecEnv(anthropic.token);
+      ceoFiles !== null
+        ? ceoClaudeArgv({
+            prompt,
+            model: member.role.model,
+            maxTurns: member.role.max_turns,
+            resume: session,
+            mcpConfigPath: ceoFiles.mcpConfigPath,
+            settingsPath: ceoFiles.settingsPath,
+          })
+        : claudeArgv({
+            prompt,
+            model: member.role.model,
+            maxTurns: member.role.max_turns,
+            resume: session,
+          });
+    const execEnv =
+      kind === "none" ? ceoExecEnv(anthropic.token, hostHome) : claudeExecEnv(anthropic.token);
+    this.#execCwd = kind === "none" ? hostWork : GUEST_PATHS.work;
     await this.#runClaude(this.#box, argv(resume), execEnv);
     // 5.4.5 の5 の考え方：前のセッションのファイルが無い・読めないなら、新しいセッションで1回だけやり直す
     if (resume !== null && this.#resumeMissing()) {
@@ -509,7 +596,7 @@ class RunExecution {
     let handle: ReturnType<Box["exec"]>;
     this.#claudeActive = true;
     try {
-      handle = box.exec(argv, { cwd: GUEST_PATHS.work, env });
+      handle = box.exec(argv, { cwd: this.#execCwd, env });
     } catch (error) {
       this.#claudeActive = false;
       throw new RunFailure(
@@ -871,7 +958,7 @@ class RunExecution {
       actor: "system",
       kind: "box.lifecycle",
       subject: this.runId,
-      data: { group: this.#groupId, box_kind: "vm", event },
+      data: { group: this.#groupId, box_kind: this.#kind, event },
     });
   }
 

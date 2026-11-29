@@ -206,4 +206,10 @@ END;
 ALTER TABLE holds ADD COLUMN resolved_at TEXT;
 ALTER TABLE grants ADD COLUMN manager_comment TEXT;
 `,
+  // 版3（P4）：このタスクを作るきっかけになったタスク（CEO の assign_task で作ったときは CEO のタスク、
+  // 「CEOに聞いて自動で進める」で作った CEO のタスクは、うまくいかなかった元のタスク）。設計書 7.2・D-33
+  `
+ALTER TABLE tasks ADD COLUMN source_task_id TEXT;
+CREATE INDEX tasks_source ON tasks (source_task_id);
+`,
 ];

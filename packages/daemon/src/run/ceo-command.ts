@@ -1,0 +1,163 @@
+/**
+ * CEO（部署 ceo、`box: none`）の Claude Code の起動のしかた（5.11 の2）。
+ *
+ * ```sh
+ * claude -p "<タスク本文>" --output-format stream-json --verbose --model <model> --max-turns <n> \
+ *   --mcp-config ~/.aicoop/runtime/<run_id>/etc/mcp.json --strict-mcp-config \
+ *   --settings ~/.aicoop/runtime/<run_id>/etc/ceo-settings.json \
+ *   --allowedTools "mcp__aicoop__*" --disallowedTools <禁止する道具...> [--resume <session_id>]
+ * ```
+ *
+ * CEO はホストで動くので、ファイルを読む・コマンドを動かす道具を持つと `secrets.json` を読めてしまう（5.11 の2）。
+ * - `--dangerously-skip-permissions` は**決して付けない**（5.4.2、5.11 の2）
+ * - `ceo-settings.json` の `permissions.deny` と `--disallowedTools` の両方で、道具を禁止する（CE-2）
+ * - 使えるのは道具ゲートの道具（`mcp__aicoop__*`）だけ
+ * - ホストの管理設定（`/etc/claude-code/managed-settings.json`）は書き換えない（オーナー自身の
+ *   Claude Code にも効いてしまうため。5.3.8 の1）。同じ内容を `--settings` で渡す
+ *
+ * キーの名前は 5.3.8（V-8）で確かめたものだけを使う。`--settings` と `--allowedTools` が本物の
+ * Claude Code でどう効くかは、P4 の V-8 で確かめる（development.md の CE-3）。
+ */
+import { isSafeSessionId } from "./claude-command.ts";
+import { GATEWAY_SERVER_NAME } from "./managed-settings.ts";
+
+/**
+ * 5.11 の2 で禁止する道具と、そのほかのファイルを読む・書く・別の社員（サブエージェント）を動かす道具（CE-2）。
+ * 知らない名前を書いても害はないので、広めに禁止する（拒否側）
+ */
+export const CEO_DENIED_TOOLS: readonly string[] = Object.freeze([
+  // 5.11 の2
+  "Bash",
+  "Read",
+  "Edit",
+  "Write",
+  "NotebookEdit",
+  "WebFetch",
+  "WebSearch",
+  // CE-2：ファイルを読む・探す・書く道具と、サブエージェント
+  "Glob",
+  "Grep",
+  "LS",
+  "MultiEdit",
+  "NotebookRead",
+  "Task",
+  "Agent",
+]);
+
+/** CEO に許す道具（道具ゲートの道具だけ。5.11 の2・3） */
+export const CEO_ALLOWED_TOOLS = `mcp__${GATEWAY_SERVER_NAME}__*`;
+
+export interface CeoCommandInput {
+  readonly prompt: string;
+  /** 役職 ceo の model */
+  readonly model: string;
+  /** 役職 ceo の max_turns */
+  readonly maxTurns: number;
+  /** 続きから始めるセッションID。なければ null */
+  readonly resume: string | null;
+  /** `runtime/<run_id>/etc/mcp.json` のホストのパス */
+  readonly mcpConfigPath: string;
+  /** `runtime/<run_id>/etc/ceo-settings.json` のホストのパス */
+  readonly settingsPath: string;
+}
+
+const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]*$/;
+
+export function ceoClaudeArgv(input: CeoCommandInput): string[] {
+  if (!MODEL.test(input.model)) throw new TypeError("モデルの名前が不正です");
+  if (!Number.isInteger(input.maxTurns) || input.maxTurns < 1) {
+    throw new RangeError("max_turns は1以上の整数にしてください");
+  }
+  if (input.resume !== null && !isSafeSessionId(input.resume)) {
+    throw new TypeError("セッションIDの形が不正です");
+  }
+  for (const path of [input.mcpConfigPath, input.settingsPath]) {
+    if (path === "" || path.startsWith("-")) throw new TypeError("設定のパスが不正です");
+  }
+  return [
+    "claude",
+    "-p",
+    input.prompt,
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--model",
+    input.model,
+    "--max-turns",
+    String(input.maxTurns),
+    "--mcp-config",
+    input.mcpConfigPath,
+    "--strict-mcp-config",
+    "--settings",
+    input.settingsPath,
+    "--allowedTools",
+    CEO_ALLOWED_TOOLS,
+    "--disallowedTools",
+    ...CEO_DENIED_TOOLS,
+    ...(input.resume === null ? [] : ["--resume", input.resume]),
+  ];
+}
+
+/**
+ * `ceo-settings.json`（5.11 の2、5.3.8 の1）。管理設定（vm の箱）と同じことを、ホストの CEO に効かせる。
+ * MCP サーバーは、その実行の道具ゲート（`127.0.0.1:<ポート>`）だけ
+ */
+export function ceoSettings(gatewayPort: number): Record<string, unknown> {
+  assertPort(gatewayPort);
+  return {
+    strictKnownMarketplaces: [],
+    allowedMcpServers: [{ serverUrl: `http://127.0.0.1:${gatewayPort}/*` }],
+    allowManagedMcpServersOnly: true,
+    enableAllProjectMcpServers: false,
+    disableAllHooks: true,
+    permissions: {
+      allow: [CEO_ALLOWED_TOOLS],
+      deny: [...CEO_DENIED_TOOLS],
+    },
+    env: {
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+      DISABLE_TELEMETRY: "1",
+      DISABLE_ERROR_REPORTING: "1",
+    },
+  };
+}
+
+/** CEO の `--mcp-config`：その実行の道具ゲート1つだけ（5.3.1 の4・5） */
+export function ceoMcpConfig(gatewayPort: number, gatewayToken: string): Record<string, unknown> {
+  assertPort(gatewayPort);
+  if (!/^[A-Za-z0-9_-]+$/.test(gatewayToken)) {
+    throw new TypeError("道具ゲートのトークンの形が不正です");
+  }
+  return {
+    mcpServers: {
+      [GATEWAY_SERVER_NAME]: {
+        type: "http",
+        url: `http://127.0.0.1:${gatewayPort}/mcp`,
+        headers: { Authorization: `Bearer ${gatewayToken}` },
+      },
+    },
+  };
+}
+
+/**
+ * CEO の `claude` に渡す環境変数（CE-4）。daemon の環境変数は引き継がない（ホストの箱なしのドライバーが
+ * PATH などの最小限だけを足す）。`HOME` と Claude Code の設定の場所は、CEO のホーム（5.11 の2）。
+ * `IS_SANDBOX` は付けない（CEO は箱の中ではない）
+ */
+export function ceoExecEnv(anthropicToken: string, home: string): Record<string, string> {
+  return {
+    HOME: home,
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    CLAUDE_CONFIG_DIR: `${home.replace(/[\\/]+$/, "")}/.claude`,
+    DISABLE_TELEMETRY: "1",
+    DISABLE_ERROR_REPORTING: "1",
+    DISABLE_AUTOUPDATER: "1",
+    CLAUDE_CODE_OAUTH_TOKEN: anthropicToken,
+  };
+}
+
+function assertPort(port: number): void {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new RangeError("道具ゲートのポートが不正です");
+  }
+}

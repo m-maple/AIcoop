@@ -34,6 +34,8 @@ const DESIGN_TABLES: Record<string, string[]> = {
     "result_summary",
     "result_files",
     "error",
+    // 版3（D-33）
+    "source_task_id",
   ],
   runs: [
     "id",

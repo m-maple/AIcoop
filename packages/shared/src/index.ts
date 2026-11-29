@@ -62,9 +62,11 @@ export {
   type RuleDecision,
 } from "./permission.ts";
 export {
+  buildCeoToolsAndRules,
   buildClaudeMd,
   buildTaskPrompt,
   buildToolsAndRules,
+  type CeoToolsAndRulesInput,
   type ClaudeMdParts,
   EXTERNAL_TEXT_BEGIN,
   EXTERNAL_TEXT_END,
