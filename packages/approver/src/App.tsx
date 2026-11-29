@@ -132,6 +132,7 @@ export function App({ deps, update = NO_UPDATES }: { deps: AppDeps; update?: Upd
       pollMs: deps.pollMs,
       hiddenPollMs: deps.pollMs === null ? null : (deps.hiddenPollMs ?? null),
       notifier: deps.notifier ?? UNSUPPORTED_NOTIFIER,
+      relay: deps.relay ?? null,
       cache,
       storage: deps.storage,
       reachable,
@@ -190,7 +191,7 @@ function Shell({
 
   let body: ReactNode;
   if (route.name === "pair") {
-    body = <PairScreen code={route.code} />;
+    body = <PairScreen code={route.code} relay={route.relay} />;
   } else if (auth.kind === "checking") {
     body = (
       <p className="muted" role="status">
@@ -445,7 +446,7 @@ function RoutedScreen({ route }: { route: Route }) {
     case "secrets":
       return <SecretsScreen />;
     case "pair":
-      return <PairScreen code={route.code} />;
+      return <PairScreen code={route.code} relay={route.relay} />;
     case "not-found":
       return (
         <>

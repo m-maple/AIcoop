@@ -12,7 +12,7 @@ export default defineConfig({
       // 承認の途中で勝手に読み込み直さないよう、新しい版は知らせるだけ（押したら入れ替える）
       registerType: "prompt",
       injectRegister: null,
-      includeAssets: ["icon.svg"],
+      includeAssets: ["icon.svg", "push-sw.js"],
       manifest: {
         name: "AIcoop 承認",
         short_name: "AIcoop 承認",
@@ -35,6 +35,8 @@ export default defineConfig({
         navigateFallback: "/app/index.html",
         navigateFallbackDenylist: [/^\/api\//],
         runtimeCaching: [],
+        // スマホのプッシュ通知の受け取り（5.8 の5。中継から開いたときに使う）
+        importScripts: ["push-sw.js"],
       },
     }),
   ],

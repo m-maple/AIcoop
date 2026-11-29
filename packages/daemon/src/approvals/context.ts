@@ -3,7 +3,8 @@
  */
 import type { Logger } from "pino";
 import type { StateDb } from "../db/open.ts";
-import { invalidInput } from "./errors.ts";
+import { ApprovalFailure, invalidInput } from "./errors.ts";
+import { appOrigin, type RelyingParty, RP_ID, relayRelyingParty } from "./webauthn.ts";
 
 export interface ApprovalContext {
   readonly db: StateDb;
@@ -13,6 +14,25 @@ export interface ApprovalContext {
   readonly port: () => number;
   /** aicoop.yaml の company（payload の company_id、パスキーの RP の名前） */
   readonly company: () => { readonly id: string; readonly name: string };
+  /** aicoop.yaml の relay.url（スマホの端末のパスキーの RP。D-37）。なければ中継を使わない */
+  readonly relayUrl?: () => string;
+}
+
+/**
+ * 端末の種類ごとの、パスキーの RP（D-37）。PC の端末は localhost、スマホの端末は中継のドメイン。
+ * 中継の設定がなければ、スマホの端末のパスキーは確かめられない（409）
+ */
+export function relyingPartyFor(ctx: ApprovalContext, kind: "phone" | "pc"): RelyingParty {
+  if (kind === "pc") return { id: RP_ID, origin: appOrigin(ctx.port()) };
+  const rp = relayRelyingParty(ctx.relayUrl?.() ?? "");
+  if (rp === null) {
+    throw new ApprovalFailure(
+      409,
+      "invalid_state",
+      "中継（aicoop.yaml の relay.url）が設定されていないので、スマホの端末は使えません",
+    );
+  }
+  return rp;
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {

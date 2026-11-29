@@ -70,6 +70,11 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
   - [x] 上流MCP（5.3.4・D-41。UM-1〜）・道具の説明文の固定（5.3.5・D-42。PIN-1〜）：daemon の側（上流へのクライアント・役職の tools・監査ログ・tool_pins・承認の対象 tool_pin・`GET /tool-pins`・OS の通知）
   - [x] 承認アプリの、説明文が変わった道具の承認待ち・ホームの判断待ち・詳細と承認（PIN-4〜PIN-6）
   - [x] スキル（5.3.6。SK-1〜）：役職の skills だけを実行ごとに複製し、読み取り専用でマウントする（P1 の R-15 で作ったもの）。ハードリンクも渡さないようにした
+  - [x] 中継（`packages/relay`：Hono・Durable Objects の Worker と、同じ中身を Node.js で動かすもの）、端末どうしの暗号（`shared/relay`）、Web Push（V-11、D-35・D-36）
+  - [x] スマホの端末の登録（`aicoop pair`・QR コード）・スマホからの承認（中継の `rpc_request`）・プッシュ通知の頼み（`push_hint`）・`aicoop relay register`・`relay status`・承認アプリのスマホの形（D-37〜D-39）
+  - [x] P3 の完了条件の S-1 をスマホからの承認で通す（`daemon/p3-acceptance.test.ts`。中継は 127.0.0.1 の Node.js、プッシュのサービスは偽物）
+  - [x] 中継から来た GitHub の Webhook を、そのまま `handleGithubWebhook`（D-40）に渡す。P3 の完了条件の S-2 をスマホからの承認で通す（`daemon/p3-acceptance.test.ts`）
+  - [ ] 本物の Cloudflare（`wrangler deploy`）・本物のスマホ（iPhone・Android のパスキーと Web Push）・本物のプッシュのサービスで確かめる（RL-13）
 - [ ] P4：依頼票・CEO（`none`）・ホストの道具（ComfyUI）・`srt` の箱
   - [x] CEO の土台（設計書 5.11、D-33）：箱なしの実行、`assign_task`・`get_status`・`read_task_result`、`POST /ceo/messages`・`aicoop ceo`・承認アプリの「CEOに頼む」
   - [ ] 依頼票（5.6）・ホストの道具（5.12。CEO の `start_host_tool`・`stop_host_tool` を含む）・`srt` の箱
@@ -570,3 +575,34 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | PIN-6 | この端末の控え（cache） | 道具の承認待ちは控えに残さない（届かないときは出さない） | 上流が書いた文章を端末に残さない |
 | SK-1 | スキルの中のハードリンク | 複製しない（ログに警告。リンクと同じ扱い） | 名前がほかにもあるファイル（`secrets.json` など）の中身を、箱へ持ち込まない |
 | SK-2 | P3 のスキルの範囲 | 5.3.6 の1・2 は P1 で作ってある（`run/runtime-files.ts`、R-15、A-13、V-6、`run/execute.test.ts` の 5.3.6）。P3 では SK-1 だけを足した。CEO には渡さない（CE-8） | 設計書 5.3.6 にほかの仕様がない |
+
+
+### 中継とスマホ（P3）
+
+設計書に書いたもの（D-35〜D-39）のほかに、実装で決めた細かいこと。
+
+| # | 内容 | いまの実装 | 理由 |
+|---|---|---|---|
+| RL-1 | 中継の会社の登録の道 | `POST /v1/companies`（本文は `{company_id}` だけ）。中継に `REGISTRATION_SECRET` があれば `Authorization: Bearer <合言葉>` を求める（違えば 401）。同じ会社の2回目は 409（会社トークンを作り直させない）。トークンは32バイトの乱数（base64url） | 9.1 に「登録して会社トークンを得る」だけがある。自分で建てた中継を、ほかの人に使わせないため |
+| RL-2 | 認証のしかた | WebSocket につないだあと、はじめのフレームで `{type:"auth", token}`。10秒来なければ 4401 で閉じる。PC・端末とも同じ。ペアリングの途中の端末はトークンなし（窓が開いているときだけ `ready`） | ブラウザの WebSocket はヘッダーを付けられない。URL に載せると中継のログに残る |
+| RL-3 | AAD | `{v, id, from, to, ts, pub?}` の正規化JSON の UTF-8（D-35） | 宛先・送り手・時刻の書き換えを、暗号の確かめで見つける |
+| RL-4 | ペアリングの途中の端末の名前と鍵 | `pair:<16バイトの乱数、base64url 22文字>`。封筒に `pub`（X25519 公開鍵）を付ける。`pub` はこのときだけ付けてよい（ほかの送り手が付けたら形の誤り） | PC はまだその端末の鍵を知らない |
+| RL-5 | 送り直しの防ぎ方 | PC：封筒の `nonce` を `used_nonces` に `relay:<nonce>`、期限は封筒の時刻＋25時間。時刻は「24時間＋10分前〜5分先」だけ受ける。スマホ：封筒の ID を2048個まで覚え、同じものは捨てる。答えは自分が出した `rpc_request` の ID とだけ組にする | 中継は24時間まで保管するので、その間の送り直しも止める。state.db の表を足さない |
+| RL-6 | 封筒の形の確かめ | 知らないキー・送り手と宛先が同じ・ID が ULID でない・時刻がミリ秒つきの UTC でない・nonce が24バイトでない・暗号文が base64url でないものは、読まずに捨てる | 拒否側 |
+| RL-7 | 大きさの上限 | 1フレーム 1 MiB（＋4 KiB）。Webhook の本文 512 KiB（base64url にして 1 MiB に収まる）。Node.js の中継は WebSocket の1メッセージを 2 MiB まで | Workers の WebSocket と Durable Objects の保存に収まる大きさ。GitHub の Webhook はふつう数十 KB |
+| RL-8 | 中継が持つもの | 会社トークン・端末トークン・Webhook の URL のトークンは SHA-256（base64url）だけ。比べるのは時間が一定の比較。端末ごとのプッシュの購読、宛先ごとの保管（目次と本文） | 中継の保存が漏れても、なりすませない |
+| RL-9 | 暗号の中身の `event` | P3 はペアリングが済んだ知らせ（`paired`）だけ。状態の変化は、承認アプリが `rpc_request` で読み直す（PC のブラウザと同じ間隔） | 差分を送る形を決めずに済む。読み直しは中継に中身を見せない |
+| RL-10 | Webhook で PC に渡さないヘッダー | `cookie`・`authorization`・`host`・`connection`・`keep-alive`・`upgrade`・`transfer-encoding`・`cf-*`・`x-forwarded-*`・`x-real-ip`・`true-client-ip`・`forwarded`。64個まで・1つ 8 KiB まで | 接続元の IP など、要らない個人の情報を PC に残さない |
+| RL-11 | 中継のペアリングのコードの結び付け | はじめに `/pairing/options` を送ってきた `pair:<id>` と鍵に結び付け、ほかの `pair:<id>`・ほかの鍵・中継を通さない呼び出しからは `pairing_invalid`（違うコードとして数える）。`localhost` のペアリングに中継の呼び手は使えない | 中継が途中で端末を差し替えられないように |
+| RL-12 | Webhook の確かめ | 中継の受け口では確かめず、ヘッダーと本文のバイト列をそのまま `handleGithubWebhook`（D-40。署名・配達ID で送り直しを止める）に渡す。中継の本文の上限は 512 KiB（D-40 の 1 MiB より小さい） | 確かめを1か所にまとめる |
+| RL-13 | 本物の Cloudflare | `wrangler.toml`・`src/worker.ts` を置いたが、`wrangler deploy` で動かしては確かめていない。Durable Object は WebSocket の休止（hibernation）を使わない（つないでいるあいだは Durable Object が起きている）。型は Cloudflare の型定義を入れず、使う分だけを書いた。`wrangler` は依存に入れず `npx wrangler` で使う | 本物のアカウントを使わない約束。workerd を CI に入れない |
+| RL-14 | 中継の鍵の置き場所 | `~/.aicoop/state/relay.json`（0600。`state/` は `.gitignore` に入っている。中身は PC の X25519 秘密鍵・会社トークン・Webhook の URL のトークン）。`relay.url` か `company_id` が違えば使わない（つながない）。壊れていれば中身を出さずにログに残し、つながない | D-39。設定の画面（6.1 の yaml と prompts だけ）にも出ない |
+| RL-15 | スマホのセッション | ログインで作り、端末ごとに1つ（新しくログインしたら前のものは消す）。期限は PC と同じ8時間。daemon を起動し直すと消える。ログアウト・端末の取り消しで消す | AP-8 と同じ考え |
+| RL-16 | プッシュ通知を頼むとき | 2秒ごとに `pending_owner` の保留と一時権限の申請の ID を読み、前に読んだものに無い ID があれば、有効なスマホの端末（作った順に32台まで）へ `push_hint`。件数はいまの承認待ちの数（9999まで）。中継につながっていなければ送らない（あとから送り直さない） | 11.2 の5秒以内。PC の OS の通知（5.8 の8の2）と同じく、起動したときにあったものでは知らせない |
+| RL-17 | 承認アプリ（スマホ）が残すもの | localStorage に、会社の ID・PC の公開鍵・この端末の X25519 鍵ペア・端末の ID と端末トークン。ログアウトでは消さず、`forget` で消す。新しい QR コードを読んだら新しい鍵ペアで登録し直す | パスキーの秘密鍵は認証器の中。鍵ペアを盗まれても、パスキーがなければログインも承認もできない |
+| RL-18 | 中継から開いたかの見分け | `https:` で、ホスト名が `localhost`・`127.0.0.1`・`[::1]` でないとき | PC のブラウザは http://localhost で配る |
+| RL-19 | 承認アプリのプッシュ通知の購読 | ホームの「このスマホで通知を受け取る」を押したときだけ許可を求め、`/v1/push/vapid-public-key` の鍵で購読を作って `push_subscribe`。Service Worker は本文が「承認待ちが N 件あります」の形のときだけそれを出し、ほかは「承認待ちがあります」。押すとホームを開く | 5.8 の8の1 と同じく、開いただけで許可を求めない。中継が変な文を送っても出さない |
+| RL-20 | 中継の CSP | daemon の AP-19 と同じ。`connect-src` に `wss://<中継のホスト>` を足した | 同じオリジンの WebSocket を確実に許すため |
+| RL-21 | github トリガーとのつなぎ | `startDaemon` の中で、中継の `webhook` を `handleGithubWebhook({headers, rawBody})` に渡す。結果（受けた・捨てた）は github トリガーがログに残す | D-40 の受け口をそのまま使う |
+| RL-22 | `aicoop pair` の終わり方 | `--local` と同じ（`y`・`yes`・`はい` で有効、N で 1、Ctrl+C で 130、端末からでなければ 2）。QR コードは `qrcode` でターミナルに出し、URL も並べて出す | AP-22 と同じ |
+| RL-23 | 中継の資格の画面 | 中継の登録・状態は CLI（Bearer）だけ。承認アプリ（クッキー・スマホ）からは 401 | 設定・資格と同じく、画面から権限の広がる操作をさせない（D-27 の考え） |

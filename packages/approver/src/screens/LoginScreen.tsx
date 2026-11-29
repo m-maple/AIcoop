@@ -101,19 +101,34 @@ export function LoginScreen({ reason }: { readonly reason: string | null }) {
         </div>
       )}
 
-      <section className="card">
-        <h2>まだ端末を登録していないとき</h2>
-        <ol>
-          <li>
-            PC のターミナルで <code>aicoop pair --local</code> を実行します。
-          </li>
-          <li>表示された URL を開き、コードと端末の名前を入れて、この端末のパスキーを作ります。</li>
-          <li>6桁の数字が PC のターミナルと同じか確かめて、ターミナルで y を押します。</li>
-        </ol>
-        <p>
-          <a href="#/pair">端末の登録へ</a>
-        </p>
-      </section>
+      {app.relay !== null ? (
+        <section className="card">
+          <h2>まだこのスマホを登録していないとき</h2>
+          <ol>
+            <li>
+              PC のターミナルで <code>aicoop pair</code> を実行します（QR コードが出ます）。
+            </li>
+            <li>このスマホのカメラで QR コードを読み、端末の名前を入れて、パスキーを作ります。</li>
+            <li>6桁の数字が PC のターミナルと同じか確かめて、ターミナルで y を押します。</li>
+          </ol>
+        </section>
+      ) : (
+        <section className="card">
+          <h2>まだ端末を登録していないとき</h2>
+          <ol>
+            <li>
+              PC のターミナルで <code>aicoop pair --local</code> を実行します。
+            </li>
+            <li>
+              表示された URL を開き、コードと端末の名前を入れて、この端末のパスキーを作ります。
+            </li>
+            <li>6桁の数字が PC のターミナルと同じか確かめて、ターミナルで y を押します。</li>
+          </ol>
+          <p>
+            <a href="#/pair">端末の登録へ</a>
+          </p>
+        </section>
+      )}
     </>
   );
 }

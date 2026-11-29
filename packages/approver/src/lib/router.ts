@@ -24,11 +24,31 @@ export type Route =
   | { readonly name: "ceo" }
   | { readonly name: "settings" }
   | { readonly name: "secrets" }
-  | { readonly name: "pair"; readonly code: string | null }
+  | {
+      readonly name: "pair";
+      readonly code: string | null;
+      /** スマホの登録（`aicoop pair` の QR コード）なら、会社と PC の公開鍵（D-37） */
+      readonly relay: RelayInvite | null;
+    }
   | { readonly name: "not-found"; readonly hash: string };
 
 /** 承認の対象 tool_pin の ID（daemon の形と同じ：上流のID . 道具名） */
 const TOOL_PIN_ID = /^[a-z0-9][a-z0-9-]{0,39}\.[A-Za-z0-9_-]{1,64}$/;
+
+/** `aicoop pair` の QR コードの URL に入っているもの（コードのほか） */
+export interface RelayInvite {
+  readonly companyId: string;
+  /** PC の X25519 公開鍵（base64url、43文字） */
+  readonly pcPublicKey: string;
+}
+
+function relayInvite(q: URLSearchParams): RelayInvite | null {
+  if (q.get("relay") !== "1") return null;
+  const c = q.get("c") ?? "";
+  const k = q.get("k") ?? "";
+  if (!/^c_[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(c) || !/^[A-Za-z0-9_-]{43}$/.test(k)) return null;
+  return { companyId: c, pcPublicKey: k };
+}
 
 /** 7.1：接頭辞 + Crockford の base32 の大文字26文字（先頭は 0〜7） */
 function isId(value: string | undefined, prefix: string): value is string {
@@ -77,7 +97,11 @@ export function parseRoute(hash: string): Route {
       return notFound;
     case "pair":
       if (b !== undefined) return notFound;
-      return { name: "pair", code: pairCode(new URLSearchParams(queryPart).get("code")) };
+      return {
+        name: "pair",
+        code: pairCode(new URLSearchParams(queryPart).get("code")),
+        relay: relayInvite(new URLSearchParams(queryPart)),
+      };
     case "status":
     case "usage":
     case "audit":
@@ -106,6 +130,15 @@ export function hrefOf(route: Route): string {
     case "new-task":
       return route.from === null ? "#/tasks/new" : `#/tasks/new?from=${route.from}`;
     case "pair":
+      if (route.relay !== null) {
+        const q = new URLSearchParams({
+          relay: "1",
+          c: route.relay.companyId,
+          k: route.relay.pcPublicKey,
+          ...(route.code === null ? {} : { code: route.code }),
+        });
+        return `#/pair?${q.toString()}`;
+      }
       return route.code === null ? "#/pair" : `#/pair?code=${encodeURIComponent(route.code)}`;
     case "not-found":
       return "#/pending";

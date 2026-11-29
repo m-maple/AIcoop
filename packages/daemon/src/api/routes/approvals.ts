@@ -28,9 +28,18 @@ import { setCookie } from "hono/cookie";
 import type { Logger } from "pino";
 import { toDeviceView } from "../../approvals/devices.ts";
 import { ApprovalFailure } from "../../approvals/errors.ts";
+import type { PairingManager } from "../../approvals/pairing.ts";
 import type { ApprovalService } from "../../approvals/service.ts";
 import { SESSION_COOKIE, SESSION_TTL_MS } from "../../approvals/sessions.ts";
-import { actorOf, callerOf, requireBearer, requireCookie, requireSameOrigin } from "../auth.ts";
+import {
+  actorOf,
+  callerOf,
+  rejectRelay,
+  relayOriginOf,
+  requireBearer,
+  requireCookie,
+  requireSameOrigin,
+} from "../auth.ts";
 
 const COOKIE_PATH = "/api/v1";
 
@@ -88,17 +97,34 @@ export function publicApprovalRoutes(options: ApprovalRoutesOptions): Hono {
   const app = new Hono();
   const origin = requireSameOrigin(options.port);
 
-  app.post("/pairing/options", origin, async (c) =>
+  // aicoop pair --local のブラウザの側（PC の localhost だけ。中継から来たものは道がないもの）
+  app.post("/pairing/options", rejectRelay, origin, async (c) =>
     c.json(await approvals.pairing.options(await jsonBody(c))),
   );
 
-  app.post("/pairing/register", origin, async (c) =>
+  app.post("/pairing/register", rejectRelay, origin, async (c) =>
     c.json(await approvals.pairing.register(await jsonBody(c))),
   );
 
-  app.post("/auth/login/options", origin, async (c) => c.json(await approvals.login.options()));
+  app.post("/auth/login/options", origin, async (c) => {
+    const relay = relayOriginOf(c);
+    return c.json(
+      await approvals.login.options(relay === undefined ? undefined : { deviceId: relay.deviceId }),
+    );
+  });
 
   app.post("/auth/login/verify", origin, async (c) => {
+    const relay = relayOriginOf(c);
+    if (relay !== undefined) {
+      // スマホ：クッキーの代わりに、daemon のメモリにその端末のセッションを置く（D-38）
+      const result = await approvals.login.verify(await jsonBody(c), { deviceId: relay.deviceId });
+      approvals.startRelaySession(relay.deviceId, result.token);
+      const body: LoginVerifyResponse = {
+        device: toDeviceView(result.device),
+        expires_at: result.expiresAt.toISOString(),
+      };
+      return c.json(body);
+    }
     const result = await approvals.login.verify(await jsonBody(c));
     // セッションは作ったばかりなので、残りは SESSION_TTL_MS
     setCookie(c, SESSION_COOKIE, result.token, {
@@ -139,10 +165,38 @@ export function protectedApprovalRoutes(options: ApprovalRoutesOptions): Hono {
     return c.json(body);
   });
 
+  // ---- スマホの端末の登録（CLI の aicoop pair。中継を使うとき。D-37） ----
+  const relayPairing = (): PairingManager => {
+    if (approvals.relayPairing === null) {
+      throw new ApprovalFailure(
+        409,
+        "invalid_state",
+        "中継を使う設定になっていません。aicoop.yaml の relay.url を書いて aicoop relay register を実行してから、もう一度 aicoop pair を実行してください（PC だけで使うときは aicoop pair --local）",
+      );
+    }
+    return approvals.relayPairing;
+  };
+  app.post("/pairing/relay", requireBearer, (c) => c.json(relayPairing().start(), 201));
+  app.get("/pairing/relay/:code", requireBearer, (c) =>
+    c.json(relayPairing().status(c.req.param("code"))),
+  );
+  app.post("/pairing/relay/:code/activate", requireBearer, (c) => {
+    const body: ActivatePairingResponse = { device: relayPairing().activate(c.req.param("code")) };
+    return c.json(body);
+  });
+  app.post("/pairing/relay/:code/cancel", requireBearer, (c) => {
+    relayPairing().cancel(c.req.param("code"));
+    const body: CancelPairingResponse = { ok: true };
+    return c.json(body);
+  });
+
   // ---- ログイン中の端末（承認アプリ） ----
   app.get("/auth/me", requireCookie, (c) => {
     const caller = callerOf(c);
-    const session = caller?.kind === "cookie" ? approvals.sessionFor(caller.token) : undefined;
+    const session =
+      caller?.kind === "cookie" || caller?.kind === "relay"
+        ? approvals.sessionFor(caller.token)
+        : undefined;
     if (session === undefined) {
       throw new ApprovalFailure(401, "unauthorized", "ログインしていません");
     }
@@ -155,6 +209,11 @@ export function protectedApprovalRoutes(options: ApprovalRoutesOptions): Hono {
   app.post("/auth/logout", requireCookie, (c) => {
     const caller = callerOf(c);
     if (caller?.kind === "cookie") approvals.logout(caller.token);
+    if (caller?.kind === "relay") {
+      approvals.endRelaySession(caller.deviceId);
+      const body: LogoutResponse = { ok: true };
+      return c.json(body);
+    }
     setCookie(c, SESSION_COOKIE, "", {
       httpOnly: true,
       sameSite: "Strict",
@@ -180,13 +239,13 @@ export function protectedApprovalRoutes(options: ApprovalRoutesOptions): Hono {
   // ---- 承認の署名（承認アプリ。5.8 の3） ----
   app.post("/approvals/intent", requireCookie, async (c) => {
     const caller = callerOf(c);
-    if (caller?.kind !== "cookie")
+    if (caller?.kind !== "cookie" && caller?.kind !== "relay")
       throw new ApprovalFailure(401, "unauthorized", "ログインしていません");
     return c.json(await approvals.signer.intent(caller.deviceId, await jsonBody(c)));
   });
   app.post("/approvals/assert", requireCookie, async (c) => {
     const caller = callerOf(c);
-    if (caller?.kind !== "cookie")
+    if (caller?.kind !== "cookie" && caller?.kind !== "relay")
       throw new ApprovalFailure(401, "unauthorized", "ログインしていません");
     return c.json(await approvals.signer.assert(caller.deviceId, await jsonBody(c)));
   });

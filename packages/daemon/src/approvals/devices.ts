@@ -46,6 +46,8 @@ export interface NewDeviceInput {
   /** COSE の公開鍵（base64url） */
   readonly publicKey: string;
   readonly signCount: number;
+  /** スマホの端末（中継経由）だけ：X25519 の公開鍵（base64url） */
+  readonly x25519PublicKey?: string;
 }
 
 export function toDeviceView(d: Device): DeviceView {
@@ -125,7 +127,7 @@ export function addDevice(db: StateDb, input: NewDeviceInput, by: AuditActor): D
       id: newId("device", db.now().getTime()),
       name,
       kind: input.kind,
-      x25519PublicKey: null,
+      x25519PublicKey: input.x25519PublicKey ?? null,
       webauthnCredentialId: input.credentialId,
       webauthnPublicKey: input.publicKey,
       signCount: input.signCount,

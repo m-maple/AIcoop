@@ -34,6 +34,28 @@ export function appOrigin(port: number): string {
   return `http://localhost:${port}`;
 }
 
+/** パスキーの RP（RP ID と、承認アプリのオリジン） */
+export interface RelyingParty {
+  readonly id: string;
+  readonly origin: string;
+}
+
+/**
+ * 中継が配る承認アプリ（スマホ）の RP（D-37）：RP ID は `relay.url` のホスト名、オリジンは `relay.url` のオリジン。
+ * `relay.url` が空・https でなければ null（スマホの端末は使えない）
+ */
+export function relayRelyingParty(relayUrl: string): RelyingParty | null {
+  if (relayUrl === "") return null;
+  let u: URL;
+  try {
+    u = new URL(relayUrl);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "https:" || u.hostname === "") return null;
+  return { id: u.hostname, origin: u.origin };
+}
+
 export function sha256(data: string | Uint8Array): Buffer {
   return createHash("sha256").update(data).digest();
 }
@@ -120,7 +142,7 @@ export interface RegisteredCredential {
 /** 登録（attestation）を確かめる。通らなければ `signature_invalid` */
 export async function verifyRegistration(
   response: unknown,
-  expected: { readonly challenge: string; readonly origin: string },
+  expected: { readonly challenge: string; readonly origin: string; readonly rpId?: string },
   failMessage: string,
 ): Promise<RegisteredCredential> {
   const { id } = readCredentialResponse(response, "registration", failMessage);
@@ -130,7 +152,7 @@ export async function verifyRegistration(
       response: response as unknown as RegistrationResponseJSON,
       expectedChallenge: expected.challenge,
       expectedOrigin: expected.origin,
-      expectedRPID: RP_ID,
+      expectedRPID: expected.rpId ?? RP_ID,
       expectedType: "webauthn.create",
       requireUserPresence: true,
       requireUserVerification: true,
@@ -166,6 +188,8 @@ export async function verifyAssertion(
   expected: {
     readonly challenge: string;
     readonly origin: string;
+    /** 既定は localhost（PC の端末）。スマホの端末は中継のドメイン（D-37） */
+    readonly rpId?: string;
     readonly credential: StoredCredential;
   },
   failMessage: string,
@@ -178,7 +202,7 @@ export async function verifyAssertion(
       response: response as unknown as AuthenticationResponseJSON,
       expectedChallenge: expected.challenge,
       expectedOrigin: expected.origin,
-      expectedRPID: RP_ID,
+      expectedRPID: expected.rpId ?? RP_ID,
       expectedType: "webauthn.get",
       credential: {
         id: expected.credential.id,

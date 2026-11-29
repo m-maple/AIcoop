@@ -24,23 +24,32 @@ const POLL_MS = 1000;
 /** やり直すときに勧めるコマンド（既定は aicoop pair --local） */
 export interface PairingRetry {
   readonly retry: string;
+  /** 道の頭（既定 `/pairing/local`。スマホの登録は `/pairing/relay`。D-37） */
+  readonly base?: PairingBase;
 }
+
+export type PairingBase = "/pairing/local" | "/pairing/relay";
 
 export async function startLocalPairing(
   client: DaemonClient,
   home: string,
+  base: PairingBase = "/pairing/local",
 ): Promise<StartLocalPairingResponse> {
   try {
-    return await client.post<StartLocalPairingResponse>("/pairing/local", {});
+    return await client.post<StartLocalPairingResponse>(base, {});
   } catch (e) {
     throw apiFailure(e, home);
   }
 }
 
 /** 取り消す。取り消せなくても、10分で失効する */
-export async function cancelLocalPairing(client: DaemonClient, code: string): Promise<void> {
+export async function cancelLocalPairing(
+  client: DaemonClient,
+  code: string,
+  base: PairingBase = "/pairing/local",
+): Promise<void> {
   try {
-    await client.post(`/pairing/local/${encodeURIComponent(code)}/cancel`, {});
+    await client.post(`${base}/${encodeURIComponent(code)}/cancel`, {});
   } catch {
     // 失効を待つ
   }
@@ -92,7 +101,7 @@ export async function waitForRegistration(
       let status: LocalPairingStatusResponse;
       try {
         status = await client.get<LocalPairingStatusResponse>(
-          `/pairing/local/${encodeURIComponent(code)}`,
+          `${options.base ?? "/pairing/local"}/${encodeURIComponent(code)}`,
         );
       } catch (e) {
         throw apiFailure(e, home);
@@ -101,7 +110,7 @@ export async function waitForRegistration(
       if (status.status !== "waiting") throw endedMessage(status, options.retry);
       await stop.sleep(POLL_MS);
       if (stop.interrupted) {
-        await cancelLocalPairing(client, code);
+        await cancelLocalPairing(client, code, options.base);
         return null;
       }
     }
@@ -119,7 +128,7 @@ export async function activateLocalPairing(
 ): Promise<DeviceView> {
   try {
     const activated = await client.post<ActivatePairingResponse>(
-      `/pairing/local/${encodeURIComponent(code)}/activate`,
+      `${options.base ?? "/pairing/local"}/${encodeURIComponent(code)}/activate`,
       {},
     );
     return activated.device;

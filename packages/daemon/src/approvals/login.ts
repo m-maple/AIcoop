@@ -10,7 +10,7 @@
 import type { LoginOptionsResponse } from "@aicoop/shared/api";
 import { generateAuthenticationOptions } from "@simplewebauthn/server";
 import { writeTransaction } from "../db/open.ts";
-import { type ApprovalContext, objectBody } from "./context.ts";
+import { type ApprovalContext, objectBody, relyingPartyFor } from "./context.ts";
 import {
   activeDeviceByCredential,
   activeDevices,
@@ -19,7 +19,7 @@ import {
 } from "./devices.ts";
 import { ApprovalFailure, approvalError } from "./errors.ts";
 import type { SessionStore } from "./sessions.ts";
-import { appOrigin, RP_ID, readCredentialResponse, verifyAssertion } from "./webauthn.ts";
+import { readCredentialResponse, verifyAssertion } from "./webauthn.ts";
 
 export const LOGIN_CHALLENGE_TTL_MS = 2 * 60 * 1000;
 /** 同時に出しておけるログインのチャレンジの数（超えたら古いものから捨てる） */
@@ -34,23 +34,32 @@ export interface LoginResult {
 }
 
 export interface Login {
-  options(): Promise<LoginOptionsResponse>;
-  verify(body: unknown): Promise<LoginResult>;
+  /**
+   * `viaRelay` があれば、スマホ（中継から来た、その端末）のログイン：その端末のパスキーだけを、
+   * 中継のドメインの RP で出す（D-37・D-38）。なければ PC のブラウザ（localhost の端末だけ）
+   */
+  options(viaRelay?: { readonly deviceId: string }): Promise<LoginOptionsResponse>;
+  verify(body: unknown, viaRelay?: { readonly deviceId: string }): Promise<LoginResult>;
 }
 
 export function createLogin(ctx: ApprovalContext, sessions: SessionStore): Login {
   const { db, now, logger } = ctx;
-  /** チャレンジ → 期限（ミリ秒）。入れた順 */
-  const challenges = new Map<string, number>();
+  /** チャレンジ → 期限（ミリ秒）と、出した相手（スマホならその端末、PC のブラウザなら null）。入れた順 */
+  const challenges = new Map<string, { expires: number; deviceId: string | null }>();
 
   const prune = () => {
     const t = now().getTime();
-    for (const [c, exp] of challenges) if (exp < t) challenges.delete(c);
+    for (const [c, v] of challenges) if (v.expires < t) challenges.delete(c);
   };
 
   return {
-    async options() {
-      const devices = activeDevices(db);
+    async options(viaRelay) {
+      const all = activeDevices(db);
+      // PC のブラウザは PC の端末だけ、スマホはその端末だけ（ほかの RP のパスキーを出さない）
+      const devices =
+        viaRelay === undefined
+          ? all.filter((d) => d.kind === "pc")
+          : all.filter((d) => d.id === viaRelay.deviceId && d.kind === "phone");
       if (devices.length === 0) {
         throw new ApprovalFailure(
           409,
@@ -64,32 +73,45 @@ export function createLogin(ctx: ApprovalContext, sessions: SessionStore): Login
         if (oldest === undefined) break;
         challenges.delete(oldest);
       }
+      const rp = relyingPartyFor(ctx, viaRelay === undefined ? "pc" : "phone");
       const options = await generateAuthenticationOptions({
-        rpID: RP_ID,
+        rpID: rp.id,
         allowCredentials: devices.map((d) => ({ id: d.webauthnCredentialId })),
         userVerification: "required",
         timeout: LOGIN_CHALLENGE_TTL_MS,
       });
-      challenges.set(options.challenge, now().getTime() + LOGIN_CHALLENGE_TTL_MS);
+      challenges.set(options.challenge, {
+        expires: now().getTime() + LOGIN_CHALLENGE_TTL_MS,
+        deviceId: viaRelay?.deviceId ?? null,
+      });
       return { options: options as unknown as LoginOptionsResponse["options"] };
     },
 
-    async verify(raw) {
+    async verify(raw, viaRelay) {
       const body = objectBody(raw, ["response"]);
       const { id, clientData } = readCredentialResponse(body.response, "authentication", FAILED);
       // チャレンジは1回限り：確かめる前に消す
-      const expires = challenges.get(clientData.challenge);
+      const issued = challenges.get(clientData.challenge);
       challenges.delete(clientData.challenge);
-      if (expires === undefined || expires < now().getTime()) {
+      if (issued === undefined || issued.expires < now().getTime()) {
+        throw approvalError("signature_invalid", FAILED);
+      }
+      // 出した相手と同じところから（PC のブラウザに出したものをスマホで使わせない。逆も）
+      if (issued.deviceId !== (viaRelay?.deviceId ?? null)) {
         throw approvalError("signature_invalid", FAILED);
       }
       const device = activeDeviceByCredential(db, id);
       if (device === undefined) throw approvalError("signature_invalid", FAILED);
+      if (viaRelay === undefined ? device.kind !== "pc" : device.id !== viaRelay.deviceId) {
+        throw approvalError("signature_invalid", FAILED);
+      }
+      const rp = relyingPartyFor(ctx, device.kind);
       const { newCounter } = await verifyAssertion(
         body.response,
         {
           challenge: clientData.challenge,
-          origin: appOrigin(ctx.port()),
+          origin: rp.origin,
+          rpId: rp.id,
           credential: {
             id: device.webauthnCredentialId,
             publicKey: device.webauthnPublicKey,

@@ -1,6 +1,8 @@
 /**
  * 承認アプリの入口。Service Worker を登録し（新しい版は知らせるだけ）、画面を描く。
  */
+
+import type { WebSocketLike } from "@aicoop/shared/relay";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
@@ -10,11 +12,21 @@ import { browserNotifier } from "./lib/notify.ts";
 import { createPasskeys } from "./lib/passkeys.ts";
 import { HIDDEN_POLL_MS, POLL_MS } from "./lib/polling.ts";
 import { registerServiceWorker } from "./lib/pwa.ts";
+import { createRelayClient, isRelayLocation } from "./lib/relay.ts";
 import "./styles.css";
 
 async function deps(): Promise<AppDeps> {
+  // 中継から開いたとき（スマホ）は、API を端末どうしの暗号のトンネルで呼ぶ（D-38）
+  const relay = isRelayLocation(window.location)
+    ? createRelayClient({
+        relayUrl: window.location.origin,
+        storage: safeLocalStorage(),
+        connect: (url) => new WebSocket(url) as unknown as WebSocketLike,
+      })
+    : null;
   const real: AppDeps = {
-    fetch: (input, init) => window.fetch(input, init),
+    fetch: relay !== null ? relay.fetch : (input, init) => window.fetch(input, init),
+    relay,
     passkeys: createPasskeys(),
     storage: safeLocalStorage(),
     now: Date.now,

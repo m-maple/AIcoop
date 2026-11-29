@@ -30,6 +30,8 @@ export interface AicoopPaths {
   readonly logsDir: string;
   readonly runLogsDir: string;
   readonly holdsDir: string;
+  /** 中継の鍵・会社トークン・Webhook の URL のトークン（`state/relay.json`、0600。D-39） */
+  readonly relayState: string;
   /** `aicoop image build` で作るイメージ（box-gondolin の imageDir と同じ場所） */
   readonly imagesDir: string;
   /** CLI が使うローカルAPIのトークン（9.2。daemon の起動ごとに作り直す。0600） */
@@ -83,6 +85,7 @@ export function aicoopPaths(home: string): AicoopPaths {
     logsDir,
     runLogsDir,
     holdsDir,
+    relayState: join(home, "state", "relay.json"),
     imagesDir: join(home, "images"),
     apiToken: join(runtimeDir, "api_token"),
     daemonInfo: join(runtimeDir, "daemon.json"),
