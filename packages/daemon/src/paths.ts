@@ -30,6 +30,11 @@ export interface AicoopPaths {
   readonly logsDir: string;
   readonly runLogsDir: string;
   readonly holdsDir: string;
+  /**
+   * 依頼元に届ける前の依頼票の結果・知らせ（`state/inbox/`。制御サーバーだけが触れる。SEC-2）。
+   * 中は `<部署>/<ticket_id>/...`
+   */
+  readonly inboxStageDir: string;
   /** 中継の鍵・会社トークン・Webhook の URL のトークン（`state/relay.json`、0600。D-39） */
   readonly relayState: string;
   /** `aicoop image build` で作るイメージ（box-gondolin の imageDir と同じ場所） */
@@ -41,6 +46,8 @@ export interface AicoopPaths {
   /** daemon のログ（11.5。日ごとのファイルはこのフォルダに置く） */
   readonly daemonLogDir: string;
   groupWork(groupId: string): string;
+  /** その部署に届ける前のもの（`state/inbox/<部署>/`。SEC-2） */
+  inboxStage(groupId: string): string;
   memberHome(memberId: string): string;
   runDir(runId: string): string;
   runEtc(runId: string): string;
@@ -71,6 +78,7 @@ export function aicoopPaths(home: string): AicoopPaths {
   const logsDir = join(home, "logs");
   const runLogsDir = join(logsDir, "runs");
   const holdsDir = join(home, "state", "holds");
+  const inboxStageDir = join(home, "state", "inbox");
   const runDir = (runId: string) => join(runtimeDir, requireId(runId, "run"));
 
   return {
@@ -85,12 +93,14 @@ export function aicoopPaths(home: string): AicoopPaths {
     logsDir,
     runLogsDir,
     holdsDir,
+    inboxStageDir,
     relayState: join(home, "state", "relay.json"),
     imagesDir: join(home, "images"),
     apiToken: join(runtimeDir, "api_token"),
     daemonInfo: join(runtimeDir, "daemon.json"),
     daemonLogDir: logsDir,
     groupWork: (g) => join(home, "data", "groups", requireName(g, "部署ID"), "work"),
+    inboxStage: (g) => join(inboxStageDir, requireName(g, "部署ID")),
     memberHome: (m) => join(home, "data", "members", requireName(m, "社員ID"), "home"),
     runDir,
     runEtc: (r) => join(runDir(r), "etc"),

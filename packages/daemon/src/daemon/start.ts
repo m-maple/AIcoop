@@ -404,10 +404,16 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       now,
       onRunning: (id) => requeueBlocked(holdDeps, id),
     });
+    // SEC-1：その部署のタスクを順番待ちから取り出してから、実行が終わって外すまでを「箱が動いている」とする
+    // （CEO の none は数えない）。そのあいだ、制御サーバーはその部署の作業フォルダを読み書きしない
+    const groupBusy = (groupId: string): boolean =>
+      scheduler === undefined ||
+      scheduler.active().some((h) => h.groupId === groupId && h.boxKind !== "none");
     const env: RunEnvironment = {
       db,
       paths,
       drivers,
+      groupBusy,
       hostTools,
       logger,
       now,
@@ -430,6 +436,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       logger,
       onTaskCreated: () => scheduler.kick(),
       canRun: (cfg, memberId) => checkRunnableMember(cfg, memberId, drivers).ok,
+      groupBusy,
     };
     // 承認の対象：保留・一時権限（holds/targets.ts）。options で渡したものが同じ種類なら、そちらを使う
     approvalTargets = {

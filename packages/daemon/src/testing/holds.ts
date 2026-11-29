@@ -30,6 +30,8 @@ export interface HoldTestEnv {
   readonly logs: string[];
   /** onTaskCreated が呼ばれた回数 */
   kicks: number;
+  /** 箱が動いている部署（`deps.groupBusy` が true を返す。SEC-1）。はじめは空 */
+  readonly busy: Set<string>;
   /** 保留を、保存したリクエストのファイルごと作る */
   hold(over?: Partial<NewHoldInput> & { readonly request?: Partial<SavedHoldRequest> }): Hold;
   reload(files: CompanyFiles): CompanyConfig;
@@ -59,6 +61,7 @@ export function createHoldTestEnv(files: CompanyFiles = P2_FILES): HoldTestEnv {
     services,
     logs,
     kicks: 0,
+    busy: new Set<string>(),
     deps: {
       db,
       paths,
@@ -70,6 +73,7 @@ export function createHoldTestEnv(files: CompanyFiles = P2_FILES): HoldTestEnv {
         env.kicks += 1;
       },
       canRun: () => true,
+      groupBusy: (groupId) => env.busy.has(groupId),
     },
     hold(over = {}) {
       const { request, ...input } = over;

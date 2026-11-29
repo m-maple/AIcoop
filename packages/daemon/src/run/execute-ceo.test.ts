@@ -508,6 +508,35 @@ describe("5.3.3・5.11 の5：read_task_result", () => {
     },
   );
 
+  // SEC-4（セキュリティレビュー H-2）：その部署の箱が動いているあいだは、確かめてから開くまでのあいだに
+  // 箱の中からリンクへ差し替えられて、作業フォルダの外（secrets.json など）を読んでしまう
+  it("SEC-4・拒否：タスクの部署の箱が動いているあいだは、ファイルの中身を読まない。止まったら読める", async () => {
+    writeWork("sales", "out/report.md", "競合の価格表");
+    const done = finishedTask("sales-researcher", {
+      summary: "調べました",
+      files: ["out/report.md"],
+    });
+    t.busy.add("sales");
+    const busy = await readResult(done.id);
+    expect(busy.content as string).not.toContain("競合の価格表");
+    expect(busy.content as string).toContain("調べました");
+    expect(busy.content as string).toContain("その部署の箱が動いているあいだは読みません");
+    expect(busy.files).toEqual({ count: 1, included: 0, truncated: false });
+
+    t.busy.delete("sales");
+    expect((await readResult(done.id)).content as string).toContain("競合の価格表");
+  });
+
+  it("SEC-1・拒否：箱が動いているかを知る手段（groupBusy）がなければ、ファイルの中身を読まない", async () => {
+    writeWork("sales", "a.txt", "中身");
+    const done = finishedTask("sales-researcher", { summary: "済", files: ["a.txt"] });
+    const { groupBusy: _, ...env } = t.env;
+    t.env = env;
+    const content = (await readResult(done.id)).content as string;
+    expect(content).not.toContain("中身");
+    expect(content).toContain("その部署の箱が動いているあいだは読みません");
+  });
+
   it("合計20KBまで。超えたところで切り、残りのファイルは読まない", async () => {
     writeWork("sales", "a.txt", "あ".repeat(5000)); // 15000 バイト
     writeWork("sales", "b.txt", "b".repeat(10_000));

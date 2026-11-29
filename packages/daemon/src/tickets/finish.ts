@@ -9,13 +9,13 @@
  *   `/work/inbox/<ticket_id>/AICOOP_TICKET.md` に、どうなったか（却下なら部長の理由）を書く（D-45）
  *
  * 複製は拒否側に倒す（files/safe-files.ts）：パスは受け手の作業フォルダの中の、リンクを通らないふつうの
- * ファイルだけ。複製先の途中にリンクがあれば、何も写さない。1つ50MiB・合計200MiBまで（TK-8）
+ * ファイルだけ。複製先の途中にリンクがあれば、何も写さない。1つ50MiB・合計200MiBまで（TK-8）。
+ * 依頼元の作業フォルダには、依頼元の箱が動いていないときだけ書く（SEC-1・SEC-2。tickets/inbox.ts）。
+ * 受け手の作業フォルダは、受け手の箱が動いていないときだけ読む（SEC-3）
  *
  * 何度呼んでもよい（`accepted` の依頼票だけを変える）。daemon は実行が終わるたびと、1分ごとに見る
  * （API の取り消し・再起動で終わったタスクも拾う）。
  */
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
 import { type CompanyConfig, isTerminalTaskStatus } from "@aicoop/shared";
 import { writeTransaction } from "../db/open.ts";
 import { getTask, listTasksForTicket, type Task, taskResultFiles } from "../db/tasks.ts";
@@ -26,92 +26,17 @@ import {
   TicketStateError,
   transitionTicket,
 } from "../db/tickets.ts";
-import {
-  copyRegularFile,
-  ensureDirNoLinks,
-  safeSegments,
-  walkToFile,
-  writeNewFile,
-} from "../files/safe-files.ts";
 import type { HoldDeps } from "../holds/deps.ts";
+import { deliverIdleInboxes, stageTicketFiles, stageTicketNotice } from "./inbox.ts";
 import { createTicketReplyTask } from "./tasks.ts";
 
-/** 依頼元に届くフォルダ（箱の中のパス） */
-export const INBOX_GUEST_DIR = "/work/inbox";
-/** 却下・失敗のときに書く知らせのファイル */
-export const TICKET_NOTICE_FILE = "AICOOP_TICKET.md";
-export const MAX_TICKET_FILE_BYTES = 50 * 1024 * 1024;
-export const MAX_TICKET_TOTAL_BYTES = 200 * 1024 * 1024;
-
-export interface CopiedFiles {
-  /** 依頼元の箱の中のパス（`/work/inbox/<ticket_id>/...`） */
-  readonly copied: string[];
-  /** 写さなかったもの（受け手の作業フォルダからの相対パスと、理由） */
-  readonly skipped: Array<{ readonly path: string; readonly reason: string }>;
-}
-
-function inboxDir(deps: Pick<HoldDeps, "paths">, ticket: Ticket): string | null {
-  // 作業フォルダそのもの（~/.aicoop/data/groups/<id>/work）の親は制御サーバーのもの。まだなければ作る
-  const work = deps.paths.groupWork(ticket.fromGroup);
-  mkdirSync(work, { recursive: true, mode: 0o755 });
-  return ensureDirNoLinks(work, ["inbox", ticket.id]);
-}
-
-/** 5.6 の5：受け手の files を、依頼元の部署の /work/inbox/<ticket_id>/ に複製する */
-export function copyTicketFiles(
-  deps: Pick<HoldDeps, "paths" | "logger">,
-  ticket: Ticket,
-  files: readonly string[],
-): CopiedFiles {
-  const out: CopiedFiles = { copied: [], skipped: [] };
-  if (files.length === 0) return out;
-  const dest = inboxDir(deps, ticket);
-  if (dest === null) {
-    deps.logger?.warn(
-      { ticket: ticket.id },
-      "依頼元の /work/inbox/ にリンクなどがあるので、結果のファイルを写しませんでした",
-    );
-    for (const path of files) out.skipped.push({ path, reason: "届け先のフォルダが使えない" });
-    return out;
-  }
-  const source = deps.paths.groupWork(ticket.toGroup);
-  let total = 0;
-  for (const path of files) {
-    const segments = safeSegments(path);
-    if (segments === null) {
-      out.skipped.push({ path, reason: "作業フォルダの中のパスでない" });
-      continue;
-    }
-    const from = walkToFile(source, segments);
-    if (typeof from !== "string") {
-      out.skipped.push({ path, reason: from.note });
-      continue;
-    }
-    const dir = ensureDirNoLinks(dest, segments.slice(0, -1));
-    if (dir === null) {
-      out.skipped.push({ path, reason: "届け先のフォルダが使えない" });
-      continue;
-    }
-    const remaining = Math.min(MAX_TICKET_FILE_BYTES, MAX_TICKET_TOTAL_BYTES - total);
-    const name = segments[segments.length - 1] as string;
-    const n = copyRegularFile(from, join(dir, name), remaining);
-    if (n === null) {
-      out.skipped.push({ path, reason: "写せなかった（大きすぎる・同じ名前のものがあるなど）" });
-      continue;
-    }
-    total += n;
-    out.copied.push(`${INBOX_GUEST_DIR}/${ticket.id}/${segments.join("/")}`);
-  }
-  return out;
-}
-
-function writeNotice(deps: Pick<HoldDeps, "paths" | "logger">, ticket: Ticket, body: string) {
-  const dir = inboxDir(deps, ticket);
-  const ok = dir !== null && writeNewFile(join(dir, TICKET_NOTICE_FILE), Buffer.from(body, "utf8"));
-  if (!ok) {
-    deps.logger?.warn({ ticket: ticket.id }, "依頼票の知らせのファイルを書けませんでした");
-  }
-}
+export {
+  type CopiedFiles,
+  INBOX_GUEST_DIR,
+  MAX_TICKET_FILE_BYTES,
+  MAX_TICKET_TOTAL_BYTES,
+  TICKET_NOTICE_FILE,
+} from "./inbox.ts";
 
 /** 却下・失敗の知らせ（依頼元の /work/inbox/<ticket_id>/AICOOP_TICKET.md と、返しのタスクの背景） */
 function noticeText(ticket: Ticket, kind: "rejected" | "failed", detail: string | null): string {
@@ -133,10 +58,10 @@ function noticeText(ticket: Ticket, kind: "rejected" | "failed", detail: string 
 
 /** 5.6 の3：却下した依頼票を依頼元に知らせる（状態は呼ぶ側が同じトランザクションで rejected にした） */
 export function deliverTicketRejection(
-  deps: Pick<HoldDeps, "paths" | "logger">,
+  deps: Pick<HoldDeps, "paths" | "logger" | "groupBusy">,
   ticket: Ticket,
 ): void {
-  writeNotice(deps, ticket, noticeText(ticket, "rejected", ticket.managerComment));
+  stageTicketNotice(deps, ticket, noticeText(ticket, "rejected", ticket.managerComment));
 }
 
 /** 却下の返しのタスクの背景（部長のコメントは外から来た文章として囲まれる） */
@@ -183,7 +108,7 @@ function finishDone(deps: HoldDeps, config: CompanyConfig, ticket: Ticket, task:
   } catch {
     files = [];
   }
-  const result = copyTicketFiles(deps, ticket, files);
+  const result = stageTicketFiles(deps, ticket, files);
   const context = [
     `依頼先: ${ticket.toGroup}`,
     "",
@@ -205,7 +130,7 @@ function finishDone(deps: HoldDeps, config: CompanyConfig, ticket: Ticket, task:
 
 function finishFailed(deps: HoldDeps, config: CompanyConfig, ticket: Ticket, task: Task): boolean {
   const how = STATUS_TEXT[task.status] ?? task.status;
-  writeNotice(deps, ticket, noticeText(ticket, "failed", how));
+  stageTicketNotice(deps, ticket, noticeText(ticket, "failed", how));
   return finish(deps, config, ticket, "failed", noticeText(ticket, "failed", how));
 }
 
@@ -236,12 +161,20 @@ function finish(
   return true;
 }
 
-/** 受け付けた依頼票のうち、受け手のタスクが終わっているものを終える（1分ごと・起動したとき） */
+/**
+ * 受け付けた依頼票のうち、受け手のタスクが終わっているものを終える（1分ごと・起動したとき）。
+ * 受け手が done のものは、受け手の部署の箱が動いているあいだは終えない（受け手の作業フォルダを読まない。SEC-3）。
+ * そのあと、箱が動いていない部署に、届ける前の結果・知らせを届ける（SEC-2）
+ */
 export function settleOpenTickets(deps: HoldDeps): number {
   let settled = 0;
   for (const ticket of listTickets(deps.db, { statuses: ["accepted"], limit: 1000 })) {
-    for (const task of listTasksForTicket(deps.db, ticket.id))
+    const sourceBusy = deps.groupBusy?.(ticket.toGroup) ?? true;
+    for (const task of listTasksForTicket(deps.db, ticket.id)) {
+      if (task.status === "done" && sourceBusy) continue;
       if (settleTicketForTask(deps, task.id)) settled += 1;
+    }
   }
+  deliverIdleInboxes(deps);
   return settled;
 }
