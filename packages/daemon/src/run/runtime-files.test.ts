@@ -1,5 +1,6 @@
 import {
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   readdirSync,
@@ -64,7 +65,7 @@ describe("5.1.7・5.3.6・5.3.8：実行ごとのフォルダ runtime/<run_id>/"
 
     const result = prepareRuntimeDir(paths, runId, ["git-workflow"], { gatewayToken: "t" });
 
-    expect(result).toEqual({ copied: ["git-workflow"], missing: [] });
+    expect(result).toEqual({ copied: ["git-workflow"], missing: [], skipped: [] });
     expect(readdirSync(paths.runSkills(runId))).toEqual(["git-workflow"]);
     expect(readFileSync(join(paths.runSkills(runId), "git-workflow", "SKILL.md"), "utf8")).toBe(
       "git の手順",
@@ -85,7 +86,20 @@ describe("5.1.7・5.3.6・5.3.8：実行ごとのフォルダ runtime/<run_id>/"
 
     const result = prepareRuntimeDir(paths, runId, ["s", "missing"], { gatewayToken: "t" });
 
-    expect(result).toEqual({ copied: ["s"], missing: ["missing"] });
+    expect(result).toEqual({ copied: ["s"], missing: ["missing"], skipped: [] });
+    expect(readdirSync(join(paths.runSkills(runId), "s"))).toEqual(["SKILL.md"]);
+  });
+
+  it("5.3.6・SK-1：ハードリンク（ほかの場所にも名前のあるファイル。secrets.json など）は複製せず、知らせる", () => {
+    write(join(paths.skillsDir, "s", "SKILL.md"), "x");
+    write(paths.secrets, '{"version":1,"secrets":{}}');
+    linkSync(paths.secrets, join(paths.skillsDir, "s", "secrets-copy.json"));
+    const runId = newId("run");
+
+    const result = prepareRuntimeDir(paths, runId, ["s"], { gatewayToken: "t" });
+
+    expect(result.copied).toEqual(["s"]);
+    expect(result.skipped).toEqual(["s/secrets-copy.json"]);
     expect(readdirSync(join(paths.runSkills(runId), "s"))).toEqual(["SKILL.md"]);
   });
 
