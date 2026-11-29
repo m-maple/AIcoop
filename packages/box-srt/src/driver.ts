@@ -32,6 +32,7 @@ import { createInterface } from "node:readline";
 import { rootCertificates } from "node:tls";
 import type { Box, BoxDriver, BoxSpec, ExecHandle, ExecLine } from "@aicoop/shared";
 import { type SrtProxy, type SrtProxyOptions, startSrtProxy } from "./proxy.ts";
+import { systemReadPaths } from "./readable.ts";
 import { assertSafePath, buildSrtSettings } from "./settings.ts";
 
 /** 箱の中で NO_PROXY を外すのに使う（Linux・macOS のどちらにもある） */
@@ -43,7 +44,7 @@ export const LINUX_REQUIRED_COMMANDS: readonly string[] = Object.freeze(["bwrap"
 export const DARWIN_REQUIRED_COMMANDS: readonly string[] = Object.freeze(["rg"]);
 
 export interface SrtDriverOptions {
-  /** 箱から読めなくするフォルダ（`daemon.home` とオーナーのホーム。D-51） */
+  /** 箱から読めなくするフォルダ（`daemon.home` とオーナーのホーム。D-51）。ほかも `/` から禁止する（D-56） */
   readonly denyRead: readonly string[];
   /**
    * 箱の一時フォルダ（設定ファイルと `TMPDIR`）を作る親のフォルダ。`denyRead` の中にすると、
@@ -118,6 +119,8 @@ export function createSrtDriver(options: SrtDriverOptions): BoxDriver {
       const srt = options.srtCommand ?? defaultSrtCommand();
 
       const allowRead = unique([
+        // D-56：/ から禁止したうえで、OS と道具が動くのに要るものだけを許す
+        ...systemReadPaths(platform, realpathOrNull),
         ...claude.readDirs,
         ...commandDirs(srt),
         ...(options.srtCommand === undefined ? [srtPackageDir()] : []),
@@ -404,6 +407,15 @@ function commandDirs(parts: readonly string[]): string[] {
     }
   }
   return dirs;
+}
+
+/** 実体のパス。無い・読めないときは null */
+function realpathOrNull(path: string): string | null {
+  try {
+    return realpathSync(path);
+  } catch {
+    return null;
+  }
 }
 
 /** この Node.js の入っているところ（`<prefix>/bin/node` の `<prefix>`）。偽の claude・npm 版の claude が使う */

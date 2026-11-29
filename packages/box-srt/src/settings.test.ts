@@ -80,9 +80,9 @@ describe("5.1.7 の4・D-51：srt の箱のファイル", () => {
     expect(settings.filesystem.denyWrite).toEqual([]);
   });
 
-  it("daemon.home とオーナーのホームは読めない。読めるのはマウント・一時フォルダ・ホストの道具のフォルダだけ", () => {
+  it("D-56：読み取りは / から禁止し（daemon.home とオーナーのホームも重ねて禁止）、読めるのはマウント・一時フォルダ・渡したフォルダだけ", () => {
     const settings = buildSrtSettings(input());
-    expect(settings.filesystem.denyRead).toEqual(["/home/owner/.aicoop", "/home/owner"]);
+    expect(settings.filesystem.denyRead).toEqual(["/", "/home/owner/.aicoop", "/home/owner"]);
     expect(settings.filesystem.allowRead).toEqual([
       WORK,
       HOME,
@@ -139,6 +139,73 @@ describe("5.1.7 の4・D-51：srt の箱のファイル", () => {
       ),
     ).toThrow(/パス/);
     expect(() => buildSrtSettings(input({ allowRead: ["/"] }))).toThrow(/パス/);
+  });
+
+  it("D-56：/ を禁止にする設定は、渡した禁止の一覧が空でも必ず入る", () => {
+    expect(buildSrtSettings(input({ denyRead: [] })).filesystem.denyRead).toEqual(["/"]);
+  });
+
+  it("D-56 の拒否：/mnt・/media・/home・/root・/tmp・/var・/opt などの丸ごとは、読める・書けるにしない", () => {
+    for (const whole of [
+      "/mnt",
+      "/media",
+      "/home",
+      "/root",
+      "/tmp",
+      "/var",
+      "/run",
+      "/srv",
+      "/opt",
+      "/snap",
+      "/etc",
+      "/boot",
+      "/Users",
+      "/Volumes",
+      "/private",
+      "/private/var",
+      "/private/etc",
+      "/private/tmp",
+    ]) {
+      expect(() => buildSrtSettings(input({ allowRead: [whole] })), whole).toThrow(/丸ごと/);
+      expect(
+        () =>
+          buildSrtSettings(
+            input({
+              spec: spec({ mounts: [{ hostPath: whole, guestPath: whole, readOnly: false }] }),
+            }),
+          ),
+        whole,
+      ).toThrow(/丸ごと/);
+      expect(() => buildSrtSettings(input({ tmpDir: whole })), whole).toThrow(/丸ごと/);
+    }
+  });
+
+  it("D-56 の拒否：禁止したフォルダ（daemon.home・オーナーのホーム）そのものやその上は、読めるにしない", () => {
+    for (const bad of ["/home/owner", "/home/owner/.aicoop"]) {
+      expect(() => buildSrtSettings(input({ allowRead: [bad] })), bad).toThrow(/禁止/);
+      expect(
+        () =>
+          buildSrtSettings(
+            input({
+              spec: spec({
+                mounts: [...spec().mounts, { hostPath: bad, guestPath: bad, readOnly: true }],
+              }),
+            }),
+          ),
+        bad,
+      ).toThrow(/禁止/);
+    }
+    // 中のフォルダ（作業フォルダ・Claude Code のフォルダ）は許す
+    expect(() =>
+      buildSrtSettings(input({ allowRead: ["/home/owner/.local/share/claude/versions"] })),
+    ).not.toThrow();
+  });
+
+  it("D-56：/mnt・/opt などの中のフォルダ（作業フォルダ・道具のフォルダ）は許せる", () => {
+    expect(
+      buildSrtSettings(input({ allowRead: ["/opt/node", "/mnt/c/Users/owner/work"] })).filesystem
+        .allowRead,
+    ).toEqual(expect.arrayContaining(["/opt/node", "/mnt/c/Users/owner/work"]));
   });
 
   it("拒否：書き込めるマウントがなければ作らない", () => {
