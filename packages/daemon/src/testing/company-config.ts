@@ -26,6 +26,8 @@ export interface CompanyFiles {
   readonly triggers?: Yaml[];
   /** prompts/ からの相対パス → 中身（会社と役職のものは足りなければ足す） */
   readonly prompts?: Record<string, string>;
+  /** mcp_servers.yaml の servers（書かなければ置かない。6.8） */
+  readonly mcpServers?: Record<string, Yaml>;
   /** スキル名 → （スキルのフォルダからの相対パス → 中身） */
   readonly skills?: Record<string, Record<string, string>>;
 }
@@ -180,6 +182,11 @@ export function writeCompanyFiles(home: string, files: CompanyFiles = {}): void 
     writeText(join(home, "triggers.yaml"), stringify({ triggers: files.triggers }));
   } else {
     rmSync(join(home, "triggers.yaml"), { force: true });
+  }
+  if (files.mcpServers !== undefined) {
+    writeText(join(home, "mcp_servers.yaml"), stringify({ servers: files.mcpServers }));
+  } else {
+    rmSync(join(home, "mcp_servers.yaml"), { force: true });
   }
 
   const prompts: Record<string, string> = {

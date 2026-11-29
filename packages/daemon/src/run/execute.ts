@@ -61,6 +61,7 @@ import {
   ReportRejectedError,
   type ReportResult,
 } from "../gateway/server.ts";
+import { connectUpstreamTools, type UpstreamTools } from "../gateway/upstream.ts";
 import type { HoldDeps } from "../holds/deps.ts";
 import { holdResultsForRun } from "../holds/results.ts";
 import { createProxyHandler } from "../proxy/decide.ts";
@@ -178,6 +179,7 @@ class RunExecution {
   #redact: Redactor = createRedactor([]);
 
   #gateway: Gateway | null = null;
+  #upstream: UpstreamTools | null = null;
   /** 箱の種類（社員を確かめたあとで決まる。監査ログ box.lifecycle に書く） */
   #kind: BoxKind = "vm";
   /** Claude Code の作業ディレクトリ（vm は箱の中の /work、none はホストの作業フォルダ） */
@@ -325,6 +327,22 @@ class RunExecution {
       canRun: (config, memberId) => checkRunnableMember(config, memberId, this.#env.drivers).ok,
     };
 
+    // 5.3.4・5.3.5：役職の tools が指す上流MCPにつなぎ、説明文の固定を通った道具だけを見せる（D-41・D-42）。
+    // CEO（none）の道具は D-33 のものだけ
+    this.#upstream =
+      kind === "none"
+        ? null
+        : await connectUpstreamTools({
+            db,
+            servers: this.#config.mcpServers,
+            roleTools: member.role.tools,
+            secretsPath: this.#env.paths.secrets,
+            logger: this.#log,
+          });
+    const upstream = this.#upstream;
+    if (upstream !== null) this.#redact = createRedactor([anthropic.token, ...upstream.secrets]);
+    this.#checkStop();
+
     // 道具ゲートを開いてから実行を作る（実行にはゲートのポートを書く）
     // 5.3.1：役職に見せる道具だけを渡す（見せない道具は一覧に出ず、呼べない）
     this.#gateway = await openGateway({
@@ -353,6 +371,7 @@ class RunExecution {
           logger: this.#log,
           ...(this.#env.onTaskCreated !== undefined && { onTaskCreated: this.#env.onTaskCreated }),
         }),
+        ...(upstream?.tools ?? []),
       ],
       logger: this.#log,
     });
@@ -401,7 +420,12 @@ class RunExecution {
         ? { secrets: [], missing: [], realValues: [] }
         : await this.#prepareSecrets(effective);
     // 道具ゲートのトークンは本物の資格ではないが、ホストのほかのプロセスに知られないようログでは伏せる
-    this.#redact = createRedactor([anthropic.token, ...prepared.realValues, this.#gateway.token]);
+    this.#redact = createRedactor([
+      anthropic.token,
+      ...prepared.realValues,
+      ...(upstream?.secrets ?? []),
+      this.#gateway.token,
+    ]);
     for (const service of prepared.missing) {
       this.#log.warn({ service }, `資格 ${service} が登録されていないので、箱に渡しません`);
     }
@@ -416,7 +440,7 @@ class RunExecution {
         : buildToolsAndRules({
             catalog: this.#config.catalog,
             effective,
-            tools: holdToolNamesFor(member.role.id),
+            tools: [...holdToolNamesFor(member.role.id), ...(upstream?.names ?? [])],
             workDir: GUEST_PATHS.work,
           }) + missingSecretsNote(prepared.missing);
     writeHomeClaudeFiles(hostHome, buildClaudeMd({ ...prompts, toolsAndRules }));
@@ -899,6 +923,10 @@ class RunExecution {
     if (this.#gateway !== null) {
       await this.#gateway.close().catch(() => {});
       this.#gateway = null;
+    }
+    if (this.#upstream !== null) {
+      await this.#upstream.close().catch(() => {});
+      this.#upstream = null;
     }
     if (this.runId !== null) {
       try {

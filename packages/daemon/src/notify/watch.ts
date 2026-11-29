@@ -13,7 +13,7 @@ import type { TaskStatus } from "@aicoop/shared";
 import { and, eq, gt, inArray } from "drizzle-orm";
 import type { Logger } from "pino";
 import type { StateDb } from "../db/open.ts";
-import { grants, holds, tasks } from "../db/schema.ts";
+import { grants, holds, tasks, toolPins } from "../db/schema.ts";
 import type { TimerHandle, Timers } from "../timers.ts";
 import type { DesktopMessage } from "./desktop.ts";
 
@@ -80,6 +80,14 @@ export function readAttention(db: StateDb, since: string): AttentionSnapshot {
     .where(eq(grants.status, "pending_owner"))
     .all()) {
     decide.add(row.id);
+  }
+  // 5.3.5・D-42：説明文が変わった上流MCPの道具（同じ道具がまた変われば、新しいものとして数える）
+  for (const row of db.orm
+    .select({ server: toolPins.serverId, tool: toolPins.toolName, hash: toolPins.pendingHash })
+    .from(toolPins)
+    .where(eq(toolPins.pendingStatus, "pending_owner"))
+    .all()) {
+    decide.add(`tool_pin:${row.server}.${row.tool}:${row.hash}`);
   }
   const ended = new Set<string>();
   for (const row of db.orm

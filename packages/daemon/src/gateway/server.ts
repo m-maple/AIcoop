@@ -48,7 +48,9 @@ export type GatewayErrorCode =
   | "outside_ceiling"
   | "too_long"
   | "daily_limit"
-  | "no_intake";
+  | "no_intake"
+  /** 上流MCPに届かない・答えない（D-41） */
+  | "upstream_unavailable";
 
 /** onReport がこれを投げたら、記録せずに not_allowed を返す（例：タスクがもう動いていない） */
 export class ReportRejectedError extends Error {
@@ -58,6 +60,8 @@ export class ReportRejectedError extends Error {
 /** 組み込み道具の結果（成功は JSON にして返す。失敗は 9.3 の形） */
 export type GatewayToolResult =
   | { readonly ok: true; readonly value: unknown }
+  /** 上流MCPの結果をそのまま返す（content・isError。D-41）。isError なら監査ログの成否は失敗 */
+  | { readonly ok: true; readonly passthrough: CallToolResult }
   | { readonly ok: false; readonly code: GatewayErrorCode; readonly message: string };
 
 /** report_result のほかの組み込み道具（5.3.3）。役職ごとに、見せるものだけを渡す（5.3.1） */
@@ -246,6 +250,7 @@ async function callTool(
       );
     }
     if (!result.ok) return toolError(result.code, result.message);
+    if ("passthrough" in result) return result.passthrough;
     return { content: [{ type: "text", text: JSON.stringify(result.value) }] };
   }
   const checked = validateReportResult(args, options.workDir);
