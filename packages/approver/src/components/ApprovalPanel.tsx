@@ -1,5 +1,9 @@
 /**
  * 「承認」「却下」（5.8 の3）。どちらも確かめの窓を挟み、パスキーで署名する。
+ * PC のパスキーなしのセッション（5.8 の9、D-62）では、確かめの窓で押したことを確定にする（パスキーは使わない）。
+ *
+ * - ボタンの文字（approveLabel・rejectLabel）は動詞だけを渡す（「承認する」など）。パスキーのときは
+ *   「パスキーで署名して」を前に付ける
  *
  * - 押せるのは、オーナーの承認を待っていて、期限内で、制御サーバーに届いているときだけ
  *   （届いていなければ押せない。署名を確かめるのは PC なので。5.8 の6）
@@ -35,6 +39,7 @@ export interface ApprovalPanelProps {
   readonly displayedSummary?: { readonly value: unknown };
   readonly approveTitle: string;
   readonly approveBody: ReactNode;
+  /** 確かめの窓の決めるボタン（動詞だけ。例「承認する」） */
   readonly approveLabel: string;
   readonly rejectTitle: string;
   readonly rejectBody: ReactNode;
@@ -57,6 +62,12 @@ const STEP_TEXT: Readonly<Record<SignStep, string>> = {
   intent: "1/3：制御サーバーに、署名する内容を出してもらっています…",
   passkey: "2/3：パスキーで署名してください（指紋・顔・PIN など。ブラウザの表示に従ってください）",
   assert: "3/3：制御サーバーが署名を確かめています…",
+  confirm: "2/2：制御サーバーが確かめています…",
+};
+/** パスキーなしのセッション（5.8 の9の3） */
+const LOCAL_STEP_TEXT: Readonly<Record<SignStep, string>> = {
+  ...STEP_TEXT,
+  intent: "1/2：制御サーバーに、確定する内容を出してもらっています…",
 };
 
 type Phase =
@@ -75,6 +86,8 @@ export function ApprovalPanel(props: ApprovalPanelProps) {
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const messageRef = useRef<HTMLDivElement>(null);
   const busy = phase.kind === "signing";
+  const passkeyless = app.passkeyless;
+  const labelOf = (label: string) => (passkeyless ? label : `パスキーで署名して${label}`);
   const heading = props.heading ?? "あなたの決定";
   const done = props.doneText ?? { approve: "承認しました。", reject: "却下しました。" };
   const buttons = props.buttonText ?? { approve: "承認する…", reject: "却下する…" };
@@ -106,6 +119,7 @@ export function ApprovalPanel(props: ApprovalPanelProps) {
       type: props.type,
       id: props.id,
       decision,
+      passkeyless,
       ...(props.displayedSummary !== undefined ? { displayedSummary: props.displayedSummary } : {}),
       onStep: (step) => setPhase({ kind: "signing", decision, step }),
     });
@@ -115,7 +129,7 @@ export function ApprovalPanel(props: ApprovalPanelProps) {
       return;
     }
     setPhase({ kind: "failed", decision, failure: result.failure });
-    const view = describeSignFailure(result.failure);
+    const view = describeSignFailure(result.failure, passkeyless);
     if (view.unknownOutcome || !view.retry) props.onSettled(null);
   };
 
@@ -128,7 +142,10 @@ export function ApprovalPanel(props: ApprovalPanelProps) {
           <p>
             <span aria-hidden="true">✓ </span>
             <strong>{decision === "approve" ? done.approve : done.reject}</strong>
-            パスキーの署名を制御サーバーが確かめ、決定を記録しました（記録 {response.approval.id}、
+            {passkeyless
+              ? "制御サーバーが確かめ、決定を記録しました（この PC のパスキーなしのセッション。"
+              : "パスキーの署名を制御サーバーが確かめ、決定を記録しました（"}
+            記録 {response.approval.id}、
             {formatClock(response.approval.verified_at, { timeZone: app.timeZone })}）。
           </p>
           <p>いまの状態：{props.statusText(response.subject_status)}</p>
@@ -138,7 +155,8 @@ export function ApprovalPanel(props: ApprovalPanelProps) {
   }
 
   const approveDisabled = busy || blocked !== null || (props.approveBlocked ?? null) !== null;
-  const failureView = phase.kind === "failed" ? describeSignFailure(phase.failure) : null;
+  const failureView =
+    phase.kind === "failed" ? describeSignFailure(phase.failure, passkeyless) : null;
 
   return (
     <section className="decide" aria-labelledby="decide-heading">
@@ -176,13 +194,15 @@ export function ApprovalPanel(props: ApprovalPanelProps) {
         </p>
       )}
       <p className="muted small">
-        承認も却下も、この端末のパスキーで署名します。署名の期限は2分です。
+        {passkeyless
+          ? "承認も却下も、確かめの窓で押したときだけ効きます（この PC では、パスキーは使いません）。確かめの期限は2分です。"
+          : "承認も却下も、この端末のパスキーで署名します。署名の期限は2分です。"}
       </p>
 
       {phase.kind === "signing" && (
         <p className="notice notice-info" role="status" aria-live="polite">
           <span aria-hidden="true">… </span>
-          {STEP_TEXT[phase.step]}
+          {(passkeyless ? LOCAL_STEP_TEXT : STEP_TEXT)[phase.step]}
         </p>
       )}
 
@@ -212,7 +232,9 @@ export function ApprovalPanel(props: ApprovalPanelProps) {
       {phase.kind === "confirm" && (
         <ConfirmDialog
           title={phase.decision === "approve" ? props.approveTitle : props.rejectTitle}
-          confirmLabel={phase.decision === "approve" ? props.approveLabel : props.rejectLabel}
+          confirmLabel={labelOf(
+            phase.decision === "approve" ? props.approveLabel : props.rejectLabel,
+          )}
           tone={phase.decision === "approve" ? "danger" : "primary"}
           onCancel={() => setPhase({ kind: "idle" })}
           onConfirm={() => void start(phase.decision)}

@@ -33,6 +33,7 @@ import { GrantScreen } from "./screens/GrantScreen.tsx";
 import { HoldScreen } from "./screens/HoldScreen.tsx";
 import { HomeScreen } from "./screens/HomeScreen.tsx";
 import { HostToolsScreen } from "./screens/HostToolsScreen.tsx";
+import { LocalLoginScreen } from "./screens/LocalLoginScreen.tsx";
 import { LoginScreen } from "./screens/LoginScreen.tsx";
 import { NewTaskScreen } from "./screens/NewTaskScreen.tsx";
 import { PairScreen } from "./screens/PairScreen.tsx";
@@ -61,7 +62,7 @@ type AuthState =
   | { readonly kind: "error"; readonly error: ApiFailure };
 
 const SESSION_ENDED =
-  "ログインの期限が切れたか、この端末が取り消されました。もう一度パスキーでログインしてください";
+  "ログインの期限が切れたか、この端末が取り消されました。もう一度ログインしてください";
 
 const NO_UPDATES: UpdateSignal = {
   subscribe: () => () => {},
@@ -104,9 +105,18 @@ export function App({ deps, update = NO_UPDATES }: { deps: AppDeps; update?: Upd
     }
   }, [api]);
 
+  // パスキーなしのログインの道（5.8 の9の2）で開いたときは、ログインの画面が確かめる（ログインの前に /auth/me を
+  // 送ると、クッキーのない 401 でログインの結果を消してしまうため）。ログインの画面はすぐにアドレスからトークンを
+  // 消すので、開いたときの道を覚えておく
+  const [openedWithToken] = useState(() => {
+    const first = parseRoute(window.location.hash);
+    return first.name === "local-login" && first.token !== null;
+  });
+
   useEffect(() => {
+    if (openedWithToken) return;
     void checkSession();
-  }, [checkSession]);
+  }, [checkSession, openedWithToken]);
 
   // 届かないあいだは、ときどき確かめ直す
   useEffect(() => {
@@ -137,6 +147,7 @@ export function App({ deps, update = NO_UPDATES }: { deps: AppDeps; update?: Upd
       storage: deps.storage,
       reachable,
       session: auth.kind === "logged_in" ? auth.session : null,
+      passkeyless: auth.kind === "logged_in" && auth.session.method === "local_session",
       onLoggedIn: (session) => setAuth({ kind: "logged_in", session }),
       logout: async () => {
         try {
@@ -172,6 +183,7 @@ function Shell({
   update: UpdateSignal;
   onRetry: () => Promise<void>;
 }) {
+  const { passkeyless } = useApp();
   const mainRef = useRef<HTMLElement>(null);
   const routeKey = JSON.stringify(route);
   const first = useRef(true);
@@ -190,7 +202,9 @@ function Shell({
   const signedIn = auth.kind === "logged_in" || auth.kind === "unreachable";
 
   let body: ReactNode;
-  if (route.name === "pair") {
+  if (route.name === "local-login") {
+    body = <LocalLoginScreen token={route.token} />;
+  } else if (route.name === "pair") {
     body = <PairScreen code={route.code} relay={route.relay} />;
   } else if (auth.kind === "checking") {
     body = (
@@ -233,8 +247,11 @@ function Shell({
       </main>
       <footer className="footer">
         <p>
-          AIcoop 承認 — 承認も却下も、この端末のパスキーで署名し、PC
-          の制御サーバーが確かめてから効きます。
+          {passkeyless
+            ? "AIcoop 承認 — 承認も却下も、確かめの窓で押したあと、PC の制御サーバーが確かめてから効きます。"
+            : auth.kind === "logged_in"
+              ? "AIcoop 承認 — 承認も却下も、この端末のパスキーで署名し、PC の制御サーバーが確かめてから効きます。"
+              : "AIcoop 承認 — 承認も却下も、PC の制御サーバーが確かめてから効きます。"}
         </p>
       </footer>
     </>
@@ -302,7 +319,8 @@ function Header({ signedIn }: { signedIn: boolean }) {
         <div className="header-session">
           {app.session !== null ? (
             <span className="muted small">
-              ログイン中：<strong>{app.session.device.name}</strong>
+              ログイン中：
+              <strong>{app.session.device?.name ?? "この PC（パスキーなし）"}</strong>
             </span>
           ) : (
             <span className="muted small">ログインを確かめられていません</span>
@@ -447,6 +465,8 @@ function RoutedScreen({ route }: { route: Route }) {
       return <SecretsScreen />;
     case "pair":
       return <PairScreen code={route.code} relay={route.relay} />;
+    case "local-login":
+      return <LocalLoginScreen token={route.token} />;
     case "not-found":
       return (
         <>

@@ -17,7 +17,7 @@ export function DevicesScreen() {
   const [target, setTarget] = useState<DeviceView | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiFailure | null>(null);
-  const me = app.session?.device.id ?? null;
+  const me = app.session?.device?.id ?? null;
 
   const revoke = async (device: DeviceView) => {
     setBusy(true);
