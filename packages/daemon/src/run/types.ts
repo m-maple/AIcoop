@@ -28,6 +28,11 @@ export interface RunEnvironment {
    * daemon は順番待ちを見直す（なくても、数秒ごとの見直しで始まる）
    */
   readonly onTaskCreated?: () => void;
+  /**
+   * 実行がタスクを終わりの状態（done・failed など）にしたとき。daemon は依頼票を終える（5.6 の5・6）。
+   * 取り消し・再起動で終わったものは、daemon が1分ごとに拾う
+   */
+  readonly onTaskFinished?: (taskId: string) => void;
 }
 
 export interface RunRequest {

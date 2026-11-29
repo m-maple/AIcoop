@@ -212,4 +212,10 @@ ALTER TABLE grants ADD COLUMN manager_comment TEXT;
 ALTER TABLE tasks ADD COLUMN source_task_id TEXT;
 CREATE INDEX tasks_source ON tasks (source_task_id);
 `,
+  // 版4（P4）：依頼票の部長のコメント（却下の理由を依頼元に届ける）と、部署ごとの1日の件数を数える索引。
+  // 設計書 7.2・D-45
+  `
+ALTER TABLE tickets ADD COLUMN manager_comment TEXT;
+CREATE INDEX tickets_from ON tickets (from_group, created_at);
+`,
 ];

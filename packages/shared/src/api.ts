@@ -272,6 +272,45 @@ export interface ListHoldsResponse {
   readonly holds: readonly HoldView[];
 }
 
+/** 依頼票の状態（7.2 の tickets。5.6） */
+export type TicketStatus = "pending_review" | "accepted" | "rejected" | "done" | "failed";
+
+export const TICKET_STATUSES: readonly TicketStatus[] = [
+  "pending_review",
+  "accepted",
+  "rejected",
+  "done",
+  "failed",
+];
+
+/** 依頼票（5.6、9.2 の `GET /tickets`） */
+export interface TicketView {
+  readonly id: string;
+  readonly from_group: string;
+  readonly from_member: string;
+  readonly from_task_id: string;
+  readonly from_thread: string;
+  readonly to_group: string;
+  readonly purpose: string;
+  readonly context: string;
+  readonly done_when: string;
+  readonly reply_as: "file" | "task";
+  readonly depth: number;
+  /** 受け手側のスレッド */
+  readonly thread: string;
+  readonly status: TicketStatus;
+  readonly assigned_member: string | null;
+  /** 部長のコメント（レビューしたとき。D-45） */
+  readonly manager_comment: string | null;
+  readonly created_at: string;
+  readonly done_at: string | null;
+}
+
+/** `GET /tickets?status=<状態,状態>&limit=<1〜500、既定100>`（Bearer・クッキー）。新しい順 */
+export interface ListTicketsResponse {
+  readonly tickets: readonly TicketView[];
+}
+
 /** `GET /usage` */
 export interface UsageResponse {
   readonly usage: UsageView | null;

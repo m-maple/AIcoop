@@ -1,12 +1,18 @@
 /**
  * 5.8 の4 (3) 稼働状況：箱（動いているもの・上限）、状態ごとのタスクの数、トリガー、設定の警告、
- * タスクの一覧（状態で絞る。要約・ファイル）。手動のタスクもここから作れる。
+ * タスクの一覧（状態で絞る。要約・ファイル）、部署間の依頼票（5.6）。手動のタスクもここから作れる。
  */
 import { useState } from "react";
 import { SafeText } from "../components/text.tsx";
 import { Badge, LoadFailed, Loading, StaleNote, TimeText } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
-import { statusLabel, TASK_STATUS_LABELS, TASK_STATUSES, type TaskStatus } from "../lib/labels.ts";
+import {
+  statusLabel,
+  TASK_STATUS_LABELS,
+  TASK_STATUSES,
+  type TaskStatus,
+  TICKET_STATUS_LABELS,
+} from "../lib/labels.ts";
 import { useResource } from "../lib/resource.ts";
 import { hrefOf } from "../lib/router.ts";
 
@@ -67,6 +73,52 @@ function TaskList({ filter }: { readonly filter: TaskStatus | "all" }) {
             <p className="small">
               <span aria-hidden="true">✕ </span>エラー：
               <SafeText text={t.error} />
+            </p>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** 5.6：部署間の依頼票（新しい順に50件）。依頼の中身は AI社員が書いたもの */
+function TicketList() {
+  const app = useApp();
+  const res = useResource(() => app.api.listTickets(), { key: "tickets" });
+  if (res.data === undefined) {
+    return res.error !== undefined ? (
+      <LoadFailed error={res.error} what="依頼票の一覧" />
+    ) : (
+      <Loading what="依頼票の一覧" />
+    );
+  }
+  const tickets = res.data.tickets;
+  if (tickets.length === 0) return <p className="empty">依頼票はありません。</p>;
+  return (
+    <ul className="task-list">
+      {tickets.map((k) => (
+        <li key={k.id} className="task-item">
+          <p className="task-head">
+            <Badge status={statusLabel(TICKET_STATUS_LABELS, k.status)} />{" "}
+            <span className="mono">{k.id}</span>{" "}
+            <span className="muted small">
+              部署 {k.from_group} → {k.to_group}・深さ {k.depth}・
+              <TimeText iso={k.created_at} />
+            </span>
+          </p>
+          <p className="task-purpose">
+            <SafeText text={clip(k.purpose, 160)} />
+          </p>
+          <p className="small muted">
+            依頼したタスク{" "}
+            <a href={hrefOf({ name: "task", id: k.from_task_id })}>{k.from_task_id}</a>
+            {k.assigned_member !== null && <>・受け手 {k.assigned_member}</>}・返し方{" "}
+            {k.reply_as === "task" ? "タスク" : "ファイル"}
+          </p>
+          {k.manager_comment !== null && (
+            <p className="small muted">
+              部長のコメント：
+              <SafeText text={clip(k.manager_comment, 200)} />
             </p>
           )}
         </li>
@@ -186,6 +238,11 @@ export function StatusScreen() {
           </select>
         </label>
         <TaskList filter={filter} />
+      </section>
+
+      <section aria-labelledby="tickets-heading" className="section">
+        <h2 id="tickets-heading">部署間の依頼票</h2>
+        <TicketList />
       </section>
 
       {s !== undefined && (

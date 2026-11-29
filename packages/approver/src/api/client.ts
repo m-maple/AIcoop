@@ -39,6 +39,7 @@ import type {
   ListHoldsResponse,
   ListSecretsResponse,
   ListTasksResponse,
+  ListTicketsResponse,
   LoginOptionsResponse,
   LoginVerifyRequest,
   LoginVerifyResponse,
@@ -220,6 +221,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
     getHold: (id: string) => get<GetHoldResponse>(`/holds/${seg(id)}`),
     listGrants: (statuses?: readonly GrantStatusView[]) =>
       get<ListGrantsResponse>(`/grants${query({ status: statuses })}`),
+    // 9.2・5.6：依頼票の一覧
+    listTickets: () => get<ListTicketsResponse>("/tickets?limit=50"),
     approvalIntent: (req: ApprovalIntentRequest) =>
       post<ApprovalIntentResponse>("/approvals/intent", req),
     approvalAssert: (req: ApprovalAssertRequest) =>
