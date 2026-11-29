@@ -116,7 +116,54 @@ describe("5.5.1・6.6：cron トリガー", () => {
     ]);
   });
 
-  it("5.5.1：github（P3）は動かさず enabled: false。on_hold_resolved（P2）は時刻では起きず、enabled: true で見せる", () => {
+  it("5.9 の8・D-40：relay.url があれば github は enabled: true（時刻では起きない）。動かせない社員・enabled: false は false", () => {
+    const c = company(
+      `triggers:
+  - id: "dev-issue"
+    type: github
+    events: ["issues.labeled"]
+    member: "dev-implementer"
+    task:
+      purpose: "Issue #{{issue.number}} を実装する"
+      done_when: "PR を出した"
+  - id: "off"
+    type: github
+    enabled: false
+    events: ["push"]
+    member: "dev-implementer"
+    task:
+      purpose: "p"
+      done_when: "d"
+`,
+    );
+    c.write(
+      "aicoop.yaml",
+      c.read("aicoop.yaml").replace('url: ""', 'url: "https://relay.example.com"'),
+    );
+    const config = c.load();
+    const fired: Array<{ id: string; at: string }> = [];
+    const set = start(config, fired);
+    clock.advance(24 * 3600_000);
+    expect(fired).toEqual([]);
+    expect(set.views().map((v) => [v.id, v.enabled])).toEqual([
+      ["dev-issue", true],
+      ["off", false],
+    ]);
+    expect(set.githubTriggers().map((t) => t.id)).toEqual(["dev-issue"]);
+    const none = startTriggers({
+      config,
+      timers: clock,
+      now: clock.now,
+      logger,
+      canRun: () => ({ ok: false, message: "動かせない" }),
+      onCron: () => {},
+    });
+    sets.push(none);
+    expect(none.views().map((v) => v.enabled)).toEqual([false, false]);
+    expect(none.githubTriggers()).toEqual([]);
+  });
+
+  it("5.9 の8：relay.url が空なら github は動かさず enabled: false。on_hold_resolved（P2）は時刻では起きず、enabled: true で見せる", () => {
     const config = company(
       `triggers:
   - id: "dev-issue"
@@ -151,6 +198,7 @@ describe("5.5.1・6.6：cron トリガー", () => {
         next_run_at: null,
       },
     ]);
+    expect(set.githubTriggers()).toEqual([]);
   });
 
   it("on_hold_resolved でも、enabled: false・この daemon で動かせない社員なら enabled: false", () => {

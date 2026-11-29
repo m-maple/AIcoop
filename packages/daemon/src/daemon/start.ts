@@ -56,6 +56,7 @@ import { aicoopPaths } from "../paths.ts";
 import { removeStaleRuntimeDirs } from "../run/runtime-files.ts";
 import type { BoxDrivers, RunEnvironment, StartRun } from "../run/types.ts";
 import { createTaskScheduler, type TaskScheduler } from "../scheduler/scheduler.ts";
+import { readSecret } from "../secrets/store.ts";
 import { createSettings } from "../settings/service.ts";
 import { createClaudeLogin } from "../setup/claude-login.ts";
 import { defaultReadinessHost } from "../setup/host.ts";
@@ -64,6 +65,12 @@ import type { SpawnPty } from "../setup/pty.ts";
 import type { ReadinessHost } from "../setup/readiness.ts";
 import { createSetup } from "../setup/service.ts";
 import { systemTimers, type TimerHandle, type Timers } from "../timers.ts";
+import {
+  createGithubWebhookHandler,
+  GITHUB_WEBHOOK_SECRET_ID,
+  type GithubWebhookHandler,
+  pruneGithubDeliveries,
+} from "../triggers/github.ts";
 import { checkRunnableMember } from "../triggers/runnable.ts";
 import { createCronTask, startTriggers, type TriggerSet } from "../triggers/triggers.ts";
 import {
@@ -174,6 +181,11 @@ export interface DaemonHandle {
    * 承認の署名を確かめる側（approvals/）に渡す。startDaemon は必ず入れる（偽の daemon では無くてよい）
    */
   readonly approvalTargets?: ApprovalTargets;
+  /**
+   * GitHub の Webhook を受ける（5.5.2・D-40）。中継の受け口（5.9 の5）が、受けたヘッダーと本文をそのまま渡す。
+   * 署名・送り直し・イベント・filter をここで確かめる。startDaemon は必ず入れる（偽の daemon では無くてよい）
+   */
+  readonly handleGithubWebhook?: GithubWebhookHandler;
 }
 
 function daemonVersion(): string {
@@ -187,6 +199,10 @@ function daemonVersion(): string {
   } catch {
     return "0.0.0";
   }
+}
+
+function errorName(error: unknown): string {
+  return error instanceof Error ? error.name : typeof error;
 }
 
 function errorCode(e: unknown): string | undefined {
@@ -328,6 +344,12 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       } catch (error) {
         logger.error({ err: error }, "決まった保留のファイルを消せませんでした");
       }
+      // 受けた GitHub の Webhook の配達ID（7.2。監査ログと同じ保存期間）
+      try {
+        pruneGithubDeliveries(db, { retentionDays: config.aicoop.audit.retention_days });
+      } catch (error) {
+        logger.error({ err: error }, "古い GitHub の配達IDを消せませんでした");
+      }
     };
     maintenance();
     const scheduleMaintenance = () => {
@@ -415,7 +437,31 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
           scheduler.kick();
         },
       });
-    triggers = { views: () => [], stop: () => {} };
+    triggers = { views: () => [], githubTriggers: () => [], stop: () => {} };
+
+    // github トリガー（5.5.2・D-40）：中継の受け口が呼ぶ。トリガーは読み直しのたびに作り直すので、そのつど読む
+    const handleGithubWebhook = createGithubWebhookHandler({
+      db,
+      config: () => config,
+      triggers: () => triggers.githubTriggers(),
+      canRun,
+      webhookSecret: () => {
+        try {
+          const stored = readSecret(paths.secrets, GITHUB_WEBHOOK_SECRET_ID);
+          return stored?.kind === "static_token" && "token" in stored.value
+            ? stored.value.token
+            : undefined;
+        } catch (error) {
+          logger.error(
+            { err: errorName(error) },
+            "secrets.json を読めないので、GitHub の Webhook を確かめられません",
+          );
+          return undefined;
+        }
+      },
+      logger,
+      onTaskCreated: () => scheduler.kick(),
+    });
 
     // 5. API
     let stopPromise: Promise<void> | undefined;
@@ -679,6 +725,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       stop,
       stopped,
       approvalTargets,
+      handleGithubWebhook,
     };
   } catch (error) {
     cleanup();

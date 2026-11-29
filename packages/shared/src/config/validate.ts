@@ -773,7 +773,7 @@ class Checker {
       ];
       for (const [field, text] of fields) {
         if (text === undefined) continue;
-        this.checkTemplate(src, `${at}.${field}`, text, t, allowed, field === "thread");
+        this.checkTemplate(src, `${at}.${field}`, text, t, allowed, field);
       }
     });
   }
@@ -784,7 +784,7 @@ class Checker {
     text: string,
     trigger: Files["triggers.yaml"]["triggers"][number],
     allowed: ReadonlyMap<string, { readonly external: boolean }>,
-    isThread: boolean,
+    field: string,
   ): void {
     const { names, malformed } = parseTemplate(text);
     if (malformed) {
@@ -822,12 +822,20 @@ class Checker {
           at,
           `${detail}。使えるのは ${list(allowed.keys())} です（6.6 の表）`,
         );
-      } else if (isThread && variable.external) {
+      } else if (field === "thread" && variable.external) {
         this.error(
           "E-013",
           src,
           at,
           `変数「${name}」は外の人が書いた文章なので、スレッド名には使えません（スレッドを外から選ばせないため）。番号などを使ってください`,
+        );
+      } else if (field !== "task.context" && variable.external) {
+        // D-40：目的・完了の条件は囲まずにプロンプトへ入るので、外の人の文章を入れない
+        this.error(
+          "E-013",
+          src,
+          at,
+          `変数「${name}」は外の人が書いた文章なので、目的・完了の条件には使えません（指示として読まれないように）。背景（task.context）に書いてください。背景は自動で囲まれます`,
         );
       }
     }

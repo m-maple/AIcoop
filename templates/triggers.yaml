@@ -38,6 +38,9 @@ triggers:
       done_when: "/work/research/news/ に今日の日付の md があり、5件以内のニュースそれぞれに、要点・出典のURL・自社への影響が書かれている"
 
   # ▼ [P3] GitHub の Issue に aicoop ラベルが付いたら、実装AIが実装して PR を出す例（中継が要ります）
+  # # GitHub の Webhook の Secret に決めた文字を、aicoop secret set github-webhook --kind static_token で
+  # # 登録します（Content type は application/json）。署名が合わない Webhook は捨てます。
+  # # AI社員（Bot）が書いたコメントや PR では動きません。Issue の題名・本文は context にだけ書けます。
   # - id: "dev-issue"
   #   type: github
   #   events: ["issues.labeled"]

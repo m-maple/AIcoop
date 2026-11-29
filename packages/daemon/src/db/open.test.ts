@@ -143,6 +143,8 @@ const DESIGN_TABLES: Record<string, string[]> = {
   tool_pins: ["server_id", "tool_name", "hash", "approved_at", "approval_id"],
   host_tool_state: ["tool_id", "status", "pid", "started_at", "started_by"],
   used_nonces: ["nonce", "expires_at"],
+  // 版4（D-40）
+  github_deliveries: ["delivery_id", "event", "received_at"],
   audit_log: ["seq", "ts", "actor", "kind", "subject", "data", "prev_hash", "hash"],
 };
 
@@ -159,6 +161,7 @@ const DRIZZLE_TABLES: SQLiteTable[] = [
   schema.toolPins,
   schema.hostToolState,
   schema.usedNonces,
+  schema.githubDeliveries,
   schema.auditLog,
 ];
 

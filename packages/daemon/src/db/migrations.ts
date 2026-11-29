@@ -212,4 +212,13 @@ ALTER TABLE grants ADD COLUMN manager_comment TEXT;
 ALTER TABLE tasks ADD COLUMN source_task_id TEXT;
 CREATE INDEX tasks_source ON tasks (source_task_id);
 `,
+  // 版4（P3）：署名を確かめた GitHub の Webhook の配達ID（送り直しを止める。5.5.2・7.2・D-40）
+  `
+CREATE TABLE github_deliveries (
+  delivery_id TEXT PRIMARY KEY NOT NULL,
+  event TEXT NOT NULL,
+  received_at TEXT NOT NULL
+);
+CREATE INDEX github_deliveries_received ON github_deliveries (received_at);
+`,
 ];

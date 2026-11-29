@@ -848,6 +848,15 @@ claude -p "<タスク本文（5.4.3）>" \
 
 - `triggers.yaml` に書く（6.6）。
 - `github` トリガーの `task` には、`{{issue.number}}` のようなテンプレートを書ける。使える変数は、6.6 の表に書いたものだけとする。Issueの本文など外の人が書いた文章は、5.4.3 の4のとおり囲む。
+- **`github` トリガーの受け取り**（D-40）：中継から渡された Webhook（5.9 の5）を、PCが次の順で確かめる。1つでも通らなければ、タスクを作らずに捨てる。
+  1. 本文は 1 MiB まで。
+  2. `X-GitHub-Event`・`X-GitHub-Delivery`・`X-Hub-Signature-256` のヘッダーが、1つずつある。
+  3. `X-Hub-Signature-256` が、資格 `github-webhook`（`static_token`。`aicoop secret set github-webhook --kind static_token` で登録する）を秘密とした本文の HMAC-SHA256 と一致する（時間が一定の比較）。資格がなければ、すべて捨てる。
+  4. 配達ID（`X-GitHub-Delivery`）が、まだ受けていないもの。受けた配達IDは `github_deliveries`（7.2）に記録する（署名を確かめたあとだけ）。
+  5. イベント（`<X-GitHub-Event>.<action>`。`push` は `push`）が、6.6 の表にあるもの。
+  6. 送り主（`sender.type`）が `Bot` でない（AI社員が GitHub App で書いたコメント・PRで、自分を起こし続けないため）。
+  7. 有効な `github` トリガーのうち、そのイベントを受け、`filter` に合うものごとに、タスクを1つ作る。`relay.url` が空なら、どのトリガーも動かさない（5.9 の8）。
+- `github` のタスクの背景（`context`）は、変数を使っているかどうかにかかわらず、外から来た文章として囲む（`context_untrusted`）。
 
 #### 5.5.3 タスクの状態
 
@@ -1551,7 +1560,7 @@ triggers:
 | `enabled` | 任意 | 真偽値 | `true` | 無効にするとき `false` |
 | `schedule` | `cron` で必須 | 5項目のcron式 | — | 起こす時刻 |
 | `events` | `github` で必須 | 下の表のイベント名の配列 | — | 受けるイベント |
-| `filter` | 任意 | `{ repository?, label?, branch? }` | なし | イベントの絞り込み（完全一致） |
+| `filter` | 任意 | `{ repository?, label?, branch? }` | なし | イベントの絞り込み（完全一致。下の表） |
 | `member` | 必須 | 社員ID | — | 仕事をする社員 |
 | `thread` | 任意 | 文字列（テンプレート可） | `task-<task_id>` | スレッド名（5.4.5） |
 | `task.purpose` | `on_hold_resolved` 以外で必須 | 文字列（テンプレート可） | — | 目的 |
@@ -1570,6 +1579,16 @@ triggers:
 | `issue_comment.created` | `issue.number`、`issue.title`\*、`comment.body`\*、`comment.user.login`、`repository.full_name` |
 | `pull_request.opened`・`pull_request.synchronize` | `pull_request.number`、`pull_request.title`\*、`pull_request.body`\*、`pull_request.html_url`、`pull_request.head.ref`、`repository.full_name` |
 | `push` | `ref`、`repository.full_name`、`head_commit.message`\* |
+
+- `*` の変数は、`thread`・`task.purpose`・`task.done_when` には書けない（E-013。D-40）。`task.context` にだけ書ける。
+
+**`filter` の見方**（D-40。書いたものがすべて合うときだけ動く。見る値がないイベントでは合わない）
+
+| キー | `issues.*`・`issue_comment.created` | `pull_request.*` | `push` |
+|---|---|---|---|
+| `repository` | `repository.full_name` | `repository.full_name` | `repository.full_name` |
+| `label` | `issues.labeled` は付けたラベル（`label.name`）。ほかは Issue のラベルのどれか | PR のラベルのどれか | 合わない |
+| `branch` | 合わない | PR の取り込み先（`pull_request.base.ref`） | `ref` が `refs/heads/<branch>` |
 
 ### 6.7 サービス定義（組み込み）
 
@@ -1860,6 +1879,14 @@ tools:
 | `rate_limit_type` | TEXT NULL | 枠の種類（例：`five_hour`） |
 | `utilization` | REAL NULL | 使用率（0〜1。取れたときだけ） |
 | `updated_at` | TEXT | 時刻 |
+
+#### `github_deliveries`
+
+| 列 | 型 | 意味 |
+|---|---|---|
+| `delivery_id` | TEXT PK | 署名を確かめた Webhook の `X-GitHub-Delivery`（送り直しを止める。5.5.2、D-40） |
+| `event` | TEXT | イベント名（`issues.labeled` など。表にないものもそのまま） |
+| `received_at` | TEXT | 受けた時刻。`audit.retention_days` を過ぎたら消す |
 
 #### `tool_pins` / `host_tool_state` / `used_nonces`
 
@@ -2380,3 +2407,4 @@ P1 で、GitHub Actions の ubuntu-latest（x86_64、KVM を有効にしたも�
 | D-32 | オーナーの手が要るものが増えたら、PC に知らせる。承認アプリのタブが裏にあるときはブラウザの通知、承認アプリを閉じていても制御サーバーが OS の通知を出す。どちらも件数だけで、内容は出さない（5.8 の8） | オーナーの方針（手間を少なくしたい。開いて見に行かなくても、判断待ちに気づけるようにしたい）。スマホへの Web Push（中継）は P3 | 承認アプリを開いたときだけ件数を見せる、通知に目的や要約を出す |
 | D-33 | CEO（5.11）を、ホストの道具（5.12）より先に作る。CEO はホストの Claude Code（`--dangerously-skip-permissions` なし、`--settings` と `--allowedTools "mcp__aicoop__*"` で道具ゲートの道具だけ）として動き、道具は `assign_task`・`get_status`・`read_task_result`・`report_result` だけにする。`read_task_result` の中身は外から来た文章として囲み、ファイルは作業フォルダの中のテキストだけを合計20KBまで読む。`assign_task` で作ったタスクは、作った CEO のタスクを `tasks.source_task_id` に残す。CEO がいない（A-4）・動かせないときは、`POST /ceo/messages` と `aicoop ceo` は日本語のエラー（`no_ceo`）を返し、承認アプリは「CEOに頼む」を出さない | オーナーの方針（「CEOに聞いて自動で進める」の土台にする）。ホストの道具がなくても、仕事を振る・結果を読むことはできる | ホストの道具と一緒に作る。CEO に箱の中の社員と同じ道具（`request_access` など）を渡す |
 | D-34 | 承認アプリの対応待ちの、失敗・時間切れ・報告なしで終わったタスクに「CEOに聞いて自動で進める」を付ける（5.8 の7）。押すと、元のタスクの ID だけを入れた決まった文の CEO のタスク（`manual`、`tasks.source_task_id` に元のタスク）を作る。元のタスクの背景・結果・エラーは CEO の本文に入れず、CEO は `read_task_result`（外から来た文章として囲む）で読む。同じ元のタスクで終わっていない CEO のタスクがあれば、それを返す。準備・設定の警告・道具待ち・判断待ちには付けない | オーナーの方針（うまくいかなかったものを、手間を少なく進めたい）。外の文章をワンクリックでオーナーの指示にしない | 元のタスクのエラーや結果を CEO の本文に写す。準備・承認も CEO に任せる |
+| D-40 | `github` トリガー（5.5.1・5.5.2）は、中継が渡した Webhook（ヘッダーと本文そのまま）を、PC が次の順で確かめてからタスクにする。本文は 1 MiB まで → `X-GitHub-Event`・`X-GitHub-Delivery`・`X-Hub-Signature-256` が1つずつある → 資格 `github-webhook`（`static_token`）を秘密として HMAC-SHA256 を確かめる（資格がなければ、すべて捨てる）→ 配達ID（`X-GitHub-Delivery`）を `github_deliveries`（7.2）に記録し、すでにあれば捨てる → 6.6 の表のイベントだけ → 送り主が Bot（`sender.type: Bot`）なら捨てる → `filter` で絞る。`github` のタスクの背景は、いつも外から来た文章として囲む。`*` の変数は `thread` に加えて `task.purpose`・`task.done_when` にも書けない（E-013）。`relay.url` が空なら動かさない（5.9 の8） | 署名を確かめる前には何も記録しない（偽の配達IDで本物を止めさせない）。Webhook の署名には時刻が入らないので、送り直しは配達IDで止める。AI 社員が GitHub App で書いたコメント・PR で、自分を起こし続けない。目的と完了の条件は囲まないので、外の人の文章を入れない | 中継を信じて署名を確かめない、`*` の変数を目的に入れて目的の行だけ囲む、Bot のイベントも受ける |

@@ -863,6 +863,28 @@ describe("6.10 設定の検証", () => {
         expect(issue?.path).toBe("triggers.0.thread");
       });
 
+      it("D-40：外の人が書いた文章（*の変数）は task.purpose・task.done_when にも使えない（context だけ）", () => {
+        const issues = expectError(
+          check({
+            triggers: [
+              github({
+                task: {
+                  purpose: "{{issue.title}} を実装する",
+                  context: "{{issue.title}}\n{{issue.body}}",
+                  done_when: "{{issue.body}} のとおりになった",
+                },
+              }),
+            ],
+          }),
+          "E-013",
+        );
+        expect(issues.map((i) => i.path).sort()).toEqual([
+          "triggers.0.task.done_when",
+          "triggers.0.task.purpose",
+        ]);
+        expect(issues[0]?.message).toContain("背景（task.context）");
+      });
+
       it("閉じていない {{ はエラー", () => {
         expectError(check({ triggers: [github({ thread: "issue-{{issue.number" })] }), "E-013");
       });

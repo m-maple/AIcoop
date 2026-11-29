@@ -4,7 +4,8 @@
  * - `cron`：`aicoop.yaml` の `timezone` で、`schedule` の時刻に `onCron` を呼ぶ。`enabled: false` は動かさない
  * - `on_hold_resolved`（P2）：タイマーはない。保留に結果が出たら `holds/resolved.ts` がタスクを作る。
  *   ここでは `/status` に、動いているか（`enabled`）を見せるだけ
- * - `github`（P3）は、設定にあっても動かさない。`/status` では `enabled: false` で見せる
+ * - `github`（P3）：タイマーはない。Webhook を受けたら `triggers/github.ts` が `githubTriggers()` から
+ *   合うものを探す。`relay.url` が空なら動かさない（5.9 の8。`/status` では `enabled: false`）
  * - トリガーの社員が、この daemon で動かせない（`checkRunnableMember`）ものも動かさない
  *
  * 次の時刻は `nextCronRun`（設定の検証 E-007 と同じ読み方）で求め、タイマーで待つ。
@@ -13,6 +14,7 @@
 import {
   type CompanyConfig,
   type CronTriggerConfig,
+  type GithubTriggerConfig,
   nextCronRun,
   type ResolvedMember,
   timeoutMinutesFor,
@@ -27,6 +29,8 @@ import type { RunnableCheck } from "./runnable.ts";
 export interface TriggerSet {
   /** `/status` の triggers（設定の順） */
   views(): TriggerView[];
+  /** 動いている github トリガー（設定の順。止めたあとは空） */
+  githubTriggers(): GithubTriggerConfig[];
   /** タイマーをすべて止める。何度呼んでもよい */
   stop(): void;
 }
@@ -40,10 +44,6 @@ export interface StartTriggersOptions {
   /** cron が起きたとき。`scheduledAt` は、その回の予定の時刻 */
   readonly onCron: (trigger: CronTriggerConfig, scheduledAt: Date) => void;
 }
-
-const PHASE: Readonly<Record<string, string>> = {
-  github: "P3",
-};
 
 export function startTriggers(opts: StartTriggersOptions): TriggerSet {
   const { config, timers, now, logger } = opts;
@@ -113,13 +113,22 @@ export function startTriggers(opts: StartTriggersOptions): TriggerSet {
       armed.add(trigger.id);
       continue;
     }
-    if (trigger.type !== "cron") {
-      if (trigger.enabled) {
+    // github（P3）：タイマーはない。Webhook を受けたときに triggers/github.ts が合うものを探す
+    if (trigger.type === "github") {
+      if (!trigger.enabled) continue;
+      if (config.aicoop.relay.url === "") {
         logger.warn(
-          { trigger: trigger.id, type: trigger.type },
-          `${trigger.type} のトリガーは ${PHASE[trigger.type] ?? "後のフェーズ"} から動きます。いまは動かしません`,
+          { trigger: trigger.id },
+          "relay.url が空なので、github のトリガーは動きません（5.9 の8）",
         );
+        continue;
       }
+      const check = opts.canRun(trigger.member);
+      if (!check.ok) {
+        logger.warn({ trigger: trigger.id }, `github のトリガーを動かしません：${check.message}`);
+        continue;
+      }
+      armed.add(trigger.id);
       continue;
     }
     if (!trigger.enabled) continue;
@@ -146,6 +155,12 @@ export function startTriggers(opts: StartTriggersOptions): TriggerSet {
           next_run_at: next === null ? null : next.toISOString(),
         };
       }),
+    githubTriggers: () =>
+      stopped
+        ? []
+        : config.triggers.filter(
+            (t): t is GithubTriggerConfig => t.type === "github" && armed.has(t.id),
+          ),
     stop() {
       stopped = true;
       for (const handle of handles.values()) timers.clearTimeout(handle);

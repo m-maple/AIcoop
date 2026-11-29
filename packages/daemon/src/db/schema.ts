@@ -242,6 +242,17 @@ export const usedNonces = sqliteTable(
   (t) => [index("used_nonces_expires").on(t.expiresAt)],
 );
 
+/** 署名を確かめた GitHub の Webhook の配達ID（5.5.2・D-40） */
+export const githubDeliveries = sqliteTable(
+  "github_deliveries",
+  {
+    deliveryId: text("delivery_id").primaryKey(),
+    event: text("event").notNull(),
+    receivedAt: text("received_at").notNull(),
+  },
+  (t) => [index("github_deliveries_received").on(t.receivedAt)],
+);
+
 export const auditLog = sqliteTable(
   "audit_log",
   {
