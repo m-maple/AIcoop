@@ -1,5 +1,4 @@
 import type {
-  ClaudeLoginView,
   CreateConfigChangeResponse,
   CreateSecretChangeResponse,
   ImageBuildView,
@@ -14,12 +13,16 @@ import { assertOk, fakeIntent } from "../testing/intent.ts";
 import { renderApp } from "../testing/render.tsx";
 import { installFakeWebAuthn } from "../testing/webauthn.ts";
 
-const URL = "https://claude.ai/oauth/authorize?IMeNLHJMkrH2UN_V5CAd50YPtDYRKh0F903qpeiMx3cE";
-const CODE = "AbCdEf0123456789_-AbCdEf0123456789#state_0123456789";
 const GITHUB_TOKEN = "github_pat_APPROVER_SETUP_SCREEN_TOKEN_0123456789";
-const LOGIN_ID = "6f0e2f6e-1d2a-4b9b-8f53-2a0f8d5c1e77";
 const CONFIG_CHANGE = "x_01JQ0000000000000000000011";
 const SECRET_CHANGE = "x_01JQ0000000000000000000012";
+
+const CLAUDE: SetupResponse["claude"] = {
+  supported: true,
+  where: "wsl",
+  login_command: "claude auth login",
+  legacy_secret: false,
+};
 
 function setupResponse(
   over: Partial<SetupResponse> = {},
@@ -36,10 +39,7 @@ function setupResponse(
         "company",
         [item("company:name", "company", "会社の名前が、雛形の「わたしの会社」のままです")],
       ],
-      [
-        "claude",
-        [item("secret:anthropic", "claude", "Claude（Anthropic）の資格が登録されていません")],
-      ],
+      ["claude", [item("claude:login", "claude", "Claude にログインしていません")]],
       [
         "github",
         [
@@ -67,7 +67,7 @@ function setupResponse(
       uses_gh: false,
       gh: null,
     },
-    claude_login: null,
+    claude: CLAUDE,
     image_build: null,
     ...over,
   };
@@ -88,25 +88,6 @@ function configChange(path: string): CreateConfigChangeResponse {
     },
     warnings: [],
     expires_at: iso(NOW + 10 * 60_000),
-  };
-}
-
-const SECRET: CreateSecretChangeResponse = {
-  id: SECRET_CHANGE,
-  summary: { id: "anthropic", kind: "anthropic_oauth", action: "create" },
-  expires_at: iso(NOW + 10 * 60_000),
-};
-
-function loginView(over: Partial<ClaudeLoginView> = {}): ClaudeLoginView {
-  return {
-    id: LOGIN_ID,
-    state: "waiting_code",
-    url: URL,
-    started_at: iso(NOW),
-    expires_at: iso(NOW + 10 * 60_000),
-    message: null,
-    change: null,
-    ...over,
   };
 }
 
@@ -212,119 +193,41 @@ describe("5.14 の3の1：会社の名前", () => {
   });
 });
 
-describe("5.14 の3の2：Claude へのログイン", () => {
-  test("始めると、ログイン用の URL を開くボタンを出す（別のタブ・opener なし）", async () => {
+describe("5.14 の3の2・D-77：Claude へのログイン（公式の Claude Code に、オーナーが自分でログインする）", () => {
+  test("ログインの手順（WSL2 の Ubuntu で claude auth login）を出し、「確かめる」で準備の確認をやり直す", async () => {
     const { api } = setup();
-    api.on("POST /setup/claude-login", { status: 201, body: loginView() });
-    fireEvent.click(await screen.findByRole("button", { name: "Claude にログインする" }));
-    const link = await screen.findByRole("link", { name: "ブラウザで Claude にログインする" });
-    expect(link.getAttribute("href")).toBe(URL);
-    expect(link.getAttribute("target")).toBe("_blank");
-    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    const button = await screen.findByRole("button", { name: "ログインしたので確かめる" });
+    expect(screen.getByText("claude auth login")).toBeTruthy();
+    expect(screen.getByText(/Ubuntu/)).toBeTruthy();
+    const before = api.count("GET /setup");
+    fireEvent.click(button);
+    await waitFor(() => expect(api.count("GET /setup")).toBe(before + 1));
   });
 
-  test("コードを貼ると setup-token に渡し、資格の変更（トークンは来ない）を SecretChangeReview で署名する", async () => {
-    const { api, container } = setup({
-      setup: setupResponse({ claude_login: loginView() }),
-      summaries: { [SECRET_CHANGE]: SECRET.summary },
-    });
-    api.on(
-      "POST /setup/claude-login/" + LOGIN_ID + "/code",
-      ok(loginView({ state: "done", url: null, change: SECRET })),
-    );
-    const input = (await screen.findByRole("textbox", {
-      name: "ブラウザに出たコード",
-    })) as HTMLInputElement;
-    expect(input.autocomplete).toBe("off");
-    fireEvent.change(input, { target: { value: `  ${CODE}  ` } });
-    fireEvent.click(screen.getByRole("button", { name: "コードを渡す" }));
-    expect(await screen.findByText(/登録します/)).toBeTruthy();
-    expect(lastBody(api, `/setup/claude-login/${LOGIN_ID}/code`)).toEqual({ code: CODE });
-    // 貼ったコードは画面に残さない
-    expect(container.innerHTML).not.toContain(CODE);
-    api.on(
-      "POST /approvals/assert",
-      assertOk("secret_change", SECRET_CHANGE, "approve", "applied"),
-    );
-    fireEvent.click(await screen.findByRole("button", { name: /保存する…/ }));
-    const dialog = await screen.findByRole("alertdialog");
-    fireEvent.click(within(dialog).getByRole("button", { name: /パスキーで署名して保存する/ }));
-    expect(await screen.findByText(/Claude のトークンを登録しました/)).toBeTruthy();
-    await waitFor(() => expect(api.count("GET /setup")).toBeGreaterThanOrEqual(2));
+  test("拒否側：ログインの URL・コードを画面で受け渡さない（コードの欄も、ログインを始めるボタンもない）", async () => {
+    const { api } = setup();
+    await screen.findByRole("button", { name: "ログインしたので確かめる" });
+    expect(screen.queryByRole("textbox", { name: /コード/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Claude にログインする" })).toBeNull();
+    expect(api.calls.some((c) => c.path.startsWith("/setup/claude-login"))).toBe(false);
   });
 
-  test("拒否側：daemon が返した URL が Claude のログインの形でなければ、開くボタンを出さない", async () => {
-    setup({
-      setup: setupResponse({
-        claude_login: loginView({ url: "https://evil.example/oauth/authorize?x" }),
-      }),
-    });
-    expect(await screen.findByText(/URL の形が違うので、開きません/)).toBeTruthy();
-    expect(screen.queryByRole("link", { name: "ブラウザで Claude にログインする" })).toBeNull();
+  test("済んでいれば手順は出さず、もう一度確かめられる", async () => {
+    setup({ setup: setupResponse({}, ["claude"]) });
+    expect(await screen.findByRole("button", { name: "もう一度確かめる" })).toBeTruthy();
+    expect(screen.queryByText("claude auth login")).toBeNull();
   });
 
-  test("拒否側：制御文字・長すぎるコードは送らない", async () => {
-    const { api } = setup({ setup: setupResponse({ claude_login: loginView() }) });
-    for (const value of [`${CODE}\x1b[2J`, "a".repeat(513)]) {
-      fireEvent.change(await screen.findByRole("textbox", { name: "ブラウザに出たコード" }), {
-        target: { value },
-      });
-      fireEvent.click(screen.getByRole("button", { name: "コードを渡す" }));
-      expect(await screen.findByText(/コードの形が違います/)).toBeTruthy();
-    }
-    expect(api.count(`POST /setup/claude-login/${LOGIN_ID}/code`)).toBe(0);
+  test("前の版の資格 anthropic が残っていれば、消して取り消すように知らせる", async () => {
+    setup({ setup: setupResponse({ claude: { ...CLAUDE, legacy_secret: true } }) });
+    expect(await screen.findByText(/前の版で登録した Claude のトークン/)).toBeTruthy();
+    expect(screen.getByText("aicoop secret rm anthropic")).toBeTruthy();
   });
 
-  test("setup-token が失敗したら、その理由を出す（何も登録していない）", async () => {
-    const { api } = setup({ setup: setupResponse({ claude_login: loginView() }) });
-    api.on(
-      `POST /setup/claude-login/${LOGIN_ID}/code`,
-      fail(
-        422,
-        "login_failed",
-        "claude setup-token が失敗しました（終了コード 1）。何も登録していません",
-      ),
-    );
-    fireEvent.change(await screen.findByRole("textbox", { name: "ブラウザに出たコード" }), {
-      target: { value: CODE },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "コードを渡す" }));
-    expect((await screen.findByRole("alert")).textContent).toContain("何も登録していません");
-  });
-
-  test("コードを渡して失敗したら、制御サーバーの状態に合わせて入力欄を閉じ、もう一度始めるボタンを出す（終わったログインにコードを渡させない）", async () => {
-    const { api } = setup({ setup: setupResponse({ claude_login: loginView() }) });
-    const message =
-      "Claude がコードを受け付けませんでした（OAuth error: That code wasn't accepted.）。何も登録していません。もう一度始めてください";
-    api.on(`POST /setup/claude-login/${LOGIN_ID}/code`, fail(422, "login_failed", message));
-    const input = await screen.findByRole("textbox", { name: "ブラウザに出たコード" });
-    // 失敗したあとに読み直すと、制御サーバーではこのログインはもう終わっている
-    api.on(
-      "GET /setup",
-      ok(setupResponse({ claude_login: loginView({ state: "failed", url: null, message }) })),
-    );
-    fireEvent.change(input, { target: { value: CODE } });
-    fireEvent.click(screen.getByRole("button", { name: "コードを渡す" }));
-    expect(await screen.findByRole("button", { name: "Claude にログインする" })).toBeTruthy();
-    expect(screen.queryByRole("textbox", { name: "ブラウザに出たコード" })).toBeNull();
-    expect(screen.getAllByText(/That code wasn't accepted/).length).toBeGreaterThan(0);
-  });
-
-  test("取り消せる。終わったログイン（10分の取り消しなど）の理由を出し、もう一度始められる", async () => {
-    const { api } = setup({ setup: setupResponse({ claude_login: loginView() }) });
-    api.on(
-      `POST /setup/claude-login/${LOGIN_ID}/cancel`,
-      ok(
-        loginView({
-          state: "cancelled",
-          url: null,
-          message: "取り消しました。何も登録していません",
-        }),
-      ),
-    );
-    fireEvent.click(await screen.findByRole("button", { name: "取り消す" }));
-    expect(await screen.findByText("取り消しました。何も登録していません")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Claude にログインする" })).toBeTruthy();
+  test("macOS など、まだ使えない PC ではそう伝える", async () => {
+    setup({ setup: setupResponse({ claude: { ...CLAUDE, supported: false, where: "host" } }) });
+    expect(await screen.findByText(/まだ AI 社員に Claude のログインを渡せません/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "ログインしたので確かめる" })).toBeNull();
   });
 });
 

@@ -240,3 +240,33 @@ describe("D-54：srt の箱の資格プロキシ", () => {
     expect(() => buildSrtSettings(input({ spec: spec({ kind: "vm" }) }))).toThrow(/srt/);
   });
 });
+
+describe("D-78：箱の中で書けなくするファイル（オーナーの Claude のログインのハードリンク）", () => {
+  const CRED = `${HOME}/.claude/.credentials.json`;
+
+  it("readOnlyFiles を denyWrite に入れる（ホームは書けるまま）", () => {
+    const settings = buildSrtSettings(input({ spec: spec({ readOnlyFiles: [CRED] }) }));
+    expect(settings.filesystem.denyWrite).toEqual([CRED]);
+    expect(settings.filesystem.allowWrite).toContain(HOME);
+  });
+
+  it("なければ denyWrite は空", () => {
+    expect(buildSrtSettings(input()).filesystem.denyWrite).toEqual([]);
+  });
+
+  it("拒否：書き込めるマウントの中でないパス・不正なパスは受け付けない", () => {
+    for (const path of [
+      "/home/owner/.claude/.credentials.json",
+      `${ETC}/x.json`,
+      `${HOME}/../x`,
+      "relative/.credentials.json",
+      `${HOME}/*.json`,
+      HOME,
+    ]) {
+      expect(
+        () => buildSrtSettings(input({ spec: spec({ readOnlyFiles: [path] }) })),
+        path,
+      ).toThrow();
+    }
+  });
+});

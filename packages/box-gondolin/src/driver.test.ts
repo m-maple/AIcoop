@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BoxSpec, ExecLine, ProxyDecision } from "@aicoop/shared";
@@ -214,6 +214,62 @@ describe("5.1.7：マウント", () => {
         }),
       ),
     ).rejects.toThrow();
+  });
+
+  describe("D-78：書けなくするファイル（オーナーの Claude のログインのハードリンク）", () => {
+    const CRED = "/home/agent/.claude/.credentials.json";
+    const inHome = "/.claude/.credentials.json";
+    beforeAll(() => {
+      mkdirSync(join(home, ".claude"), { recursive: true });
+      writeFileSync(join(home, ".claude", ".credentials.json"), "LOGIN");
+    });
+
+    async function homeProvider() {
+      const { driver, vms } = setup();
+      await driver.create(spec({ readOnlyFiles: [CRED] }));
+      const provider = vms[0]?.options.vfs?.mounts?.["/home/agent"];
+      if (provider === undefined) throw new Error("ホームのマウントがない");
+      return provider;
+    }
+
+    it("読める", async () => {
+      const provider = await homeProvider();
+      const handle = await provider.open(inHome, "r");
+      const text = await handle.readFile("utf8");
+      await handle.close();
+      expect(text).toBe("LOGIN");
+      expect((await provider.stat(inHome)).isFile()).toBe(true);
+    });
+
+    it("拒否：書き込み・追記・削除・置き換え・名前の付け替え・権限の変更はできない", async () => {
+      const provider = await homeProvider();
+      for (const flags of ["w", "a", "r+", "w+", "wx"]) {
+        await expect(provider.open(inHome, flags), flags).rejects.toThrow();
+      }
+      await expect(provider.unlink(inHome)).rejects.toThrow();
+      writeFileSync(join(home, ".claude", ".tmp-new"), "planted");
+      await expect(provider.rename("/.claude/.tmp-new", inHome)).rejects.toThrow();
+      await expect(provider.rename(inHome, "/.claude/moved")).rejects.toThrow();
+      await expect(provider.chmod?.(inHome, 0o644)).rejects.toThrow();
+      await expect(provider.symlink?.("/etc/passwd", inHome)).rejects.toThrow();
+      // ホストのファイルはそのまま
+      expect(readFileSync(join(home, ".claude", ".credentials.json"), "utf8")).toBe("LOGIN");
+    });
+
+    it("ホームのほかのファイルは今までどおり書ける", async () => {
+      const provider = await homeProvider();
+      const handle = await provider.open("/.claude/other.json", "w");
+      await handle.writeFile("ok");
+      await handle.close();
+      await provider.unlink("/.claude/other.json");
+    });
+
+    it("拒否：書き込めるマウントの中でないパスは受け付けない", async () => {
+      const { driver } = setup();
+      for (const path of ["/etc/aicoop/mcp.json", "/home/agent", "/home/agent/../x", "relative"]) {
+        await expect(driver.create(spec({ readOnlyFiles: [path] })), path).rejects.toThrow();
+      }
+    });
   });
 
   it("ホストのパスが絶対パスのフォルダでなければ作らない", async () => {

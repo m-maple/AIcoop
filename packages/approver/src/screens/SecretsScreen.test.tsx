@@ -152,13 +152,25 @@ describe("5.8 の4 (11)・5.14 の5：資格の画面", () => {
   test("置き換え：一覧の行から、ID と種類を入れる", async () => {
     setup();
     const table = await screen.findByRole("table");
-    fireEvent.click(within(table).getByRole("button", { name: "anthropic を置き換える" }));
+    fireEvent.click(within(table).getByRole("button", { name: "github を置き換える" }));
     expect((screen.getByRole("textbox", { name: "資格の ID" }) as HTMLInputElement).value).toBe(
-      "anthropic",
+      "github",
     );
     expect((screen.getByRole("combobox", { name: "種類" }) as HTMLSelectElement).value).toBe(
-      "anthropic_oauth",
+      "static_token",
     );
+  });
+
+  test("D-77 の拒否側：前の版の Claude のトークン（anthropic_oauth）は、消せるが置き換えられず、種類にも出ない", async () => {
+    setup();
+    const table = await screen.findByRole("table");
+    expect(within(table).getByText(/前の版の Claude のトークン/)).toBeTruthy();
+    expect(within(table).queryByRole("button", { name: "anthropic を置き換える" })).toBeNull();
+    expect(within(table).getByRole("button", { name: "anthropic を消す…" })).toBeTruthy();
+    const options = [
+      ...(screen.getByRole("combobox", { name: "種類" }) as HTMLSelectElement).options,
+    ].map((o) => o.value);
+    expect(options).not.toContain("anthropic_oauth");
   });
 
   test("拒否側：payload の summary_sha256 が、表示している要約と違えば署名しない", async () => {

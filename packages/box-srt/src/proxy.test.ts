@@ -336,6 +336,48 @@ describe("D-54：srt の箱の資格プロキシ", () => {
     expect(upstream.seen[0]?.headers.authorization).toBe("Bearer real-anthropic-token");
   });
 
+  it("D-79 の拒否：素通しでない Anthropic のホスト（トークンの更新先など）は、TLS をつながずに断り、判定にも渡さない", async () => {
+    const proxy = await start();
+    for (const host of ["platform.claude.com", "claude.ai", "console.anthropic.com"]) {
+      const refused = await connectTunnel(proxy.port, `${host}:443`).then(
+        () => null,
+        (e: unknown) => e,
+      );
+      expect(refused, host).toBeInstanceOf(ConnectRefused);
+      expect((refused as ConnectRefused).status, host).toBe(403);
+    }
+    const plain = await httpViaProxy({
+      proxyPort: proxy.port,
+      url: "http://platform.claude.com/v1/oauth/token",
+      method: "POST",
+      body: '{"refresh_token":"sk-ant-ort01-FAKE"}',
+    });
+    expect(plain.status).toBe(403);
+    expect(decided).toHaveLength(0);
+    expect(upstream.seen).toHaveLength(0);
+  });
+
+  it("D-79：素通しの宛先にした Anthropic のホストは、今までどおり中身を開かずにつなぐ", async () => {
+    const proxy = await start({
+      network: {
+        passthroughHosts: ["api.anthropic.com"],
+        gatewayPort,
+        onRequest: async (req) => {
+          decided.push(req);
+          return decide(req);
+        },
+      },
+    });
+    const res = await httpsViaProxy({
+      proxyPort: proxy.port,
+      ca: upstream.caPem,
+      host: "api.anthropic.com",
+      port: upstream.port,
+    });
+    expect(res.status).toBe(200);
+    expect(decided).toHaveLength(0);
+  });
+
   it("拒否：素通しの宛先でも、ほかのポートには CONNECT させない", async () => {
     const proxy = await start();
     await expect(connectTunnel(proxy.port, `${PASSTHROUGH}:${upstream.port + 1}`)).rejects.toThrow(

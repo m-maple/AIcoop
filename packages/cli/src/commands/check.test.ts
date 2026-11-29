@@ -46,7 +46,7 @@ describe("9.1 aicoop check：設定を検証し、エラーと警告を表示す
     const json = JSON.parse(r.stdout);
     expect(json).toMatchObject({ ok: true, errors: [], warnings: [] });
     expect(Array.isArray(json.readiness)).toBe(true);
-    expect(json.readiness.map((x: { id: string }) => x.id)).toContain("secret:anthropic");
+    expect(json.readiness.map((x: { id: string }) => x.id)).toContain("claude:login");
   });
 
   it("エラーがあれば、ファイル・場所・直し方つきで出し、終了コード 1", async () => {
@@ -122,10 +122,26 @@ describe("aicoop check の「準備の確認」（エラーにはしない）", 
     }
   });
 
-  it("登録した資格は ✓ になる。中身は出さない", async () => {
+  it("D-77：公式の Claude Code にログインしていれば ✓ になる", async () => {
+    cli.cleanup();
+    cli = createTestCli({
+      deps: {
+        claudeLogin: async () => ({
+          id: "claude:login",
+          ok: true,
+          message: "公式の Claude Code に、Claude のサブスクでログインしています",
+        }),
+      },
+    });
+    await cli.run(["init", "--name", "テスト商会"]);
+    const r = await cli.run(["check"]);
+    expect(r.stdout).toMatch(/✓ 公式の Claude Code に/);
+  });
+
+  it("D-77：前の版の資格 anthropic が残っていれば、消すように言う。中身は出さない", async () => {
     setSecret(secrets(), "anthropic", "anthropic_oauth", { token: "sk-ant-oat01-SECRETVALUE" });
     const r = await cli.run(["check"]);
-    expect(r.stdout).toMatch(/✓ .*anthropic/);
+    expect(r.stdout).toContain("aicoop secret rm anthropic");
     expect(r.stdout).not.toContain("SECRETVALUE");
   });
 

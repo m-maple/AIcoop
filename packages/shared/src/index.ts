@@ -29,6 +29,15 @@ export type {
   ProxyDecision,
 } from "./box.ts";
 export { canonicalJson } from "./canonical-json.ts";
+// Claude のログイン（公式の Claude Code に、オーナーが自分でログインしたもの。5.4.1、D-77〜D-79）
+export {
+  CLAUDE_CREDENTIALS_FILE,
+  CLAUDE_TOKEN_MASK,
+  type ClaudeAuthStatus,
+  isUnpassedAnthropicHost,
+  maskClaudeTokens,
+  parseClaudeAuthStatus,
+} from "./claude-login.ts";
 export * from "./config/index.ts";
 export { type ConfigIssue, isError, type ParseResult } from "./config-issue.ts";
 export {
@@ -115,15 +124,6 @@ export {
   summaryKindSchema,
   validateServiceCatalog,
 } from "./service.ts";
-// claude setup-token の画面から、トークンとログイン用の URL を取り出す（CL-24、5.14 の3の2）
-export {
-  extractLoginUrl,
-  extractSetupToken,
-  extractSetupTokenError,
-  isClaudeLoginUrl,
-  setupTokenArgv,
-  visibleText,
-} from "./setup-token.ts";
 export {
   canTransitionTask,
   isTaskStatus,
@@ -131,3 +131,5 @@ export {
   TASK_STATUSES,
   type TaskStatus,
 } from "./task-state.ts";
+// 端末の画面の記録を見える文字にする（箱のイメージを作るときのログ。5.14 の3の4）
+export { visibleText } from "./terminal-text.ts";

@@ -5,6 +5,7 @@
  * 制御サーバーの本体は `daemon-entry.ts` の1か所から読み込む。
  */
 import { existsSync } from "node:fs";
+import { defaultClaudeLoginHost } from "@aicoop/daemon";
 import { probeDaemon } from "../api/client.ts";
 import type { CommandInput } from "../command.ts";
 import { CliError } from "../errors.ts";
@@ -57,6 +58,8 @@ export async function run(input: CommandInput): Promise<number> {
       home,
       startRun: entry.startRun,
       drivers,
+      // D-77・D-78：オーナーが公式の Claude Code にログインした場所（~/.claude か CLAUDE_CONFIG_DIR）
+      claudeLogin: defaultClaudeLoginHost(ctx.userHome, ctx.env),
       logToStdout: !background,
       // 準備の画面（5.14 の3の4）のイメージ作り。Gondolin は daemon から直接呼ばない（4.4）
       setup: { runImageBuild: ctx.deps.runImageBuild },

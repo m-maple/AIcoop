@@ -10,6 +10,7 @@ import type {
 import { verifyAuditLog } from "../db/audit.ts";
 import { openStateDb } from "../db/open.ts";
 import { aicoopPaths } from "../paths.ts";
+import { fakeClaudeLoginNear } from "../testing/claude-login.ts";
 import { createTestCompany } from "../testing/company.ts";
 import { unusedVmDriver } from "../testing/daemon.ts";
 import { fakeStartRun, flushMicrotasks } from "../testing/fake-start-run.ts";
@@ -30,6 +31,7 @@ describe("結合：雛形の会社で daemon を動かす", () => {
     const paths = aicoopPaths(company.home);
     const fake = fakeStartRun();
     const daemon = await startDaemon({
+      claudeLogin: fakeClaudeLoginNear(company.home),
       home: company.home,
       startRun: fake.startRun,
       drivers: { vm: unusedVmDriver },

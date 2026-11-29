@@ -102,6 +102,7 @@ export async function checkReadiness(
       },
       // D-81・D-83：gh のログインとスコープ（トークンは読まない）
       gh: { status: (hostname) => ctx.deps.ghStatus(hostname) },
+      claudeLogin: () => ctx.deps.claudeLogin(),
     },
     home,
     config,

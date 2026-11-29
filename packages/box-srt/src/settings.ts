@@ -4,7 +4,9 @@
  * - ネットワーク：srt 自身のプロキシは使わず、箱の資格プロキシ（proxy.ts）のポートを `httpProxyPort`・
  *   `socksProxyPort` に渡す。箱の中からつなげるのはそのポートだけになる（5.1.4、D-54）。許可リスト
  *   （`anthropic_passthrough_hosts` と道具ゲート）は、srt のネットワークの制限を有効にするために書く
- * - 書き込み：作業フォルダ・ホーム（BoxSpec の書き込めるマウント）と、箱の一時フォルダだけ
+ * - 書き込み：作業フォルダ・ホーム（BoxSpec の書き込めるマウント）と、箱の一時フォルダだけ。
+ *   `readOnlyFiles`（オーナーの Claude のログインのハードリンク。D-78）は、書き込めるマウントの中でも
+ *   `denyWrite` にする（bubblewrap は読み取り専用で重ねるので、書き換え・削除・置き換えができない）
  * - 読み取り：`/` から禁止し（`denyRead`。`daemon.home` とオーナーのホームも重ねて禁止する）、マウント・一時
  *   フォルダ・渡されたフォルダ（OS の要るもの（readable.ts）・ホストの道具・CA）だけを許す（`allowRead`。D-56）。
  *   sandbox-runtime 0.0.83 は、Linux では `/` の直下の項目のうち `allowRead` が覆わないものをすべて隠し
@@ -81,6 +83,16 @@ export function buildSrtSettings(input: SrtSettingsInput): SrtSettings {
   assertSafePath(input.tmpDir, "一時フォルダのパス");
   for (const path of input.denyRead) assertSafePath(path, "読めなくするパス");
   for (const path of input.allowRead) assertSafePath(path, "読めるようにするパス");
+  // D-78：書けなくするファイルは、書き込めるマウントの中（そのものではない）だけ
+  const readOnlyFiles = spec.readOnlyFiles ?? [];
+  for (const path of readOnlyFiles) {
+    assertSafePath(path, "書けなくするファイルのパス");
+    if (!writable.some((dir) => path.startsWith(`${dir}/`))) {
+      throw new TypeError(
+        `書けなくするファイル（${JSON.stringify(path)}）が、書き込めるマウントの中にありません`,
+      );
+    }
+  }
   // D-56：許すものが、丸ごと禁止する木や、禁止したフォルダそのもの・その上であってはならない
   for (const path of [...writable, ...readable, input.tmpDir, ...input.allowRead]) {
     assertNotWhole(path, input.denyRead);
@@ -107,7 +119,7 @@ export function buildSrtSettings(input: SrtSettingsInput): SrtSettings {
       denyRead: unique(["/", ...input.denyRead]),
       allowRead: unique([...writable, ...readable, input.tmpDir, ...input.allowRead]),
       allowWrite: unique([...writable, input.tmpDir]),
-      denyWrite: [],
+      denyWrite: unique(readOnlyFiles),
     },
     allowNestedUserNamespaces: false,
     enableWeakerNestedSandbox: false,

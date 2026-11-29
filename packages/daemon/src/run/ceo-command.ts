@@ -142,9 +142,10 @@ export function ceoMcpConfig(gatewayPort: number, gatewayToken: string): Record<
 /**
  * CEO の `claude` に渡す環境変数（CE-4）。daemon の環境変数は引き継がない（ホストの箱なしのドライバーが
  * PATH などの最小限だけを足す）。`HOME` と Claude Code の設定の場所は、CEO のホーム（5.11 の2）。
- * `IS_SANDBOX` は付けない（CEO は箱の中ではない）
+ * `IS_SANDBOX` は付けない（CEO は箱の中ではない）。Claude のログインは環境変数では渡さない
+ * （`CLAUDE_CONFIG_DIR` の `.credentials.json` が、オーナーのログインのハードリンク。D-78）
  */
-export function ceoExecEnv(anthropicToken: string, home: string): Record<string, string> {
+export function ceoExecEnv(home: string): Record<string, string> {
   return {
     HOME: home,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
@@ -152,7 +153,6 @@ export function ceoExecEnv(anthropicToken: string, home: string): Record<string,
     DISABLE_TELEMETRY: "1",
     DISABLE_ERROR_REPORTING: "1",
     DISABLE_AUTOUPDATER: "1",
-    CLAUDE_CODE_OAUTH_TOKEN: anthropicToken,
   };
 }
 

@@ -50,4 +50,16 @@ describe("11.5：ログに書く前に、本物の資格と仮の札を伏せ字
     const redact = createRedactor([]);
     expect(redact('{"type":"system"}')).toBe('{"type":"system"}');
   });
+
+  it("D-79：値を知らない Claude のログインのトークン（アクセス・更新）も、形で伏せ字になる", () => {
+    const redact = createRedactor([]);
+    const line = JSON.stringify({
+      text: "cat .credentials.json",
+      out: '{"accessToken":"sk-ant-oat01-UNKNOWNaccess0123","refreshToken":"sk-ant-ort01-UNKNOWNrefresh0123"}',
+    });
+    const out = redact(line);
+    expect(out).not.toContain("UNKNOWNaccess0123");
+    expect(out).not.toContain("UNKNOWNrefresh0123");
+    expect(() => JSON.parse(out)).not.toThrow();
+  });
 });

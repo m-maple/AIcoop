@@ -3,7 +3,9 @@
  * `aicoop daemon` から起こしたときも同じものを使う（CLI の `which` と同じ探し方）。
  */
 import { accessSync, constants, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
+import { claudeLoginItem, defaultClaudeLoginHost, findClaudeCommand } from "../claude/login.ts";
 import { defaultWindowsHost } from "../host-tools/windows.ts";
 import type { ReadinessHost } from "./readiness.ts";
 
@@ -36,6 +38,19 @@ export function canAccess(path: string): boolean {
   }
 }
 
+/** 準備の確認の Claude へのログインの項目（D-77）を、このプロセスの OS・環境変数で確かめる */
+export function defaultClaudeLoginCheck(
+  userHome: string = homedir(),
+  env: NodeJS.ProcessEnv = process.env,
+): ReadinessHost["claudeLogin"] {
+  return () =>
+    claudeLoginItem({
+      host: defaultClaudeLoginHost(userHome, env),
+      claude: findClaudeCommand((command) => which(command, env), userHome),
+      env,
+    });
+}
+
 export function defaultReadinessHost(now: () => Date): ReadinessHost {
   return {
     platform: process.platform,
@@ -44,5 +59,6 @@ export function defaultReadinessHost(now: () => Date): ReadinessHost {
     canAccess,
     now,
     windowsHost: defaultWindowsHost(),
+    claudeLogin: defaultClaudeLoginCheck(),
   };
 }

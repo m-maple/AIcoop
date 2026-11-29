@@ -3,14 +3,16 @@
  *
  * 流れ：
  * 1. queued のタスクを読み、社員・箱の部署・役職・箱の種類を決める → `starting`
- * 2. 始められるかを確かめる（vm の箱のドライバー、Claude のログインの資格、箱のイメージ）
+ * 2. 始められるかを確かめる（vm の箱のドライバー、オーナーの Claude のログイン（D-77）、箱のイメージ）
  * 3. 道具ゲートを開き（ポート）、実行を作る（run_id）
- * 4. 掃除（5.4.4）→ 資格を用意（5.2.8）→ ホームの CLAUDE.md・settings.json（5.4.3）→
+ * 4. 掃除（5.4.4）→ 資格を用意（5.2.8）→ ホームの CLAUDE.md・settings.json（5.4.3）・
+ *    オーナーの Claude のログインのハードリンク（D-78）→
  *    `runtime/<run_id>/`（mcp.json・管理設定・スキル。5.1.7、5.3.6、5.3.8）
  * 5. 箱を起こす（監査ログ `box.lifecycle` start）→ `running` → `claude -p`（5.4.2）
  * 6. stream-json を1行ずつ記録（伏せ字。11.5）し、セッション（5.4.5）と利用枠（5.4.6）を読む
  * 7. 終わったら結果を決める（5.5.6・5.5.5・5.4.6）
- * 8. 必ず（例外のときも）箱を壊す（`box.lifecycle` stop）・ゲートを閉じる・`runtime/<run_id>/` を消す・
+ * 8. 必ず（例外のときも）箱を壊す（`box.lifecycle` stop）・ゲートを閉じる・`runtime/<run_id>/` と
+ *    ログインのハードリンクを消す・
  *    実行を終える。そのあとでタスクを終わりの状態にする（箱が残っているうちに、同じ部署の次の実行が
  *    始まらないように）
  *
@@ -38,6 +40,7 @@ import {
   USAGE_RETRY_DELAY_MS,
 } from "@aicoop/shared";
 import type { Logger } from "pino";
+import { checkClaudeLogin, linkClaudeLogin, removeClaudeLoginLink } from "../claude/login.ts";
 import { appendAudit } from "../db/audit.ts";
 import { activeGrantsFor } from "../db/grants.ts";
 import { createRun, finishRun, setRunSessionId } from "../db/runs.ts";
@@ -67,7 +70,7 @@ import { connectUpstreamTools, type UpstreamTools } from "../gateway/upstream.ts
 import type { HoldDeps } from "../holds/deps.ts";
 import { holdResultsForRun } from "../holds/results.ts";
 import { createProxyHandler } from "../proxy/decide.ts";
-import { CredentialError, prepareBoxSecrets, readAnthropicToken } from "../secrets/issue.ts";
+import { CredentialError, prepareBoxSecrets } from "../secrets/issue.ts";
 import { deliverStagedInbox } from "../tickets/inbox.ts";
 import { checkRunnableMember } from "../triggers/runnable.ts";
 import { ceoClaudeArgv, ceoExecEnv } from "./ceo-command.ts";
@@ -164,6 +167,8 @@ class RunExecution {
   runId: string | null = null;
 
   readonly #env: RunEnvironment;
+  /** ログインのハードリンクを作った社員のホームの `.claude`（D-78。#teardown で消す） */
+  #loginLinkDir: string | null = null;
   readonly #config: CompanyConfig;
   readonly #task: Task;
   readonly #member: ResolvedMember | null;
@@ -313,9 +318,10 @@ class RunExecution {
             : "この PC では vm の箱を動かせません（vm の箱のドライバーがありません）。Gondolin は Linux（KVM が使えること）と macOS で動きます。Windows では WSL2 の中で aicoop daemon を動かしてください",
       );
     }
-    const anthropic = readAnthropicToken(this.#env.paths.secrets);
-    if (!anthropic.ok) throw new RunFailure(anthropic.error);
-    this.#redact = createRedactor([anthropic.token]);
+    // 5.4.1・D-77：オーナーが公式の Claude Code にログインしているか（中身は開かない）
+    const login = checkClaudeLogin(this.#env.claudeLogin);
+    if (!login.ok) throw new RunFailure(`${login.message}。${login.hint}`);
+    this.#redact = createRedactor([]);
     const image = kind === "vm" ? this.#image(member) : undefined;
     const prompts = this.#prompts();
     this.#checkStop();
@@ -347,7 +353,7 @@ class RunExecution {
             logger: this.#log,
           });
     const upstream = this.#upstream;
-    if (upstream !== null) this.#redact = createRedactor([anthropic.token, ...upstream.secrets]);
+    if (upstream !== null) this.#redact = createRedactor([...upstream.secrets]);
     this.#checkStop();
 
     // 道具ゲートを開いてから実行を作る（実行にはゲートのポートを書く）
@@ -466,7 +472,6 @@ class RunExecution {
         : await this.#prepareSecrets(effective);
     // 道具ゲートのトークンは本物の資格ではないが、ホストのほかのプロセスに知られないようログでは伏せる
     this.#redact = createRedactor([
-      anthropic.token,
       ...prepared.realValues,
       ...(upstream?.secrets ?? []),
       this.#gateway.token,
@@ -501,6 +506,12 @@ class RunExecution {
             workDir: kind === "srt" ? hostWork : GUEST_PATHS.work,
           }) + missingSecretsNote(prepared.missing);
     writeHomeClaudeFiles(hostHome, buildClaudeMd({ ...prompts, toolsAndRules }));
+    // D-78：オーナーのログインのファイルを、社員のホームの .claude にハードリンクで見せる（写さない）。
+    // 箱の中では書けなくする（BoxSpec.readOnlyFiles）。実行が終わったら消す（#teardown）
+    const claudeDir = join(hostHome, ".claude");
+    const linked = linkClaudeLogin(this.#env.claudeLogin, claudeDir);
+    if (!linked.ok) throw new RunFailure(linked.message);
+    this.#loginLinkDir = claudeDir;
     let ceoFiles: { mcpConfigPath: string; settingsPath: string } | null = null;
     let srtFiles: { mcpConfigPath: string; settingsPath: string } | null = null;
     if (kind === "none") {
@@ -598,6 +609,8 @@ class RunExecution {
                 groupId: this.#groupId,
                 memberId: member.id,
               }),
+              // D-78：オーナーのログインのハードリンクは、書き込めるホームの中でも書けなくする
+              readOnlyFiles: [linked.path],
               env: {},
               secrets: prepared.secrets,
               network: proxyNetwork(),
@@ -615,6 +628,7 @@ class RunExecution {
                 groupId: this.#groupId,
                 memberId: member.id,
               }),
+              readOnlyFiles: [GUEST_PATHS.credentials],
               env: { ...BOX_ENV },
               secrets: prepared.secrets,
               network: proxyNetwork(),
@@ -688,10 +702,10 @@ class RunExecution {
             });
     const execEnv =
       kind === "none"
-        ? ceoExecEnv(anthropic.token, hostHome)
+        ? ceoExecEnv(hostHome)
         : kind === "srt"
-          ? srtExecEnv(anthropic.token, hostHome)
-          : claudeExecEnv(anthropic.token);
+          ? srtExecEnv(hostHome)
+          : claudeExecEnv();
     this.#execCwd = kind === "vm" ? GUEST_PATHS.work : hostWork;
     await this.#runClaude(this.#box, argv(resume), execEnv);
     // 5.4.5 の5 の考え方：前のセッションのファイルが無い・読めないなら、新しいセッションで1回だけやり直す
@@ -1039,6 +1053,11 @@ class RunExecution {
       } catch (error) {
         this.#log.error({ err: this.#safeError(error) }, "箱を壊せませんでした");
       }
+    }
+    if (this.#loginLinkDir !== null) {
+      // D-78：社員のホームのログインの名前だけを消す（オーナーのファイルは残る）
+      removeClaudeLoginLink(this.#loginLinkDir);
+      this.#loginLinkDir = null;
     }
     if (this.#gateway !== null) {
       await this.#gateway.close().catch(() => {});

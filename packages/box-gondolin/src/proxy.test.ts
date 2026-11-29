@@ -262,6 +262,42 @@ describe("資格プロキシに渡す ProxiedRequest", () => {
   });
 });
 
+describe("D-79：素通しでない Anthropic のホスト", () => {
+  it("拒否：トークンの更新先（platform.claude.com）などは、判定に渡さず・本文を読まずに 403", async () => {
+    const { hooks, seen } = setup();
+    for (const url of [
+      "https://platform.claude.com/v1/oauth/token",
+      "https://claude.ai/api/x",
+      "https://console.anthropic.com/v1/oauth/token",
+      "http://claude.com/",
+    ]) {
+      const body = new ReadableStream({
+        pull() {
+          throw new Error("本文を読んではならない");
+        },
+      });
+      const out = await send(
+        hooks,
+        new Request(url, {
+          method: "POST",
+          body,
+          duplex: "half",
+        } as RequestInit),
+      );
+      expect(out, url).toBeInstanceOf(Response);
+      expect((out as Response).status, url).toBe(403);
+      expect(await (out as Response).text()).toContain("not_allowed");
+    }
+    expect(seen).toHaveLength(0);
+  });
+
+  it("ほかのホストは今までどおり判定する", async () => {
+    const { hooks, seen } = setup();
+    await send(hooks, new Request("https://api.github.com/repos/a/b"));
+    expect(seen).toHaveLength(1);
+  });
+});
+
 describe("判定の失敗は拒否側に倒す", () => {
   function expectDeny(out: Request | Response, reason: string) {
     expect(out).toBeInstanceOf(Response);

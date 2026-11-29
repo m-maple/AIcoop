@@ -74,9 +74,9 @@ export function claudeArgv(input: ClaudeCommandInput): string[] {
 }
 
 /**
- * `claude` の実行に渡す環境変数。Claude のログインのトークンは、P-2 の唯一の例外として本物を渡す（5.4.1 の2）。
- * 箱全体の環境変数ではなく、この実行にだけ渡す。
+ * `claude` の実行に渡す環境変数。Claude のログインは環境変数では渡さない：箱の中の Claude Code は、
+ * ホームの `.claude/.credentials.json`（オーナーのログインのハードリンク。読めるだけ）を自分で読む（5.4.1 の2、D-78）
  */
-export function claudeExecEnv(anthropicToken: string): Record<string, string> {
-  return { ...BOX_ENV, CLAUDE_CODE_OAUTH_TOKEN: anthropicToken };
+export function claudeExecEnv(): Record<string, string> {
+  return { ...BOX_ENV };
 }

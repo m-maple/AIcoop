@@ -55,8 +55,6 @@ export type ApiErrorCode =
   | "config_invalid"
   /** この PC ではできない（claude・script がない、Windows でイメージを作るなど。準備の画面。SU-） */
   | "unavailable"
-  /** Claude へのログインが失敗した（setup-token が失敗した・トークンを読み取れない。何も作っていない。5.14 の3の2） */
-  | "login_failed"
   /** 変更を作ったあとで、ファイル・資格が書き換えられた（設定・資格の画面。5.14 の4の4）。何も書いていない */
   | "conflict"
   | "internal"
@@ -879,40 +877,6 @@ export interface SetupStep {
   readonly items: readonly SetupItem[];
 }
 
-/** Claude へのログインの状態（5.14 の3の2） */
-export type ClaudeLoginState =
-  /** setup-token を起こして、ログイン用の URL を待っている */
-  | "starting"
-  /** URL を出した。コードの貼り付けを待っている */
-  | "waiting_code"
-  /** コードを渡した。トークンを待っている */
-  | "exchanging"
-  /** トークンを受け取り、資格の変更（署名を待つ）を作った */
-  | "done"
-  | "failed"
-  | "cancelled"
-  /** 始めてから10分たったので取り消した */
-  | "expired";
-
-export interface ClaudeLoginView {
-  readonly id: string;
-  readonly state: ClaudeLoginState;
-  /** ログイン用の URL（`waiting_code` のときだけ） */
-  readonly url: string | null;
-  readonly started_at: string;
-  /** 始めてから10分 */
-  readonly expires_at: string;
-  /** 失敗・取り消しの説明（利用者に見せる日本語。トークン・画面の中身は含めない） */
-  readonly message: string | null;
-  /** `done` のとき：資格 `anthropic`（`anthropic_oauth`）の変更。署名するまで資格は変わらない */
-  readonly change: CreateSecretChangeResponse | null;
-}
-
-/** `POST /setup/claude-login/{id}/code` */
-export interface ClaudeLoginCodeRequest {
-  readonly code: string;
-}
-
 /** 箱のイメージを作る状態（5.14 の3の4） */
 export type ImageBuildState = "running" | "succeeded" | "failed";
 
@@ -948,6 +912,18 @@ export interface GhLoginView {
   readonly scopes: readonly string[] | null;
 }
 
+/** 準備の画面の Claude へのログインの段階に出すもの（5.14 の3の2、D-77）。トークン・メールアドレスは含めない */
+export interface SetupClaudeView {
+  /** この OS で、公式の Claude Code のログインを箱に渡せるか（macOS はまだ。D-77） */
+  readonly supported: boolean;
+  /** ログインする場所（Windows のランチャーから開いたときも、WSL2 の Ubuntu の中） */
+  readonly where: "wsl" | "host";
+  /** ログインのコマンド（`claude auth login`） */
+  readonly login_command: string;
+  /** 前の版で登録した資格 `anthropic`（setup-token のトークン）が残っている。消して取り消すように知らせる */
+  readonly legacy_secret: boolean;
+}
+
 /** `GET /setup` */
 export interface SetupResponse {
   /** 4つの段階がすべて済んだ */
@@ -973,7 +949,8 @@ export interface SetupResponse {
     /** GitHub CLI（gh）のログインの状態（トークンは含まない。確かめられなければ null。D-81・D-83） */
     readonly gh: GhLoginView | null;
   };
-  readonly claude_login: ClaudeLoginView | null;
+  /** Claude へのログイン（オーナーが公式の Claude Code に自分でログインしたか。5.14 の3の2、D-77） */
+  readonly claude: SetupClaudeView;
   readonly image_build: ImageBuildView | null;
 }
 
@@ -987,10 +964,6 @@ export interface SetupRepositoriesRequest {
   readonly repositories: readonly string[];
 }
 
-/** Claude へのログインを始めてから取り消すまで */
-export const CLAUDE_LOGIN_TTL_MS = 10 * 60 * 1000;
-/** 貼り付けるコードの長さの上限 */
-export const MAX_LOGIN_CODE_CHARS = 512;
 /** 会社の名前の長さの上限 */
 export const MAX_COMPANY_NAME_CHARS = 100;
 /** 準備の画面で一度に入れられるリポジトリの数 */
@@ -999,34 +972,6 @@ export const MAX_SETUP_REPOSITORIES = 20;
 export const MAX_IMAGE_BUILD_LINES = 200;
 /** 1行の長さの上限（超えた分は切る） */
 export const MAX_IMAGE_BUILD_LINE_CHARS = 500;
-
-/** ログイン用の URL として受け入れるホスト（Claude のアカウントのログイン） */
-const LOGIN_HOSTS: ReadonlySet<string> = new Set(["claude.ai", "claude.com"]);
-const MAX_LOGIN_URL_CHARS = 4096;
-const PRINTABLE_ASCII = /^[!-~]+$/;
-
-/**
- * Claude へのログイン用の URL か：`https://claude.ai/…/oauth/authorize…`（claude.com も）。ほかのホスト・ポート・
- * ユーザー名つき・空白や制御の文字を含むものは受け入れない。daemon が setup-token の画面から読み取るときと、
- * 承認アプリが開く前の両方で確かめる（拒否側に倒す）
- */
-export function isClaudeLoginUrl(value: string): boolean {
-  if (value.length > MAX_LOGIN_URL_CHARS || !PRINTABLE_ASCII.test(value)) return false;
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    return false;
-  }
-  return (
-    url.protocol === "https:" &&
-    LOGIN_HOSTS.has(url.hostname) &&
-    url.port === "" &&
-    url.username === "" &&
-    url.password === "" &&
-    url.pathname.includes("/oauth/authorize")
-  );
-}
 
 /** 雛形の GitHub のユーザー名・組織名（groups.yaml の `your-org/*`） */
 export const PLACEHOLDER_GITHUB_OWNER = "your-org";

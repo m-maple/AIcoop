@@ -32,7 +32,8 @@ const MAX_INPUT_BYTES = 64 * 1024;
 
 const SHAPES: Readonly<Record<SecretKind, string>> = {
   static_token: '{"token": "..."}、またはトークンだけ',
-  anthropic_oauth: '{"token": "..."}、またはトークンだけ（claude setup-token で作ったもの）',
+  anthropic_oauth:
+    "（もう登録できません。aicoop login で公式の Claude Code にログインします。D-77）",
   github_app: '{"app_id": 123, "installation_id": 456, "private_key": "-----BEGIN ..."}',
   google_oauth: '{"client_id": "...", "client_secret": "...", "refresh_token": "..."}',
 };
@@ -48,6 +49,12 @@ function checkId(value: string): string {
 
 function checkKind(value: string): SecretKind {
   const parsed = secretKindSchema.safeParse(value);
+  if (parsed.success && parsed.data === "anthropic_oauth") {
+    // D-77：Claude へのログインは公式の Claude Code が持つ。AIcoop はトークンを預からない
+    throw new UsageError("anthropic_oauth（Claude のトークン）の資格は、もう登録できません", [
+      "Claude へのログインは aicoop login（公式の claude auth login）で行います（設計書 D-77）",
+    ]);
+  }
   if (parsed.success) return parsed.data;
   if (value === "gh_cli") {
     // D-81：gh のログインは写さない。登録がなければ使う
@@ -72,7 +79,7 @@ function parseInput(kind: SecretKind, raw: string): unknown {
       `形：${SHAPES[kind]}`,
     ]);
   }
-  const tokenOnly = kind === "static_token" || kind === "anthropic_oauth";
+  const tokenOnly = kind === "static_token";
   if (tokenOnly && !/^[{["]/.test(text)) {
     if (/\s/.test(text)) {
       throw new UsageError("トークンに空白や改行が入っています（中身は表示しません）", [
@@ -233,7 +240,9 @@ export async function runList(input: CommandInput): Promise<number> {
   }
   if (entries.length === 0) {
     out.line("資格はまだ登録されていません。");
-    out.line("  Claude のトークン：aicoop login（ブラウザで Claude にログインする）");
+    out.line(
+      "  Claude へのログインは資格ではありません：aicoop login（公式の Claude Code でログインする）",
+    );
     out.line("  使うサービスの資格は、aicoop check で確かめられます");
     return EXIT.ok;
   }
@@ -300,7 +309,7 @@ export async function runRm(input: CommandInput): Promise<number> {
   if (entry.kind === "anthropic_oauth") {
     out.line(
       out.style.dim(
-        "    トークンそのものを無効にするには、Anthropic のアカウント設定で取り消してください",
+        "    トークンそのものを無効にするには、Claude のアカウントの設定で取り消してください（いまの Claude へのログインは aicoop login。D-77）",
       ),
     );
   }

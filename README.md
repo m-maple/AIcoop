@@ -21,7 +21,7 @@
 必要なもの：Node.js 24 LTS、pnpm 11、Linux か macOS、この PC に入れた Claude Code（`claude`）。
 既定の箱（`srt`）には、Linux では bubblewrap・socat・ripgrep（Debian・Ubuntu なら `sudo apt install bubblewrap socat ripgrep`）、macOS では ripgrep が要ります。
 `box: vm` と書いた部署（microVM）を動かすときだけ、QEMU と、Linux では KVM・イメージを作る道具（`mke2fs`・`cpio`・`lz4`。`sudo apt install qemu-system-x86 e2fsprogs cpio lz4`）が要ります。足りないものは `aicoop check` が教えます。
-Claude Code は、制御サーバーと同じ場所に入れます（`curl -fsSL https://claude.ai/install.sh | bash`。`~/.local/bin/claude` に入ります）。Claude へのログイン（`claude setup-token`）は、制御サーバーがこの `claude` を動かして行います。
+Claude Code は、制御サーバーと同じ場所に入れます（`curl -fsSL https://claude.ai/install.sh | bash`。`~/.local/bin/claude` に入ります）。Claude へのログインは、あなた自身がこの公式の Claude Code で行います（`claude auth login`、または `claude` を起動して `/login`）。ログインは Claude Code が `~/.claude` に保存し、AIcoop はトークンを受け取りません。AI 社員は、仕事のたびに、そのログインを読めるだけの形で使います（設計書 5.4.1、D-77・D-78）。macOS では、Claude Code がログインをキーチェーンに置くので、まだ AI 社員を動かせません。
 
 Windows では、WSL2 の中で動かします（設計書 4.3。Windows 11 の WSL2 で箱が動くことを確かめました。16章 V-3）。
 
@@ -85,7 +85,7 @@ alias aicoop="node $PWD/packages/cli/bin/aicoop.ts"   # または、リポジト
 
 aicoop init --name "サンプル商会"   # ~/.aicoop に雛形を作る。次にすることが番号つきで出ます
 # ~/.aicoop/groups.yaml の your-org を、自分の GitHub のユーザー名か組織名に書き換える
-aicoop login                        # Claude にログインする（ブラウザが開く。トークンは AIcoop が受け取って保存。最初の1回だけ）
+aicoop login                        # 公式の Claude Code でログインする（claude auth login を動かすだけ。トークンは AIcoop に来ない）
 sudo apt install gh && gh auth login # GitHub にログインする（GitHub CLI。AIcoop はこのログインを使い、トークンは写さない）
 #   （範囲を絞りたいなら、代わりに aicoop secret set github --kind github_app < github-app.json、
 #     または fine-grained の個人アクセストークンを --kind static_token で登録する。登録すればそちらを使う）
@@ -122,8 +122,10 @@ aicoop open                            # 制御サーバーを起こし、この
 - PC でもパスキーを使いたいときは、`aicoop.yaml` に `approver: { local_passkey: true }` を書いて `aicoop reload` し、`aicoop pair --local` で登録します（出た URL をブラウザで開き、コードと端末の名前を入れてパスキーを作り、6桁の数字がターミナルと同じか確かめて y を押します）。
 - スマホ（中継。P3）は、この設定にかかわらず、いつもパスキーで登録・ログイン・署名します。
 
-- いちばん簡単なのは、ランチャー（Windows はスタートメニューの「AIcoop」、macOS・Linux は `aicoop open`）から開き、出てくる「準備」の画面で上から順に進めることです（設計書 5.14 の3）。会社の名前 → Claude へのログイン（ボタンで開いたブラウザでログインし、出たコードを貼る）→ GitHub（Ubuntu で `gh auth login` してから「確かめ直す」。トークン・GitHub App を貼り付けてもよい）と触ってよいリポジトリ → 箱のイメージ、の順に、ターミナルを開かずに用意できます。設定・資格を変えるものは、どれも確かめの窓（パスキーを使う設定ではパスキーの署名）を通してから保存します。準備の画面は、ナビの「準備」から何度でも開き直せます。
-- Claude へのログインは、ボタンを押すたびに新しい URL を作ります。前に開いたタブの URL で出たコードは使えません。Claude がコードを受け付けなかったときは、その理由（Claude の文言）を出して止めるので、もう一度「Claude にログインする」から始めてください。それでもうまくいかないときは、制御サーバーと同じ場所（Windows なら Ubuntu の中）のターミナルで `claude setup-token` を実行し、出たトークンを「資格」の画面で ID `anthropic`・種類「Claude のトークン（anthropic_oauth）」として登録できます。
+- いちばん簡単なのは、ランチャー（Windows はスタートメニューの「AIcoop」、macOS・Linux は `aicoop open`）から開き、出てくる「準備」の画面で上から順に進めることです（設計書 5.14 の3）。会社の名前 → Claude へのログイン（画面の手順どおり、Ubuntu などのターミナルで `claude auth login` を実行してから「ログインしたので確かめる」）→ GitHub（Ubuntu で `gh auth login` してから「確かめ直す」。トークン・GitHub App を貼り付けてもよい）と触ってよいリポジトリ → 箱のイメージ、の順に、ターミナルを開かずに用意できます。設定・資格を変えるものは、どれも確かめの窓（パスキーを使う設定ではパスキーの署名）を通してから保存します。準備の画面は、ナビの「準備」から何度でも開き直せます。
+- Claude へのログインは、制御サーバーと同じ場所（Windows なら WSL2 の Ubuntu の中）で行います。Windows に入っている Claude Code のログインは使いません。ログインの期限が切れて AI 社員の仕事が認証で失敗したら、その場所で `claude` を一度起動すると、Claude Code が自分でログインを更新します（箱の中の Claude Code には更新させません。設計書 D-79）。
+- 前の版で登録した資格 `anthropic`（`claude setup-token` のトークン）は、もう使いません。`aicoop secret rm anthropic`（か「資格」の画面）で消し、Claude のアカウントの設定で、そのトークンを取り消してください。
+- AI 社員の箱の中からは、ログインのトークン（更新のトークンを含む）が読めます。乗っ取りが疑わしいときは、Claude のアカウントの設定で Claude Code のログインを取り消し、`claude auth logout` のあと `claude auth login` でログインし直してください（設計書 10.2、D-80）。
 - `aicoop open` なら、ここまでを1つで行います（設定がなければ雛形を作り、制御サーバーを起動し、承認アプリを開きます。パスキーを使う設定では、端末がなければコードを入れた URL をブラウザで開いて登録から始めます。ブラウザは macOS は `open`、Linux は `xdg-open`、WSL は `wslview` があれば開き、なければ URL を出します）。
 - 開き直すときも `aicoop open` から開きます（ログインのリンクは1回限りなので、ブックマークからは入れません）。パスキーを使う設定では `http://localhost:7070/app/` を開き、パスキーでログインします。`127.0.0.1` ではパスキーを使えないので、`localhost` で開いてください。
 - 画面：承認待ち（期限の近いものから）・承認待ちの詳細（要約・部長のコメント・元のリクエスト全体）・稼働状況（手動のタスクもここから）・利用枠・記録（監査ログ）・端末。

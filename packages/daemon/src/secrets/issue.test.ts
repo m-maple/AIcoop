@@ -11,7 +11,6 @@ import {
   githubPermissionsFor,
   githubRepositoriesFor,
   prepareBoxSecrets,
-  readAnthropicToken,
 } from "./issue.ts";
 import { setSecret } from "./store.ts";
 
@@ -470,28 +469,5 @@ describe("GitHub App の権限とリポジトリの絞り方", () => {
     const jwt = githubAppJwt("Iv1.abc", PEM, NOW);
     const payload = JSON.parse(Buffer.from(jwt.split(".")[1] as string, "base64url").toString());
     expect(payload.iss).toBe("Iv1.abc");
-  });
-});
-
-describe("5.4.1：Claude のログインのトークン", () => {
-  it("anthropic_oauth の資格を読む", () => {
-    setSecret(secretsPath, "anthropic", "anthropic_oauth", { token: "sk-ant-oat01-REAL" });
-    expect(readAnthropicToken(secretsPath)).toEqual({ ok: true, token: "sk-ant-oat01-REAL" });
-  });
-
-  it("無ければ、登録のしかたが分かる日本語のエラー", () => {
-    const result = readAnthropicToken(secretsPath);
-    expect(result.ok).toBe(false);
-    expect(!result.ok && result.error).toMatch(
-      /aicoop login.*aicoop secret set anthropic --kind anthropic_oauth/,
-    );
-  });
-
-  it("種類が違えば（static_token など）エラー。値は出さない", () => {
-    setSecret(secretsPath, "anthropic", "static_token", { token: "sk-ant-WRONGKIND" });
-    const result = readAnthropicToken(secretsPath);
-    expect(result.ok).toBe(false);
-    expect(!result.ok && result.error).toMatch(/anthropic_oauth/);
-    expect(!result.ok && result.error).not.toMatch(/WRONGKIND/);
   });
 });

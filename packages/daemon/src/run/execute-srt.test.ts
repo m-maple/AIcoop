@@ -131,7 +131,11 @@ describe("5.1.2・R-6 を外す：srt の部署の社員を srt の箱で動か�
     const call = srt.lastBox.execCalls[0];
     expect(call?.cwd).toBe(t.paths.groupWork("design"));
     expect(call?.env.HOME).toBe(t.paths.memberHome("design-image"));
-    expect(call?.env.CLAUDE_CODE_OAUTH_TOKEN).toBe(TEST_ANTHROPIC_TOKEN);
+    // D-78：ログインは環境変数で渡さず、ホームの .claude のハードリンクを箱の中で書けなくする
+    expect(call?.env).not.toHaveProperty("CLAUDE_CODE_OAUTH_TOKEN");
+    expect(srt.lastBox.spec.readOnlyFiles).toEqual([
+      join(t.paths.memberHome("design-image"), ".claude", ".credentials.json"),
+    ]);
     expect(call?.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBe("1");
     expect(call?.env).not.toHaveProperty("IS_SANDBOX");
     // B-16：「使える道具とルール」の作業フォルダはホストのパス

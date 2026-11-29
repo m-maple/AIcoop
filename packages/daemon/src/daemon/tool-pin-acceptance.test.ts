@@ -2,6 +2,7 @@
  * 5.3.5 の受け入れ条件（上流MCPが説明文を変えると、その道具は一覧から消え、承認アプリに通知が出る）を、
  * 本物の daemon・偽の上流MCPサーバー・承認アプリと同じ HTTP の流れ（端末の登録 → ログイン → 承認の意思 → 署名）で確かめる。
  */
+
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { canonicalJson } from "@aicoop/shared";
@@ -12,6 +13,7 @@ import { openStateDb, type StateDb } from "../db/open.ts";
 import { connectUpstreamTools } from "../gateway/upstream.ts";
 import { aicoopPaths } from "../paths.ts";
 import { type Browser, browser } from "../testing/browser.ts";
+import { fakeClaudeLoginNear } from "../testing/claude-login.ts";
 import { writeCompanyFiles } from "../testing/company-config.ts";
 import { unusedVmDriver } from "../testing/daemon.ts";
 import { type FakeMcpServer, startFakeMcpServer } from "../testing/fake-mcp-server.ts";
@@ -49,6 +51,7 @@ beforeAll(async () => {
     tools: [{ name: "search", description: "検索します", inputSchema: { type: "object" } }],
   });
   daemon = await startDaemon({
+    claudeLogin: fakeClaudeLoginNear(home),
     home,
     startRun: fakeStartRun({ auto: true }).startRun,
     drivers: { vm: unusedVmDriver },

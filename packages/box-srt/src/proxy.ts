@@ -12,6 +12,8 @@
  * - 外へつなぐ前に名前を引き、届いてはならないアドレス（`isBlockedAddress`）が1つでもあれば断る。
  *   確かめたアドレスにつなぎ、TLS は本物の証明書で確かめる
  * - SOCKS・TLS でない CONNECT・`Upgrade` は切る
+ * - 素通しでない Anthropic のホスト（`anthropic.com`・`claude.ai`・`claude.com` とその下。ログインのトークンの
+ *   更新先を含む）は、TLS をつながず・判定にも渡さずに `403` で断る（D-79。更新のトークンを AIcoop が見ない）
  */
 import { randomBytes } from "node:crypto";
 import { lookup } from "node:dns/promises";
@@ -29,6 +31,7 @@ import { createSecureContext, rootCertificates, TLSSocket } from "node:tls";
 import {
   type BoxSecret,
   isBlockedAddress,
+  isUnpassedAnthropicHost,
   type NetworkPolicy,
   type ProxiedRequest,
   type ProxyDecision,
@@ -66,7 +69,7 @@ export interface SrtProxy {
 }
 
 /** 箱のドライバーが拒否したときの理由（5.2.5 の `reason`） */
-export type SrtDenyReason = "proxy_error" | "invalid_request" | "blocked_address";
+export type SrtDenyReason = "proxy_error" | "invalid_request" | "blocked_address" | "not_allowed";
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** 英小文字・数字・ハイフンのラベルを `.` でつないだホスト名 */
@@ -281,6 +284,12 @@ export async function startSrtProxy(options: SrtProxyOptions): Promise<SrtProxy>
       relayToGateway(req, res, gatewayPort, url.path, track);
       return;
     }
+    if (isUnpassedAnthropicHost(url.target.host, [...passthrough])) {
+      // D-79：本文（更新のトークンが入りうる）を読まずに断る
+      req.resume();
+      writeDeny(res, "not_allowed");
+      return;
+    }
     void decideAndSend(req, res, url.target, url.path).catch((error: unknown) => {
       onError(error);
       writeDeny(res, "proxy_error");
@@ -311,6 +320,11 @@ export async function startSrtProxy(options: SrtProxyOptions): Promise<SrtProxy>
           refuseConnect(client, 502);
         },
       );
+      return;
+    }
+    if (isUnpassedAnthropicHost(target.host, [...passthrough])) {
+      // D-79：素通しでない Anthropic のホストは、暗号を解かずに断る
+      refuseConnect(client, 403);
       return;
     }
     let context: ReturnType<typeof createSecureContext>;

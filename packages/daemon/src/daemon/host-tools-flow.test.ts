@@ -8,17 +8,17 @@
  * 3. 画像AI の generate_image がプリセットから画像を作り、/work/images/<task_id>/ に保存
  * 4. オーナーの API（POST /host-tools/{id}/start・stop）と GET /status の host_tools
  */
+
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { aicoopPaths } from "../paths.ts";
 import { createStartRun } from "../run/execute.ts";
-import { setSecret } from "../secrets/store.ts";
+import { fakeClaudeLoginNear } from "../testing/claude-login.ts";
 import { fakeComfyuiTools, freePort, writePreset } from "../testing/comfyui.ts";
 import { HOST_TOOL_FILES, writeCompanyFiles } from "../testing/company-config.ts";
 import { FakeBoxDriver, type FakeClaude, fakeEvents } from "../testing/fake-box.ts";
 import { apiRequest, type TestRequest } from "../testing/http.ts";
-import { TEST_ANTHROPIC_TOKEN } from "../testing/run-env.ts";
 import { type TempDir, tempDir } from "../testing/state-db.ts";
 import { type DaemonHandle, startDaemon } from "./start.ts";
 
@@ -118,10 +118,8 @@ beforeAll(async () => {
       historyPolls: 1,
     }),
   });
-  setSecret(aicoopPaths(home).secrets, "anthropic", "anthropic_oauth", {
-    token: TEST_ANTHROPIC_TOKEN,
-  });
   daemon = await startDaemon({
+    claudeLogin: fakeClaudeLoginNear(home),
     home,
     startRun: createStartRun({ stopWaitMs: 2000 }),
     drivers: { vm: new FakeBoxDriver(claude), none: new FakeBoxDriver(claude, "none") },

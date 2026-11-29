@@ -16,6 +16,8 @@ export const GUEST_PATHS = {
   skills: "/home/agent/.claude/skills",
   managed: "/etc/claude-code",
   mcpConfig: "/etc/aicoop/mcp.json",
+  /** オーナーの Claude のログインのハードリンク（D-78。箱の中では読めるだけ） */
+  credentials: "/home/agent/.claude/.credentials.json",
 } as const;
 
 /**

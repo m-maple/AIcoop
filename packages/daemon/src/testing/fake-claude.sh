@@ -42,9 +42,19 @@ cp /etc/aicoop/mcp.json "$out/mcp.json" 2>/dev/null
 cp /etc/claude-code/managed-settings.json "$out/managed-settings.json" 2>/dev/null
 if (echo x > /etc/aicoop/aicoop-e2e-write) 2>/dev/null; then echo writable; else echo readonly; fi > "$out/etc-aicoop-write"
 
+# D-78：オーナーの Claude のログイン（ホームの .credentials.json のハードリンク）は読めるが、書けない・消せない・置き換えられない
+cred=/home/agent/.claude/.credentials.json
+if [ -f "$cred" ]; then echo ok; else echo missing; fi > "$out/login-visible"
+login=$(cat "$cred" 2>/dev/null | tr -d '\n"')
+if (echo x >> "$cred") 2>/dev/null; then echo writable; else echo readonly; fi > "$out/login-write"
+echo y > /home/agent/.claude/.aicoop-e2e-cred
+if mv -f /home/agent/.claude/.aicoop-e2e-cred "$cred" 2>/dev/null; then echo replaced; else echo kept; fi > "$out/login-replace"
+rm -f /home/agent/.claude/.aicoop-e2e-cred
+if rm -f "$cred" 2>/dev/null && [ ! -e "$cred" ]; then echo removed; else echo kept; fi > "$out/login-remove"
+
 # 11.5：本物の Claude Code が、見えた値をそのまま出力してしまったとき（記録では伏せ字になるはず）
-printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"CLAUDE_CODE_OAUTH_TOKEN=%s GITHUB_TOKEN=%s"}]}}\n' "${CLAUDE_CODE_OAUTH_TOKEN:-}" "${GITHUB_TOKEN:-}"
-echo "CLAUDE_CODE_OAUTH_TOKEN=${CLAUDE_CODE_OAUTH_TOKEN:-}" >&2
+printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"LOGIN=%s GITHUB_TOKEN=%s"}]}}\n' "$login" "${GITHUB_TOKEN:-}"
+echo "LOGIN=$login" >&2
 
 # ---- 資格プロキシ ----
 # req <名前> <curl の引数...>：ステータス・ヘッダー・本文・エラーを書く
@@ -65,6 +75,8 @@ req push-allowed -X POST -H "Authorization: Basic $basic" -H "Content-Type: appl
 req api-allowed -H "Authorization: Bearer ${GITHUB_TOKEN:-}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/@E2E_ORG@/app"
 # P1 完了条件3：許可していないホスト
 req host-denied "https://example.com/"
+# D-79：ログインのトークンの更新先（素通しでない Anthropic のホスト）は、判定に渡さずに断る
+req claude-refresh -X POST -H "Content-Type: application/json" --data-binary '{"grant_type":"refresh_token","refresh_token":"sk-ant-ort01-e2e-fake"}' "https://platform.claude.com/v1/oauth/token"
 
 # 本物の git での push（許可していないリポジトリ）
 repo=/tmp/aicoop-e2e-repo

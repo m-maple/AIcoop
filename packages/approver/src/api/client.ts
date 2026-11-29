@@ -18,7 +18,6 @@ import type {
   CancelTaskResponse,
   CeoMessageRequest,
   CeoMessageResponse,
-  ClaudeLoginView,
   ConfigIssue,
   CreateConfigChangeRequest,
   CreateConfigChangeResponse,
@@ -270,11 +269,6 @@ export function createApiClient(options: ApiClientOptions = {}) {
       post<CreateConfigChangeResponse>("/setup/company", req),
     setupRepositories: (req: SetupRepositoriesRequest) =>
       post<CreateConfigChangeResponse>("/setup/github/repositories", req),
-    startClaudeLogin: () => post<ClaudeLoginView>("/setup/claude-login"),
-    submitClaudeLoginCode: (id: string, code: string) =>
-      post<ClaudeLoginView>(`/setup/claude-login/${seg(id)}/code`, { code }),
-    cancelClaudeLogin: (id: string) =>
-      post<ClaudeLoginView>(`/setup/claude-login/${seg(id)}/cancel`),
     startImageBuild: () => post<ImageBuildView>("/images/build"),
     imageBuild: () => get<GetImageBuildResponse>("/images/build"),
 

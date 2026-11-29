@@ -36,31 +36,31 @@ function auditRows() {
 
 describe("5.2.8 aicoop secret set：標準入力から資格を登録する", () => {
   it("パイプの JSON を保存し、監査ログに secret.change（actor owner:cli）を書く", async () => {
-    const r = await cli.run(["secret", "set", "anthropic", "--kind", "anthropic_oauth"], {
+    const r = await cli.run(["secret", "set", "notion", "--kind", "static_token"], {
       stdin: new FakeInput({ data: JSON.stringify({ token: TOKEN }) }),
     });
     expect(r.code, r.stderr).toBe(0);
-    expect(r.stdout).toContain("anthropic");
-    expect(readSecret(secretsPath(), "anthropic")?.value).toEqual({ token: TOKEN });
+    expect(r.stdout).toContain("notion");
+    expect(readSecret(secretsPath(), "notion")?.value).toEqual({ token: TOKEN });
     const { rows, verify } = auditRows();
     expect(verify.ok).toBe(true);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       actor: "owner:cli",
       kind: "secret.change",
-      subject: "anthropic",
+      subject: "notion",
     });
-    expect(JSON.parse(rows[0]?.data ?? "{}")).toEqual({ secret_id: "anthropic", change: "set" });
+    expect(JSON.parse(rows[0]?.data ?? "{}")).toEqual({ secret_id: "notion", change: "set" });
     expect(JSON.stringify(rows)).not.toContain("TOPSECRET");
     expectNoLeak(r);
   });
 
-  it("static_token・anthropic_oauth は、トークンだけ（JSON でない）でも受け付ける", async () => {
-    const r = await cli.run(["secret", "set", "anthropic", "--kind", "anthropic_oauth"], {
+  it("static_token は、トークンだけ（JSON でない）でも受け付ける", async () => {
+    const r = await cli.run(["secret", "set", "notion", "--kind", "static_token"], {
       stdin: new FakeInput({ data: `${TOKEN}\n` }),
     });
     expect(r.code, r.stderr).toBe(0);
-    expect(readSecret(secretsPath(), "anthropic")?.value).toEqual({ token: TOKEN });
+    expect(readSecret(secretsPath(), "notion")?.value).toEqual({ token: TOKEN });
     expectNoLeak(r);
   });
 
@@ -75,7 +75,7 @@ describe("5.2.8 aicoop secret set：標準入力から資格を登録する", ()
   });
 
   it.skipIf(process.platform === "win32")("secrets.json は 0600", async () => {
-    await cli.run(["secret", "set", "anthropic", "--kind", "anthropic_oauth"], {
+    await cli.run(["secret", "set", "notion", "--kind", "static_token"], {
       stdin: new FakeInput({ data: TOKEN }),
     });
     expect(statSync(secretsPath()).mode & 0o777).toBe(0o600);
@@ -97,7 +97,7 @@ describe("5.2.8 aicoop secret set：標準入力から資格を登録する", ()
 
   it("端末からは、画面に出さずに1行読む（raw モード）。打った文字は出さない", async () => {
     const stdin = new FakeInput({ tty: true });
-    const running = cli.start(["secret", "set", "anthropic", "--kind", "anthropic_oauth"], {
+    const running = cli.start(["secret", "set", "notion", "--kind", "static_token"], {
       stdin,
       tty: true,
     });
@@ -108,7 +108,7 @@ describe("5.2.8 aicoop secret set：標準入力から資格を登録する", ()
     expect(r.code, r.stderr).toBe(0);
     expect(stdin.rawModeHistory).toEqual([true, false]);
     expect(r.stderr).toContain("貼り付けて");
-    expect(readSecret(secretsPath(), "anthropic")?.value).toEqual({ token: TOKEN });
+    expect(readSecret(secretsPath(), "notion")?.value).toEqual({ token: TOKEN });
     expectNoLeak(r);
   });
 
@@ -133,7 +133,7 @@ describe("5.2.8 aicoop secret set：標準入力から資格を登録する", ()
 
   it("端末で Ctrl+C を押したら、何も保存しない（終了コード 130）", async () => {
     const stdin = new FakeInput({ tty: true });
-    const running = cli.start(["secret", "set", "anthropic", "--kind", "anthropic_oauth"], {
+    const running = cli.start(["secret", "set", "notion", "--kind", "static_token"], {
       stdin,
       tty: true,
     });
@@ -147,11 +147,23 @@ describe("5.2.8 aicoop secret set：標準入力から資格を登録する", ()
   });
 });
 
+describe("D-77：anthropic_oauth（Claude のトークン）は、もう登録できない", () => {
+  it("拒否：secret set --kind anthropic_oauth は保存せずに 2 で、aicoop login を案内する", async () => {
+    const r = await cli.run(["secret", "set", "anthropic", "--kind", "anthropic_oauth"], {
+      stdin: new FakeInput({ data: TOKEN }),
+    });
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain("aicoop login");
+    expect(existsSync(secretsPath())).toBe(false);
+    expectNoLeak(r);
+  });
+});
+
 describe("5.2.8・11.5 aicoop secret set の拒否される側：中身を画面・エラーに出さない", () => {
   const cases: [string, string, string][] = [
-    ["JSON として読めない", "anthropic_oauth", `{"token": "${TOKEN}"`],
+    ["JSON として読めない", "static_token", `{"token": "${TOKEN}"`],
     ["トークンに空白がある", "static_token", `${TOKEN} TOPSECRET-2`],
-    ["知らないキー", "anthropic_oauth", JSON.stringify({ token: TOKEN, TOPSECRET_KEY: TOKEN })],
+    ["知らないキー", "static_token", JSON.stringify({ token: TOKEN, TOPSECRET_KEY: TOKEN })],
     // キーの位置にトークンを貼ってしまった（GitHub の古い形のトークンは40文字）
     [
       "キーの位置のトークン",
@@ -243,18 +255,18 @@ describe("5.2.8・11.5 aicoop secret set の拒否される側：中身を画面
 
 describe("5.2.8 aicoop secret list：ID と種類と更新日時だけを出す", () => {
   it("中身は出さない。--json も同じ", async () => {
-    await cli.run(["secret", "set", "anthropic", "--kind", "anthropic_oauth"], {
+    await cli.run(["secret", "set", "notion", "--kind", "static_token"], {
       stdin: new FakeInput({ data: TOKEN }),
     });
     const r = await cli.run(["secret", "list"]);
     expect(r.code).toBe(0);
-    expect(r.stdout).toContain("anthropic");
-    expect(r.stdout).toContain("anthropic_oauth");
+    expect(r.stdout).toContain("notion");
+    expect(r.stdout).toContain("static_token");
     expectNoLeak(r);
     const json = await cli.run(["secret", "list", "--json"]);
     const parsed = JSON.parse(json.stdout);
     expect(parsed).toEqual([
-      { id: "anthropic", kind: "anthropic_oauth", updated_at: expect.any(String) },
+      { id: "notion", kind: "static_token", updated_at: expect.any(String) },
     ]);
     expectNoLeak(json);
   });

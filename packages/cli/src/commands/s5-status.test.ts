@@ -2,13 +2,9 @@
  * S-5（5.4.6 の4）：利用枠で止まったことと再開予定時刻が、aicoop status・aicoop tasks に出る。
  * 本物の daemon（startDaemon）・本物の実行（createStartRun）と、利用枠で止まる偽の Claude Code の箱で確かめる。
  */
-import {
-  aicoopPaths,
-  createStartRun,
-  type DaemonHandle,
-  setSecret,
-  startDaemon,
-} from "@aicoop/daemon";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createStartRun, type DaemonHandle, startDaemon } from "@aicoop/daemon";
 import type { Box, BoxDriver, ExecHandle, ExecLine } from "@aicoop/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestCli, type TestCli } from "../testing/harness.ts";
@@ -62,11 +58,17 @@ beforeAll(async () => {
   cli = createTestCli();
   expect((await cli.run(["init"])).code).toBe(0);
   useVm(cli.home);
-  setSecret(aicoopPaths(cli.home).secrets, "anthropic", "anthropic_oauth", {
-    token: "s5-cli-test-anthropic-token",
-  });
+  // D-78：偽のオーナーの Claude のログイン（本物の ~/.claude は使わない）
+  const configDir = join(cli.userHome, "owner-claude");
+  mkdirSync(configDir, { recursive: true });
+  writeFileSync(join(configDir, ".credentials.json"), '{"claudeAiOauth":{}}');
   daemon = await startDaemon({
     home: cli.home,
+    claudeLogin: {
+      platform: "linux",
+      configDir,
+      uid: typeof process.getuid === "function" ? process.getuid() : null,
+    },
     startRun: createStartRun({ stopWaitMs: 1000 }),
     drivers: { vm: limitedDriver },
     port: 0,

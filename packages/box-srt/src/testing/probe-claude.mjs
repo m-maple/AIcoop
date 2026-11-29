@@ -2,7 +2,17 @@
 // 偽の claude（結合テスト用）。本物の srt の箱の中で、届く・届かない・読める・書けるを確かめて、
 // 結果を stdout に1行の JSON で書く。確かめるものは環境変数 AICOOP_PROBE（JSON）で受け取る。
 import { spawnSync } from "node:child_process";
-import { closeSync, openSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  closeSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { connect } from "node:net";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
@@ -80,6 +90,33 @@ for (const [name, file] of Object.entries(probe.read ?? {})) {
     out.read[name] = readFileSync(file, "utf8").slice(0, 100);
   } catch (error) {
     out.read[name] = error.code ?? "error";
+  }
+}
+// 1つのファイルへの書き込みの操作（追記・置き換え・削除・権限の変更）が通るか（D-78）
+out.fileOps = {};
+for (const [name, file] of Object.entries(probe.fileOps ?? {})) {
+  const attempt = (fn) => {
+    try {
+      fn();
+      return "ok";
+    } catch (error) {
+      return error.code ?? "error";
+    }
+  };
+  const tmp = `${file}.aicoop-probe-new`;
+  out.fileOps[name] = {
+    append: attempt(() => appendFileSync(file, "x")),
+    replace: attempt(() => {
+      writeFileSync(tmp, "planted");
+      renameSync(tmp, file);
+    }),
+    unlink: attempt(() => unlinkSync(file)),
+    chmod: attempt(() => chmodSync(file, 0o644)),
+  };
+  try {
+    unlinkSync(tmp);
+  } catch {
+    // 作れなかった
   }
 }
 // 中身は返さず、読めるかだけ（箱の外のファイルの中身を出力に載せない）

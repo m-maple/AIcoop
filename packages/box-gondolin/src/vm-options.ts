@@ -1,12 +1,14 @@
 import { statSync } from "node:fs";
 import { isIP } from "node:net";
-import { isAbsolute } from "node:path";
+import { isAbsolute, posix } from "node:path";
 import type { BoxSpec, Mount } from "@aicoop/shared";
 import {
   type HttpFetch,
   type HttpHooks,
   ReadonlyProvider,
   RealFSProvider,
+  type ShadowContext,
+  ShadowProvider,
   type VirtualProvider,
   type VMOptions,
 } from "@earendil-works/gondolin";
@@ -65,7 +67,7 @@ export function toVmOptions(input: VmOptionsInput): VMOptions {
     tcp: { hosts: toTcpHosts(spec) },
     // WebSocket に切り替えたあとの中身は判定できないので、使わせない（P-3）
     allowWebSockets: false,
-    vfs: { mounts: toMounts(spec.mounts) },
+    vfs: { mounts: toMounts(spec.mounts, spec.readOnlyFiles ?? []) },
     // GONDOLIN_DEBUG があっても、通信の中身をログに出さない（11.5）
     sandbox: { debug: false, ...(image === undefined ? {} : { imagePath: image }) },
     debugLog: null,
@@ -133,8 +135,25 @@ function assertPassthroughHost(host: string): void {
   }
 }
 
-function toMounts(mounts: readonly Mount[]): Record<string, VirtualProvider> {
+function toMounts(
+  mounts: readonly Mount[],
+  readOnlyFiles: readonly string[],
+): Record<string, VirtualProvider> {
   const out: Record<string, VirtualProvider> = {};
+  for (const file of readOnlyFiles) assertGuestPath(file);
+  // D-78：書けなくするファイルは、書き込めるマウントの中（そのものではない）だけ
+  const pinned = new Map<string, string[]>();
+  for (const file of readOnlyFiles) {
+    const owner = mounts
+      .filter((m) => !m.readOnly && file.startsWith(`${m.guestPath}/`))
+      .sort((a, b) => b.guestPath.length - a.guestPath.length)[0];
+    if (owner === undefined) {
+      throw new Error(`書けなくするファイルが、書き込めるマウントの中にありません：${file}`);
+    }
+    const list = pinned.get(owner.guestPath) ?? [];
+    list.push(file.slice(owner.guestPath.length));
+    pinned.set(owner.guestPath, list);
+  }
   for (const mount of mounts) {
     assertGuestPath(mount.guestPath);
     if (Object.hasOwn(out, mount.guestPath)) {
@@ -142,9 +161,40 @@ function toMounts(mounts: readonly Mount[]): Record<string, VirtualProvider> {
     }
     assertHostDirectory(mount.hostPath);
     const provider = new RealFSProvider(mount.hostPath);
-    out[mount.guestPath] = mount.readOnly ? new ReadonlyProvider(provider) : provider;
+    const files = pinned.get(mount.guestPath);
+    out[mount.guestPath] = mount.readOnly
+      ? new ReadonlyProvider(provider)
+      : files === undefined
+        ? provider
+        : readOnlyFilesIn(provider, files);
   }
   return out;
+}
+
+/** パスを変える操作（open は書き込みのときだけ） */
+const MUTATING_OPS: ReadonlySet<string> = new Set([
+  "mkdir",
+  "rmdir",
+  "unlink",
+  "rename",
+  "chmod",
+  "symlink",
+]);
+
+/**
+ * D-78：マウントの中の決まったファイルだけ、読めるが書き換え・削除・置き換え・権限の変更をさせない
+ * （Gondolin の ShadowProvider で、そのパスへの書き込みの操作だけを断る。読む操作はそのまま通す）
+ */
+function readOnlyFilesIn(provider: VirtualProvider, files: readonly string[]): VirtualProvider {
+  const set = new Set(files.map((f) => posix.normalize(f)));
+  return new ShadowProvider(provider, {
+    shouldShadow: (ctx: ShadowContext) => {
+      if (!set.has(ctx.path)) return false;
+      if (ctx.op === "open") return /[wa+]/.test(ctx.flags ?? "");
+      return MUTATING_OPS.has(ctx.op);
+    },
+    writeMode: "deny",
+  });
 }
 
 function assertGuestPath(guestPath: string): void {

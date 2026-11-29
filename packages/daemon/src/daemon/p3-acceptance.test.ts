@@ -7,6 +7,7 @@
  * - プッシュ通知は、本物のプッシュのサービスに送らず、送るはずのもの（宛先と本文）を受け取る
  * - 本物の Cloudflare・本物のスマホ・本物の Claude のログインは使わない
  */
+
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import type { PushSender } from "@aicoop/relay";
@@ -18,13 +19,13 @@ import { aicoopPaths } from "../paths.ts";
 import { createStartRun } from "../run/execute.ts";
 import { setSecret } from "../secrets/store.ts";
 import { type Browser, browser, sessionFromSetCookie } from "../testing/browser.ts";
+import { fakeClaudeLoginNear } from "../testing/claude-login.ts";
 import { P2_FILES, writeCompanyFiles } from "../testing/company-config.ts";
 import { FakeBoxDriver, type FakeClaude, fakeEvents } from "../testing/fake-box.ts";
 import { base64url, fakeServices, rfc2822 } from "../testing/fake-services.ts";
 import { issuePayload, WEBHOOK_SECRET, webhook } from "../testing/github-webhooks.ts";
 import { apiRequest, type TestRequest } from "../testing/http.ts";
 import { type Phone, phone, readPairUrl } from "../testing/phone.ts";
-import { TEST_ANTHROPIC_TOKEN } from "../testing/run-env.ts";
 import { type TempDir, tempDir } from "../testing/state-db.ts";
 import { type DaemonHandle, startDaemon } from "./start.ts";
 
@@ -185,7 +186,6 @@ beforeAll(async () => {
     ],
   });
   const paths = aicoopPaths(home);
-  setSecret(paths.secrets, "anthropic", "anthropic_oauth", { token: TEST_ANTHROPIC_TOKEN });
   setSecret(paths.secrets, "github", "static_token", { token: "github_pat_REALTOKEN0123" });
   // GitHub の Webhook の秘密（github トリガー。D-40）
   setSecret(paths.secrets, "github-webhook", "static_token", { token: WEBHOOK_SECRET });
@@ -195,6 +195,7 @@ beforeAll(async () => {
     refresh_token: "1//refresh-REAL",
   });
   daemon = await startDaemon({
+    claudeLogin: fakeClaudeLoginNear(home),
     home,
     startRun: createStartRun({ stopWaitMs: 2000 }),
     drivers: { vm: new FakeBoxDriver(claude) },

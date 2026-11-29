@@ -371,35 +371,3 @@ async function readTokenField(res: Response, field: string): Promise<string | nu
     return null;
   }
 }
-
-// ---- Claude のログイン ----
-
-export type AnthropicTokenResult =
-  | { readonly ok: true; readonly token: string }
-  | { readonly ok: false; readonly error: string };
-
-const REGISTER_ANTHROPIC =
-  "aicoop login で Claude にログインしてください（トークンを持っているなら aicoop secret set anthropic --kind anthropic_oauth で登録できます）";
-
-/** 5.4.1：Claude のログインのトークン（資格 `anthropic`、種類 `anthropic_oauth`）を読む */
-export function readAnthropicToken(secretsPath: string): AnthropicTokenResult {
-  let stored: StoredSecret | undefined;
-  try {
-    stored = readSecret(secretsPath, "anthropic");
-  } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : "資格保管庫を読めません" };
-  }
-  if (stored === undefined) {
-    return {
-      ok: false,
-      error: `Claude のログインの資格（anthropic）が登録されていません。${REGISTER_ANTHROPIC}`,
-    };
-  }
-  if (stored.kind !== "anthropic_oauth") {
-    return {
-      ok: false,
-      error: `資格 anthropic の種類が ${stored.kind} です。anthropic_oauth で登録し直してください。${REGISTER_ANTHROPIC}`,
-    };
-  }
-  return { ok: true, token: (stored.value as { token: string }).token };
-}

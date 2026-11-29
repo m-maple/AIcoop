@@ -119,7 +119,9 @@ describe("5.11 の2：CEO（box: none）をホストで動かす", () => {
     const call = none.lastBox.execCalls[0];
     expect(call?.cwd).toBe(t.paths.groupWork("ceo"));
     expect(call?.env.HOME).toBe(t.paths.memberHome("ceo"));
-    expect(call?.env.CLAUDE_CODE_OAUTH_TOKEN).toBe(TEST_ANTHROPIC_TOKEN);
+    // D-78：ログインは環境変数で渡さず、CEO のホームの .claude にハードリンクで見せる
+    expect(call?.env).not.toHaveProperty("CLAUDE_CODE_OAUTH_TOKEN");
+    expect(call?.env.CLAUDE_CONFIG_DIR).toBe(`${t.paths.memberHome("ceo")}/.claude`);
     expect(call?.env).not.toHaveProperty("IS_SANDBOX");
     // 5.4.3：CEO のホームの CLAUDE.md に、CEO の「使える道具とルール」を書く
     const md = readFileSync(join(t.paths.memberHome("ceo"), ".claude", "CLAUDE.md"), "utf8");
