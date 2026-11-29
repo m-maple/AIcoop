@@ -9,6 +9,7 @@ import { getRun, listRunsForTask } from "../db/runs.ts";
 import { getSession } from "../db/sessions.ts";
 import { getTask, taskResultFiles } from "../db/tasks.ts";
 import { getUsageState } from "../db/usage.ts";
+import { setSecret } from "../secrets/store.ts";
 import {
   DEFAULT_GROUPS,
   DEFAULT_MEMBERS,
@@ -16,6 +17,7 @@ import {
   P2_FILES,
 } from "../testing/company-config.ts";
 import { type FakeClaude, fakeEvents } from "../testing/fake-box.ts";
+import { startFakeMcpServer } from "../testing/fake-mcp-server.ts";
 import { createTestRunEnv, TEST_ANTHROPIC_TOKEN, type TestRunEnv } from "../testing/run-env.ts";
 import { BOX_ENV, claudeArgv } from "./claude-command.ts";
 import { createStartRun } from "./execute.ts";
@@ -317,6 +319,54 @@ describe("5.4.3・5.3.8・5.1.7：箱の中から見えるファイル", () => {
       (m) => m.guestPath === "/home/agent/.claude/skills",
     );
     expect(skillsMount?.readOnly).toBe(true);
+  });
+
+  it("5.3.4・D-41：役職の tools の上流MCPの道具だけが見え、呼べる。上流の資格は箱・mcp.json・実行の記録に出ない", async () => {
+    const upstreamToken = "ntn_UPSTREAMSECRET0123456789";
+    const upstream = await startFakeMcpServer({
+      requireToken: upstreamToken,
+      tools: [
+        { name: "search", description: "検索", inputSchema: { type: "object" } },
+        { name: "delete_all", description: "全部消す", inputSchema: { type: "object" } },
+      ],
+    });
+    try {
+      setSecret(t.paths.secrets, "notion", "static_token", { token: upstreamToken });
+      t.reloadConfig({
+        roles: {
+          ...DEFAULT_ROLES,
+          implementer: { ...DEFAULT_ROLES.implementer, tools: ["notion.search"] },
+        },
+        mcpServers: { notion: { url: upstream.url, secret: "notion" } },
+      });
+      let tools: string[] = [];
+      let answer: unknown;
+      let claudeMd = "";
+      let mcpJson = "";
+      const { task } = await runOnce(async (claude) => {
+        tools = await claude.listTools();
+        answer = (await claude.callTool("notion__search", { q: "議事録" })).content;
+        claudeMd = readFileSync(claude.hostPath("/home/agent/.claude/CLAUDE.md"), "utf8");
+        mcpJson = readFileSync(claude.hostPath("/etc/aicoop/mcp.json"), "utf8");
+        claude.emit({ type: "assistant", text: `トークンは ${upstreamToken}` });
+        await claude.reportResult("呼びました");
+        return 0;
+      });
+      expect(tools, t.logs.filter((l) => l.includes("MCP")).join("\n")).toContain("notion__search");
+      expect(tools).not.toContain("notion__delete_all");
+      expect(answer).toEqual([{ type: "text", text: '{"echo":{"q":"議事録"}}' }]);
+      expect(claudeMd).toContain("mcp__aicoop__notion__search");
+      expect(mcpJson).not.toContain(upstreamToken);
+      expect(JSON.stringify(t.driver.lastBox.spec)).not.toContain(upstreamToken);
+      const run = listRunsForTask(t.db, task?.id ?? "")[0];
+      expect(readFileSync(run?.logPath ?? "", "utf8")).not.toContain(upstreamToken);
+      expect(auditKinds("gateway.call").map((c) => c.data.tool)).toEqual([
+        "notion__search",
+        "report_result",
+      ]);
+    } finally {
+      await upstream.close();
+    }
   });
 
   it("5.1.7：マウントの表のとおり（作業フォルダ・ホームは書き込み可、ほかは読み取り専用）", async () => {

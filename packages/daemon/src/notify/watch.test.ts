@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createGrant } from "../db/grants.ts";
 import { transitionHold } from "../db/holds.ts";
 import { createTask, transitionTask } from "../db/tasks.ts";
+import { checkToolPin } from "../db/tool-pins.ts";
 import { createHoldTestEnv, type HoldTestEnv } from "../testing/holds.ts";
 import { manualClock } from "../testing/manual-clock.ts";
 import type { DesktopMessage } from "./desktop.ts";
@@ -141,6 +142,18 @@ describe("5.8 の8の2：制御サーバーの通知", () => {
     expect(text).not.toContain("sales-mailer");
     await tick();
     expect(sent).toHaveLength(1);
+    handle.stop();
+  });
+
+  it("5.3.5・D-42：説明文が変わった上流MCPの道具も、判断待ちとして数える（道具の名前は出さない）", async () => {
+    const { sent, tick, handle } = start();
+    await tick();
+    const tool = { name: "secret_search", description: "a", inputSchema: { type: "object" } };
+    checkToolPin(t.db, "notion", "secret_search", tool);
+    checkToolPin(t.db, "notion", "secret_search", { ...tool, description: "b" });
+    await tick();
+    expect(sent.map((m) => m.lines)).toEqual([["あなたの判断待ちが 1 件あります"]]);
+    expect(JSON.stringify(sent)).not.toContain("notion");
     handle.stop();
   });
 

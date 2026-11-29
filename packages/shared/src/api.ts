@@ -580,6 +580,48 @@ export interface ListGrantsResponse {
   readonly grants: readonly GrantView[];
 }
 
+// ---- 上流MCPの道具の説明文の固定（5.3.5・D-42） ----
+
+/** 上流の道具の定義（説明文の固定のハッシュの元） */
+export interface ToolDefinitionView {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: unknown;
+}
+
+/**
+ * 承認アプリに表示する要約（承認の対象 `tool_pin`）。承認の payload の `summary_sha256` は、この値の正規化JSON の SHA-256
+ */
+export interface ToolPinSummary {
+  readonly kind: "tool_pin";
+  readonly server_id: string;
+  readonly tool_name: string;
+  /** 箱の中の Claude Code から見える名前（`mcp__aicoop__<上流のID>__<道具名>`） */
+  readonly exposed_name: string;
+  /** 記録してある（いま承認されている）定義。記録がなければ null */
+  readonly before: ToolDefinitionView | null;
+  readonly before_sha256: string;
+  /** 上流が出してきた、変わったあとの定義 */
+  readonly after: ToolDefinitionView;
+  readonly after_sha256: string;
+}
+
+export interface ToolPinView {
+  /** 承認の対象の ID（`<上流のID>.<道具名>`） */
+  readonly id: string;
+  readonly server_id: string;
+  readonly tool_name: string;
+  readonly status: "pending_owner";
+  /** 変わったのを見つけた時刻 */
+  readonly found_at: string;
+  readonly summary: ToolPinSummary;
+}
+
+/** `GET /tool-pins`（Bearer・クッキー）：説明文が変わって、オーナーの承認を待っている道具。見つけた順 */
+export interface ListToolPinsResponse {
+  readonly tool_pins: readonly ToolPinView[];
+}
+
 // ---- 設定の画面と資格の画面（5.14 の4・5。PC のブラウザのセッションだけ） ----
 
 /**

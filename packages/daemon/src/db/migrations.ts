@@ -221,4 +221,12 @@ CREATE TABLE github_deliveries (
 );
 CREATE INDEX github_deliveries_received ON github_deliveries (received_at);
 `,
+  // 版5（P3）：上流MCPの道具の説明文の固定（5.3.5・7.2・D-42）。記録した定義と、変わったあとのもの
+  `
+ALTER TABLE tool_pins ADD COLUMN definition TEXT;
+ALTER TABLE tool_pins ADD COLUMN pending_hash TEXT;
+ALTER TABLE tool_pins ADD COLUMN pending_definition TEXT;
+ALTER TABLE tool_pins ADD COLUMN pending_at TEXT;
+ALTER TABLE tool_pins ADD COLUMN pending_status TEXT;
+`,
 ];

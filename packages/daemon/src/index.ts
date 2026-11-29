@@ -67,6 +67,7 @@ export {
   taskResultFiles,
   transitionTask,
 } from "./db/tasks.ts";
+export { checkToolPin, toolPinHash } from "./db/tool-pins.ts";
 export { getUsageState, setUsageState, type UsageState, usageGate } from "./db/usage.ts";
 // 道具ゲート（5.3.1〜5.3.3、9.3）
 export {
@@ -77,6 +78,13 @@ export {
   ReportRejectedError,
   type ReportResult,
 } from "./gateway/server.ts";
+export { createToolPinTarget, listToolPinViews } from "./gateway/tool-pin-approvals.ts";
+// 上流MCP（5.3.4・D-41）と、道具の説明文の固定（5.3.5・D-42）
+export {
+  connectUpstreamTools,
+  type UpstreamOptions,
+  type UpstreamTools,
+} from "./gateway/upstream.ts";
 export type { LineStream } from "./log.ts";
 // PC への OS の通知（5.8 の8の2）
 export {

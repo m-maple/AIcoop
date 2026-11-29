@@ -140,7 +140,19 @@ const DESIGN_TABLES: Record<string, string[]> = {
     "utilization",
     "updated_at",
   ],
-  tool_pins: ["server_id", "tool_name", "hash", "approved_at", "approval_id"],
+  tool_pins: [
+    "server_id",
+    "tool_name",
+    "hash",
+    "approved_at",
+    "approval_id",
+    // 版5（D-42）
+    "definition",
+    "pending_hash",
+    "pending_definition",
+    "pending_at",
+    "pending_status",
+  ],
   host_tool_state: ["tool_id", "status", "pid", "started_at", "started_by"],
   used_nonces: ["nonce", "expires_at"],
   // 版4（D-40）

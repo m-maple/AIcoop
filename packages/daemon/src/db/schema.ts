@@ -219,6 +219,13 @@ export const toolPins = sqliteTable(
     /** 初めて見せたときは承認なしで記録する（5.3.5 の1） */
     approvedAt: text("approved_at"),
     approvalId: text("approval_id"),
+    /** `hash` の元の正規化JSON（`{name, description, inputSchema}`。D-42） */
+    definition: text("definition"),
+    /** 説明文が変わったとき：変わったあとのハッシュと定義・見つけた時刻・状態（D-42） */
+    pendingHash: text("pending_hash"),
+    pendingDefinition: text("pending_definition"),
+    pendingAt: text("pending_at"),
+    pendingStatus: text("pending_status").$type<"pending_owner" | "rejected">(),
   },
   (t) => [primaryKey({ columns: [t.serverId, t.toolName] })],
 );
