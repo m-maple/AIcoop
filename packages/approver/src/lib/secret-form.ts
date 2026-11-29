@@ -21,8 +21,12 @@ export const SECRET_KINDS: ReadonlyArray<{
   { kind: "static_token", label: "トークン1つ（static_token）" },
   { kind: "github_app", label: "GitHub App（github_app）" },
   { kind: "google_oauth", label: "Google のリフレッシュトークン（google_oauth）" },
-  { kind: "anthropic_oauth", label: "Claude のトークン（anthropic_oauth）" },
 ];
+
+/** 一覧に出すだけで、新しくは登録できない種類（D-77） */
+const RETIRED_KIND_LABELS: Readonly<Record<string, string>> = {
+  anthropic_oauth: "前の版の Claude のトークン（anthropic_oauth。いまは使いません）",
+};
 
 export const SECRET_FIELDS: Readonly<Record<SecretKindName, readonly SecretField[]>> = {
   static_token: [{ key: "token", label: "トークン", secret: true }],
@@ -31,7 +35,7 @@ export const SECRET_FIELDS: Readonly<Record<SecretKindName, readonly SecretField
       key: "token",
       label: "トークン",
       secret: true,
-      hint: "claude setup-token で作ったもの",
+      hint: "もう登録できません（Claude へのログインは公式の Claude Code で行います。D-77）",
     },
   ],
   github_app: [
@@ -55,7 +59,7 @@ export const SECRET_FIELDS: Readonly<Record<SecretKindName, readonly SecretField
 export const SECRET_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
 export function kindLabel(kind: string): string {
-  return SECRET_KINDS.find((k) => k.kind === kind)?.label ?? kind;
+  return SECRET_KINDS.find((k) => k.kind === kind)?.label ?? RETIRED_KIND_LABELS[kind] ?? kind;
 }
 
 /**

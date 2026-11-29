@@ -50,17 +50,16 @@ describe("5.4.2：claude -p の起動のしかた（vm の箱）", () => {
     expect(() => claudeArgv({ prompt: "p", model: "sonnet", maxTurns: 0, resume: null })).toThrow();
   });
 
-  it("環境変数：HOME=/home/agent と不要な通信を止める設定は箱に、Claude のトークンは claude の実行にだけ渡す", () => {
+  it("環境変数：HOME=/home/agent と不要な通信を止める設定。Claude のトークンは環境変数で渡さない（D-78）", () => {
     expect(BOX_ENV).toEqual({
       HOME: "/home/agent",
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
       IS_SANDBOX: "1",
     });
-    expect(claudeExecEnv("sk-ant-oat01-x")).toEqual({
+    expect(claudeExecEnv()).toEqual({
       HOME: "/home/agent",
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
       IS_SANDBOX: "1",
-      CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-x",
     });
   });
 
@@ -68,7 +67,7 @@ describe("5.4.2：claude -p の起動のしかた（vm の箱）", () => {
     expect(claudeArgv({ prompt: "p", model: "sonnet", maxTurns: 1, resume: null })).toContain(
       "--dangerously-skip-permissions",
     );
-    expect(claudeExecEnv("t").IS_SANDBOX).toBe("1");
+    expect(claudeExecEnv().IS_SANDBOX).toBe("1");
   });
 });
 

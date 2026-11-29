@@ -4,6 +4,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { CLAUDE_LOGIN_HINT } from "@aicoop/daemon";
 import { run } from "../cli.ts";
 import type { CliContext, CliDeps, InputStream, OutputStream } from "../context.ts";
 
@@ -170,9 +171,16 @@ export function createTestCli(options: TestCliOptions = {}): TestCli {
     wslNetworkingMode: () => null,
     // 本物の gh は動かさない（D-81）
     ghStatus: async () => ({ installed: false, loggedIn: false, login: null, scopes: null }),
-    runInTerminal: async () => {
-      throw new Error("テストでは runInTerminal を差し込んでください");
+    runInteractive: async () => {
+      throw new Error("テストでは runInteractive を差し込んでください");
     },
+    // 本物のオーナーのログイン（~/.claude）は見ない
+    claudeLogin: async () => ({
+      id: "claude:login",
+      ok: false,
+      message: "Claude にログインしていません（テスト）",
+      hint: CLAUDE_LOGIN_HINT,
+    }),
     ...options.deps,
   };
 

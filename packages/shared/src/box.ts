@@ -24,6 +24,11 @@ export interface BoxSpec {
   readonly image?: string;
   /** 5.1.7 */
   readonly mounts: readonly Mount[];
+  /**
+   * 書き込めるマウントの中にあっても、箱の中から書き換え・削除・置き換え・権限の変更をさせないファイル
+   * （箱の中のパス。オーナーの Claude のログインのハードリンク。D-78）。読むことはできる
+   */
+  readonly readOnlyFiles?: readonly string[];
   /** 箱の中の環境変数（設定のパスなど）。本物の資格は入れない。資格は `secrets` で渡す */
   readonly env: Readonly<Record<string, string>>;
   /**

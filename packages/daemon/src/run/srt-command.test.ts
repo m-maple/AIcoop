@@ -51,10 +51,10 @@ describe("5.3.8 の1：srt の箱の --settings", () => {
   });
 
   it("環境変数：HOME は社員のホーム、IS_SANDBOX は付けない", () => {
-    const env = srtExecEnv("tok", "/home/o/.aicoop/data/members/m/home");
+    const env = srtExecEnv("/home/o/.aicoop/data/members/m/home");
     expect(env.HOME).toBe("/home/o/.aicoop/data/members/m/home");
     expect(env.CLAUDE_CONFIG_DIR).toBe("/home/o/.aicoop/data/members/m/home/.claude");
-    expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe("tok");
+    expect(env).not.toHaveProperty("CLAUDE_CODE_OAUTH_TOKEN");
     expect(env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBe("1");
     expect(env).not.toHaveProperty("IS_SANDBOX");
   });

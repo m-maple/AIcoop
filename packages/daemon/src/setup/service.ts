@@ -6,7 +6,9 @@
  * - 会社の名前・触ってよいリポジトリ：yaml の決まった値だけを書き換えた、設定の変更（署名を待つ。
  *   `Settings.proposeConfigChange`）を作る
  * - GitHub の資格：資格の画面と同じ `POST /secrets/changes` で登録する（ここには道を足さない）
- * - Claude へのログイン（`claude-login.ts`）・箱のイメージ（`image-build.ts`）
+ * - Claude へのログイン：オーナーが公式の Claude Code に自分でログインする（`claude auth login`）。ここでは
+ *   ログインしたかを準備の確認（`claude:login`）で確かめるだけで、ログインの URL・コード・トークンを扱わない（D-77）
+ * - 箱のイメージ（`image-build.ts`）
  */
 import type { CompanyConfig } from "@aicoop/shared";
 import {
@@ -16,6 +18,7 @@ import {
   MAX_COMPANY_NAME_CHARS,
   MAX_SETUP_REPOSITORIES,
   PLACEHOLDER_GITHUB_OWNER,
+  type SetupClaudeView,
   type SetupItem,
   type SetupResponse,
   type SetupStep,
@@ -26,11 +29,11 @@ import { ApprovalFailure, invalidInput } from "../approvals/errors.ts";
 import { GH_HOSTNAME } from "../secrets/issue.ts";
 import { listSecrets } from "../secrets/store.ts";
 import type { Settings } from "../settings/service.ts";
-import type { ClaudeLogin } from "./claude-login.ts";
 import type { ImageBuilds } from "./image-build.ts";
 import {
   checkHostReadiness,
   companyNameItem,
+  LEGACY_ANTHROPIC_SECRET_ID,
   placeholderLocations,
   type ReadinessHost,
 } from "./readiness.ts";
@@ -45,7 +48,6 @@ export interface SetupDeps {
   readonly host: ReadinessHost;
   readonly settings: Settings;
   config(): CompanyConfig;
-  readonly login: ClaudeLogin;
   readonly images: ImageBuilds;
 }
 
@@ -55,7 +57,6 @@ export interface Setup {
   proposeCompanyName(body: unknown): CreateConfigChangeResponse;
   /** `POST /setup/github/repositories`：groups.yaml の your-org を書き換える変更 */
   proposeRepositories(body: unknown): CreateConfigChangeResponse;
-  readonly login: ClaudeLogin;
   readonly images: ImageBuilds;
 }
 
@@ -63,7 +64,7 @@ const BAD_NAME_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
 function stepOf(id: string): SetupStepId | null {
   if (id === "company:name") return "company";
-  if (id === "secret:anthropic") return "claude";
+  if (id === "claude:login") return "claude";
   if (
     id === `secret:${GITHUB_SECRET_ID}` ||
     id === "placeholder:your-org" ||
@@ -105,8 +106,25 @@ const editFailure = (e: unknown) =>
 export function createSetup(deps: SetupDeps): Setup {
   const { settings } = deps;
 
+  /** 準備の画面の Claude の段階に出すもの（D-77）。前の版の資格 anthropic が残っているかも見る（中身は読まない） */
+  const claudeView = (): SetupClaudeView => {
+    let legacy = false;
+    try {
+      legacy = listSecrets(deps.secretsPath).some(
+        (s) => s.id === LEGACY_ANTHROPIC_SECRET_ID || s.kind === "anthropic_oauth",
+      );
+    } catch {
+      // 読めないことは、準備の確認の項目が知らせる
+    }
+    return {
+      supported: deps.host.platform !== "darwin" && deps.host.platform !== "win32",
+      where: deps.host.windowsHost?.isWsl() === true ? "wsl" : "host",
+      login_command: "claude auth login",
+      legacy_secret: legacy,
+    };
+  };
+
   return {
-    login: deps.login,
     images: deps.images,
 
     async status() {
@@ -157,7 +175,7 @@ export function createSetup(deps: SetupDeps): Setup {
           uses_gh: usesGh,
           gh,
         },
-        claude_login: deps.login.current(),
+        claude: claudeView(),
         image_build: deps.images.current(),
       };
     },

@@ -27,8 +27,17 @@ const host = (over: Partial<ReadinessHost> = {}): ReadinessHost => ({
   which: (command) => `/usr/bin/${command}`,
   canAccess: () => true,
   now: () => new Date("2026-11-29T00:00:00Z"),
+  claudeLogin: async () => LOGGED_OUT,
   ...over,
 });
+
+const LOGGED_OUT: ReadinessItem = {
+  id: "claude:login",
+  ok: false,
+  message: "Claude にログインしていません",
+  hint: "claude auth login",
+};
+const LOGGED_IN: ReadinessItem = { id: "claude:login", ok: true, message: "ログインしています" };
 
 beforeEach(() => {
   dir = tempDir();
@@ -43,7 +52,7 @@ const byId = (items: readonly ReadinessItem[], id: string) => items.find((i) => 
 describe("5.14 の3：準備の確認（aicoop check と同じ判定を daemon から使う）", () => {
   it("資格・イメージ・OS の項目を返し、制御サーバーの項目（daemon・daemon:reload）は入れない", async () => {
     const items = await checkHostReadiness(host(), home, loadTestCompany(home));
-    expect(byId(items, "secret:anthropic")?.ok).toBe(false);
+    expect(byId(items, "claude:login")?.ok).toBe(false);
     expect(byId(items, "secret:github")?.ok).toBe(false);
     expect(byId(items, "image:base")?.ok).toBe(false);
     expect(byId(items, "os:kvm")?.ok).toBe(true);
@@ -52,7 +61,6 @@ describe("5.14 の3：準備の確認（aicoop check と同じ判定を daemon �
 
   it("登録した資格・作ったイメージは済み（中身はどこにも出さない）", async () => {
     const paths = aicoopPaths(home);
-    setSecret(paths.secrets, "anthropic", "anthropic_oauth", { token: "sk-ant-oat01-SECRETVALUE" });
     setSecret(paths.secrets, "github", "github_app", {
       app_id: "1",
       installation_id: "2",
@@ -64,8 +72,13 @@ describe("5.14 の3：準備の確認（aicoop check と同じ判定を daemon �
       join(base, IMAGE_METADATA_FILE),
       JSON.stringify({ claudeCodeVersion: "2.1.3", builtAt: "2026-11-28T00:00:00Z" }),
     );
-    const items = await checkHostReadiness(host(), home, loadTestCompany(home));
-    expect(byId(items, "secret:anthropic")?.ok).toBe(true);
+    const items = await checkHostReadiness(
+      host({ claudeLogin: async () => LOGGED_IN }),
+      home,
+      loadTestCompany(home),
+    );
+    expect(byId(items, "claude:login")?.ok).toBe(true);
+    expect(byId(items, "secret:anthropic-legacy")).toBeUndefined();
     expect(byId(items, "secret:github")?.ok).toBe(true);
     expect(byId(items, "image:base")?.ok).toBe(true);
     expect(JSON.stringify(items)).not.toContain("SECRET");
@@ -98,6 +111,30 @@ describe("5.14 の3：準備の確認（aicoop check と同じ判定を daemon �
       loadTestCompany(home),
     );
     expect(byId(items, "os:platform")?.ok).toBe(false);
+  });
+});
+
+describe("D-77：前の版の Claude のトークン（資格 anthropic）", () => {
+  it("残っていれば、使わないことと、消して取り消す手順を知らせる（中身は出さない）", async () => {
+    setSecret(aicoopPaths(home).secrets, "anthropic", "anthropic_oauth", {
+      token: "sk-ant-oat01-SECRETVALUE",
+    });
+    const items = await checkHostReadiness(
+      host({ claudeLogin: async () => LOGGED_IN }),
+      home,
+      loadTestCompany(home),
+    );
+    const legacy = byId(items, "secret:anthropic-legacy");
+    expect(legacy?.ok).toBe(false);
+    expect(legacy?.hint).toContain("aicoop secret rm anthropic");
+    expect(byId(items, "claude:login")?.ok).toBe(true);
+    expect(JSON.stringify(items)).not.toContain("SECRETVALUE");
+  });
+
+  it("ほかの ID でも anthropic_oauth の種類なら知らせる", async () => {
+    setSecret(aicoopPaths(home).secrets, "old", "anthropic_oauth", { token: "sk-ant-oat01-X" });
+    const items = await checkHostReadiness(host(), home, loadTestCompany(home));
+    expect(byId(items, "secret:anthropic-legacy")?.hint).toContain("aicoop secret rm old");
   });
 });
 

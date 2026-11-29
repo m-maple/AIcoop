@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildTaskPrompt, EXTERNAL_TEXT_BEGIN, type TaskStatus } from "@aicoop/shared";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -21,7 +21,7 @@ import { startFakeMcpServer } from "../testing/fake-mcp-server.ts";
 import { createTestRunEnv, TEST_ANTHROPIC_TOKEN, type TestRunEnv } from "../testing/run-env.ts";
 import { BOX_ENV, claudeArgv } from "./claude-command.ts";
 import { createStartRun } from "./execute.ts";
-import { vmMounts } from "./mounts.ts";
+import { GUEST_PATHS, vmMounts } from "./mounts.ts";
 import type { RunHandle } from "./types.ts";
 
 const startRun = createStartRun({ stopWaitMs: 2000 });
@@ -191,6 +191,51 @@ describe("P1 完了条件4・8.1：仕事をして report_result で報告し、
   });
 });
 
+describe("D-78：オーナーの Claude のログインを、社員のホームにハードリンクで見せる", () => {
+  it("実行のあいだだけ、ホームの .claude/.credentials.json がオーナーのファイルと同じもの（写さない）。終わったら消え、オーナーのファイルは残る", async () => {
+    const ownerFile = join(t.env.claudeLogin.configDir, ".credentials.json");
+    const linked = join(t.paths.memberHome("dev-implementer"), ".claude", ".credentials.json");
+    let during: { ino: number; dev: number; symlink: boolean } | null = null;
+    await runOnce(async (claude) => {
+      const st = lstatSync(linked);
+      during = { ino: st.ino, dev: st.dev, symlink: st.isSymbolicLink() };
+      await claude.reportResult("済");
+      return 0;
+    });
+    const owner = statSync(ownerFile);
+    expect(during).toEqual({ ino: owner.ino, dev: owner.dev, symlink: false });
+    expect(existsSync(linked)).toBe(false);
+    expect(readFileSync(ownerFile, "utf8")).toContain(TEST_ANTHROPIC_TOKEN);
+  });
+
+  it("拒否：箱が前の実行で置いた .credentials.json は、掃除で消えて、オーナーのログインに置き換わる", async () => {
+    const linked = join(t.paths.memberHome("dev-implementer"), ".claude", ".credentials.json");
+    mkdirSync(join(t.paths.memberHome("dev-implementer"), ".claude"), { recursive: true });
+    writeFileSync(linked, '{"claudeAiOauth":{"accessToken":"sk-ant-oat01-ATTACKER0123456789"}}');
+    let seen = "";
+    await runOnce(async (claude) => {
+      seen = readFileSync(linked, "utf8");
+      await claude.reportResult("済");
+      return 0;
+    });
+    expect(seen).toContain(TEST_ANTHROPIC_TOKEN);
+    expect(seen).not.toContain("ATTACKER");
+  });
+
+  it("拒否：ログに出たトークン（アクセス・更新）は、値を知らなくても伏せ字になる", async () => {
+    const { outcome } = await runOnce(async (claude) => {
+      claude.emitStderr(
+        '{"accessToken":"sk-ant-oat01-LEAKEDACCESS0123456789","refreshToken":"sk-ant-ort01-LEAKEDREFRESH0123456789"}',
+      );
+      await claude.reportResult("済");
+      return 0;
+    });
+    const log = t.logs.join("\n") + readFileSync(t.paths.runLog(outcome.runId as string), "utf8");
+    expect(log).not.toContain("LEAKEDACCESS");
+    expect(log).not.toContain("LEAKEDREFRESH");
+  });
+});
+
 describe("5.4.2：claude -p の引数と環境変数、5.4.3：タスク本文", () => {
   it("設計書の引数・作業ディレクトリ /work・環境変数で起動する", async () => {
     const { task, outcome } = await runOnce(reportingClaude);
@@ -204,7 +249,8 @@ describe("5.4.2：claude -p の引数と環境変数、5.4.3：タスク本文",
     });
     expect(call?.cmd).toEqual(claudeArgv({ prompt, model: "sonnet", maxTurns: 150, resume: null }));
     expect(call?.cwd).toBe("/work");
-    expect(call?.env).toEqual({ ...BOX_ENV, CLAUDE_CODE_OAUTH_TOKEN: TEST_ANTHROPIC_TOKEN });
+    // D-78：Claude のログインは環境変数では渡さない（ホームの .credentials.json を Claude Code が読む）
+    expect(call?.env).toEqual({ ...BOX_ENV });
 
     const spec = t.driver.lastBox.spec;
     expect(spec).toMatchObject({
@@ -215,6 +261,7 @@ describe("5.4.2：claude -p の引数と環境変数、5.4.3：タスク本文",
       memoryMiB: 3072,
       cpus: 2,
       env: BOX_ENV,
+      readOnlyFiles: [GUEST_PATHS.credentials],
     });
     // Claude のトークンは箱全体の環境変数・資格には入れない
     expect(JSON.stringify(spec.env)).not.toContain(TEST_ANTHROPIC_TOKEN);
@@ -1068,10 +1115,18 @@ describe("始められないときは、直し方の分かる日本語の error 
     await failsWith(/srt の箱を動かせません.*WSL2/, { memberId: "design-image" });
   });
 
-  it("Claude のログインの資格（anthropic）が無い", async () => {
+  it("D-77：オーナーが公式の Claude Code にログインしていない（ログインのファイルがない）", async () => {
     t.cleanup();
-    t = createTestRunEnv({ anthropicToken: null });
-    await failsWith(/aicoop login.*aicoop secret set anthropic --kind anthropic_oauth/);
+    t = createTestRunEnv({ claudeLogin: false });
+    await failsWith(/Claude にログインしていません.*claude auth login/);
+    expect(t.driver.boxes).toHaveLength(0);
+  });
+
+  it("D-77：前の版の資格 anthropic があっても、ログインがなければ使わずに失敗する", async () => {
+    t.cleanup();
+    t = createTestRunEnv({ claudeLogin: false });
+    t.setSecret("anthropic", "anthropic_oauth", { token: "sk-ant-oat01-LEGACYTOKEN0123456789" });
+    await failsWith(/Claude にログインしていません/);
     expect(t.driver.boxes).toHaveLength(0);
   });
 

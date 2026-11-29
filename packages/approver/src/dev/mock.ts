@@ -299,10 +299,9 @@ export function mockFetch(): typeof fetch {
               ok: true,
               items: [
                 {
-                  id: "secret:anthropic",
+                  id: "claude:login",
                   ok: true,
-                  message:
-                    "Claude（Anthropic）の資格（anthropic、anthropic_oauth）が登録されています",
+                  message: "公式の Claude Code に、Claude のサブスクでログインしています",
                 },
               ],
             },
@@ -333,18 +332,13 @@ export function mockFetch(): typeof fetch {
             uses_gh: true,
             gh: { installed: true, logged_in: false, login: null, scopes: null },
           },
-          claude_login: null,
+          claude: {
+            supported: true,
+            where: "wsl",
+            login_command: "claude auth login",
+            legacy_secret: true,
+          },
           image_build: null,
-        });
-      case "POST /setup/claude-login":
-        return json(201, {
-          id: "6f0e2f6e-1d2a-4b9b-8f53-2a0f8d5c1e77",
-          state: "waiting_code",
-          url: "https://claude.ai/oauth/authorize?mock",
-          started_at: ME.expires_at,
-          expires_at: ME.expires_at,
-          message: null,
-          change: null,
         });
       case "GET /images/build":
         return json(200, { build: null });

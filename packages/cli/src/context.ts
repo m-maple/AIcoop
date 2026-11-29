@@ -3,7 +3,7 @@
  * テストでは偽物を差し込む（`src/testing/harness.ts`）。
  */
 import type { BuildImageOptions, BuildImageResult } from "@aicoop/box-gondolin";
-import type { BoxDrivers, GhStatus, ImageBuildRunner } from "@aicoop/daemon";
+import type { BoxDrivers, GhStatus, ImageBuildRunner, ReadinessItem } from "@aicoop/daemon";
 import type { DaemonEntry } from "./commands/daemon-entry.ts";
 
 export interface OutputStream {
@@ -52,10 +52,6 @@ export interface CliDeps {
   /** ファイルが読み書きできるか（/dev/kvm の確認） */
   readonly canAccess: (path: string) => boolean;
   /**
-   * 端末の画面を使うコマンドを動かす（aicoop login の `script … claude setup-token`）。
-   * 標準入力はそのまま渡し、出力は画面にそのまま出しながら、記録してメモリだけで返す
-   */
-  /**
    * ブラウザなどを開くコマンド（`xdg-open <url>` など）を、待たずに裏で起こす（aicoop open）。
    * 起こせたら true。シェルは通さない
    */
@@ -69,9 +65,16 @@ export interface CliDeps {
    * トークンは読まない
    */
   readonly ghStatus: (hostname: string) => Promise<GhStatus>;
-  readonly runInTerminal: (
-    argv: readonly string[],
-  ) => Promise<{ readonly exitCode: number | null; readonly output: string }>;
+  /**
+   * 端末の画面を使うコマンドを、端末にそのままつないで動かす（aicoop login の公式の `claude auth login`。D-77）。
+   * 入力も出力も記録しない。終了コード（起こせなければ null）を返す
+   */
+  readonly runInteractive: (argv: readonly string[]) => Promise<number | null>;
+  /**
+   * Claude へのログインの項目（準備の確認の `claude:login`。D-77）。公式の Claude Code にログインしたかを、
+   * ログインのファイルの中身を開かずに確かめる
+   */
+  readonly claudeLogin: () => Promise<ReadinessItem>;
 }
 
 export interface CliContext {

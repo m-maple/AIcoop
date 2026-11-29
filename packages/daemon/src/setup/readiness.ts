@@ -3,7 +3,7 @@
  * 足りないものと、その用意のしかたを返す。CLI（`packages/cli/src/readiness.ts`）もこれを使い、
  * 制御サーバーが動いているかの項目だけを足す。
  *
- * - 資格：Anthropic のトークン（5.4.1）と、設定で使うサービスの資格（5.2.8）。
+ * - Claude へのログイン（5.4.1、D-77。公式の Claude Code にログインしたか）と、設定で使うサービスの資格（5.2.8）。
  *   資格の ID は、サービスの ID と同じとみなす（例：github のサービスは secrets.json の github）
  * - 雛形の `your-org` を書き換えたか
  * - vm のイメージ（5.1.8）：ベースと、packages を書いた vm の部署のもの
@@ -53,6 +53,11 @@ export interface ReadinessHost {
   readonly windowsHost?: Pick<WindowsHost, "isWsl" | "networkingMode">;
   /** GitHub CLI（D-81・D-83）。なければ gh のログインを確かめられないので、済んでいないとする */
   readonly gh?: Pick<GhCli, "status">;
+  /**
+   * Claude へのログイン（5.4.1、D-77）：オーナーが公式の Claude Code に自分でログインしたか。
+   * 項目の id は `claude:login`。トークン・メールアドレスは項目に入れない
+   */
+  claudeLogin(): Promise<ReadinessItem>;
 }
 
 export interface ReadinessOptions {
@@ -84,9 +89,8 @@ function setHint(id: string, kind: ServiceSecretKind): string {
     case "google_oauth":
       return `aicoop secret set ${id} --kind google_oauth < google.json（client_id・client_secret・refresh_token の JSON）`;
     case "anthropic_oauth":
-      return id === "anthropic"
-        ? "aicoop login（ブラウザで Claude にログインすると登録されます）"
-        : `claude setup-token でトークンを作り、aicoop secret set ${id} --kind anthropic_oauth で貼り付ける`;
+      // D-77：新しくは登録できない。Claude へのログインは公式の Claude Code で行う
+      return "Claude へのログインは aicoop login（公式の claude auth login）で行います";
     case "static_token":
       return `aicoop secret set ${id} --kind static_token でトークンを貼り付ける`;
   }
@@ -318,6 +322,27 @@ function selfTriggerItems(config: CompanyConfig, kind: string): ReadinessItem[] 
       hint: "issues.labeled（ラベルは AI が付けられません）と filter の label を使うか、filter で絞ってください",
     },
   ];
+}
+
+/** 前の版の資格 `anthropic`（setup-token のトークン）の ID。いまは使わない（D-77） */
+export const LEGACY_ANTHROPIC_SECRET_ID = "anthropic";
+
+/**
+ * D-77：前の版で登録した Claude のトークン（資格 `anthropic`、種類 `anthropic_oauth`）が残っていれば、
+ * 消して取り消すように知らせる（使わないので、準備は止めない）
+ */
+function legacyAnthropicItem(secrets: SecretsView): ReadinessItem | null {
+  if (!secrets.ok) return null;
+  const ids = [...secrets.kinds]
+    .filter(([id, kind]) => id === LEGACY_ANTHROPIC_SECRET_ID || kind === "anthropic_oauth")
+    .map(([id]) => id);
+  if (ids.length === 0) return null;
+  return {
+    id: "secret:anthropic-legacy",
+    ok: false,
+    message: `前の版で登録した Claude のトークン（資格 ${ids.join("・")}）が残っています。いまは使いません（Claude へのログインは公式の Claude Code が持ちます）`,
+    hint: `${ids.map((id) => `aicoop secret rm ${id}`).join("、")} で消し、Claude のアカウントの設定で、そのトークンを取り消してください`,
+  };
 }
 
 /** 設定で使うサービスのうち、資格の要るもの → 使う社員 */
@@ -554,9 +579,9 @@ export async function checkHostReadiness(
 ): Promise<ReadinessItem[]> {
   const paths = aicoopPaths(home);
   const secrets = readSecrets(paths.secrets);
-  const items: ReadinessItem[] = [
-    secretItem(secrets, "anthropic", "anthropic_oauth", "Claude（Anthropic）", options),
-  ];
+  const items: ReadinessItem[] = [await host.claudeLogin()];
+  const legacy = legacyAnthropicItem(secrets);
+  if (legacy !== null) items.push(legacy);
 
   if (config === undefined) {
     items.push({

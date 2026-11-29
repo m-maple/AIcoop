@@ -63,7 +63,7 @@ const KIND_LABEL: Readonly<Record<SecretKind, string>> = {
   static_token: "static_token（トークン1つ）",
   github_app: "github_app（GitHub App）",
   google_oauth: "google_oauth（Google のリフレッシュトークン）",
-  anthropic_oauth: "anthropic_oauth（claude setup-token で作ったトークン）",
+  anthropic_oauth: "anthropic_oauth（前の版の Claude のトークン。いまは使わない。D-77）",
 };
 
 function example(kind: SecretKind): string {

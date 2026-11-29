@@ -5,6 +5,7 @@
  * - 要約のハッシュ：承認アプリは、変更を作ったときの応答の summary を表示し、その正規化JSON の SHA-256 が
  *   payload の summary_sha256 と合わなければ署名しない（5.8）。daemon の値と一致することを、本物の応答で確かめる
  */
+
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -22,6 +23,7 @@ import { stringify } from "yaml";
 import { aicoopPaths } from "../paths.ts";
 import { listSecrets, readSecret, setSecret } from "../secrets/store.ts";
 import { type Browser, browser } from "../testing/browser.ts";
+import { fakeClaudeLoginNear } from "../testing/claude-login.ts";
 import { DEFAULT_GROUPS, TEST_COMPANY, writeCompanyFiles } from "../testing/company-config.ts";
 import { unusedVmDriver } from "../testing/daemon.ts";
 import { fakeStartRun } from "../testing/fake-start-run.ts";
@@ -101,6 +103,7 @@ beforeAll(async () => {
   writeCompanyFiles(home);
   setSecret(aicoopPaths(home).secrets, "github", "static_token", { token: OLD_SECRET });
   daemon = await startDaemon({
+    claudeLogin: fakeClaudeLoginNear(home),
     home,
     startRun: fakeStartRun({ auto: true }).startRun,
     drivers: { vm: unusedVmDriver },
@@ -532,22 +535,20 @@ describe("5.14 の5：資格の画面", () => {
     expect(readSecret(aicoopPaths(home).secrets, "github")?.value).toEqual({ token: OLD_SECRET });
   });
 
-  it("登録（トークンだけの文字列でもよい）と削除", async () => {
+  it("D-77 の拒否：anthropic_oauth（Claude のトークン）は新しく登録できない。中身は応答に出さない", async () => {
     const res = await owner.post("/secrets/changes", {
       id: "anthropic",
       kind: "anthropic_oauth",
       value: `  ${SECRET_VALUE}\n`,
     });
-    expect(res.status, res.text).toBe(201);
-    expect(res.json.summary).toEqual({
-      id: "anthropic",
-      kind: "anthropic_oauth",
-      action: "create",
-    });
-    expect((await signAndSend("secret_change", res.json.id)).status).toBe(200);
-    expect(readSecret(aicoopPaths(home).secrets, "anthropic")?.value).toEqual({
-      token: SECRET_VALUE,
-    });
+    expect(res.status, res.text).toBe(400);
+    expect(res.text).toContain("aicoop login");
+    expect(res.text).not.toContain(SECRET_VALUE);
+    expect(readSecret(aicoopPaths(home).secrets, "anthropic")).toBeUndefined();
+  });
+
+  it("D-77：前の版で登録した資格 anthropic（anthropic_oauth）は、資格の画面から消せる", async () => {
+    setSecret(aicoopPaths(home).secrets, "anthropic", "anthropic_oauth", { token: SECRET_VALUE });
 
     const del = await owner.post("/secrets/changes", { id: "anthropic", delete: true });
     expect(del.status, del.text).toBe(201);

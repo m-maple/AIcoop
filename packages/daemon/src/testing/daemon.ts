@@ -1,9 +1,11 @@
 /**
  * テスト用：一時ディレクトリに雛形から会社を作り、偽の実行で daemon を起動する。
  */
+
 import type { BoxDriver } from "@aicoop/shared";
 import { type DaemonHandle, type StartDaemonOptions, startDaemon } from "../daemon/start.ts";
 import type { StartRun } from "../run/types.ts";
+import { fakeClaudeLoginNear } from "./claude-login.ts";
 import { createTestCompany, type TestCompany } from "./company.ts";
 import { type FakeStartRun, fakeStartRun } from "./fake-start-run.ts";
 import { apiRequest, type TestRequest, type TestResponse } from "./http.ts";
@@ -42,6 +44,7 @@ export async function startTestDaemon(opts: TestDaemonOptions = {}): Promise<Tes
   let daemon: DaemonHandle;
   try {
     daemon = await startDaemon({
+      claudeLogin: fakeClaudeLoginNear(company.home),
       home: company.home,
       startRun: opts.startRun ?? fake.startRun,
       drivers: { vm: unusedVmDriver },

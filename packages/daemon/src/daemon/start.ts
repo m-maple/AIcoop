@@ -42,6 +42,7 @@ import { createApprovalService } from "../approvals/service.ts";
 import type { ApprovalTargets } from "../approvals/types.ts";
 import { createHostDriver } from "../box/host.ts";
 import { createDaemonSrtDriver } from "../box/srt.ts";
+import { type ClaudeLoginHost, claudeLoginItem, findClaudeCommand } from "../claude/login.ts";
 import { appendAudit, pruneAuditLog } from "../db/audit.ts";
 import { openStateDb, type StateDb } from "../db/open.ts";
 import { recoverAfterRestart } from "../db/restart.ts";
@@ -66,10 +67,8 @@ import { createTaskScheduler, type TaskScheduler } from "../scheduler/scheduler.
 import type { GhCli } from "../secrets/gh-cli.ts";
 import { readSecret } from "../secrets/store.ts";
 import { createSettings } from "../settings/service.ts";
-import { createClaudeLogin } from "../setup/claude-login.ts";
 import { defaultReadinessHost } from "../setup/host.ts";
 import { createImageBuilds, type ImageBuildRunner } from "../setup/image-build.ts";
-import type { SpawnPty } from "../setup/pty.ts";
 import type { ReadinessHost } from "../setup/readiness.ts";
 import { createSetup } from "../setup/service.ts";
 import { settleOpenTickets, settleTicketForTask } from "../tickets/finish.ts";
@@ -130,6 +129,12 @@ export interface StartDaemonOptions {
   readonly startRun: StartRun;
   /** 箱の種類ごとのドライバー。既定は `{ vm: createGondolinDriver(), none: createHostDriver() }` */
   readonly drivers?: BoxDrivers;
+  /**
+   * オーナーの Claude のログイン（5.4.1、D-77・D-78）を見る場所。`aicoop daemon` は、このプロセスの OS のホームと
+   * `CLAUDE_CONFIG_DIR`（`defaultClaudeLoginHost`）を渡す。テストでは、偽のログインのファイルを置いた一時フォルダ
+   * （オーナーの本物のログインを使わないよう、既定は持たない）
+   */
+  readonly claudeLogin: ClaudeLoginHost;
   /** 待ち受けるポート。なければ aicoop.yaml の daemon.port（0 なら空いているポート。テスト用） */
   readonly port?: number;
   /** 標準出力にも、人が読める形でログを出す（`aicoop daemon` を前面で動かすとき） */
@@ -180,12 +185,6 @@ export interface StartDaemonOptions {
 export interface SetupOptions {
   /** 準備の確認が見る OS・PATH（テスト用） */
   readonly host?: Partial<ReadinessHost>;
-  /** `script … claude setup-token` を動かす（テスト用） */
-  readonly spawnPty?: SpawnPty;
-  /** setup-token に渡す環境変数のもと（テスト用） */
-  readonly env?: NodeJS.ProcessEnv;
-  /** OS のホーム（`~/.local/bin/claude` を探す。テスト用） */
-  readonly userHome?: string;
   /**
    * 箱のイメージを作る（`aicoop image build` と同じこと。5.14 の3の4）。Gondolin は daemon から直接呼ばない
    * （4.4）ので、CLI の `aicoop daemon` が差し込む。なければ、準備の画面からはイメージを作れない
@@ -432,6 +431,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       db,
       paths,
       drivers,
+      claudeLogin: options.claudeLogin,
       groupBusy,
       hostTools,
       logger,
@@ -584,7 +584,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
           // 5.12：制御サーバーが起こしたホストの道具も止める（HT-5）
           await hostTools.stopAll();
           await closeApiServer(server);
-          // 準備の画面の Claude へのログイン（setup-token）と、イメージを作るのを止める
+          // 準備の画面のイメージを作るのを止める
           await stopSetup();
           // 承認のあとの処理（保留の再送など）を待ってから state.db を閉じる
           await approvals.drain();
@@ -675,9 +675,17 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
     approvalTargets = { ...approvalTargets, ...settings.targets(), ...options.approvalTargets };
 
     // 準備の画面（5.14 の3）。ログインの状態・イメージの進み具合は、このプロセスのメモリの中だけ
+    const baseHost = defaultReadinessHost(now);
     const host: ReadinessHost = {
-      ...defaultReadinessHost(now),
+      ...baseHost,
       ...(options.ghCli !== undefined && { gh: options.ghCli }),
+      // D-77：準備の確認の Claude へのログインは、実行と同じログインの場所を見る
+      claudeLogin: () =>
+        claudeLoginItem({
+          host: options.claudeLogin,
+          claude: findClaudeCommand((command) => baseHost.which(command), homedir()),
+          env: process.env,
+        }),
       ...options.setup?.host,
     };
     const setup = createSetup({
@@ -686,18 +694,6 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       host,
       settings,
       config: () => config,
-      login: createClaudeLogin({
-        platform: host.platform,
-        userHome: options.setup?.userHome ?? homedir(),
-        which: (command) => host.which(command),
-        ...(options.setup?.spawnPty !== undefined && { spawn: options.setup.spawnPty }),
-        ...(options.setup?.env !== undefined && { env: options.setup.env }),
-        timers,
-        now,
-        logger,
-        propose: (token) =>
-          settings.proposeSecretChange({ id: "anthropic", kind: "anthropic_oauth", value: token }),
-      }),
       images: createImageBuilds({
         home,
         platform: host.platform,
@@ -709,7 +705,6 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       }),
     });
     stopSetup = async () => {
-      setup.login.stop();
       await setup.images.stop();
     };
 

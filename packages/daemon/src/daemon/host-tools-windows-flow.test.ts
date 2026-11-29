@@ -7,19 +7,18 @@
  * 3. オーナーの起動・停止の API は 409、CEO の start_host_tool は not_allowed
  * 4. daemon を止めても ComfyUI は止めない
  */
+
 import { type ChildProcess, spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { WindowsHost } from "../host-tools/windows.ts";
-import { aicoopPaths } from "../paths.ts";
 import { createStartRun } from "../run/execute.ts";
-import { setSecret } from "../secrets/store.ts";
+import { fakeClaudeLoginNear } from "../testing/claude-login.ts";
 import { FAKE_COMFYUI, freePort, writePreset } from "../testing/comfyui.ts";
 import { HOST_TOOL_FILES, writeCompanyFiles } from "../testing/company-config.ts";
 import { FakeBoxDriver, type FakeClaude, fakeEvents } from "../testing/fake-box.ts";
 import { apiRequest, type TestRequest } from "../testing/http.ts";
-import { TEST_ANTHROPIC_TOKEN } from "../testing/run-env.ts";
 import { type TempDir, tempDir } from "../testing/state-db.ts";
 import { type DaemonHandle, startDaemon } from "./start.ts";
 
@@ -91,9 +90,6 @@ beforeAll(async () => {
       },
     },
   });
-  setSecret(aicoopPaths(home).secrets, "anthropic", "anthropic_oauth", {
-    token: TEST_ANTHROPIC_TOKEN,
-  });
   const windowsHost: WindowsHost = {
     isWsl: () => true,
     networkingMode: () => "mirrored",
@@ -101,6 +97,7 @@ beforeAll(async () => {
       p.startsWith("C:\\fake\\") ? join(dir.path, ...p.slice(8).split("\\")) : null,
   };
   daemon = await startDaemon({
+    claudeLogin: fakeClaudeLoginNear(home),
     home,
     startRun: createStartRun({ stopWaitMs: 2000 }),
     drivers: { vm: new FakeBoxDriver(claude), none: new FakeBoxDriver(claude, "none") },

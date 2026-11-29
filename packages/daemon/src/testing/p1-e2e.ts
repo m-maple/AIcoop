@@ -10,8 +10,8 @@
  * 値そのものがどこにも出ていないことを確かめるため。
  */
 import { randomBytes } from "node:crypto";
-import { type Dirent, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { type Dirent, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { isTerminalTaskStatus, type TaskStatus } from "@aicoop/shared";
 import type { DaemonInfo, GetTaskResponse, TaskView } from "../api/contract.ts";
 import { listAuditLog } from "../db/audit.ts";
@@ -58,19 +58,36 @@ export function createE2eCompany(home: string): TestCompany {
 }
 
 export interface E2eSecrets {
-  /** 資格 `anthropic`（anthropic_oauth）の偽の値 */
+  /** 偽のオーナーの Claude のログインのファイル（D-78）の中のトークン */
   readonly anthropic: string;
   /** 資格 `github`（static_token）の偽の値 */
   readonly github: string;
 }
 
-/** 偽の資格を、本物の資格保管庫（secrets.json）に登録する */
+/**
+ * 偽の資格を、本物の資格保管庫（secrets.json）に登録し、偽のオーナーの Claude のログイン（公式の Claude Code が
+ * 保存するファイルの形。D-78）を `~/.aicoop` の隣（`fakeClaudeLoginNear` と同じ場所）に置く
+ */
 export function registerE2eSecrets(paths: AicoopPaths): E2eSecrets {
   const secrets: E2eSecrets = {
-    anthropic: `e2e-anthropic-${randomBytes(20).toString("hex")}`,
+    anthropic: `sk-ant-oat01-e2e${randomBytes(20).toString("hex")}`,
     github: `e2e-github-${randomBytes(20).toString("hex")}`,
   };
-  setSecret(paths.secrets, "anthropic", "anthropic_oauth", { token: secrets.anthropic });
+  const loginDir = join(dirname(paths.home), "owner-claude");
+  mkdirSync(loginDir, { recursive: true });
+  writeFileSync(
+    join(loginDir, ".credentials.json"),
+    JSON.stringify({
+      claudeAiOauth: {
+        accessToken: secrets.anthropic,
+        refreshToken: `sk-ant-ort01-e2e${randomBytes(20).toString("hex")}`,
+        expiresAt: 4_102_444_800_000,
+        scopes: ["user:inference", "user:profile"],
+        subscriptionType: "max",
+      },
+    }),
+    { mode: 0o600 },
+  );
   setSecret(paths.secrets, "github", "static_token", { token: secrets.github });
   return secrets;
 }

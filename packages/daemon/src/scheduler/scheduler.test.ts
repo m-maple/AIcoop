@@ -6,6 +6,7 @@ import { createTask, getTask, transitionTask } from "../db/tasks.ts";
 import { setUsageState } from "../db/usage.ts";
 import { aicoopPaths } from "../paths.ts";
 import type { RunEnvironment, StartRun } from "../run/types.ts";
+import { fakeClaudeLogin } from "../testing/claude-login.ts";
 import { createTestCompany, manyGroupsFiles } from "../testing/company.ts";
 import { fakeStartRun, flushMicrotasks } from "../testing/fake-start-run.ts";
 import { type ManualClock, manualClock } from "../testing/manual-clock.ts";
@@ -24,7 +25,13 @@ beforeEach(() => {
   clock = manualClock("2026-11-28T00:00:00.000Z");
   config = createTestCompany(dir.path, { files: manyGroupsFiles(4) }).load();
   db = openStateDb(":memory:", { now: clock.now });
-  env = { db, paths: aicoopPaths(dir.path), drivers: {}, logger: pino({ level: "silent" }) };
+  env = {
+    db,
+    paths: aicoopPaths(dir.path),
+    drivers: {},
+    claudeLogin: fakeClaudeLogin(dir.path),
+    logger: pino({ level: "silent" }),
+  };
   schedulers = [];
 });
 

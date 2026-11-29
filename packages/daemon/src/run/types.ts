@@ -5,8 +5,10 @@
  * 「動いている箱」として数える。実行の側は、箱を起こしてから壊すまで（8.1）と、
  * タスクの状態の変化（starting → running → 終わりの状態。5.5.3）を受け持つ。
  */
+
 import type { BoxDriver, BoxKind, CompanyConfig, TaskStatus } from "@aicoop/shared";
 import type { Logger } from "pino";
+import type { ClaudeLoginHost } from "../claude/login.ts";
 import type { StateDb } from "../db/open.ts";
 import type { HostToolManager } from "../host-tools/manager.ts";
 import type { AicoopPaths } from "../paths.ts";
@@ -20,6 +22,11 @@ export interface RunEnvironment {
   readonly db: StateDb;
   readonly paths: AicoopPaths;
   readonly drivers: BoxDrivers;
+  /**
+   * オーナーの Claude のログイン（5.4.1、D-77・D-78）の場所。実行のたびに、社員のホームの
+   * `.claude/.credentials.json` にハードリンクを作る（中身は開かない）
+   */
+  readonly claudeLogin: ClaudeLoginHost;
   readonly logger: Logger;
   /** 外への HTTP（資格の発行など）。テストで差し替える */
   readonly fetch?: typeof fetch;

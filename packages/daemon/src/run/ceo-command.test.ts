@@ -112,17 +112,17 @@ describe("5.3.1 の4：CEO の --mcp-config は、その実行の道具ゲート
 });
 
 describe("CE-4：CEO の環境変数", () => {
-  it("HOME と Claude Code の設定の場所を CEO のホームにし、ログインのトークンを渡す", () => {
-    const env = ceoExecEnv("sk-ant-oat01-x", "/h/.aicoop/data/members/ceo/home/");
+  it("HOME と Claude Code の設定の場所を CEO のホームにする。ログインのトークンは環境変数で渡さない（D-78）", () => {
+    const env = ceoExecEnv("/h/.aicoop/data/members/ceo/home/");
     expect(env).toMatchObject({
       HOME: "/h/.aicoop/data/members/ceo/home/",
       CLAUDE_CONFIG_DIR: "/h/.aicoop/data/members/ceo/home/.claude",
-      CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-x",
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     });
+    expect(env).not.toHaveProperty("CLAUDE_CODE_OAUTH_TOKEN");
   });
 
   it("拒否：箱の中であるふり（IS_SANDBOX）はしない", () => {
-    expect(ceoExecEnv("t", "/h")).not.toHaveProperty("IS_SANDBOX");
+    expect(ceoExecEnv("/h")).not.toHaveProperty("IS_SANDBOX");
   });
 });

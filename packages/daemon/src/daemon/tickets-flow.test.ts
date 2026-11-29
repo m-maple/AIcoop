@@ -5,17 +5,17 @@
  * review_decision で pass（assign_to）→ SNS担当AI が report_result（files）→ 開発部の
  * /work/inbox/<ticket_id>/ に複製、依頼票は done → 実装AI に返しのタスク
  */
+
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { EXTERNAL_TEXT_BEGIN } from "@aicoop/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { aicoopPaths } from "../paths.ts";
 import { createStartRun } from "../run/execute.ts";
-import { setSecret } from "../secrets/store.ts";
+import { fakeClaudeLoginNear } from "../testing/claude-login.ts";
 import { TICKET_FILES, writeCompanyFiles } from "../testing/company-config.ts";
 import { FakeBoxDriver, type FakeClaude, fakeEvents } from "../testing/fake-box.ts";
 import { apiRequest, type TestRequest } from "../testing/http.ts";
-import { TEST_ANTHROPIC_TOKEN } from "../testing/run-env.ts";
 import { type TempDir, tempDir } from "../testing/state-db.ts";
 import { type DaemonHandle, startDaemon } from "./start.ts";
 
@@ -97,10 +97,8 @@ beforeAll(async () => {
   dir = tempDir();
   const home = join(dir.path, ".aicoop");
   writeCompanyFiles(home, TICKET_FILES);
-  setSecret(aicoopPaths(home).secrets, "anthropic", "anthropic_oauth", {
-    token: TEST_ANTHROPIC_TOKEN,
-  });
   daemon = await startDaemon({
+    claudeLogin: fakeClaudeLoginNear(home),
     home,
     startRun: createStartRun({ stopWaitMs: 2000 }),
     drivers: { vm: new FakeBoxDriver(claude) },

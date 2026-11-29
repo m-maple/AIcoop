@@ -129,19 +129,22 @@ export function SecretsScreen() {
                     <TimeText iso={s.updated_at} />
                   </td>
                   <td className="row-actions">
-                    <button
-                      type="button"
-                      className="button-small"
-                      aria-label={`${s.id} を置き換える`}
-                      onClick={() => {
-                        setSecretId(s.id);
-                        setKind(s.kind);
-                        setChange(null);
-                        setProblem(null);
-                      }}
-                    >
-                      置き換える
-                    </button>
+                    {/* D-77：anthropic_oauth は新しく登録できない（消すだけ） */}
+                    {SECRET_KINDS.some((k) => k.kind === s.kind) && (
+                      <button
+                        type="button"
+                        className="button-small"
+                        aria-label={`${s.id} を置き換える`}
+                        onClick={() => {
+                          setSecretId(s.id);
+                          setKind(s.kind);
+                          setChange(null);
+                          setProblem(null);
+                        }}
+                      >
+                        置き換える
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="button-small"

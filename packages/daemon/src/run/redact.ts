@@ -2,10 +2,13 @@
  * ログの伏せ字（11.5）。
  *
  * 実行の記録（`logs/runs/<run_id>.jsonl`）やタスクの `error` に書く前に、
- * - 本物の資格（Anthropic のトークン、発行したトークンなど）の値
+ * - 本物の資格（発行したトークンなど）の値
  * - 仮の札（Gondolin の `GONDOLIN_SECRET_<16進>`）
+ * - Claude のログインのトークンの形（`sk-ant-…`。AIcoop は値を知らない。D-79）
  * を伏せ字にする。Claude Code が `env` を表示したり、エラーに値を含めたりしても、ログに残さない。
  */
+
+import { maskClaudeTokens } from "@aicoop/shared";
 
 /** 本物の資格の伏せ字 */
 export const SECRET_MASK = "****";
@@ -49,6 +52,7 @@ export function createRedactor(secrets: readonly string[]): Redactor {
     for (const needle of ordered) {
       if (out.includes(needle)) out = out.split(needle).join(SECRET_MASK);
     }
-    return maskPlaceholders(out);
+    // D-79：Claude のログインのトークンは AIcoop が値を知らないので、形で伏せる
+    return maskClaudeTokens(maskPlaceholders(out));
   };
 }

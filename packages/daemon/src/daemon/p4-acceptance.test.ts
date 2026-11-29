@@ -13,6 +13,7 @@
  *
  * デザイン部の箱は、設計書の例（6.3）と同じ srt（P4-1。srt の箱は D-50）。偽の箱なので、srt のドライバーの中身は box-srt の結合テストで確かめる。
  */
+
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -22,11 +23,11 @@ import { aicoopPaths } from "../paths.ts";
 import { createStartRun } from "../run/execute.ts";
 import { setSecret } from "../secrets/store.ts";
 import { type Browser, browser } from "../testing/browser.ts";
+import { fakeClaudeLoginNear } from "../testing/claude-login.ts";
 import { fakeComfyuiTools, freePort, writePreset } from "../testing/comfyui.ts";
 import { type CompanyFiles, writeCompanyFiles } from "../testing/company-config.ts";
 import { FakeBoxDriver, type FakeClaude, fakeEvents } from "../testing/fake-box.ts";
 import { apiRequest, type TestRequest } from "../testing/http.ts";
-import { TEST_ANTHROPIC_TOKEN } from "../testing/run-env.ts";
 import { type TempDir, tempDir } from "../testing/state-db.ts";
 import { type DaemonHandle, startDaemon } from "./start.ts";
 
@@ -296,9 +297,9 @@ beforeAll(async () => {
   mkdirSync(join(home, "services"), { recursive: true });
   writeFileSync(join(home, "services", "sns.yaml"), SNS_SERVICE);
   const paths = aicoopPaths(home);
-  setSecret(paths.secrets, "anthropic", "anthropic_oauth", { token: TEST_ANTHROPIC_TOKEN });
   setSecret(paths.secrets, "sns", "static_token", { token: SNS_TOKEN });
   daemon = await startDaemon({
+    claudeLogin: fakeClaudeLoginNear(home),
     home,
     startRun: createStartRun({ stopWaitMs: 2000 }),
     drivers: {

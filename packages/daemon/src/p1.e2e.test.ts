@@ -11,6 +11,7 @@
  *
  * 本物の VM（Gondolin）で同じことを確かめるのは `p1.vm.e2e.test.ts`（CI の vm-e2e のジョブ）。
  */
+
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { IMAGE_METADATA_FILE, imageDir } from "@aicoop/box-gondolin";
@@ -22,6 +23,7 @@ import { verifyAuditLog } from "./db/audit.ts";
 import { openStateDb, type StateDb } from "./db/open.ts";
 import { type AicoopPaths, aicoopPaths } from "./paths.ts";
 import { startRun } from "./run/execute.ts";
+import { fakeClaudeLoginNear } from "./testing/claude-login.ts";
 import type { TestCompany } from "./testing/company.ts";
 import { FakeBoxDriver, type FakeClaude, fakeEvents } from "./testing/fake-box.ts";
 import { apiRequest, type TestResponse } from "./testing/http.ts";
@@ -62,6 +64,8 @@ interface SeenInBox {
   readonly mcp: Record<string, TestResponse>;
   /** /etc/aicoop/mcp.json の Authorization（その実行の道具ゲートのトークン） */
   gatewayAuthorization: string;
+  /** ホームの .claude/.credentials.json（オーナーのログイン。D-78）が見えたか */
+  loginVisible?: boolean;
 }
 
 const seen: SeenInBox[] = [];
@@ -92,7 +96,11 @@ const e2eClaude: FakeClaude = async (claude) => {
 
   // 11.5：箱の中の Claude Code が、見えた値をそのまま出力してしまっても、記録には残らない
   claude.emit(fakeEvents.text(`環境変数：${JSON.stringify(claude.env)}`));
-  claude.emitStderr(`CLAUDE_CODE_OAUTH_TOKEN=${claude.env.CLAUDE_CODE_OAUTH_TOKEN ?? ""}`);
+  // D-78：箱の中の Claude Code はホームの .credentials.json（オーナーのログインのハードリンク）を読める。
+  // 乗っ取られた箱がそれを出力しても、記録には残らない（値を知らなくても形で伏せる。D-79）
+  const login = claude.hostPath("/home/agent/.claude/.credentials.json");
+  record.loginVisible = existsSync(login);
+  claude.emitStderr(`LOGIN=${existsSync(login) ? readFileSync(login, "utf8") : ""}`);
   claude.emit(`GITHUB_TOKEN=${PLACEHOLDER}`);
   // 本物の資格は箱の中に無いはずだが、仮に漏れて出力されても伏せ字になることも確かめる
   for (const secret of claude.spec.secrets) claude.emit(fakeEvents.text(`値：${secret.value}`));
@@ -194,6 +202,7 @@ describe("P1 の完了条件（14章）：雛形の会社・本物の daemon と
     // 2026-12-01（火）02:29 JST。足した cron（毎日 2:30）の1分前
     const clock = manualClock("2026-11-30T17:29:00.000Z");
     daemon = await startDaemon({
+      claudeLogin: fakeClaudeLoginNear(company.home),
       home: company.home,
       startRun,
       drivers: { vm: driver },
@@ -250,7 +259,7 @@ describe("P1 の完了条件（14章）：雛形の会社・本物の daemon と
     expect(cron.runs).toHaveLength(1);
   });
 
-  it("P1 完了条件1：箱の環境変数（BoxSpec.env と exec の env）に本物の GitHub トークンが無い。Claude のログインのトークンは 5.4.1 の例外として claude の実行にだけ渡る", () => {
+  it("P1 完了条件1：箱の環境変数（BoxSpec.env と exec の env）に本物の GitHub トークンも Claude のトークンも無い。Claude のログインはホームのファイル（読めるだけ）で見せる（5.4.1 の2、D-78）", () => {
     for (const box of driver.boxes) {
       const { spec } = box;
       const call = box.execCalls[0];
@@ -260,8 +269,10 @@ describe("P1 の完了条件（14章）：雛形の会社・本物の daemon と
       expect(spec.env).not.toHaveProperty("CLAUDE_CODE_OAUTH_TOKEN");
       expect(JSON.stringify(call?.env)).not.toContain(secrets.github);
       expect(call?.env).not.toHaveProperty("GITHUB_TOKEN");
-      // 5.4.1 の2：本物を渡す唯一の例外
-      expect(call?.env.CLAUDE_CODE_OAUTH_TOKEN).toBe(secrets.anthropic);
+      // 5.4.1 の2・D-78：環境変数ではなく、ホームの .credentials.json を書けない形で見せる
+      expect(call?.env).not.toHaveProperty("CLAUDE_CODE_OAUTH_TOKEN");
+      expect(JSON.stringify(call?.env)).not.toContain(secrets.anthropic);
+      expect(spec.readOnlyFiles).toEqual(["/home/agent/.claude/.credentials.json"]);
       expect(call?.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBe("1");
       // 箱の中の claude は root で動くので、--dangerously-skip-permissions を通すために要る
       expect(call?.env.IS_SANDBOX).toBe("1");
@@ -479,8 +490,9 @@ describe("P1 の完了条件（14章）：雛形の会社・本物の daemon と
     for (const log of runLogs) {
       const text = readFileSync(log, "utf8");
       expect(text).toContain("GONDOLIN_SECRET_****");
-      expect(text).toContain("CLAUDE_CODE_OAUTH_TOKEN=****");
+      expect(text).toContain("sk-ant-****");
     }
+    expect(seen.every((r) => r.loginVisible === true)).toBe(true);
     // 監査ログにも出ていない
     expect(JSON.stringify(audit)).not.toContain(secrets.github);
     expect(JSON.stringify(audit)).not.toContain(secrets.anthropic);

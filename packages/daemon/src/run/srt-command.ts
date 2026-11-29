@@ -64,6 +64,6 @@ export function srtClaudeSettings(gatewayPort: number): Record<string, unknown> 
  * srt の箱の `claude` に渡す環境変数（SR-5）。CEO と同じく、HOME と Claude Code の設定の場所は社員のホーム。
  * `IS_SANDBOX` は付けない（srt の箱の中は root ではない）
  */
-export function srtExecEnv(anthropicToken: string, home: string): Record<string, string> {
-  return ceoExecEnv(anthropicToken, home);
+export function srtExecEnv(home: string): Record<string, string> {
+  return ceoExecEnv(home);
 }

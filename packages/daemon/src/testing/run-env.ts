@@ -1,7 +1,7 @@
 /**
  * テスト用：1件の実行（startRun）を動かすための環境をまとめて作る。
  *
- * - 一時ディレクトリの `~/.aicoop`（設定ファイル・prompts・secrets.json）
+ * - 一時ディレクトリの `~/.aicoop`（設定ファイル・prompts・secrets.json）と、偽のオーナーの Claude のログイン（D-78）
  * - メモリの中の state.db と、進められる時計
  * - 偽の箱のドライバー（FakeBoxDriver）
  * - ログを配列にためる pino
@@ -21,18 +21,19 @@ import { createTask, type NewTaskInput, type Task } from "../db/tasks.ts";
 import { type AicoopPaths, aicoopPaths } from "../paths.ts";
 import type { RunEnvironment } from "../run/types.ts";
 import { setSecret } from "../secrets/store.ts";
+import { fakeClaudeLogin, TEST_ANTHROPIC_TOKEN } from "./claude-login.ts";
 import { type CompanyFiles, loadTestCompany } from "./company-config.ts";
 import { FakeBoxDriver, type FakeClaude } from "./fake-box.ts";
 import { type FakeClock, memoryDb, type TempDir, tempDir } from "./state-db.ts";
 
-/** テストで使う Claude のログインのトークン（本物ではない） */
-export const TEST_ANTHROPIC_TOKEN = "sk-ant-oat01-TESTTOKEN0123456789abcdefghijklmnop";
+/** 偽のオーナーの Claude のログインのファイルの中のトークン（本物ではない） */
+export { TEST_ANTHROPIC_TOKEN };
 
 export interface TestRunEnvOptions {
   readonly files?: CompanyFiles;
   readonly claude?: FakeClaude;
-  /** 登録する Claude のトークン。null なら登録しない */
-  readonly anthropicToken?: string | null;
+  /** オーナーが Claude にログインしているか（偽のログインのファイルを置くか）。既定 true */
+  readonly claudeLogin?: boolean;
   readonly fetch?: typeof fetch;
 }
 
@@ -69,16 +70,13 @@ export function createTestRunEnv(options: TestRunEnvOptions = {}): TestRunEnv {
     { level: "debug", base: null },
     { write: (line: string) => void logs.push(line) },
   );
-  if (options.anthropicToken !== null) {
-    setSecret(paths.secrets, "anthropic", "anthropic_oauth", {
-      token: options.anthropicToken ?? TEST_ANTHROPIC_TOKEN,
-    });
-  }
+  const claudeLogin = fakeClaudeLogin(tmp.path, { login: options.claudeLogin !== false });
   const busy = new Set<string>();
   const env: RunEnvironment = {
     db,
     paths,
     drivers: { vm: driver },
+    claudeLogin,
     logger,
     groupBusy: (groupId) => busy.has(groupId),
     fetch:

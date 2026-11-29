@@ -9,9 +9,11 @@ import {
   accessSync,
   constants,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   statSync,
@@ -44,6 +46,7 @@ interface Probe {
   canRead: Record<string, string>;
   list: Record<string, number | string>;
   spawn: Record<string, { status: number | null; error: string | null; line: string }>;
+  fileOps: Record<string, Record<string, string>>;
   user: string;
 }
 
@@ -113,7 +116,7 @@ describe.skipIf(!ENABLED)("srt の箱（本物の srt）", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  function spec(): BoxSpec {
+  function spec(over: Partial<BoxSpec> = {}): BoxSpec {
     return {
       groupId: "design",
       memberId: "design-image",
@@ -144,10 +147,11 @@ describe.skipIf(!ENABLED)("srt の箱（本物の srt）", () => {
               };
         },
       },
+      ...over,
     };
   }
 
-  async function createBox(): Promise<Box> {
+  async function createBox(over: Partial<BoxSpec> = {}): Promise<Box> {
     const box = await createSrtDriver({
       denyRead: [aicoop, join(root, "owner-home")],
       tmpParent: join(aicoop, "runtime"),
@@ -158,7 +162,7 @@ describe.skipIf(!ENABLED)("srt の箱（本物の srt）", () => {
         isBlocked: (ip) => ip !== "127.0.0.1" && isBlockedAddress(ip),
         upstreamCa: [upstream.caPem],
       },
-    }).create(spec());
+    }).create(spec(over));
     boxes.push(box);
     return box;
   }
@@ -419,6 +423,54 @@ describe.skipIf(!ENABLED)("srt の箱（本物の srt）", () => {
       const result = await probe(await createBox(), ["-p", nasty]);
       expect(result.args).toEqual(["-p", nasty]);
       expect(existsSync(marker)).toBe(false);
+    },
+    T,
+  );
+
+  it(
+    "D-78：ホームの .credentials.json（オーナーのログインのハードリンク）は読めるが、書き換え・置き換え・削除・権限の変更はできない。オーナーの ~/.claude のほかのものは読めない",
+    async () => {
+      const ownerDir = join(root, "owner-home", ".claude");
+      const ownerLogin = join(ownerDir, ".credentials.json");
+      writeFileSync(ownerLogin, '{"claudeAiOauth":{"accessToken":"sk-ant-oat01-SRTIT0123456789"}}');
+      writeFileSync(join(ownerDir, "history.jsonl"), "owner-history");
+      mkdirSync(join(home, ".claude"), { recursive: true });
+      const linked = join(home, ".claude", ".credentials.json");
+      rmSync(linked, { force: true });
+      linkSync(ownerLogin, linked);
+      const before = { text: readFileSync(ownerLogin, "utf8"), ino: statSync(ownerLogin).ino };
+      decided.length = 0;
+      const result = await probe(await createBox({ readOnlyFiles: [linked] }), [], {
+        read: {
+          login: linked,
+          ownerLogin,
+          ownerHistory: join(ownerDir, "history.jsonl"),
+        },
+        fileOps: { login: linked },
+        fetch: {
+          refresh: "https://platform.claude.com/v1/oauth/token",
+          claudeAi: "https://claude.ai/",
+        },
+      });
+      console.log(
+        `[D-78] read=${JSON.stringify(result.read)} fileOps=${JSON.stringify(result.fileOps)} [D-79] fetch=${JSON.stringify(result.fetch)}`,
+      );
+      expect(result.read.login).toContain("sk-ant-oat01-SRTIT");
+      for (const name of ["ownerLogin", "ownerHistory"]) {
+        expect(result.read[name], name).toMatch(/^E[A-Z]+$/);
+      }
+      for (const [op, code] of Object.entries(result.fileOps.login ?? {})) {
+        expect(code, op).not.toBe("ok");
+      }
+      // オーナーのファイルは変わらない（同じ inode・同じ中身）。ハードリンクも残る
+      expect(readFileSync(ownerLogin, "utf8")).toBe(before.text);
+      expect(statSync(ownerLogin).ino).toBe(before.ino);
+      expect(statSync(linked).ino).toBe(before.ino);
+      // D-79：トークンの更新先には届かず、判定にも渡らない
+      for (const name of ["refresh", "claudeAi"]) {
+        expect(result.fetch[name]?.status ?? 0, name).not.toBe(200);
+      }
+      expect(decided.some((d) => d.includes("claude.com") || d.includes("claude.ai"))).toBe(false);
     },
     T,
   );

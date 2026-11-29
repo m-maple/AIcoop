@@ -9,6 +9,16 @@ export { appOrigin, RP_ID } from "./approvals/webauthn.ts";
 export { createHostDriver, type HostDriverOptions } from "./box/host.ts";
 // srt の箱のドライバー（D-50・D-51）
 export { createDaemonSrtDriver } from "./box/srt.ts";
+// Claude へのログイン（オーナーが公式の Claude Code に自分でログインする。5.4.1、D-77。aicoop login・check が使う）
+export {
+  CLAUDE_LOGIN_HINT,
+  type ClaudeLoginHost,
+  checkClaudeLogin,
+  claudeLoginItem,
+  defaultClaudeLoginHost,
+  findClaudeCommand,
+  readClaudeAuthStatus,
+} from "./claude/login.ts";
 export { isProcessAlive, readDaemonInfo } from "./daemon/runtime-files.ts";
 // 制御サーバー本体（aicoop daemon）
 export {
@@ -149,7 +159,6 @@ export {
 } from "./secrets/gh-cli.ts";
 // 資格の用意（5.2.8 の4、5.4.1）
 export {
-  type AnthropicTokenResult,
   CredentialError,
   githubAppJwt,
   githubPermissionsFor,
@@ -157,7 +166,6 @@ export {
   type PreparedSecrets,
   type PrepareSecretsInput,
   prepareBoxSecrets,
-  readAnthropicToken,
 } from "./secrets/issue.ts";
 // 資格保管庫（5.2.8）
 export {
@@ -171,6 +179,7 @@ export {
   setSecret,
   validateSecretValue,
 } from "./secrets/store.ts";
+export { defaultClaudeLoginCheck } from "./setup/host.ts";
 // 準備の画面の箱のイメージ（5.14 の3の4。CLI が差し込む）
 export type { ImageBuildRunner } from "./setup/image-build.ts";
 // 準備の確認（aicoop check の後半と、準備の画面の GET /setup。5.14 の3）

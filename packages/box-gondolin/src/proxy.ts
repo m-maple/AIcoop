@@ -1,4 +1,10 @@
-import type { BoxSecret, NetworkPolicy, ProxiedRequest, ProxyDecision } from "@aicoop/shared";
+import {
+  type BoxSecret,
+  isUnpassedAnthropicHost,
+  type NetworkPolicy,
+  type ProxiedRequest,
+  type ProxyDecision,
+} from "@aicoop/shared";
 import { createHttpHooks, type HttpHooks, type SecretDefinition } from "@earendil-works/gondolin";
 import { isBlockedAddress } from "./address.ts";
 
@@ -13,6 +19,9 @@ import { isBlockedAddress } from "./address.ts";
  *
  * ただし Gondolin はリダイレクトを箱の外で追いかけ、置き換えたあとのヘッダーのまま次の
  * リクエストでも `onRequest` を呼ぶ。判定に本物を見せないよう、判定の前に本物を仮の札へ戻す。
+ *
+ * 素通しでない Anthropic のホスト（ログインのトークンの更新先など）は、判定に渡さず、本文を読まずに断る（D-79）。
+ * Gondolin は素通しでない宛先の TLS を箱の外で終わらせる作りなので、暗号を解く前には断れない。
  */
 export interface ProxyHooks {
   /** Gondolin の VM に渡すフック */
@@ -24,14 +33,15 @@ export interface ProxyHooks {
 }
 
 export interface ProxyHooksInput {
-  readonly network: Pick<NetworkPolicy, "onRequest">;
+  readonly network: Pick<NetworkPolicy, "onRequest"> &
+    Partial<Pick<NetworkPolicy, "passthroughHosts">>;
   readonly secrets: readonly BoxSecret[];
   /** 判定が例外を投げたときに呼ぶ（ログ用） */
   readonly onError?: (error: unknown) => void;
 }
 
 /** 拒否の理由（5.2.5 の `reason`）。資格プロキシの判定ではなく、箱のドライバーが拒否したもの */
-export type DriverDenyReason = "proxy_error" | "invalid_request";
+export type DriverDenyReason = "proxy_error" | "invalid_request" | "not_allowed";
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -42,6 +52,7 @@ export function createProxyHooks(input: ProxyHooksInput): ProxyHooks {
     definitions[secret.env] = { hosts: [...secret.hosts], value: secret.value };
   }
 
+  const passthrough = [...(input.network.passthroughHosts ?? [])];
   // createHttpHooks の結果（仮の札）が決まってから埋める
   const pairs: { readonly real: string; readonly placeholder: string }[] = [];
 
@@ -50,6 +61,7 @@ export function createProxyHooks(input: ProxyHooksInput): ProxyHooks {
       maskRealSecrets(request.headers, pairs);
       const proxied = toProxiedRequest(request);
       if (proxied === null) return denyResponse("invalid_request");
+      if (isUnpassedAnthropicHost(proxied.host, passthrough)) return denyResponse("not_allowed");
       const decision: unknown = await input.network.onRequest(proxied);
       if (isForward(decision)) return undefined;
       if (isRespond(decision)) {

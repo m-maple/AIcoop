@@ -4,23 +4,21 @@
  *
  * - 設定・資格を変えるものは、どれも変更を作ってからパスキーで署名して保存する（ConfigChangeReview・
  *   SecretChangeReview。5.14 の4の3・5）
- * - Claude へのログイン：daemon がホストで `claude setup-token` を動かし、出たログイン用の URL を開くボタンを出す。
- *   ブラウザに出たコードを貼ると、daemon が setup-token に渡し、トークンから資格の変更を作る。トークンはこの画面に来ない
+ * - Claude へのログイン：オーナーがホストで公式の Claude Code に自分でログインする手順（`claude auth login`）を出し、
+ *   「確かめる」で準備の確認をやり直す。ログインの URL・コード・トークンはこの画面に来ない（D-77）
  * - GitHub の資格の欄は type=password で、React の状態に入れず、送る前に空にする（資格の画面と同じ。ST-25）
  * - PC のブラウザだけ（5.14 の6）
  */
 import {
   type ApprovalAssertResponse,
-  type ClaudeLoginView,
   type CreateConfigChangeResponse,
   type CreateSecretChangeResponse,
   type ImageBuildView,
-  isClaudeLoginUrl,
   isRepositoryPattern,
   MAX_COMPANY_NAME_CHARS,
-  MAX_LOGIN_CODE_CHARS,
   MAX_SETUP_REPOSITORIES,
   type SecretKindName,
+  type SetupClaudeView,
   type SetupItem,
   type SetupResponse,
   type SetupStepId,
@@ -145,9 +143,9 @@ export function SetupScreen() {
           </Step>
           <Step n={2} id="claude" data={data}>
             <ClaudeLogin
-              initial={data.claude_login}
-              registered={data.steps.find((s) => s.id === "claude")?.ok ?? false}
-              onChanged={reload}
+              claude={data.claude}
+              ok={data.steps.find((s) => s.id === "claude")?.ok ?? false}
+              onCheck={reload}
             />
           </Step>
           <Step n={3} id="github" data={data}>
@@ -264,185 +262,60 @@ function CompanyForm({
 
 // ---- 2. Claude へのログイン ----
 
-const LOGIN_DONE_STATES: ReadonlySet<ClaudeLoginView["state"]> = new Set([
-  "failed",
-  "cancelled",
-  "expired",
-]);
-
+/**
+ * D-77：オーナーがホストで公式の Claude Code に自分でログインする手順を出し、「確かめる」で準備の確認をやり直す。
+ * ログインの URL・コード・トークンは、この画面に出さず、受け取らない
+ */
 function ClaudeLogin({
-  initial,
-  registered,
-  onChanged,
+  claude,
+  ok,
+  onCheck,
 }: {
-  readonly initial: ClaudeLoginView | null;
-  /** 資格 anthropic がもう登録されている（済んだログインの変更を、もう一度は出さない） */
-  readonly registered: boolean;
-  readonly onChanged: () => void;
+  readonly claude: SetupClaudeView;
+  readonly ok: boolean;
+  readonly onCheck: () => void;
 }) {
-  const app = useApp();
-  const codeField = useId();
-  const codeInput = useRef<HTMLInputElement | null>(null);
-  const [login, setLogin] = useState<ClaudeLoginView | null>(initial);
-  // 開いたときに、済んだログインの資格がもう登録されていれば、その変更は署名し終えている
-  const [settled, setSettled] = useState(initial?.state === "done" && registered);
-  const [saved, setSaved] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  const [failure, setFailure] = useState<ApiFailure | null>(null);
-  const [busy, setBusy] = useState<null | "start" | "code" | "cancel">(null);
-
-  // 制御サーバーで終わった（失敗・取り消し・期限切れ）ログインは、読み直したときにこの画面にも反映する。
-  // コードを渡して失敗したあとに、終わったログインの入力欄を残して、そこへコードを渡させないため
-  useEffect(() => {
-    if (
-      initial !== null &&
-      login !== null &&
-      initial.id === login.id &&
-      LOGIN_DONE_STATES.has(initial.state) &&
-      !LOGIN_DONE_STATES.has(login.state)
-    ) {
-      setLogin(initial);
-    }
-  }, [initial, login]);
-
-  const run = async (kind: "start" | "code" | "cancel", call: () => Promise<ClaudeLoginView>) => {
-    setBusy(kind);
-    setFailure(null);
-    try {
-      setLogin(await call());
-      setSettled(false);
-    } catch (e) {
-      setFailure(toFailure(e));
-      onChanged();
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const start = () => {
-    setProblem(null);
-    void run("start", () => app.api.startClaudeLogin());
-  };
-
-  const submitCode = () => {
-    const el = codeInput.current;
-    const code = (el?.value ?? "").trim();
-    if (el) el.value = "";
-    setProblem(null);
-    if (login === null) return;
-    if (code === "") return setProblem("ブラウザに出たコードを貼り付けてください");
-    if (code.length > MAX_LOGIN_CODE_CHARS || CONTROL.test(code)) {
-      return setProblem(
-        "コードの形が違います（改行・制御文字を含むか、長すぎます）。ブラウザに出たコードだけを貼り付けてください",
-      );
-    }
-    void run("code", () => app.api.submitClaudeLoginCode(login.id, code));
-  };
-
-  const url = login?.state === "waiting_code" ? login.url : null;
-  const urlOk = url !== null && isClaudeLoginUrl(url);
-
+  if (!claude.supported) {
+    return (
+      <p className="muted">
+        この PC（macOS など）では、まだ AI 社員に Claude のログインを渡せません（macOS の Claude
+        Code はログインをキーチェーンに置くため）。いまは Linux か、Windows の WSL2 で aicoop
+        を動かしてください。
+      </p>
+    );
+  }
   return (
     <>
       <p>
-        AI 社員は、オーナーの Claude
-        のサブスクの枠で動きます（5.4.1）。ここからログインすると、制御サーバーが
-        <code>claude setup-token</code> で1年有効のトークンを作り、資格 <code>anthropic</code>{" "}
-        として登録します（{signPhrase(app.passkeyless)}してから）。トークンはこの画面には出ません。
+        AI 社員は、オーナーが<strong>公式の Claude Code</strong>
+        にログインしたものを使います。AIcoop はトークンを受け取りません。
       </p>
-
-      {login?.state === "waiting_code" ? (
-        <div className="setup-login">
-          {urlOk ? (
-            <p>
-              <a
-                className="button-link-primary"
-                href={url ?? undefined}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                ブラウザで Claude にログインする
-              </a>
-            </p>
-          ) : (
-            <p className="notice notice-error" role="alert">
-              ログイン用の URL の形が違うので、開きません。取り消して、もう一度始めてください。
-            </p>
-          )}
-          <p className="muted small">
-            ログインのあと、ブラウザに出たコードをコピーして、下に貼り付けてください。始めてから10分で取り消します。
-          </p>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              submitCode();
-            }}
-            autoComplete="off"
-          >
-            <div className="field">
-              <label htmlFor={codeField}>ブラウザに出たコード</label>
-              <input
-                id={codeField}
-                ref={codeInput}
-                type="text"
-                autoComplete="off"
-                spellCheck={false}
-                autoCapitalize="off"
-                data-1p-ignore=""
-                data-lpignore="true"
-              />
-            </div>
-            <button type="submit" className="button-primary" disabled={busy !== null}>
-              {busy === "code" ? "トークンを受け取っています…" : "コードを渡す"}
-            </button>{" "}
-            <button
-              type="button"
-              disabled={busy !== null}
-              onClick={() => void run("cancel", () => app.api.cancelClaudeLogin(login.id))}
-            >
-              取り消す
-            </button>
-          </form>
-        </div>
-      ) : login?.state === "done" && login.change !== null && !settled ? (
-        <SecretChangeReview
-          key={login.change.id}
-          id={login.change.id}
-          summary={login.change.summary}
-          expiresAt={login.change.expires_at}
-          onSettled={(r) => {
-            if (r !== null) {
-              setSettled(true);
-              setSaved(r.subject_status === "applied");
-              onChanged();
-            }
-          }}
-        />
-      ) : (
-        <>
-          {saved && (
-            <p className="notice notice-ok" role="status">
-              <span aria-hidden="true">✓ </span>
-              Claude のトークンを登録しました（資格 <code>anthropic</code>）。
-            </p>
-          )}
-          {login !== null && LOGIN_DONE_STATES.has(login.state) && login.message !== null && (
-            <p className="notice notice-warn" role="status">
-              <span aria-hidden="true">⚠ </span>
-              <SafeText text={login.message} />
-            </p>
-          )}
-          <button type="button" className="button-primary" disabled={busy !== null} onClick={start}>
-            {busy === "start" ? "ログインの準備をしています…" : "Claude にログインする"}
-          </button>
-        </>
+      {!ok && (
+        <ol>
+          <li>
+            {claude.where === "wsl"
+              ? "Windows のスタートメニューから「Ubuntu」を開きます（AIcoop が動いている WSL2 の中です）。"
+              : "AIcoop を動かしているこの PC で、ターミナルを開きます。"}
+          </li>
+          <li>
+            <code>{claude.login_command}</code> を実行し、開いたブラウザで Claude
+            のアカウントにログインします（<code>claude</code> を起動して <code>/login</code>{" "}
+            でも同じです）。
+          </li>
+          <li>終わったら、下の「ログインしたので確かめる」を押します。</li>
+        </ol>
       )}
-      {problem !== null && (
-        <p className="notice notice-error" role="alert">
-          {problem}
+      {claude.legacy_secret && (
+        <p className="notice notice-warn" role="note">
+          前の版で登録した Claude のトークン（資格 <code>anthropic</code>
+          ）が残っています。いまは使いません。
+          <a href="#/secrets">資格</a>の画面か <code>aicoop secret rm anthropic</code>{" "}
+          で消し、Claude のアカウントの設定で、そのトークンを取り消してください。
         </p>
       )}
-      {failure !== null && <ErrorBox error={failure} title="ログインできませんでした" />}
+      <button type="button" className={ok ? "secondary" : "primary"} onClick={onCheck}>
+        {ok ? "もう一度確かめる" : "ログインしたので確かめる"}
+      </button>
     </>
   );
 }

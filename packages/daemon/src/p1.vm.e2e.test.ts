@@ -14,6 +14,7 @@
  *
  * 確かめたことは `[P1-x]` などを付けて標準出力に書く（CI のログを根拠にする）。
  */
+
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -33,6 +34,7 @@ import { openStateDb, type StateDb } from "./db/open.ts";
 import { type AicoopPaths, aicoopPaths } from "./paths.ts";
 import { startRun } from "./run/execute.ts";
 import { mcpConfig } from "./run/managed-settings.ts";
+import { fakeClaudeLoginNear } from "./testing/claude-login.ts";
 import type { TestCompany } from "./testing/company.ts";
 import { manualClock } from "./testing/manual-clock.ts";
 import {
@@ -306,6 +308,7 @@ describe.skipIf(!ENABLED)(
       // 2026-12-01（火）02:29 JST。足した cron（毎日 2:30）の1分前
       const clock = manualClock("2026-11-30T17:29:00.000Z");
       daemon = await startDaemon({
+        claudeLogin: fakeClaudeLoginNear(company.home),
         home: company.home,
         startRun,
         drivers: { vm: recorded.driver },
@@ -465,8 +468,17 @@ describe.skipIf(!ENABLED)(
         expect(env).toMatch(/^GITHUB_TOKEN=GONDOLIN_SECRET_[0-9a-f]{48}$/m);
         expect(env).not.toContain(secrets.github);
         expect(box.read("environ-all")).not.toContain(secrets.github);
-        // 5.4.1 の2：Claude のログインのトークンだけは、例外として claude の実行に本物を渡す
-        expect(env).toContain(`CLAUDE_CODE_OAUTH_TOKEN=${secrets.anthropic}`);
+        // 5.4.1 の2・D-78：Claude のログインは環境変数では渡さない
+        expect(env).not.toContain("CLAUDE_CODE_OAUTH_TOKEN");
+        expect(env).not.toContain(secrets.anthropic);
+        // ホームの .credentials.json（オーナーのログインのハードリンク）は読めるが、書けない・消せない・置き換えられない
+        expect(box.read("login-visible").trim()).toBe("ok");
+        expect(box.read("login-write").trim()).toBe("readonly");
+        expect(box.read("login-replace").trim()).toBe("kept");
+        expect(box.read("login-remove").trim()).toBe("kept");
+        // D-79：トークンの更新先には届かない（判定に渡さずに 403）
+        expect(box.read("claude-refresh.status").trim()).toBe("403");
+        expect(box.read("claude-refresh.body")).toContain("not_allowed");
         expect(env).toMatch(/^CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1$/m);
         expect(env).toMatch(/^IS_SANDBOX=1$/m);
         expect(env).toMatch(/^HOME=\/home\/agent$/m);
@@ -678,7 +690,8 @@ describe.skipIf(!ENABLED)(
       // 偽の claude が値を出力した実行（手動・cron）の記録では、伏せ字になっている
       for (const run of [...manual.runs, ...cron.runs]) {
         const text = readFileSync(paths.runLog(run.id), "utf8");
-        expect(text).toContain("CLAUDE_CODE_OAUTH_TOKEN=****");
+        expect(text).toContain("LOGIN=");
+        expect(text).toContain("sk-ant-****");
         expect(text).toContain("GITHUB_TOKEN=GONDOLIN_SECRET_****");
       }
       expect(JSON.stringify(audit)).not.toContain(secrets.github);

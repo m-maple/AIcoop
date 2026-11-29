@@ -5,6 +5,7 @@
  * - 部長のレビューも、役員室の箱で動く部長の実行（偽の Claude Code が review_decision を呼ぶ）で行う
  * - オーナーの承認は、承認アプリと同じ HTTP の流れ（端末の登録 → ログイン → 承認の意思 → 署名）で行う
  */
+
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { canonicalJson, EXTERNAL_TEXT_BEGIN } from "@aicoop/shared";
@@ -13,11 +14,11 @@ import { aicoopPaths } from "../paths.ts";
 import { createStartRun } from "../run/execute.ts";
 import { setSecret } from "../secrets/store.ts";
 import { type Browser, browser } from "../testing/browser.ts";
+import { fakeClaudeLoginNear } from "../testing/claude-login.ts";
 import { P2_FILES, writeCompanyFiles } from "../testing/company-config.ts";
 import { FakeBoxDriver, type FakeClaude, fakeEvents } from "../testing/fake-box.ts";
 import { base64url, fakeServices, rfc2822 } from "../testing/fake-services.ts";
 import { apiRequest, type TestRequest } from "../testing/http.ts";
-import { TEST_ANTHROPIC_TOKEN } from "../testing/run-env.ts";
 import { type TempDir, tempDir } from "../testing/state-db.ts";
 import { type DaemonHandle, startDaemon } from "./start.ts";
 
@@ -191,7 +192,6 @@ beforeAll(async () => {
     triggers: [{ id: "mailer-hold-result", type: "on_hold_resolved", member: "sales-mailer" }],
   });
   const paths = aicoopPaths(home);
-  setSecret(paths.secrets, "anthropic", "anthropic_oauth", { token: TEST_ANTHROPIC_TOKEN });
   setSecret(paths.secrets, "gmail", "google_oauth", {
     client_id: "cid",
     client_secret: "csecret",
@@ -199,6 +199,7 @@ beforeAll(async () => {
   });
   setSecret(paths.secrets, "github", "static_token", { token: "github_pat_REALTOKEN0123" });
   daemon = await startDaemon({
+    claudeLogin: fakeClaudeLoginNear(home),
     home,
     startRun: createStartRun({ stopWaitMs: 2000 }),
     drivers: { vm: new FakeBoxDriver(claude) },
