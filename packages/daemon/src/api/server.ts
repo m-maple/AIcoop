@@ -138,6 +138,7 @@ export function toHostToolView(t: HostToolInfo): HostToolView {
     started_at: t.startedAt,
     started_by: t.startedBy,
     message: t.message,
+    managed: t.managed,
   };
 }
 
@@ -473,6 +474,14 @@ export function createApiApp(control: ApiControl): Hono {
       const raw = await c.req.text();
       if (raw.trim() !== "" && raw.trim() !== "{}") {
         throw new ApiFailure(400, "invalid_input", "本文は {} だけにしてください");
+      }
+      if (!tool.managed) {
+        // D-57：Windows の側の ComfyUI（runs_on: windows）は、aicoop が起動・停止しない
+        throw new ApiFailure(
+          409,
+          "invalid_state",
+          "この ComfyUI は Windows で動かすもの（runs_on: windows）で、aicoop は起動も停止もしません。Windows で起動・停止してください",
+        );
       }
       const by = actorOf(c);
       if (action === "start") {

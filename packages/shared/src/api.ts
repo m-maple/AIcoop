@@ -175,6 +175,11 @@ export interface HostToolView {
   readonly started_by: string | null;
   /** 起動できなかった・止まった理由（refused なら 5.12 の3 のどれに反したか） */
   readonly message: string | null;
+  /**
+   * aicoop が起動・停止するか。`false` は Windows の側の ComfyUI（`runs_on: windows`）で、
+   * オーナーが Windows で起動・停止する（承認アプリは「起動する」「止める」を出さない。D-57）
+   */
+  readonly managed: boolean;
 }
 
 /**

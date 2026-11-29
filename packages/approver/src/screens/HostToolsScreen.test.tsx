@@ -12,6 +12,7 @@ const comfy = (over: Record<string, unknown> = {}) => ({
   started_at: null,
   started_by: null,
   message: null,
+  managed: true,
   ...over,
 });
 
@@ -89,6 +90,40 @@ describe("5.8 の4 (7)・5.12 の2：ホストの道具の画面", () => {
     expect(list.textContent).toContain("✕ 起動前の確認に通らなかった");
     expect(list.textContent).toContain("ComfyUI-Manager");
     expect(within(list).getByRole("button", { name: "起動する" })).toBeTruthy();
+  });
+
+  test("D-57：Windows の側の ComfyUI（managed: false）は「起動する」「止める」を出さず、Windows で起動・停止すると言う", async () => {
+    for (const s of ["stopped", "running", "refused"]) {
+      const { unmount } = renderApp({
+        hash: "#/host-tools",
+        routes: {
+          ...PENDING,
+          "GET /status": ok(
+            status({
+              host_tools: [
+                comfy({
+                  status: s,
+                  managed: false,
+                  message:
+                    s === "refused"
+                      ? "Windows の ComfyUI が --listen 127.0.0.1 で起動されていません"
+                      : null,
+                }),
+              ] as never,
+            }),
+          ),
+        },
+      });
+      const list = await screen.findByRole("list", { name: "ホストの道具の一覧" });
+      expect(list.textContent).toContain("Windows で起動・停止");
+      expect(within(list).queryByRole("button", { name: "起動する" })).toBeNull();
+      expect(within(list).queryByRole("button", { name: "止める" })).toBeNull();
+      if (s === "refused") {
+        expect(list.textContent).toContain("✕ 使う前の確かめに通らなかった");
+        expect(list.textContent).not.toContain("起動前の確認");
+      }
+      unmount();
+    }
   });
 
   test("登録がなければ、host_tools.yaml に書くと言う", async () => {

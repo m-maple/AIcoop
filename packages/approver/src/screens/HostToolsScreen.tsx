@@ -19,6 +19,13 @@ export const HOST_TOOL_STATUS_LABELS: Readonly<Record<HostToolStatus, StatusLabe
   refused: { label: "起動前の確認に通らなかった", symbol: "✕", tone: "bad" },
 };
 
+/** aicoop が起動しない道具（D-58）は、使う前に確かめる */
+const EXTERNAL_REFUSED_LABEL: StatusLabel = {
+  label: "使う前の確かめに通らなかった",
+  symbol: "✕",
+  tone: "bad",
+};
+
 const NAMES: Readonly<Record<string, string>> = { comfyui: "ComfyUI" };
 
 function startedByText(by: string | null): string | null {
@@ -73,17 +80,29 @@ export function HostToolsScreen() {
       ) : (
         <ul className="task-list" aria-label="ホストの道具の一覧">
           {tools.map((tool) => {
-            const label = HOST_TOOL_STATUS_LABELS[tool.status];
+            // D-57：Windows の側の ComfyUI は、オーナーが Windows で起動・停止する（aicoop はつなぐだけ）
+            const label =
+              !tool.managed && tool.status === "refused"
+                ? EXTERNAL_REFUSED_LABEL
+                : HOST_TOOL_STATUS_LABELS[tool.status];
             const by = startedByText(tool.started_by);
-            const canStart = tool.status === "stopped" || tool.status === "refused";
-            const canStop = tool.status === "running" || tool.status === "starting";
+            const canStart =
+              tool.managed && (tool.status === "stopped" || tool.status === "refused");
+            const canStop =
+              tool.managed && (tool.status === "running" || tool.status === "starting");
             return (
               <li key={tool.id} className="task-item">
                 <p className="task-head">
                   <Badge status={label} /> <strong>{NAMES[tool.id] ?? tool.id}</strong>{" "}
                   <span className="muted small mono">{tool.id}</span>
                 </p>
-                {tool.started_at !== null && tool.status !== "stopped" && (
+                {!tool.managed && (
+                  <p className="small muted">
+                    Windows で動かす ComfyUI です。Windows で起動・停止してください（aicoop
+                    はつなぐだけで、起動も停止もしません）。
+                  </p>
+                )}
+                {tool.managed && tool.started_at !== null && tool.status !== "stopped" && (
                   <p className="small muted">
                     <TimeText iso={tool.started_at} />
                     に起動{by !== null && <>（{by}）</>}

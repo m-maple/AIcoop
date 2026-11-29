@@ -12,11 +12,11 @@
  * - daemon が止まるときは、起こした道具も止める。起動したときに `stopped`・`refused` でない記録は
  *   `stopped` に直す（前の daemon のプロセスは引き継がない。HT-5）
  * - `running` になったら `onRunning` を呼ぶ（道具待ちのタスクを順番待ちに戻す。5.12 の6）
- * - `runs_on: windows`（5.12 の10）は、WSL の相互運用で PowerShell を通して Windows の側に起こし、
- *   PowerShell の Windows の PID で `taskkill.exe /T /F` して止める（windows.ts。D-57〜D-59）
+ * - `runs_on: windows`（5.12 の10）は起動も停止もしない（start・stop は HostToolNotManagedError。D-57）。
+ *   `health` を見て状態を出し、`generate_image` の前に毎回確かめる（`ready`。D-58・D-59）
  */
 import { type ChildProcess, spawn } from "node:child_process";
-import { closeSync, createWriteStream, mkdirSync, openSync, type WriteStream } from "node:fs";
+import { closeSync, mkdirSync, openSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { AuditActor, ComfyuiConfig, CompanyConfig } from "@aicoop/shared";
@@ -26,18 +26,11 @@ import { appendAudit } from "../db/audit.ts";
 import { type StateDb, writeTransaction } from "../db/open.ts";
 import { hostToolState } from "../db/schema.ts";
 import type { AicoopPaths } from "../paths.ts";
-import { checkComfyuiStart, expandHome } from "./check.ts";
-import { hostToolEnv } from "./env.ts";
-import {
-  defaultWindowsHost,
-  parseWindowsPid,
-  powershellArgs,
-  type WindowsHost,
-  windowsLaunchScript,
-  windowsToolEnv,
-} from "./windows.ts";
+import { checkComfyuiStart, checkWindowsComfyui, expandHome } from "./check.ts";
+import { defaultWindowsHost, type WindowsHost, windowsHostProblems } from "./windows.ts";
 
-export { hostToolEnv } from "./env.ts";
+/** `runs_on: local` の道具の、起動を待つ上限の既定（6.9） */
+const COMFYUI_DEFAULT_START_TIMEOUT_SECONDS = 120;
 
 export type HostToolStatus = "stopped" | "starting" | "running" | "stopping" | "refused";
 
@@ -49,7 +42,18 @@ export interface HostToolInfo {
   readonly startedBy: string | null;
   /** 起動できなかった・止まった理由（利用者に見せる日本語） */
   readonly message: string | null;
+  /** aicoop が起動・停止するか（`runs_on: windows` は false。D-57） */
+  readonly managed: boolean;
 }
+
+/** `ready` の答え（`generate_image` が ComfyUI に送ってよいか） */
+export type HostToolReady =
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly code: "host_tool_not_running" | "not_allowed";
+      readonly message: string;
+    };
 
 export interface HostToolManagerDeps {
   readonly db: StateDb;
@@ -69,8 +73,10 @@ export interface HostToolManagerDeps {
   readonly stopWaitMs?: number;
   /** 道具が running になったとき */
   readonly onRunning?: (id: string) => void;
-  /** `runs_on: windows` の道具に使う、この PC のこと（既定は本物。D-57〜D-59） */
+  /** `runs_on: windows` の道具を確かめるための、この PC のこと（既定は本物。D-57・D-58） */
   readonly windows?: WindowsHost;
+  /** `runs_on: windows` の道具の health を見る間隔（ミリ秒、既定 10000。D-59） */
+  readonly externalPollMs?: number;
 }
 
 export interface HostToolManager {
@@ -80,7 +86,12 @@ export interface HostToolManager {
   list(): HostToolInfo[];
   isRunning(id: string): boolean;
   /**
-   * 起動する。`running`・`refused`・`stopped`（起動できなかった）のどれかになったら解決する。
+   * `generate_image` が ComfyUI に送る前に呼ぶ。`runs_on: local` は動いているかだけ、
+   * `runs_on: windows` は毎回 D-58 の確かめをする（状態も直す）
+   */
+  ready(id: string): Promise<HostToolReady>;
+  /**
+   * 起動する。`runs_on: windows` の道具は HostToolNotManagedError（D-57）。`running`・`refused`・`stopped`（起動できなかった）のどれかになったら解決する。
    * すでに running なら、そのまま返す
    */
   start(id: string, by: AuditActor): Promise<HostToolInfo>;
@@ -95,18 +106,34 @@ export class UnknownHostToolError extends Error {
   override name = "UnknownHostToolError";
 }
 
+/** aicoop が起動・停止しない道具（`runs_on: windows`）を、起動・停止しようとした（D-57） */
+export class HostToolNotManagedError extends Error {
+  override name = "HostToolNotManagedError";
+}
+
+const NOT_MANAGED_MESSAGE =
+  "この ComfyUI は Windows で動かすもの（host_tools.yaml の runs_on: windows）で、aicoop は起動も停止もしません。オーナーが Windows で起動・停止してください";
+
+const EXTERNAL_STOPPED_MESSAGE =
+  "ComfyUI に届きません。Windows で ComfyUI を起動してください（--listen 127.0.0.1 を付けます。aicoop は起動・停止しません）";
+
+/** 渡さない環境変数（HT-6）：資格になりうるもの */
+const SECRET_ENV =
+  /^(?:CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_.*|AICOOP_.*|GITHUB_TOKEN|GH_TOKEN|GITHUB_PAT.*|.*_API_KEY|.*_SECRET.*|.*_TOKEN|.*PASSWORD.*)$/i;
+
+export function hostToolEnv(env: NodeJS.ProcessEnv): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (v !== undefined && !SECRET_ENV.test(k)) out[k] = v;
+  }
+  return out;
+}
+
 interface Running {
   readonly child: ChildProcess;
   readonly exited: Promise<number | null>;
   stopping: boolean;
-  /** 終わった（exit・error） */
-  gone: boolean;
-  /** `runs_on: windows`：PowerShell の Windows の PID（1行目。形が違えば・出さずに終われば null） */
-  readonly windowsPid?: Promise<number | null>;
 }
-
-/** PowerShell の1行目を待つ上限（止めるとき） */
-const WINDOWS_PID_WAIT_MS = 5000;
 
 export function createHostToolManager(deps: HostToolManagerDeps): HostToolManager {
   const now = deps.now ?? (() => new Date());
@@ -118,11 +145,6 @@ export function createHostToolManager(deps: HostToolManagerDeps): HostToolManage
   const procs = new Map<string, Running>();
   /** 起動中の start（同じ道具を二重に起こさない） */
   const pending = new Map<string, Promise<HostToolInfo>>();
-  let windowsCache: WindowsHost | undefined;
-  const windowsHost = (): WindowsHost => {
-    windowsCache ??= deps.windows ?? defaultWindowsHost();
-    return windowsCache;
-  };
 
   // HT-5：前の daemon のプロセスは引き継がない
   writeTransaction(deps.db, () => {
@@ -158,7 +180,13 @@ export function createHostToolManager(deps: HostToolManagerDeps): HostToolManage
       startedAt: r?.startedAt ?? null,
       startedBy: r?.startedBy ?? null,
       message: messages.get(id) ?? null,
+      managed: !isExternal(id),
     };
+  }
+
+  /** aicoop が起動・停止しない道具か（`runs_on: windows`。D-57） */
+  function isExternal(id: string): boolean {
+    return configSafe(id)?.runs_on === "windows";
   }
 
   function save(
@@ -207,11 +235,115 @@ export function createHostToolManager(deps: HostToolManagerDeps): HostToolManage
     }
   }
 
+  // ---- aicoop が起動しない道具（runs_on: windows。D-57〜D-59） ----
+
+  let windowsCache: WindowsHost | undefined;
+  const windowsHost = (): WindowsHost => {
+    windowsCache ??= deps.windows ?? defaultWindowsHost();
+    return windowsCache;
+  };
+
+  /** `GET /system_stats`（health）。200 なら本文の `system.argv`、届かなければ null */
+  async function systemStats(url: string): Promise<{ readonly argv: unknown } | null> {
+    try {
+      const res = await hostFetch(url, { signal: AbortSignal.timeout(2000) });
+      if (res.status !== 200) {
+        await res.body?.cancel().catch(() => {});
+        return null;
+      }
+      const body = (await res.json().catch(() => null)) as { system?: { argv?: unknown } } | null;
+      return { argv: body?.system?.argv };
+    } catch {
+      return null;
+    }
+  }
+
+  /** 状態を変える。running に変わったら道具待ちを戻す（5.12 の6、D-59） */
+  function setExternal(id: string, status: HostToolStatus, message: string | null): void {
+    const before = info(id);
+    if (before.status === status && before.message === message) return;
+    save(id, { status, pid: null }, message);
+    if (status === "running" && before.status !== "running") {
+      deps.logger?.info({ tool: id }, "Windows の側の ComfyUI につながりました");
+      try {
+        deps.onRunning?.(id);
+      } catch (error) {
+        deps.logger?.error({ err: error }, "道具待ちのタスクを戻せませんでした");
+      }
+    }
+  }
+
+  /** D-58 の (1)〜(4)。答えに合わせて状態も直す */
+  async function verifyExternal(id: string, config: ComfyuiConfig): Promise<HostToolReady> {
+    const stats = await systemStats(config.health);
+    if (stats === null) {
+      const host = windowsHost();
+      const [problem] = windowsHostProblems({
+        isWsl: host.isWsl(),
+        networkingMode: host.networkingMode(),
+      });
+      const message =
+        problem === undefined
+          ? EXTERNAL_STOPPED_MESSAGE
+          : `${EXTERNAL_STOPPED_MESSAGE}\n${problem.message}。${problem.hint}`;
+      setExternal(id, "stopped", message);
+      return { ok: false, code: "host_tool_not_running", message };
+    }
+    const check = checkWindowsComfyui(config, stats.argv, windowsHost());
+    if (!check.ok) {
+      const message = check.reasons.join("\n");
+      if (info(id).status !== "refused") {
+        deps.logger?.warn(
+          { tool: id },
+          "Windows の側の ComfyUI が確かめに通らないので、使いません",
+        );
+      }
+      setExternal(id, "refused", message);
+      return { ok: false, code: "not_allowed", message };
+    }
+    setExternal(id, "running", null);
+    return { ok: true };
+  }
+
+  /** D-59：health を見て、答えが変わったときだけ確かめ直す */
+  let lastAnswered: boolean | undefined;
+  let polling = false;
+  async function pollExternal(): Promise<void> {
+    if (polling) return;
+    const config = configSafe("comfyui");
+    if (config?.runs_on !== "windows") {
+      lastAnswered = undefined;
+      return;
+    }
+    polling = true;
+    try {
+      const answered = await healthy(config.health);
+      const status = info("comfyui").status;
+      // 答えが変わったとき・答えているのに確かめに通っていないとき（直したかもしれない）・
+      // 答えないのに stopped でないとき（再起動のあとなど）に確かめ直す
+      if (
+        answered !== lastAnswered ||
+        (answered && status === "refused") ||
+        (!answered && status !== "stopped")
+      ) {
+        lastAnswered = answered;
+        await verifyExternal("comfyui", config);
+      }
+    } catch (error) {
+      deps.logger?.error({ err: error }, "Windows の側の ComfyUI を確かめられませんでした");
+    } finally {
+      polling = false;
+    }
+  }
+  const pollTimer = setInterval(() => void pollExternal(), deps.externalPollMs ?? 10_000);
+  pollTimer.unref?.();
+  void pollExternal();
+
   async function launch(id: string, by: AuditActor): Promise<HostToolInfo> {
     const config = configOf(id);
     // 起動を受け付けたことを、すぐ見えるようにする（前の理由は消す）
     save(id, { status: "starting", pid: null }, null);
-    const check = checkComfyuiStart(config, userHome, { windows: windowsHost() });
+    const check = checkComfyuiStart(config, userHome);
     if (!check.ok) {
       deps.logger?.warn(
         { tool: id, by },
@@ -226,67 +358,37 @@ export function createHostToolManager(deps: HostToolManagerDeps): HostToolManage
         `${config.health} で、すでにほかのプロセスが答えています（制御サーバーの外で ComfyUI が動いているなど）。止めてから起動してください`,
       );
     }
-    mkdirSync(deps.paths.logsDir, { recursive: true });
-    const logPath = join(deps.paths.logsDir, `host-tool-${id}.log`);
-    let child: ChildProcess;
-    let windowsPid: Promise<number | null> | undefined;
-    if (config.runs_on === "windows") {
-      // D-58：PowerShell を通して Windows の側に起こす（シェルは通さない）
-      const host = windowsHost();
-      const powershell = host.powershell();
-      if (powershell === null) {
-        return save(
-          id,
-          { status: "stopped", pid: null },
-          "powershell.exe が見つかりません（WSL の相互運用が切られていないか、/etc/wsl.conf の [interop] を確かめてください）",
-        );
-      }
-      const [command, ...prefix] = powershell;
-      const [exe = "", ...args] = config.start;
-      const log = createWriteStream(logPath, { flags: "a", mode: 0o600 });
-      try {
-        child = spawn(
-          command,
-          [...prefix, ...powershellArgs(windowsLaunchScript({ exe, args, cwd: config.cwd }))],
-          {
-            env: windowsToolEnv(deps.env ?? process.env, (p) => host.exists(p)),
-            stdio: ["ignore", "pipe", "pipe"],
-            shell: false,
-            windowsHide: true,
-            detached: process.platform !== "win32",
-          },
-        );
-      } catch (error) {
-        log.end();
-        return save(
-          id,
-          { status: "stopped", pid: null },
-          `起動コマンドを動かせませんでした（${shortError(error)}）`,
-        );
-      }
-      windowsPid = pipeWindowsOutput(child, log);
-    } else {
-      const [command, ...args] = config.start.map((a) => expandHome(a, userHome));
-      const logFd = openSync(logPath, "a", 0o600);
-      try {
-        child = spawn(command as string, args, {
-          cwd: expandHome(config.cwd, userHome),
-          env: hostToolEnv(deps.env ?? process.env),
-          stdio: ["ignore", logFd, logFd],
-          shell: false,
-          windowsHide: true,
-          detached: process.platform !== "win32",
-        });
-      } catch (error) {
-        closeSync(logFd);
-        return save(
-          id,
-          { status: "stopped", pid: null },
-          `起動コマンドを動かせませんでした（${shortError(error)}）`,
-        );
-      }
-      closeSync(logFd);
+    // runs_on: local では start・cwd は必須（6.9。設定の検証で確かめてある）
+    const [command, ...args] = (config.start ?? []).map((a) => expandHome(a, userHome));
+    if (command === undefined || config.cwd === undefined) {
+      return save(
+        id,
+        { status: "refused", pid: null },
+        "host_tools.yaml に start・cwd がありません",
+      );
     }
+    const cwd = config.cwd;
+    mkdirSync(deps.paths.logsDir, { recursive: true });
+    const logFd = openSync(join(deps.paths.logsDir, `host-tool-${id}.log`), "a", 0o600);
+    let child: ChildProcess;
+    try {
+      child = spawn(command, args, {
+        cwd: expandHome(cwd, userHome),
+        env: hostToolEnv(deps.env ?? process.env),
+        stdio: ["ignore", logFd, logFd],
+        shell: false,
+        windowsHide: true,
+        detached: process.platform !== "win32",
+      });
+    } catch (error) {
+      closeSync(logFd);
+      return save(
+        id,
+        { status: "stopped", pid: null },
+        `起動コマンドを動かせませんでした（${shortError(error)}）`,
+      );
+    }
+    closeSync(logFd);
     let spawnError: string | null = null;
     const exited = new Promise<number | null>((resolve) => {
       child.once("error", (error) => {
@@ -300,32 +402,11 @@ export function createHostToolManager(deps: HostToolManagerDeps): HostToolManage
     audit(id, "start", by);
     deps.logger?.info({ tool: id, by, pid: child.pid }, "ホストの道具を起動しています");
 
-    const running: Running = {
-      child,
-      exited,
-      stopping: false,
-      gone: false,
-      ...(windowsPid !== undefined && { windowsPid }),
-    };
+    const running: Running = { child, exited, stopping: false };
     procs.set(id, running);
-    if (windowsPid !== undefined) {
-      // 状態の pid は、止めるのに使う Windows の PID にする（taskkill で止められるもの）
-      void windowsPid.then((pid) => {
-        if (pid !== null && procs.get(id) === running && !running.gone) {
-          save(id, { status: info(id).status, pid }, messages.get(id) ?? null);
-          deps.logger?.info({ tool: id, windowsPid: pid }, "Windows の側の道具の PID");
-        } else if (pid === null && !running.gone) {
-          deps.logger?.warn(
-            { tool: id },
-            "PowerShell が Windows の PID を返しませんでした（止めるときは WSL の側のプロセスだけを止めます）",
-          );
-        }
-      });
-    }
     let gone = false;
     void exited.then((code) => {
       gone = true;
-      running.gone = true;
       procs.delete(id);
       const current = info(id).status;
       if (running.stopping || current === "stopping") {
@@ -351,7 +432,8 @@ export function createHostToolManager(deps: HostToolManagerDeps): HostToolManage
       }
     });
 
-    const deadline = Date.now() + config.start_timeout_seconds * 1000;
+    const timeoutSeconds = config.start_timeout_seconds ?? COMFYUI_DEFAULT_START_TIMEOUT_SECONDS;
+    const deadline = Date.now() + timeoutSeconds * 1000;
     while (!gone && !running.stopping && Date.now() < deadline) {
       if (await healthy(config.health)) {
         if (gone || running.stopping) break;
@@ -371,7 +453,7 @@ export function createHostToolManager(deps: HostToolManagerDeps): HostToolManage
       return save(
         id,
         { status: "stopped", pid: null },
-        `${config.start_timeout_seconds}秒のうちに起動しませんでした（${config.health} が 200 を返しません。ログ：logs/host-tool-${id}.log）`,
+        `${timeoutSeconds}秒のうちに起動しませんでした（${config.health} が 200 を返しません。ログ：logs/host-tool-${id}.log）`,
       );
     }
     await exited;
@@ -380,28 +462,8 @@ export function createHostToolManager(deps: HostToolManagerDeps): HostToolManage
 
   async function kill(id: string, running: Running): Promise<void> {
     running.stopping = true;
-    if (running.windowsPid !== undefined) {
-      // D-58：WSL の側のプロセスを止めても Windows の側は止まらない。PowerShell の PID で木ごと止める。
-      // PowerShell がまだ動いているあいだだけ（終わったあとの PID は、ほかのプロセスに使い回されうる）
-      const pid = await Promise.race([
-        running.windowsPid,
-        sleep(WINDOWS_PID_WAIT_MS).then(() => null),
-      ]);
-      let killed = false;
-      if (pid !== null && !running.gone) {
-        killed = await windowsHost().taskkill(
-          pid,
-          windowsToolEnv(deps.env ?? process.env, (p) => windowsHost().exists(p)),
-        );
-        if (!killed)
-          deps.logger?.warn({ tool: id, windowsPid: pid }, "taskkill.exe で止められませんでした");
-      }
-      // PID がない・taskkill が失敗したら、WSL の側のプロセスだけでも止める（WH-3・WH-4）
-      if (!killed && !running.gone) signalTree(running.child, "SIGTERM");
-    } else {
-      const signal = (configSafe(id)?.stop ?? "SIGTERM") as NodeJS.Signals;
-      signalTree(running.child, signal);
-    }
+    const signal = (configSafe(id)?.stop ?? "SIGTERM") as NodeJS.Signals;
+    signalTree(running.child, signal);
     const done = await Promise.race([
       running.exited.then(() => true),
       sleep(stopWait).then(() => false),
@@ -431,10 +493,23 @@ export function createHostToolManager(deps: HostToolManagerDeps): HostToolManage
       return manager.ids().map((id) => info(id));
     },
     isRunning(id) {
+      if (isExternal(id)) return info(id).status === "running";
       return info(id).status === "running" && procs.has(id);
     },
+    async ready(id) {
+      const config = configOf(id);
+      if (config.runs_on === "windows") return verifyExternal(id, config);
+      return manager.isRunning(id)
+        ? { ok: true }
+        : {
+            ok: false,
+            code: "host_tool_not_running",
+            message: "ComfyUI が動いていません",
+          };
+    },
     start(id, by) {
-      configOf(id);
+      if (configOf(id).runs_on === "windows")
+        throw new HostToolNotManagedError(NOT_MANAGED_MESSAGE);
       const waiting = pending.get(id);
       if (waiting !== undefined) return waiting;
       if (manager.isRunning(id)) return Promise.resolve(info(id));
@@ -455,7 +530,8 @@ export function createHostToolManager(deps: HostToolManagerDeps): HostToolManage
       return info(id);
     },
     async stop(id, by) {
-      configOf(id);
+      if (configOf(id).runs_on === "windows")
+        throw new HostToolNotManagedError(NOT_MANAGED_MESSAGE);
       const running = procs.get(id);
       if (running === undefined) {
         const status = info(id).status;
@@ -469,59 +545,12 @@ export function createHostToolManager(deps: HostToolManagerDeps): HostToolManage
       return save(id, { status: "stopped", pid: null }, null);
     },
     async stopAll() {
+      // D-59：runs_on: windows の ComfyUI には何もしない（見るのをやめるだけ）
+      clearInterval(pollTimer);
       await Promise.all([...procs.keys()].map((id) => manager.stop(id, "system")));
     },
   };
   return manager;
-}
-
-/** 1行目を待つ上限の長さ（これより長い1行目は PID でない） */
-const PID_LINE_MAX = 64;
-
-/**
- * PowerShell（D-58）の出力をログへ流す。1行目（`AICOOP_WINPID=<PID>`）だけは読んで、PID を返す。
- * 1行目の形が違う・出さずに終わったら null（拒否側。その行もログに残す）
- */
-function pipeWindowsOutput(child: ChildProcess, log: WriteStream): Promise<number | null> {
-  return new Promise((resolve) => {
-    let head: Buffer | null = Buffer.alloc(0);
-    let pending = 2;
-    const ended = () => {
-      pending -= 1;
-      if (pending === 0) log.end();
-    };
-    const settleHead = (rest: Buffer, line: string | null) => {
-      head = null;
-      const pid = line === null ? null : parseWindowsPid(line);
-      if (pid === null && line !== null) log.write(`${line}\n`);
-      if (rest.length > 0) log.write(rest);
-      resolve(pid);
-    };
-    child.stdout?.on("data", (chunk: Buffer) => {
-      if (head === null) {
-        log.write(chunk);
-        return;
-      }
-      const buf = Buffer.concat([head, chunk]);
-      const nl = buf.indexOf(0x0a);
-      if (nl >= 0) {
-        settleHead(buf.subarray(nl + 1), buf.subarray(0, nl).toString("utf8"));
-      } else if (buf.length > PID_LINE_MAX) {
-        settleHead(buf, null);
-      } else {
-        head = buf;
-      }
-    });
-    child.stdout?.once("end", () => {
-      if (head !== null) settleHead(head, null);
-      ended();
-    });
-    child.stderr?.on("data", (chunk: Buffer) => log.write(chunk));
-    child.stderr?.once("end", ended);
-    child.once("error", () => {
-      if (head !== null) settleHead(head, null);
-    });
-  });
 }
 
 function signalTree(child: ChildProcess, signal: NodeJS.Signals): void {

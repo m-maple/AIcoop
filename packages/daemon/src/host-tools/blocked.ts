@@ -50,6 +50,15 @@ export function handleBlockedTask(deps: BlockedDeps, taskId: string): Task | nul
     return null;
   }
   const config = deps.config();
+  if (config.hostTools.comfyui?.runs_on === "windows") {
+    // D-59：CEO は Windows の ComfyUI を起動できないので、タスクを作らない。
+    // 道具待ちのタスクは承認アプリの対応待ちに出て、オーナーが Windows で起動すると戻る
+    deps.logger?.info(
+      { task: taskId },
+      "Windows の ComfyUI に届かないタスクがあります。オーナーが Windows で起動するのを待ちます",
+    );
+    return null;
+  }
   const ceo = ceoOf(deps, config);
   if (ceo === undefined) {
     deps.logger?.warn(

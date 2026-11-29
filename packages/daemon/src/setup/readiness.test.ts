@@ -160,8 +160,6 @@ describe("D-57：Windows の側の ComfyUI の前提（runs_on: windows のと�
   const windowsTool = {
     comfyui: {
       runs_on: "windows",
-      start: ["C:\\ComfyUI\\python.exe", "main.py", "--listen", "127.0.0.1", "--port", "8188"],
-      cwd: "C:\\ComfyUI",
       health: "http://127.0.0.1:8188/system_stats",
       custom_nodes_dir: "C:\\ComfyUI\\custom_nodes",
     },

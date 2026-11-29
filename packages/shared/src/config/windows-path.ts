@@ -1,5 +1,5 @@
 /**
- * Windows の側の ComfyUI（`runs_on: windows`）のパスと引数の書き方（D-58）。迷う書き方は拒否側に倒す。
+ * Windows の側の ComfyUI（`runs_on: windows`）の custom_nodes_dir の書き方（D-58）。迷う書き方は拒否側に倒す。
  *
  * - 絶対パス：`C:\...`（ドライブ文字・`:`・`\`）。ドライブの直下（`C:\`）も可
  * - 区切りは `\` を1つずつ。`/`・`.`・`..`・空の区切り（続いた `\`・末尾の `\`）は不可
@@ -23,9 +23,4 @@ export function isWindowsAbsolutePath(path: string): boolean {
     if (/[. ]$/.test(segment)) return false;
   }
   return true;
-}
-
-/** Windows の ComfyUI に渡す引数として書けるか（制御文字は不可） */
-export function isWindowsArgument(arg: string): boolean {
-  return !CONTROL.test(arg);
 }

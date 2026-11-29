@@ -77,6 +77,27 @@ describe("5.12 の6：道具待ちのタスクと CEO のタスク", () => {
     expect(listTasks(t.db).filter((x) => x.memberId === "ceo")).toEqual([]);
   });
 
+  it("D-59：runs_on: windows の ComfyUI なら、CEO にタスクを作らない（道具待ちのまま対応待ちに出し、オーナーの起動を待つ）", () => {
+    t.reload({
+      ...FILES,
+      hostTools: {
+        comfyui: {
+          runs_on: "windows",
+          health: "http://127.0.0.1:1/system_stats",
+          custom_nodes_dir: "C:\\ComfyUI\\custom_nodes",
+        },
+      },
+    });
+    const task = blocked();
+    expect(handleBlockedTask(deps(), task.id)).toBeNull();
+    expect(listTasks(t.db).filter((x) => x.memberId === "ceo")).toEqual([]);
+    expect(getTask(t.db, task.id)?.status).toBe("blocked_host_tool");
+    // 動き始めたら（health を見て分かる）戻す
+    running = true;
+    expect(handleBlockedTask(deps(), task.id)).toBeNull();
+    expect(getTask(t.db, task.id)?.status).toBe("queued");
+  });
+
   it("そのときもう道具が動いていたら、CEO に頼まず、すぐ順番待ちに戻す", () => {
     const task = blocked();
     running = true;

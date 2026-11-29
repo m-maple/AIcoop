@@ -45,10 +45,11 @@ ComfyUI は、Ubuntu の中に入れても、Windows にじかに入れても（
 
    - 既定（NAT）のままでは、WSL の中の aicoop から、Windows の `127.0.0.1` で待ち受ける ComfyUI に届きません
    - ComfyUI は `--listen 127.0.0.1` のままにします。`--listen 0.0.0.0` にはしないでください（LAN の機器からも届いてしまいます）
-2. `~/.aicoop/host_tools.yaml` の `comfyui` に `runs_on: windows` と書き、`start` の1つ目（`python.exe`）・`cwd`・`custom_nodes_dir` を Windows のパス（`'C:\ComfyUI_windows_portable\...'`。単一引用符で囲む）で書く（例は設計書 6.9）
-3. `aicoop check` で「Windows の側の ComfyUI（127.0.0.1）に届きます」と出ることを確かめる
+2. `~/.aicoop/host_tools.yaml` の `comfyui` に `runs_on: windows`・`health`・`custom_nodes_dir`（Windows のパス。`'C:\ComfyUI_windows_portable\ComfyUI\custom_nodes'` のように単一引用符で囲む）・`allowed_custom_nodes` を書く（例は設計書 6.9。`start`・`cwd` は書きません）
+3. ComfyUI は、あなたが Windows で起動・停止します。起動するときは `--listen 127.0.0.1` を必ず付けます（portable 版なら `run_nvidia_gpu.bat` の `main.py` の後ろに `--listen 127.0.0.1` を足す）。付いていないと、aicoop は使いません
+4. `aicoop check` で「Windows の側の ComfyUI（127.0.0.1）に届きます」と出ることを確かめる
 
-起動と停止は今までどおり CEO・承認アプリ・`aicoop host-tool start|stop comfyui` で行います。aicoop は WSL の中から PowerShell を通して Windows の ComfyUI を起こし、止めるときは `taskkill` で止めます。
+aicoop は、この ComfyUI を起動も停止もしません（aicoop を止めても、ComfyUI はそのまま動きます）。承認アプリの「起動する」「止める」と CEO の起動・停止は使えません。画像を作る前に毎回、起動の引数（`--listen 127.0.0.1`）とカスタムノード（`allowed_custom_nodes` と同じか・ComfyUI-Manager がないか）を確かめ、違えば使いません。ComfyUI が止まっているあいだに頼まれた画像の仕事は、承認アプリのホームの「対応待ち」に「道具待ち」として出て、ComfyUI を起動すると自動で続きます。
 
 #### Windows のランチャー（スタートメニューの「AIcoop」）
 
