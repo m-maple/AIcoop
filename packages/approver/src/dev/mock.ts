@@ -41,6 +41,25 @@ export function mockFetch(): typeof fetch {
     const url = new URL(String(input), window.location.origin);
     const path = url.pathname.replace(/^\/api\/v1/, "");
     const method = init?.method ?? "GET";
+    // 5.8 の7・D-34：CEOに聞いて自動で進める
+    const ask = /^\/tasks\/(t_[0-9A-Z]{26})\/ask-ceo$/.exec(path);
+    if (ask !== null && method === "POST") {
+      return json(201, {
+        created: true,
+        task: task({
+          id: "t_01JQ0000000000000000000021",
+          member_id: "ceo",
+          group_id: "ceo",
+          status: "queued",
+          purpose: `タスク ${ask[1]} がうまくいきませんでした。read_task_result で中身を確かめ、直せるなら assign_task でやり直しを頼み、結果を report_result で報告してください。オーナーの承認や設定の変更が要るなら、そう報告してください。`,
+          source_task_id: ask[1] ?? null,
+          started_at: null,
+          ended_at: null,
+          result_summary: null,
+          result_files: null,
+        }),
+      });
+    }
     const t = /^\/tasks\/(t_[0-9A-Z]{26})$/.exec(path);
     if (t !== null && method === "GET") return json(200, { task: task({ id: t[1] }), runs: [] });
     const hold = holds.find((h) => path === `/holds/${h.id}`);

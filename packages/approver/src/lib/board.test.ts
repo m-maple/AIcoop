@@ -237,3 +237,45 @@ describe("5.8 の7「確認した」はこの端末にだけ覚える", () => {
     expect([...store2.read()]).toEqual([id("t", 2)]);
   });
 });
+
+describe("D-34：CEO に任せたタスク", () => {
+  const failed = task({ id: id("t", 50), status: "failed", ended_at: iso(NOW - HOUR) });
+  const ceoTask = (over: Parameters<typeof task>[0]) =>
+    task({
+      id: id("t", 51),
+      member_id: "ceo",
+      group_id: "ceo",
+      trigger_kind: "manual",
+      source_task_id: failed.id,
+      ended_at: null,
+      ...over,
+    });
+
+  test("CEO に任せた元のタスクは対応待ちから外れ、CEO のタスクが作業中・待っているだけに入る", () => {
+    const queued = classifyBoard(input({ tasks: [failed, ceoTask({ status: "queued" })] }));
+    expect(ids(queued.act)).toEqual([]);
+    expect(ids(queued.waiting)).toEqual([id("t", 51)]);
+    const running = classifyBoard(input({ tasks: [failed, ceoTask({ status: "running" })] }));
+    expect(ids(running.working)).toEqual([id("t", 51)]);
+  });
+
+  test("CEO のタスクそのものが失敗したら、CEO のタスクが対応待ちに入る（元のタスクは外れたまま）", () => {
+    const board = classifyBoard(
+      input({ tasks: [failed, ceoTask({ status: "failed", ended_at: iso(NOW - MIN) })] }),
+    );
+    expect(ids(board.act)).toEqual([id("t", 51)]);
+  });
+
+  test("拒否：CEO の assign_task で作ったタスク（トリガー ceo）や、取り消した CEO のタスクでは外さない", () => {
+    const assigned = task({
+      id: id("t", 52),
+      trigger_kind: "ceo",
+      source_task_id: failed.id,
+      status: "queued",
+      ended_at: null,
+    });
+    expect(ids(classifyBoard(input({ tasks: [failed, assigned] })).act)).toEqual([failed.id]);
+    const cancelled = ceoTask({ status: "cancelled" });
+    expect(ids(classifyBoard(input({ tasks: [failed, cancelled] })).act)).toEqual([failed.id]);
+  });
+});

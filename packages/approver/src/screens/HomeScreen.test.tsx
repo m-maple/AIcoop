@@ -303,3 +303,136 @@ describe("5.8 の8の1：PC への通知（ホーム）", () => {
     }
   });
 });
+
+describe("D-34：CEOに聞いて自動で進める", () => {
+  const CEO_STATUS = status({ ceo: { member_id: "ceo", name: "CEO AI" } });
+  const CEO_TASK = task({
+    id: id("t", 60),
+    member_id: "ceo",
+    group_id: "ceo",
+    trigger_kind: "manual",
+    status: "queued",
+    purpose: `タスク ${FAILED.id} がうまくいきませんでした。…`,
+    source_task_id: FAILED.id,
+    ended_at: null,
+    result_summary: null,
+  });
+
+  function ceoRoutes(all: TaskView[]) {
+    return { ...routes(all), "GET /status": ok(CEO_STATUS) };
+  }
+
+  test("対応待ちの失敗のカードに出し、押したら POST /tasks/{id}/ask-ceo。元は対応待ちから外れ、CEO のタスクが待っているだけに入る", async () => {
+    const all: TaskView[] = [FAILED];
+    const { api } = renderApp({
+      hash: "#/home",
+      routes: {
+        ...ceoRoutes(all),
+        [`POST /tasks/${FAILED.id}/ask-ceo`]: () => {
+          all.push(CEO_TASK);
+          return { status: 201, body: { task: CEO_TASK, created: true } };
+        },
+      },
+    });
+    const act = await screen.findByRole("region", { name: /あなたの対応待ち（1件）/ });
+    fireEvent.click(await within(act).findByRole("button", { name: "CEOに聞いて自動で進める" }));
+    await waitFor(() => expect(api.count(`POST /tasks/${FAILED.id}/ask-ceo`)).toBe(1));
+    expect(api.calls.find((c) => c.method === "POST")?.body).toEqual({});
+    await screen.findByRole("region", { name: /あなたの対応待ち（0件）/ });
+    const waiting = lane(/待っているだけ/);
+    expect(within(waiting).getByText(/を、CEO に任せたものです/)).toBeTruthy();
+    expect(
+      within(waiting)
+        .getAllByRole("link")
+        .some((a) => a.getAttribute("href") === `#/tasks/${FAILED.id}`),
+    ).toBe(true);
+  });
+
+  test("任せたら、CEO のタスクへのリンクを出す（同じものがあれば「すでに任せています」）", async () => {
+    renderApp({
+      hash: "#/home",
+      routes: {
+        ...ceoRoutes([FAILED]),
+        [`POST /tasks/${FAILED.id}/ask-ceo`]: ok({ task: CEO_TASK, created: false }),
+      },
+    });
+    const act = await screen.findByRole("region", { name: /あなたの対応待ち（1件）/ });
+    fireEvent.click(await within(act).findByRole("button", { name: "CEOに聞いて自動で進める" }));
+    const link = await screen.findByRole("link", { name: `CEO のタスク ${CEO_TASK.id}` });
+    expect(link.getAttribute("href")).toBe(`#/tasks/${CEO_TASK.id}`);
+    expect(screen.getByText(/すでに CEO に任せています/)).toBeTruthy();
+  });
+
+  test("拒否：CEO がいなければ出さない。準備・設定の警告・道具待ちのカードには、CEO がいても出さない", async () => {
+    const blocked = task({ id: id("t", 61), status: "blocked_host_tool", ended_at: null });
+    const first = renderApp({ hash: "#/home", routes: routes([FAILED]) });
+    await screen.findByRole("region", { name: /あなたの対応待ち（1件）/ });
+    expect(screen.queryByRole("button", { name: "CEOに聞いて自動で進める" })).toBeNull();
+    first.unmount();
+
+    renderApp({
+      hash: "#/home",
+      routes: {
+        ...routes([blocked], { ready: false, warnings: 1 }),
+        "GET /status": ok(
+          status({
+            ceo: { member_id: "ceo", name: "CEO AI" },
+            warnings: [{ code: "W-001", message: "警告" }],
+          }),
+        ),
+      },
+    });
+    await screen.findByRole("region", { name: /あなたの対応待ち（3件）/ });
+    expect(screen.queryByRole("button", { name: "CEOに聞いて自動で進める" })).toBeNull();
+    expect(screen.getByText(/CEO\s*にはできない/)).toBeTruthy();
+  });
+
+  test("CEO のタスクそのものが失敗したら、ふつうに対応待ちに出る", async () => {
+    const ceoFailed = { ...CEO_TASK, status: "failed" as const, ended_at: iso(NOW - 60_000) };
+    renderApp({ hash: "#/home", routes: ceoRoutes([FAILED, ceoFailed]) });
+    const act = await screen.findByRole("region", { name: /あなたの対応待ち（1件）/ });
+    expect(within(act).getByText(/を、CEO に任せたものです/)).toBeTruthy();
+  });
+
+  test("daemon が断ったら、その理由を出す", async () => {
+    renderApp({
+      hash: "#/home",
+      routes: {
+        ...ceoRoutes([FAILED]),
+        [`POST /tasks/${FAILED.id}/ask-ceo`]: fail(422, "no_ceo", "CEO がいません"),
+      },
+    });
+    const act = await screen.findByRole("region", { name: /あなたの対応待ち（1件）/ });
+    fireEvent.click(await within(act).findByRole("button", { name: "CEOに聞いて自動で進める" }));
+    expect(await screen.findByText(/CEO がいません/)).toBeTruthy();
+  });
+
+  test("タスクの詳細の「同じ中身でやり直す」の隣にも出す（失敗・時間切れ・報告なしだけ）", async () => {
+    const { api } = renderApp({
+      hash: `#/tasks/${FAILED.id}`,
+      routes: {
+        ...ceoRoutes([FAILED]),
+        [`GET /tasks/${FAILED.id}`]: ok({ task: FAILED, runs: [] }),
+        [`POST /tasks/${FAILED.id}/ask-ceo`]: {
+          status: 201,
+          body: { task: CEO_TASK, created: true },
+        },
+      },
+    });
+    await screen.findByText("同じ中身でやり直す");
+    fireEvent.click(await screen.findByRole("button", { name: "CEOに聞いて自動で進める" }));
+    await screen.findByRole("link", { name: `CEO のタスク ${CEO_TASK.id}` });
+    expect(api.count(`POST /tasks/${FAILED.id}/ask-ceo`)).toBe(1);
+    await go(`#/tasks/${DONE.id}`);
+  });
+
+  test("拒否：完了したタスクの詳細には出さない", async () => {
+    renderApp({
+      hash: `#/tasks/${DONE.id}`,
+      routes: { ...ceoRoutes([DONE]), [`GET /tasks/${DONE.id}`]: ok({ task: DONE, runs: [] }) },
+    });
+    await screen.findByText("同じ中身でやり直す");
+    await screen.findByRole("navigation", { name: "画面" });
+    expect(screen.queryByRole("button", { name: "CEOに聞いて自動で進める" })).toBeNull();
+  });
+});

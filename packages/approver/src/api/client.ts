@@ -13,6 +13,7 @@ import type {
   ApprovalAssertResponse,
   ApprovalIntentRequest,
   ApprovalIntentResponse,
+  AskCeoResponse,
   CancelTaskResponse,
   CeoMessageRequest,
   CeoMessageResponse,
@@ -208,6 +209,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
     getTask: (id: string) => get<GetTaskResponse>(`/tasks/${seg(id)}`),
     createTask: (req: CreateTaskRequest) => post<CreateTaskResponse>("/tasks", req),
     cancelTask: (id: string) => post<CancelTaskResponse>(`/tasks/${seg(id)}/cancel`),
+    // 5.8 の7・D-34：CEOに聞いて自動で進める
+    askCeo: (id: string) => post<AskCeoResponse>(`/tasks/${seg(id)}/ask-ceo`, {}),
     // 5.8 の4 (8)・5.11 の4：CEO に頼む
     ceoMessage: (req: CeoMessageRequest) => post<CeoMessageResponse>("/ceo/messages", req),
 
