@@ -4,7 +4,7 @@
  *
  * 「確認した」（失敗などを対応待ちから外す）は、この端末のストレージにだけ覚える。
  */
-import type { GrantView, HoldView, TaskView } from "@aicoop/shared/api";
+import type { GrantView, HoldView, TaskView, ToolPinView } from "@aicoop/shared/api";
 import { parseTime } from "./time.ts";
 
 export const LANE_IDS = ["decide", "act", "working", "waiting", "done"] as const;
@@ -18,6 +18,8 @@ export const DONE_WINDOW_MS = 24 * 60 * 60 * 1000;
 export type BoardItem =
   | { readonly kind: "hold"; readonly key: string; readonly hold: HoldView }
   | { readonly kind: "grant"; readonly key: string; readonly grant: GrantView }
+  /** 5.3.5・D-42：説明文が変わった上流MCPの道具 */
+  | { readonly kind: "tool_pin"; readonly key: string; readonly pin: ToolPinView }
   | { readonly kind: "setup"; readonly key: "setup" }
   | { readonly kind: "warnings"; readonly key: "warnings"; readonly count: number }
   | { readonly kind: "task"; readonly key: string; readonly task: TaskView };
@@ -30,6 +32,8 @@ export type Board = Readonly<Record<LaneId, readonly BoardItem[]>> & {
 export interface BoardInput {
   readonly holds: readonly HoldView[];
   readonly grants: readonly GrantView[];
+  /** 説明文が変わった上流MCPの道具（なければ空） */
+  readonly toolPins?: readonly ToolPinView[];
   readonly tasks: readonly TaskView[];
   /** 設定の警告の数 */
   readonly warnings: number;
@@ -78,6 +82,11 @@ export function classifyBoard(input: BoardInput): Board {
     if (grant.status === "pending_owner") decideGrants.push(item);
     else if (grant.status === "pending_manager") waiting.push(item);
   }
+
+  const decidePins: BoardItem[] = [...(input.toolPins ?? [])]
+    .filter((pin) => pin.status === "pending_owner")
+    .sort((a, b) => time(a.found_at) - time(b.found_at))
+    .map((pin) => ({ kind: "tool_pin", key: toolPinKey(pin), pin }));
 
   if (input.setupReady === false) act.push({ kind: "setup", key: "setup" });
   if (input.warnings > 0) act.push({ kind: "warnings", key: "warnings", count: input.warnings });
@@ -128,7 +137,7 @@ export function classifyBoard(input: BoardInput): Board {
   actTasks.sort((a, b) => b.at - a.at);
   working.sort((a, b) => a.at - b.at);
   done.sort((a, b) => b.at - a.at);
-  const decide = [...decideHolds, ...decideGrants];
+  const decide = [...decideHolds, ...decideGrants, ...decidePins];
   const actAll = [...act, ...actTasks.map((x) => x.item)];
   return {
     decide,
@@ -138,6 +147,17 @@ export function classifyBoard(input: BoardInput): Board {
     done: done.map((x) => x.item),
     attention: decide.length + actAll.length,
   };
+}
+
+/**
+ * 道具の承認待ちのキー（通知の記録の形 `^[A-Za-z0-9_-]{1,64}$` に合わせる）。
+ * 同じ道具がまた変われば（変わったあとのハッシュが違えば）、別のキーになる
+ */
+export function toolPinKey(pin: ToolPinView): string {
+  let h = 0x811c9dc5;
+  for (const c of pin.id) h = Math.imul(h ^ (c.codePointAt(0) ?? 0), 0x01000193) >>> 0;
+  const after = pin.summary.after_sha256.replace(/[^0-9a-f]/g, "").slice(0, 40);
+  return `tp-${h.toString(16).padStart(8, "0")}-${after}`;
 }
 
 // --- 「確認した」の記録（この端末だけ） ---

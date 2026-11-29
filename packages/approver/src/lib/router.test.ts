@@ -28,6 +28,17 @@ describe("ハッシュのルーター（サーバーのルートに依存しな�
     }
   });
 
+  test("5.3.5・D-42：説明文が変わった道具の道。形の違う ID は入れない", () => {
+    expect(parseRoute("#/pending/tool/notion.search")).toEqual({
+      name: "tool-pin",
+      id: "notion.search",
+    });
+    expect(hrefOf({ name: "tool-pin", id: "notion.search" })).toBe("#/pending/tool/notion.search");
+    for (const bad of ["notion", "Notion.search", "../x.y", "n.a.b", "n.%2e", "n.a b"]) {
+      expect(parseRoute(`#/pending/tool/${bad}`)).toMatchObject({ name: "not-found" });
+    }
+  });
+
   test("画面ごとの道", () => {
     expect(parseRoute(`#/pending/hold/${H}`)).toEqual({ name: "hold", id: H });
     expect(parseRoute(`#/pending/grant/${G}`)).toEqual({ name: "grant", id: G });

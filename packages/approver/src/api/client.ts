@@ -39,6 +39,7 @@ import type {
   ListHoldsResponse,
   ListSecretsResponse,
   ListTasksResponse,
+  ListToolPinsResponse,
   LoginOptionsResponse,
   LoginVerifyRequest,
   LoginVerifyResponse,
@@ -220,6 +221,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
     getHold: (id: string) => get<GetHoldResponse>(`/holds/${seg(id)}`),
     listGrants: (statuses?: readonly GrantStatusView[]) =>
       get<ListGrantsResponse>(`/grants${query({ status: statuses })}`),
+    // 5.3.5・D-42：説明文が変わった上流MCPの道具
+    listToolPins: () => get<ListToolPinsResponse>("/tool-pins"),
     approvalIntent: (req: ApprovalIntentRequest) =>
       post<ApprovalIntentResponse>("/approvals/intent", req),
     approvalAssert: (req: ApprovalAssertRequest) =>

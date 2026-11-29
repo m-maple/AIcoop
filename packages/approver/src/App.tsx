@@ -42,6 +42,7 @@ import { SettingsScreen } from "./screens/SettingsScreen.tsx";
 import { SetupScreen } from "./screens/SetupScreen.tsx";
 import { StatusScreen } from "./screens/StatusScreen.tsx";
 import { TaskScreen } from "./screens/TaskScreen.tsx";
+import { ToolPinScreen } from "./screens/ToolPinScreen.tsx";
 import { UsageScreen } from "./screens/UsageScreen.tsx";
 
 /** 新しい版の承認アプリ（Service Worker）の知らせ。main.tsx が渡す */
@@ -351,7 +352,7 @@ const NAV_ITEMS: ReadonlyArray<{
   readonly match: readonly Route["name"][];
 }> = [
   { href: "#/home", label: "ホーム", match: ["home"] },
-  { href: "#/pending", label: "承認待ち", match: ["pending", "hold", "grant"] },
+  { href: "#/pending", label: "承認待ち", match: ["pending", "hold", "grant", "tool-pin"] },
   { href: "#/status", label: "稼働状況", match: ["status", "task", "new-task"] },
   { href: "#/usage", label: "利用枠", match: ["usage"] },
   { href: "#/audit", label: "記録", match: ["audit"] },
@@ -419,6 +420,8 @@ function RoutedScreen({ route }: { route: Route }) {
       return <HoldScreen key={route.id} id={route.id} />;
     case "grant":
       return <GrantScreen key={route.id} id={route.id} />;
+    case "tool-pin":
+      return <ToolPinScreen key={route.id} id={route.id} />;
     case "status":
       return <StatusScreen />;
     case "task":

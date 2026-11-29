@@ -2,7 +2,7 @@
  * 5.8 の4 (1) 承認待ちの一覧：オーナーの承認を待っている保留（pending_owner）と一時権限の申請。
  * 期限の近いものを先に、目立たせて出す。部長のレビュー待ち（pending_manager）は別に、押せない形で。
  */
-import type { GrantView, HoldView } from "@aicoop/shared/api";
+import type { GrantView, HoldView, ToolPinView } from "@aicoop/shared/api";
 import { SafeText } from "../components/text.tsx";
 import { DeadlineText, LoadFailed, StaleNote, TimeText } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
@@ -16,11 +16,15 @@ import { deadline, parseTime } from "../lib/time.ts";
 
 type Item =
   | { readonly kind: "hold"; readonly hold: HoldView }
-  | { readonly kind: "grant"; readonly grant: GrantView };
+  | { readonly kind: "grant"; readonly grant: GrantView }
+  | { readonly kind: "tool_pin"; readonly pin: ToolPinView };
 
 function sortKey(item: Item): [number, number] {
   if (item.kind === "hold") {
     return [parseTime(item.hold.expires_at) ?? 0, parseTime(item.hold.created_at) ?? 0];
+  }
+  if (item.kind === "tool_pin") {
+    return [Number.POSITIVE_INFINITY, parseTime(item.pin.found_at) ?? 0];
   }
   // 一時権限の申請には、承認を待つ期限がない。保留のあとに、古い順
   return [Number.POSITIVE_INFINITY, parseTime(item.grant.created_at) ?? 0];
@@ -69,6 +73,21 @@ export function GrantLine({ grant }: { readonly grant: GrantView }) {
   );
 }
 
+/** 5.3.5・D-42：説明文が変わった上流MCPの道具（名前だけ。説明文は詳細で、外から来た文章として見せる） */
+export function ToolPinLine({ pin }: { readonly pin: ToolPinView }) {
+  return (
+    <>
+      <span className="pending-kind">道具の説明が変わった：上流MCP {pin.server_id}</span>
+      <span className="pending-what">
+        道具 <span className="mono">{pin.tool_name}</span> は、承認するまで AI 社員に見せていません
+      </span>
+      <span className="pending-who">
+        見つけた時刻 <TimeText iso={pin.found_at} />
+      </span>
+    </>
+  );
+}
+
 export function PendingScreen() {
   const app = useApp();
   const now = useNow(app.now);
@@ -76,6 +95,7 @@ export function PendingScreen() {
   const owner: Item[] = [
     ...pending.ownerHolds.map((hold): Item => ({ kind: "hold", hold })),
     ...pending.ownerGrants.map((grant): Item => ({ kind: "grant", grant })),
+    ...pending.ownerToolPins.map((pin): Item => ({ kind: "tool_pin", pin })),
   ].sort(byDeadline);
   const manager: Item[] = [
     ...pending.managerHolds.map((hold): Item => ({ kind: "hold", hold })),
@@ -105,7 +125,9 @@ export function PendingScreen() {
               const href =
                 item.kind === "hold"
                   ? hrefOf({ name: "hold", id: item.hold.id })
-                  : hrefOf({ name: "grant", id: item.grant.id });
+                  : item.kind === "grant"
+                    ? hrefOf({ name: "grant", id: item.grant.id })
+                    : hrefOf({ name: "tool-pin", id: item.pin.id });
               return (
                 <li key={href}>
                   <a href={href} className={`pending-item level-${level}`}>
@@ -116,8 +138,10 @@ export function PendingScreen() {
                           <DeadlineText iso={item.hold.expires_at} />
                         </span>
                       </>
-                    ) : (
+                    ) : item.kind === "grant" ? (
                       <GrantLine grant={item.grant} />
+                    ) : (
+                      <ToolPinLine pin={item.pin} />
                     )}
                   </a>
                 </li>
@@ -136,7 +160,13 @@ export function PendingScreen() {
           <ul className="pending-list">
             {manager.map((item) => (
               <li
-                key={item.kind === "hold" ? item.hold.id : item.grant.id}
+                key={
+                  item.kind === "hold"
+                    ? item.hold.id
+                    : item.kind === "grant"
+                      ? item.grant.id
+                      : item.pin.id
+                }
                 className="pending-item pending-inert"
               >
                 {item.kind === "hold" ? (
@@ -146,8 +176,10 @@ export function PendingScreen() {
                       <DeadlineText iso={item.hold.expires_at} />
                     </span>
                   </>
-                ) : (
+                ) : item.kind === "grant" ? (
                   <GrantLine grant={item.grant} />
+                ) : (
+                  <ToolPinLine pin={item.pin} />
                 )}
               </li>
             ))}
