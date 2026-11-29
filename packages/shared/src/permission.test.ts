@@ -301,3 +301,141 @@ describe("evaluateRequest", () => {
     expect(perCall).toBeLessThan(5);
   });
 });
+
+// 5.2.4 の6・D-82：gh のトークンで動くサービスは、owner つきの repo の制限がある許可だけを使う
+describe("evaluateRequest（gh のトークンで動くサービス。5.2.4 の6）", () => {
+  const GH = { repoBoundServices: new Set(["github"]) };
+  const judgeGh = (
+    request: RequestTarget,
+    opts: { allow: PermissionItemInput[]; ceiling: PermissionItemInput[] },
+  ) => evaluateRequest(catalog, effectivePermissions({ ...opts, now: NOW }), request, GH);
+  const read = (path: string, host = "api.github.com"): RequestTarget => ({
+    method: "GET",
+    host,
+    path,
+  });
+
+  it("5.2.4 の6：owner つきの repo（owner/name・owner/*）で制限した許可は、そのリポジトリにだけ通る", () => {
+    const opts = {
+      allow: [{ op: "github.repo.read" }, { op: "github.git.push" }],
+      ceiling: [
+        { op: "github.repo.read", params: { repo: ["myorg/*"] } },
+        { op: "github.git.push", params: { repo: ["myorg/app"] } },
+      ],
+    };
+    expect(judgeGh(read("/repos/myorg/app/issues"), opts).decision).toBe("allow");
+    expect(judgeGh(push("myorg/app"), opts).decision).toBe("allow");
+    // 拒否側：ほかのリポジトリ・ほかの owner
+    expect(judgeGh(push("myorg/other"), opts)).toMatchObject({
+      decision: "deny",
+      reason: "not_allowed",
+    });
+    expect(judgeGh(read("/repos/evil/app/issues"), opts)).toMatchObject({
+      decision: "deny",
+      reason: "not_allowed",
+    });
+  });
+
+  it("5.2.4 の6：repo を制限していない許可は使わない（repo_not_limited）。gh でないときは今までどおり通る", () => {
+    const opts = { allow: [{ op: "github.repo.read" }], ceiling: [{ op: "github.repo.read" }] };
+    expect(judgeGh(read("/repos/myorg/app"), opts)).toMatchObject({
+      decision: "deny",
+      reason: "repo_not_limited",
+    });
+    const plain = evaluateRequest(
+      catalog,
+      effectivePermissions({ ...opts, now: NOW }),
+      read("/repos/myorg/app"),
+    );
+    expect(plain.decision).toBe("allow");
+  });
+
+  it.each([["*"], ["*/*"], ["*/app"], ["my*/app"], ["*org/*"], ["myorg*"]])(
+    "5.2.4 の6：owner に * がある repo（%s）の許可は使わない（repo_not_limited）",
+    (glob) => {
+      const opts = {
+        allow: [{ op: "github.pr.create" }],
+        ceiling: [{ op: "github.pr.create", params: { repo: [glob] } }],
+      };
+      expect(
+        judgeGh({ method: "POST", host: "api.github.com", path: "/repos/myorg/app/pulls" }, opts),
+      ).toMatchObject({ decision: "deny", reason: "repo_not_limited" });
+    },
+  );
+
+  it("5.2.4 の6：役職と上限の片方でも owner つきなら使う（共通部分なので、その owner の外には出ない）", () => {
+    const opts = {
+      allow: [{ op: "github.repo.read", params: { repo: ["*"] } }],
+      ceiling: [{ op: "github.repo.read", params: { repo: ["myorg/*"] } }],
+    };
+    expect(judgeGh(read("/repos/myorg/app"), opts).decision).toBe("allow");
+    expect(judgeGh(read("/repos/evil/app"), opts).decision).toBe("deny");
+  });
+
+  it("5.2.4 の6：制限のない許可と owner つきの許可が両方あれば、owner つきの方で判定する（hold なら hold）", () => {
+    const e = effectivePermissions({
+      allow: [{ op: "github.pr.merge" }],
+      ceiling: [{ op: "github.pr.merge" }],
+      grants: [grant({ op: "github.pr.merge", params: { repo: ["myorg/app"] }, mode: "hold" })],
+      now: NOW,
+    });
+    expect(evaluateRequest(catalog, e, merge("myorg/app"), GH).decision).toBe("hold");
+    expect(evaluateRequest(catalog, e, merge("myorg/other"), GH)).toMatchObject({
+      decision: "deny",
+      reason: "repo_not_limited",
+    });
+  });
+
+  it("5.2.4 の6：gh でないサービス（gmail）は、この決まりの外", () => {
+    const opts = { allow: [{ op: "gmail.message.send" }], ceiling: [{ op: "gmail.message.send" }] };
+    expect(judgeGh(send, opts).decision).toBe("allow");
+  });
+
+  it.each([
+    ["/user"],
+    ["/user/repos"],
+    ["/orgs/myorg/repos"],
+    ["/search/code"],
+    ["/gists"],
+    ["/repos/myorg"],
+  ])("5.2.4 の6：リポジトリが分からない API（GET %s）は、どの許可でも no_operation", (path) => {
+    const opts = {
+      allow: [{ op: "github.repo.read" }],
+      ceiling: [{ op: "github.repo.read", params: { repo: ["myorg/*"] } }],
+    };
+    expect(judgeGh(read(path), opts)).toMatchObject({ decision: "deny", reason: "no_operation" });
+  });
+
+  it("5.2.4 の6：GraphQL（POST /graphql）・uploads.github.com は github の操作にならない", () => {
+    const opts = {
+      allow: [{ op: "github.repo.read" }, { op: "github.pr.create" }],
+      ceiling: [
+        { op: "github.repo.read", params: { repo: ["myorg/*"] } },
+        { op: "github.pr.create", params: { repo: ["myorg/*"] } },
+      ],
+    };
+    expect(
+      judgeGh({ method: "POST", host: "api.github.com", path: "/graphql" }, opts),
+    ).toMatchObject({ decision: "deny", reason: "no_operation" });
+    const up = judgeGh(
+      { method: "POST", host: "uploads.github.com", path: "/repos/myorg/app/releases/1/assets" },
+      opts,
+    );
+    expect(up.decision).toBe("deny");
+  });
+
+  it("5.2.4 の6：解釈が分かれるパス（%2f・..）で、ほかのリポジトリへ回り込めない", () => {
+    const opts = {
+      allow: [{ op: "github.repo.read" }],
+      ceiling: [{ op: "github.repo.read", params: { repo: ["myorg/*"] } }],
+    };
+    for (const path of [
+      "/repos/myorg/app/../../evil/app",
+      "/repos/myorg%2fapp/../evil/x",
+      "/repos/myorg/..%2f..%2fevil%2fapp/issues",
+      "/repos/myorg/app%2f..%2f..%2fevil/issues",
+    ]) {
+      expect(judgeGh(read(path), opts).decision, path).toBe("deny");
+    }
+  });
+});

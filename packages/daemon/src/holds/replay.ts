@@ -94,6 +94,7 @@ export async function replayHold(
     secretsPath: deps.paths.secrets,
     fetch: deps.fetch,
     now: deps.now(),
+    ...(deps.ghCli !== undefined && { ghCli: deps.ghCli }),
   });
   if (!issued.ok) return fail(issued.message, { status: null, file: false });
 

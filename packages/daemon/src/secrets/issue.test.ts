@@ -4,6 +4,7 @@ import { type CompanyConfig, effectivePermissionsFor } from "@aicoop/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadTestCompany } from "../testing/company-config.ts";
 import { type TempDir, tempDir } from "../testing/state-db.ts";
+import type { GhCli } from "./gh-cli.ts";
 import {
   CredentialError,
   githubAppJwt,
@@ -115,6 +116,85 @@ describe("5.2.8：本物の資格を、実行の開始時に用意する（資�
     });
     expect(prepared.secrets).toEqual([]);
     expect(prepared.missing).toEqual(["github"]);
+  });
+
+  it("D-81：gh_cli のサービスに資格が登録されていなければ、gh のログインからトークンを受け取って渡す（gh から取ったことも返す）", async () => {
+    const config = devConfig();
+    const asked: string[] = [];
+    const ghCli: GhCli = {
+      token: async (host) => {
+        asked.push(host);
+        return { ok: true, token: "gho_FROMGH0123456789" };
+      },
+      status: async () => ({ installed: true, loggedIn: true, login: "o", scopes: [] }),
+    };
+    const { fetch, calls } = fakeFetch(() => json(500, {}));
+    const prepared = await prepareBoxSecrets({
+      config,
+      effective: effective(config, "dev-implementer"),
+      secretsPath,
+      fetch,
+      now: NOW,
+      ghCli,
+    });
+    expect(prepared.secrets).toEqual([
+      {
+        env: "GITHUB_TOKEN",
+        hosts: ["api.github.com", "github.com"],
+        value: "gho_FROMGH0123456789",
+      },
+    ]);
+    expect(prepared.ghServices).toEqual(["github"]);
+    expect(prepared.realValues).toEqual(["gho_FROMGH0123456789"]);
+    expect(prepared.missing).toEqual([]);
+    expect(asked).toEqual(["github.com"]);
+    expect(calls).toEqual([]);
+  });
+
+  it("D-81 拒否側：gh がない・ログインしていなければ渡さず、未登録として返す（理由だけ。値は出さない）", async () => {
+    const config = devConfig();
+    const ghCli: GhCli = {
+      token: async () => ({ ok: false, reason: "not_logged_in" }),
+      status: async () => ({ installed: true, loggedIn: false, login: null, scopes: null }),
+    };
+    const { fetch } = fakeFetch(() => json(500, {}));
+    const prepared = await prepareBoxSecrets({
+      config,
+      effective: effective(config, "dev-implementer"),
+      secretsPath,
+      fetch,
+      now: NOW,
+      ghCli,
+    });
+    expect(prepared.secrets).toEqual([]);
+    expect(prepared.missing).toEqual(["github"]);
+    expect(prepared.ghServices).toEqual([]);
+    expect(prepared.ghFailures).toEqual([{ service: "github", reason: "not_logged_in" }]);
+  });
+
+  it("D-81：gh_cli のサービスでも、secrets.json の資格（static_token・github_app）があればそちらを使い、gh には聞かない", async () => {
+    const config = devConfig();
+    setSecret(secretsPath, "github", "static_token", { token: "github_pat_REAL0123456789" });
+    let asked = 0;
+    const ghCli: GhCli = {
+      token: async () => {
+        asked++;
+        return { ok: true, token: "gho_FROMGH0123456789" };
+      },
+      status: async () => ({ installed: true, loggedIn: true, login: "o", scopes: [] }),
+    };
+    const { fetch } = fakeFetch(() => json(500, {}));
+    const prepared = await prepareBoxSecrets({
+      config,
+      effective: effective(config, "dev-implementer"),
+      secretsPath,
+      fetch,
+      now: NOW,
+      ghCli,
+    });
+    expect(prepared.realValues).toEqual(["github_pat_REAL0123456789"]);
+    expect(prepared.ghServices).toEqual([]);
+    expect(asked).toBe(0);
   });
 
   it("サービスに合わない種類の資格（GitHub に google_oauth、anthropic_oauth）は、渡さずにエラーにする。値はメッセージに出さない", async () => {

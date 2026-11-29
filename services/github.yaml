@@ -3,7 +3,7 @@ id: github
 hosts: [api.github.com, github.com]
 params:
   repo: 2 # {repo} は2区切り（owner/name）
-secret: { env: GITHUB_TOKEN, kind: github_app, header: authorization }
+secret: { env: GITHUB_TOKEN, kind: gh_cli, header: authorization } # gh のログインを使う（D-81）
 operations:
   repo.read:
     match:

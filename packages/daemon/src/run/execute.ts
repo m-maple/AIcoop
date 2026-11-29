@@ -331,6 +331,7 @@ class RunExecution {
       ...(this.#env.onTaskCreated !== undefined && { onTaskCreated: this.#env.onTaskCreated }),
       canRun: (config, memberId) => checkRunnableMember(config, memberId, this.#env.drivers).ok,
       ...(this.#env.groupBusy !== undefined && { groupBusy: this.#env.groupBusy }),
+      ...(this.#env.ghCli !== undefined && { ghCli: this.#env.ghCli }),
     };
 
     // 5.3.4・5.3.5：役職の tools が指す上流MCPにつなぎ、説明文の固定を通った道具だけを見せる（D-41・D-42）。
@@ -461,7 +462,7 @@ class RunExecution {
     // vm・srt の箱は、どちらも資格プロキシを通すので、同じに資格を用意する（D-53・D-54）
     const prepared =
       kind === "none"
-        ? { secrets: [], missing: [], realValues: [] }
+        ? { secrets: [], missing: [], realValues: [], ghServices: [], ghFailures: [] }
         : await this.#prepareSecrets(effective);
     // 道具ゲートのトークンは本物の資格ではないが、ホストのほかのプロセスに知られないようログでは伏せる
     this.#redact = createRedactor([
@@ -471,7 +472,13 @@ class RunExecution {
       this.#gateway.token,
     ]);
     for (const service of prepared.missing) {
-      this.#log.warn({ service }, `資格 ${service} が登録されていないので、箱に渡しません`);
+      const gh = prepared.ghFailures.find((f) => f.service === service);
+      this.#log.warn(
+        gh === undefined ? { service } : { service, gh: gh.reason },
+        gh === undefined
+          ? `資格 ${service} が登録されていないので、箱に渡しません`
+          : `資格 ${service} を GitHub CLI（gh）のログインから取れなかったので、箱に渡しません（Ubuntu で gh auth login を実行してください）`,
+      );
     }
     this.#checkStop();
 
@@ -550,6 +557,9 @@ class RunExecution {
         ...(this.#env.onTaskCreated !== undefined && {
           onTaskCreated: this.#env.onTaskCreated,
         }),
+        // 5.2.4 の6（D-82）：gh のログインから資格を取ったサービス
+        repoBoundServices: new Set(prepared.ghServices),
+        ...(this.#env.ghCli !== undefined && { ghCli: this.#env.ghCli }),
       }),
     });
 
@@ -995,6 +1005,7 @@ class RunExecution {
         secretsPath: this.#env.paths.secrets,
         fetch: this.#env.fetch ?? globalThis.fetch,
         now: this.#now(),
+        ...(this.#env.ghCli !== undefined && { ghCli: this.#env.ghCli }),
       });
     } catch (error) {
       if (error instanceof CredentialError) throw new RunFailure(error.message);

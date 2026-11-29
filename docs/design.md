@@ -527,9 +527,11 @@ operations:
    - そうでなく、`mode: hold` が1つでもあれば `hold`
    - どれもなければ `deny`（`reason: not_allowed`）
 5. 判定の結果（`allow`・`hold`・`deny`、操作、理由）は、必ず監査ログに書く（5.10）。
+6. **gh のトークンで動くサービス**（その実行で、資格を gh のログインから取ったもの。5.2.8 の4、D-82）：3 の照合では、`repo` を owner の名前つきで制限している許可（`owner/name`・`owner/*`。owner に `*` がないもの）だけを使う。`repo` の制限がない許可、owner に `*` がある許可、パスに `{repo}` がない操作は使わない。そのために一致する許可がなくなったら `deny`（`reason: repo_not_limited`）。
 
 **受け入れ条件**
 - 役職で許可していても部署の上限にない操作は `deny` になる。
+- gh のトークンで動くとき、`repo` を制限していない許可・`*/*` の許可だけでは `deny`（`repo_not_limited`）になり、`/user`・`/graphql` は `deny`（`no_operation`）になる。
 - 一時権限で足した操作でも、部署の上限にないものは `deny` になる。
 - 役職が `allow`、部署の上限が `hold` の操作は `hold` になる。
 
@@ -584,12 +586,14 @@ operations:
 
 | `kind` | 保存する中身 | 実行開始時に箱へ渡すもの |
 |---|---|---|
+| `gh_cli` | なし（`secrets.json` に置かない。サービス定義の `secret.kind` にだけ書く） | 資格（サービスと同じ ID）が `secrets.json` になければ、制御サーバーが `gh auth token --hostname github.com` をシェルを通さずに動かし（10秒まで）、受け取ったトークンを仮の札の裏に置く。値はメモリにだけ置き、とっておかない。gh の出力は記録しない。取れなければ、登録されていない資格と同じに扱う。絞り込みは 5.2.4 の6（D-81・D-82） |
 | `static_token` | `{"token": "..."}` | トークンをそのまま、仮の札の裏に置く |
 | `github_app` | `{"app_id": ..., "installation_id": ..., "private_key": "..."}` | GitHub Appのインストールトークンをその場で発行する。発行時に、対象のリポジトリをその社員の有効な許可の `repos` に絞り、権限を操作から決まる最小限（サービス定義の `github_permissions`）に絞る。有効期限は1時間 |
 | `google_oauth` | `{"client_id": ..., "client_secret": ..., "refresh_token": "..."}` | リフレッシュトークンからアクセストークン（有効期限1時間）をその場で発行する |
 | `anthropic_oauth` | `{"token": "..."}`（`claude setup-token` で作ったもの） | 5.4.1 のとおり、例外として本物を渡す |
 
 5. 発行したトークンの有効期限が1時間なので、1回の実行は最長55分とする（5.5.5）。
+6. サービス定義の `secret.kind` が `gh_cli` のサービスには、`secrets.json` の `static_token`・`github_app` の資格も使える（あればそちらを使う。D-81）。`github_app` のときは 5.2.4 の6 を使わない。
 
 ---
 
@@ -1286,7 +1290,7 @@ claude -p "<タスク本文>" \
 3. **準備の画面**：ログインしたあと、準備が済んでいなければ準備の画面を出す。項目は `aicoop check` の「準備の確認」と同じものとし、次の順に進める。済んだ項目には印を付け、あとから何度でも開き直せる。
    1. 会社の名前（`aicoop.yaml` の `company.name`）
    2. Claude へのログイン：制御サーバーが、ホストで `claude setup-token` を擬似端末の中で動かし、画面に出たログイン用のURLを準備の画面に出す。オーナーがブラウザでログインし、出てきたコードを準備の画面に貼ると、制御サーバーがそれを `claude setup-token` に渡し、画面に出たトークンを受け取る。トークンは準備の画面に出さず、資格 `anthropic`（`anthropic_oauth`）として登録する（5.4.1 の1 の、もう1つの道）。トークンを読み取れなければ失敗とし、何も登録しない。ログインを始めてから10分で取り消す。
-   3. GitHub：資格（`static_token` か `github_app`）を貼り付けて登録し、AI が触ってよいリポジトリ（`owner/repo` か `owner/*`）を入れる。リポジトリは、`groups.yaml` の `your-org/*` の書き換え（設定の変更）として保存する。
+   3. GitHub：まず、GitHub CLI のログインを使う道を出す（D-81）。gh があるか・`github.com` にログインしているか・アカウント名・スコープ（広すぎるものの警告。D-83）を出し、まだなら「Ubuntu（制御サーバーが動く場所）で `sudo apt install gh` のあと `gh auth login` を実行し、『確かめ直す』を押す」と案内する。ほかの方法として、資格（`static_token` か `github_app`）を貼り付けて登録することもできる。そのうえで、AI が触ってよいリポジトリ（`owner/repo` か `owner/*`）を入れる。リポジトリは、`groups.yaml` の `your-org/*` の書き換え（設定の変更）として保存する。
    4. 箱のイメージ：ボタンで `aicoop image build` と同じことをし、進み具合を出す。同時に作れるのは1つだけとする。
 4. **設定の画面**
    1. 設定のファイル（6.1 の yaml、`services/*.yaml`、`prompts/` の md、`skills/<skill>/` の中のテキストのファイル、`host_tools/comfyui/presets/*.json`）を一覧し、中身を見て、書き換え・新しく作る・消すことができる（D-72）。これ以外のファイル（`secrets.json`・`state.db`・`state/`・`data/`・`runtime/`・`logs/` など）は、一覧にも出さず、読み書きもできない。
@@ -1758,6 +1762,8 @@ triggers:
 | `label` | `issues.labeled` は付けたラベル（`label.name`）。ほかは Issue のラベルのどれか | PR のラベルのどれか | 合わない |
 | `branch` | 合わない | PR の取り込み先（`pull_request.base.ref`） | `ref` が `refs/heads/<branch>` |
 
+- Webhook の秘密（資格 `github-webhook`）と署名の確かめは、API の資格の種類（`gh_cli`・`github_app`・`static_token`）によらない。gh・`static_token` のときは AI の操作もオーナーの名前で届き、送り主が Bot の判定で止まらないので、`pull_request.opened`・`pull_request.synchronize`・`issue_comment.created`・`push` を受けるトリガーがあれば、準備の確認で知らせる（D-84）。
+
 ### 6.7 サービス定義（組み込み）
 
 組み込みは次の3つとする。書き方は 5.2.3 のとおり。
@@ -1768,7 +1774,7 @@ id: github
 hosts: [api.github.com, github.com]
 params:
   repo: 2                    # {repo} は2区切り（owner/name）
-secret: { env: GITHUB_TOKEN, kind: github_app, header: authorization }
+secret: { env: GITHUB_TOKEN, kind: gh_cli, header: authorization }   # gh のログインを使う（D-81）
 operations:
   repo.read:
     match:
@@ -2371,7 +2377,7 @@ sequenceDiagram
 | # | 脅威 | 対策 | 該当箇所 |
 |---|---|---|---|
 | T-1 | 外の文章（Web・メール・Issue）に仕込まれた指示で、AI社員が乗っ取られる | 箱に閉じ込める。最小の許可だけを渡す。重い操作は部長とオーナーを通す。外の文章は囲んでプロンプトに入れる | 5.1、5.2.4、5.4.3、5.7 |
-| T-2 | 乗っ取られた社員が、資格を持ち出す | 箱には仮の札しかない。発行するトークンは実行ごと・1時間・対象のリポジトリと権限に絞る | 5.2.1、5.2.8 |
+| T-2 | 乗っ取られた社員が、資格を持ち出す | 箱には仮の札しかない。発行するトークンは実行ごと・1時間・対象のリポジトリと権限に絞る。gh のログイン（D-81）はトークンを絞れないので、資格プロキシが owner つきの `repo` に当たるリクエストにだけ付け（5.2.4 の6）、広すぎるスコープを準備の確認で知らせる（D-83） | 5.2.1、5.2.4、5.2.8 |
 | T-3 | 乗っ取られた社員が、作業フォルダのデータを外へ送る | 宛先をサービス定義の操作に限る。持ち出せる組み合わせを警告する（W-002） | 5.1.4、6.10、10.2 |
 | T-4 | 承認を偽造される | パスキーの署名をPCで確かめる。`nonce` と2分の期限で使い回しを防ぐ。PC でパスキーなしのとき（D-60）は、`~/.aicoop` を読めるオーナーの OS のユーザーだけがセッションを得られ、中継からは使えない | 5.8 |
 | T-5 | 中継が乗っ取られる | 端末どうしで暗号化する。通知に中身を入れない。Webhookの署名をPCで確かめる。中継にできるのは、メッセージを止める・遅らせることだけ | 5.9 |
@@ -2398,6 +2404,7 @@ sequenceDiagram
 | `srt` はカーネルを共有する | `vm` より壁が薄い。カーネルの脆弱性で箱から抜けられると、ホストの `secrets.json` などに届く。オーナーはこれを受け入れて既定にした（D-53） | ホストのカーネルを更新し続ける。外の文章を多く読む部署・強い資格を使う部署は `box: vm` にする |
 | WSL の網を mirrored にする（D-57） | mirrored では、WSL の中で全部のアドレス（`0.0.0.0` など）で待ち受けるプロセスに、LAN の機器から届きうる（Windows の Hyper-V のファイアウォールの設定による）。WSL の中に、PC の LAN のアドレス・IPv6 のグローバルアドレスが見える。本OSSが待ち受けるのは `127.0.0.1` だけで、箱から PC のプライベートのアドレスへは資格プロキシが断る（5.1.4）が、PC の IPv6 のグローバルアドレスで全部のアドレスに待ち受けている Windows のサービスは断らない | `runs_on: windows` を使うときだけ mirrored にする。WSL の中のほかのサーバーを `0.0.0.0` で待ち受けさせない。ComfyUI は `127.0.0.1` だけで待ち受けるので、このリスクの外にある |
 | aicoop が起動しない ComfyUI（D-58） | `runs_on: windows` の ComfyUI は、オーナーが起動のしかたとカスタムノードを決める。aicoop は `generate_image` の前に毎回、起動の引数（ComfyUI が `/system_stats` で返すもの）と `custom_nodes/` を確かめるが、確かめたあと・呼ぶまでのあいだに変えられたものは見えない。起動の引数は ComfyUI 自身が返す値で、ComfyUI の中で動くもの（カスタムノード）なら偽れる | Windows で ComfyUI を起動するときも `--listen 127.0.0.1` を付け、ComfyUI-Manager を入れない。カスタムノードを足すときは `allowed_custom_nodes` も直す |
+| gh のログインのトークンは絞れない（D-81・D-82） | `github_app` と違い、トークンそのものはオーナーのすべてのリポジトリ・オーナーのすべての権限で使え、期限もない。資格プロキシの判定に誤りがあったとき・制御サーバー（ホスト）が乗っ取られたときの被害が大きい。push の中身も絞れない：トークンに `workflow` スコープがあれば、`.github/workflows/` を書き換える push も通る（`github_app` は workflows の権限を付けないので断られる）。許可したリポジトリの中なら、`repo.read` で読めるものも `github_app` より広い（App に付けない権限の API も GET できる）。AI の操作はオーナー本人の名前で行われ、Bot と区別できない（D-84） | 強いスコープを外す（`gh auth refresh -h github.com --remove-scopes workflow` など。D-83）。大事なリポジトリは保護したブランチ・CODEOWNERS で守る。範囲を絞りたいときは `github_app` か fine-grained のトークン（`static_token`）を使う |
 | 公開の場所への書き込み | `github.issue.comment` などで、公開のリポジトリに書ける | 公開のリポジトリでは `issue.comment` を `hold` にする |
 | オーナーが要約だけを見て承認する | 要約に出ない部分に問題がある可能性 | 送信系の承認は、承認アプリで元のリクエストを展開して確かめる |
 | 権限を広げる変更をフォームでうっかり通す | 部署・役職のフォーム（5.15 の7）は、上限と許可を広げられる。押しやすい画面では、読まずに承認しやすい | 要約で増える操作を先に出し、制限のない許可と持ち出しの警告（W-002）に ⚠ を付ける。増える操作と、それを得る社員を読んでから承認する |
@@ -2698,3 +2705,7 @@ P1 で、GitHub Actions の ubuntu-latest（x86_64、KVM を有効にしたも�
 | D-74 | 承認アプリの「止める」（D-67。5.16 の2）の細部：`POST /shutdown` の本文は `{}` か空（ほかは `400`。今までの CLI・テストは本文なしで送る）、応答は `{ ok, wsl_distro }`。止める途中にもう一度呼ばれたら、そのまま `200`（あとの呼び出しは何も変えない）。確かめの窓のために `GET /shutdown`（`{ wsl, wsl_distro }`）を足す。どちらも D-67 のとおり CLI の Bearer と PC のブラウザのセッション（パスキーなし・パスキーでログインした PC の端末）から受け、中継（スマホ）からは `404`、クッキーの `POST` は `Origin` が承認アプリでなければ `403`（9.2。CSRF 対策）。API から止めたときは、止め始める前に監査ログ `daemon.stop`（actor は止めた者。`data` は `{ by, wsl_distro_terminate }`）を書く | オーナーの依頼（2026-11-29。Windows で WSL2 の Ubuntu が使うメモリを、画面から AIcoop を止めて空けたい）。スマホ・中継が乗っ取られても AIcoop を止められないようにする（止めたら、外から起動し直す道がない。T-17）。止めたことを、あとから確かめられるようにする | 別の道（`POST /quit`）を作る、パスキーの署名を要する |
 | D-75 | WSL2 の中で（Linux で、`/proc/version` に `microsoft`。NT-10 と同じ）、PC のブラウザのセッションから止めたときは、制御サーバーがきれいに止まったあと（`state.db` を閉じ、`daemon.json`・`api_token` を消したあと）に、Windows の `wsl.exe --terminate <ディストリ>` で、そのディストリだけを止める。ディストリの名前は `WSL_DISTRO_NAME` で、形が `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` でなければ止めない（制御サーバーだけ止める）。`wsl.exe` は PATH にあればそれ、なければ `/mnt/c/Windows/System32/wsl.exe`、どちらもなければ止めない。起動はシェルを通さず引数の配列で、制御サーバーが終わっても残るように切り離して（`detached`、入出力はつながない）起こし、`WSL_INTEROP` は NT-12 のとおり替える。止める途中でエラーが起きたときは、ディストリを止めない。`wsl --shutdown` は使わない。CLI の `aicoop stop`（Bearer）・シグナル（Ctrl+C）・「起動し直す」では、ディストリを止めない | 制御サーバーと箱が止まっても、ディストリが動いているあいだは WSL2 の仮想マシンがメモリを抱えたままになる。`--terminate` はそのディストリだけを止める（ほかのディストリや Docker Desktop を巻き込まない。どれも止まれば、WSL2 の仮想マシンは Windows の設定の時間（`vmIdleTimeout`）のあとで終わる）。ディストリの中のプロセスは自分を止めたあとまで残れないので、Windows の側の `wsl.exe` に頼む。CLI はそのディストリの中のターミナルで動くので、止めるとそのターミナルごと切れる | `wsl --shutdown`（ほかのディストリ・Docker Desktop も止める）、ランチャー（Windows の側）が止める（常駐する Windows のプロセスが要る）、CLI の `aicoop stop` でも止める、止めるかを設定で選ぶ（確かめの窓に書いて、オーナーが押してから止める） |
 | D-76 | 「止める」のあとの承認アプリ：`POST /shutdown` が `200` を返したとき（応答が来ないまま届かなくなったときも）は、ナビゲーション・警告のない最後の画面に、D-67 の文（「止めました。起動するときは、スタートメニューの「AIcoop」から開いてください」。WSL2 でなければ「…ターミナルで aicoop open を実行してください」）だけを出し、それからは制御サーバーを読まない。WSL2 でディストリも止めたときは、そのことを添える。`GET /shutdown` が読めなければ「止める」を押せない | 止めたあとはつながりが切れるので、エラーに見せない。WSL2 でない PC にはスタートメニューの「AIcoop」がない | 止まったことを読み直して確かめてから出す（その間に届かないという警告が出る） |
+| D-81 | GitHub の資格に、GitHub CLI のログインを使う種類 `gh_cli` を足し、組み込みの `github` の既定にする（5.2.8 の4、6.7。2026-11-30 にオーナーが決定：「GitHub をつなぐのは、ログインするだけ」）。(1) オーナーは、制御サーバーが動く場所（Windows なら WSL の Ubuntu）で `gh auth login` を1回する。aicoop はトークンを `secrets.json` に写さない。(2) `secrets.json` に `github` がなければ gh のログインを使い、あれば（`static_token`・`github_app`）そちらを使う（代わりの道として残す）。`gh_cli` は `aicoop secret set` で登録する種類ではない。(3) 本物の資格が要るとき（実行の開始・保留の要約・再送。5.2.8 の4、5.2.6、5.7.1）に毎回、制御サーバーが `gh auth token --hostname github.com` を、シェルを通さずに10秒の制限で動かして受け取る。値はその実行の資格プロキシのメモリにだけ置き、ファイル・ログ・エラーに出さない。とっておかない（ログアウト・`gh auth refresh` がすぐ効く）。gh の出力とエラーの文は記録せず、失敗は終了コードだけで知らせる。(4) gh を動かすのは `aicoop daemon`・`aicoop check` の本物だけで、テストでは偽物を差し込む。(5) 準備の画面と `aicoop check` は、gh があるか・ログインしているか（`gh auth status`。アカウント名とスコープだけを読み、トークンの欄は読まない）を出し、なければ「Ubuntu で `sudo apt install gh` のあと `gh auth login`」と案内する。準備の画面の GitHub の段は gh を1番目に出し、トークン・GitHub App の貼り付けは「ほかの方法」とする | 貼り付ける資格を作る（GitHub App の作成・鍵の発行、fine-grained のトークン）のは手間が大きい。Orca などと同じく、gh がそのホストで使うログインをそのまま引き継ぐのが、いちばん簡単。写さないので、資格が2か所に増えない | GitHub App の作成を1クリックにする（manifest の流れ。オーナーが手間だとして退けた）。gh のトークンを `secrets.json` に写す（2か所になり、ログアウトが効かない）。gh がログインしていれば `secrets.json` の資格より優先する |
+| D-82 | gh のトークンで動くときの絞り込み（5.2.4、10.2）。gh の OAuth のトークンは、オーナーができることを、オーナーのすべてのリポジトリでできる（期限もない）。そこで：(1) 本物は箱に入れない（仮の札。5.2.1。今のまま）。(2) どの操作にも当たらないリクエスト（`/user`・`/orgs/...`・`/graphql`・`/search/...`・`/gists`・`uploads.github.com` など）は、今までどおり `no_operation` で断る。(3) その実行で gh から取った資格を使うサービスへのリクエストは、5.2.4 の照合で、`repo` を owner の名前つきで制限している許可（`owner/name`・`owner/*`。owner に `*` がないもの）だけを使う。`repo` の制限がない許可・owner に `*` がある許可・操作のパスに `{repo}` がない操作は、そのサービスでは使わず、ほかに一致する許可がなければ `deny`（`reason: repo_not_limited`）。(4) 読む・push・PR・コメント・マージの区別は、今までどおりサービス定義の操作と E(m) で行う。`github_permissions` はトークンを絞れないので使わない（`github_app` のときだけ使う）。(5) 準備の確認で、gh を使うのに、`repo` を owner つきで制限していない GitHub の許可を持つ社員を知らせる。(6) 絞れずに残るものを 10.2 に書く | gh のトークンそのものは絞れないので、絞り込みを資格プロキシの判定に寄せる。リポジトリが分からないリクエストに、オーナーのすべての権限の資格を付けない（P-3） | gh のトークンを使うのをやめる。リポジトリの制限がない許可も通す（github_app ではインストールの範囲で守られていたが、gh には範囲がない） |
+| D-83 | gh のトークンのスコープを確かめる（5.14 の3の3、`aicoop check`）。`gh auth status --hostname github.com --json hosts`（`--json` のない古い gh では文字の出力）から、ログインの状態・アカウント名・スコープだけを読む。広すぎるスコープ（`delete_repo`、`admin:` で始まるもの、`site_admin`、`write:org`、`user`、`delete:packages`）があれば、準備の確認を済んでいないものとし、`gh auth refresh -h github.com --remove-scopes <スコープ>` を案内する。`workflow`（`gh auth login` の既定に入る）は、済んだことにしたまま注意を出し、同じく外し方を案内する。スコープが読めない（fine-grained のトークンなど）ときは、済んだことにして「スコープを確かめられません」と出す | AI に要らない強いスコープは、資格プロキシの判定の誤りや制御サーバーの乗っ取りのときの被害を大きくする。`workflow` は既定で入るので、止めると「ログインするだけ」にならない | スコープを確かめない。`workflow` も済んでいないものにする |
+| D-84 | GitHub の Webhook（`github` トリガー、`aicoop relay register` の Payload URL、資格 `github-webhook`）は、API の資格の種類と関係なく、今までどおり動かす（5.5.1、5.9 の5）。ただし gh（と `static_token`）のときは、AI の操作がオーナー本人の名前で行われるので、`bot_sender` で止まらない。gh を使うのに、AI の操作で起きうるイベント（`pull_request.opened`・`pull_request.synchronize`・`issue_comment.created`・`push`）を受ける `github` トリガーがあれば、準備の確認で「AI 自身の操作でもタスクが作られ、繰り返しになりうる」と知らせ、`issues.labeled`（ラベルの付け外しは組み込みの操作にない）と `filter` を勧める | Webhook はリポジトリごとに登録し、秘密で署名を確かめるもので、API をどう認証するかによらない。送り主を Bot と区別できないことは、確かめで知らせるしかない | gh の送り主（オーナー）のイベントを捨てる（オーナー自身のコメントでも動かなくなる） |

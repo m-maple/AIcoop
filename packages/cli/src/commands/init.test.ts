@@ -48,7 +48,7 @@ describe("9.1 aicoop init：雛形と .gitignore を作り、company.id を発�
     const steps = [
       "your-org",
       "aicoop login",
-      "aicoop secret set github --kind github_app",
+      "gh auth login",
       "aicoop check",
       "aicoop image build",
       "aicoop start",

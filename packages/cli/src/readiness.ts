@@ -100,6 +100,8 @@ export async function checkReadiness(
         isWsl: () => ctx.platform === "linux" && ctx.deps.isWsl(),
         networkingMode: () => ctx.deps.wslNetworkingMode(),
       },
+      // D-81・D-83：gh のログインとスコープ（トークンは読まない）
+      gh: { status: (hostname) => ctx.deps.ghStatus(hostname) },
     },
     home,
     config,

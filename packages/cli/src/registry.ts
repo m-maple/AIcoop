@@ -237,6 +237,7 @@ export const COMMANDS: readonly CommandDef[] = [
       "標準入力から資格を読み、~/.aicoop/secrets.json に保存します。中身は画面にもログにも出しません。",
       "端末から実行すると、貼り付けを待ちます（打った文字は画面に出ません）。",
       "static_token・anthropic_oauth は、トークンだけを貼っても受け付けます。",
+      "GitHub は、ふつうは登録しません：制御サーバーが動く場所で gh auth login すれば、そのログインを使います（資格 github を登録すると、そちらを使います）。",
       "",
       "<kind> と中身",
       '  static_token      {"token": "..."}',

@@ -458,19 +458,99 @@ function GitHubForms({
   readonly data: SetupResponse;
   readonly onSaved: () => void;
 }) {
+  const secretForm = (
+    <GitHubSecretForm
+      secretId={data.github.secret_id}
+      current={data.github.secret_kind}
+      onSaved={onSaved}
+    />
+  );
   return (
     <>
-      <GitHubSecretForm
-        secretId={data.github.secret_id}
-        current={data.github.secret_kind}
-        onSaved={onSaved}
-      />
+      {data.github.uses_gh ? (
+        <>
+          <GhLoginPanel gh={data.github.gh} onRecheck={onSaved} />
+          <details className="setup-sub">
+            <summary>ほかの方法：トークン・GitHub App を貼り付ける</summary>
+            {secretForm}
+          </details>
+        </>
+      ) : (
+        secretForm
+      )}
       <RepositoriesForm
         placeholder={data.github.placeholder}
         current={data.github.repositories}
         onSaved={onSaved}
       />
     </>
+  );
+}
+
+/** 広すぎるスコープ（D-83。daemon の broadGhScopes と同じ） */
+const BROAD_SCOPES = new Set(["delete_repo", "site_admin", "write:org", "user", "delete:packages"]);
+
+/** D-81：GitHub CLI（gh）のログインを使う道。トークンはこの画面にも daemon の応答にも出ない */
+function GhLoginPanel({
+  gh,
+  onRecheck,
+}: {
+  readonly gh: SetupResponse["github"]["gh"];
+  readonly onRecheck: () => void;
+}) {
+  const broad = (gh?.scopes ?? []).filter((s) => BROAD_SCOPES.has(s) || s.startsWith("admin:"));
+  return (
+    <div className="setup-sub">
+      <h3>GitHub CLI でログインする（おすすめ）</h3>
+      {gh === null ? (
+        <p>GitHub CLI（gh）のログインを確かめられませんでした。</p>
+      ) : !gh.installed ? (
+        <p>GitHub CLI（gh）が入っていません。</p>
+      ) : !gh.logged_in ? (
+        <p>GitHub CLI（gh）は入っていますが、github.com にログインしていません。</p>
+      ) : (
+        <p>
+          ✓ GitHub CLI のログイン{gh.login !== null && <>（アカウント {gh.login}）</>}
+          でつながっています。AIcoop はトークンを写さず、使うときに gh から受け取ります。
+        </p>
+      )}
+      {(gh === null || !gh.logged_in) && (
+        <ol>
+          {(gh === null || !gh.installed) && (
+            <li>
+              Ubuntu（AIcoop が動いている場所）のターミナルで <code>sudo apt install gh</code>{" "}
+              を実行する
+            </li>
+          )}
+          <li>
+            同じターミナルで <code>gh auth login</code>{" "}
+            を実行し、GitHub.com・HTTPS・ブラウザでログインを選ぶ
+          </li>
+          <li>終わったら「確かめ直す」を押す</li>
+        </ol>
+      )}
+      {gh?.logged_in === true && broad.length > 0 && (
+        <p className="notice notice-error" role="alert">
+          トークンに、AI に要らない強いスコープ（{broad.join("・")}）があります。Ubuntu で{" "}
+          <code>gh auth refresh -h github.com --remove-scopes {broad.join(",")}</code>{" "}
+          を実行して外してください。
+        </p>
+      )}
+      {gh?.logged_in === true && broad.length === 0 && gh.scopes?.includes("workflow") === true && (
+        <p className="muted small">
+          トークンに workflow スコープがあります（gh auth login の既定）。許可したリポジトリへの
+          push で .github/workflows/ も書き換えられます。外すなら{" "}
+          <code>gh auth refresh -h github.com --remove-scopes workflow</code>。
+        </p>
+      )}
+      <p className="muted small">
+        gh のトークンはあなたの全部のリポジトリに使えるので、AIcoop
+        は下で許可したリポジトリへのリクエストにだけ付けます。
+      </p>
+      <button type="button" onClick={onRecheck}>
+        確かめ直す
+      </button>
+    </div>
   );
 }
 

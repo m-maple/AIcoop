@@ -86,8 +86,9 @@ alias aicoop="node $PWD/packages/cli/bin/aicoop.ts"   # または、リポジト
 aicoop init --name "サンプル商会"   # ~/.aicoop に雛形を作る。次にすることが番号つきで出ます
 # ~/.aicoop/groups.yaml の your-org を、自分の GitHub のユーザー名か組織名に書き換える
 aicoop login                        # Claude にログインする（ブラウザが開く。トークンは AIcoop が受け取って保存。最初の1回だけ）
-aicoop secret set github --kind github_app < github-app.json  # GitHub App の資格
-#   （かんたんに試すなら、fine-grained の個人アクセストークンを --kind static_token で登録してもよい）
+sudo apt install gh && gh auth login # GitHub にログインする（GitHub CLI。AIcoop はこのログインを使い、トークンは写さない）
+#   （範囲を絞りたいなら、代わりに aicoop secret set github --kind github_app < github-app.json、
+#     または fine-grained の個人アクセストークンを --kind static_token で登録する。登録すればそちらを使う）
 aicoop check                        # 設定のエラー・警告と、動かす準備を確かめる
 aicoop image build                  # box: vm の部署があるときだけ：vm の箱のイメージを作る（数分）
 aicoop start                        # 制御サーバーを裏で起動する
@@ -99,6 +100,7 @@ aicoop audit verify                 # 監査ログが書き換えられていな
 aicoop stop
 ```
 
+- GitHub は、制御サーバーが動く場所（Windows なら WSL の Ubuntu）で `gh auth login` するだけでつながります（設計書 D-81）。AIcoop は使うたびに `gh auth token` でトークンを受け取り、`secrets.json` にも箱にも入れません。gh のトークンはあなたの全部のリポジトリに使えるので、資格プロキシは、許可にリポジトリを `owner/name` か `owner/*` で書いた操作のリクエストにだけ付けます（D-82）。`aicoop check` が、AI に要らない強いスコープ（`delete_repo`・`admin:*` など）を知らせます（D-83）。`workflow` スコープ（`gh auth login` の既定）を外すなら `gh auth refresh -h github.com --remove-scopes workflow`。
 - 各コマンドの使い方・例は `aicoop --help`、`aicoop <コマンド> --help`。打ち間違えると「もしかして」が出ます。
 - 設定の置き場所は `~/.aicoop`。環境変数 `AICOOP_HOME` か、`--home <dir>` で変えられます。
 - 設定を変えたら `aicoop check` で確かめてから `aicoop reload` で読み直します（保存しただけでは反映されません）。
@@ -120,7 +122,7 @@ aicoop open                            # 制御サーバーを起こし、この
 - PC でもパスキーを使いたいときは、`aicoop.yaml` に `approver: { local_passkey: true }` を書いて `aicoop reload` し、`aicoop pair --local` で登録します（出た URL をブラウザで開き、コードと端末の名前を入れてパスキーを作り、6桁の数字がターミナルと同じか確かめて y を押します）。
 - スマホ（中継。P3）は、この設定にかかわらず、いつもパスキーで登録・ログイン・署名します。
 
-- いちばん簡単なのは、ランチャー（Windows はスタートメニューの「AIcoop」、macOS・Linux は `aicoop open`）から開き、出てくる「準備」の画面で上から順に進めることです（設計書 5.14 の3）。会社の名前 → Claude へのログイン（ボタンで開いたブラウザでログインし、出たコードを貼る）→ GitHub の資格と触ってよいリポジトリ → 箱のイメージ、の順に、ターミナルを開かずに用意できます。設定・資格を変えるものは、どれも確かめの窓（パスキーを使う設定ではパスキーの署名）を通してから保存します。準備の画面は、ナビの「準備」から何度でも開き直せます。
+- いちばん簡単なのは、ランチャー（Windows はスタートメニューの「AIcoop」、macOS・Linux は `aicoop open`）から開き、出てくる「準備」の画面で上から順に進めることです（設計書 5.14 の3）。会社の名前 → Claude へのログイン（ボタンで開いたブラウザでログインし、出たコードを貼る）→ GitHub（Ubuntu で `gh auth login` してから「確かめ直す」。トークン・GitHub App を貼り付けてもよい）と触ってよいリポジトリ → 箱のイメージ、の順に、ターミナルを開かずに用意できます。設定・資格を変えるものは、どれも確かめの窓（パスキーを使う設定ではパスキーの署名）を通してから保存します。準備の画面は、ナビの「準備」から何度でも開き直せます。
 - Claude へのログインは、ボタンを押すたびに新しい URL を作ります。前に開いたタブの URL で出たコードは使えません。Claude がコードを受け付けなかったときは、その理由（Claude の文言）を出して止めるので、もう一度「Claude にログインする」から始めてください。それでもうまくいかないときは、制御サーバーと同じ場所（Windows なら Ubuntu の中）のターミナルで `claude setup-token` を実行し、出たトークンを「資格」の画面で ID `anthropic`・種類「Claude のトークン（anthropic_oauth）」として登録できます。
 - `aicoop open` なら、ここまでを1つで行います（設定がなければ雛形を作り、制御サーバーを起動し、承認アプリを開きます。パスキーを使う設定では、端末がなければコードを入れた URL をブラウザで開いて登録から始めます。ブラウザは macOS は `open`、Linux は `xdg-open`、WSL は `wslview` があれば開き、なければ URL を出します）。
 - 開き直すときも `aicoop open` から開きます（ログインのリンクは1回限りなので、ブックマークからは入れません）。パスキーを使う設定では `http://localhost:7070/app/` を開き、パスキーでログインします。`127.0.0.1` ではパスキーを使えないので、`localhost` で開いてください。

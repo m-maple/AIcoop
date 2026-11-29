@@ -6,6 +6,7 @@
  * 発行した値は、ログ・エラー・監査ログに出さない（11.5）。
  */
 import type { CompanyConfig, EffectivePermission } from "@aicoop/shared";
+import type { GhCli } from "../secrets/gh-cli.ts";
 import { CredentialError, type PrepareSecretsInput, prepareBoxSecrets } from "../secrets/issue.ts";
 
 export type IssuedCredential =
@@ -27,6 +28,8 @@ export interface IssueForOperationInput {
   readonly now: Date;
   readonly timeoutMs?: number;
   readonly githubScope?: PrepareSecretsInput["githubScope"];
+  /** GitHub CLI のログイン（D-81） */
+  readonly ghCli?: GhCli;
 }
 
 export async function issueForOperation(input: IssueForOperationInput): Promise<IssuedCredential> {
@@ -57,12 +60,16 @@ export async function issueForOperation(input: IssueForOperationInput): Promise<
       now: input.now,
       ...(input.timeoutMs !== undefined && { timeoutMs: input.timeoutMs }),
       ...(input.githubScope !== undefined && { githubScope: input.githubScope }),
+      ...(input.ghCli !== undefined && { ghCli: input.ghCli }),
     });
     const secret = prepared.secrets[0];
     if (secret === undefined) {
       return {
         ok: false,
-        message: `資格 ${service.id} が登録されていません（aicoop secret set ${service.id}）`,
+        message:
+          service.secret.kind === "gh_cli"
+            ? `資格 ${service.id} が登録されておらず、GitHub CLI（gh）のログインからも取れませんでした（Ubuntu で gh auth login を実行してください）`
+            : `資格 ${service.id} が登録されていません（aicoop secret set ${service.id}）`,
       };
     }
     return { ok: true, credential: { header: service.secret.header, value: secret.value } };

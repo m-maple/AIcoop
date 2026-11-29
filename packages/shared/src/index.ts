@@ -51,10 +51,12 @@ export {
 export { compilePathPattern, type PathPattern, PathPatternError } from "./path-pattern.ts";
 export {
   type EffectivePermission,
+  type EvaluateOptions,
   effectivePermissions,
   evaluateRequest,
   type GrantInput,
   type GrantStatus,
+  isRepoOwnerBound,
   type Mode,
   modeSchema,
   type PermissionItem,
@@ -105,9 +107,11 @@ export {
   type SecretKind,
   type ServiceCatalog,
   type ServiceDefinition,
+  type ServiceSecretKind,
   type SummaryKind,
   secretKindSchema,
   serviceDefinitionSchema,
+  serviceSecretKindSchema,
   summaryKindSchema,
   validateServiceCatalog,
 } from "./service.ts";

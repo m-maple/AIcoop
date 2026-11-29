@@ -62,6 +62,8 @@ export async function run(input: CommandInput): Promise<number> {
       setup: { runImageBuild: ctx.deps.runImageBuild },
       // PC への OS の通知（5.8 の8の2。aicoop.yaml の notifications.desktop で止められる）
       ...(entry.desktopNotifier !== undefined && { desktopNotifier: entry.desktopNotifier() }),
+      // D-81：GitHub の資格を、gh のログインから取る（secrets.json に github がないとき）
+      ...(entry.ghCli !== undefined && { ghCli: entry.ghCli() }),
       // 承認アプリの「止める」で止まったあと、WSL2 ならこのディストリも止める（D-75）
       ...(entry.distroTerminator !== undefined && {
         distroTerminator: entry.distroTerminator(),

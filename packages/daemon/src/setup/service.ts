@@ -11,6 +11,7 @@
 import type { CompanyConfig } from "@aicoop/shared";
 import {
   type CreateConfigChangeResponse,
+  type GhLoginView,
   isRepositoryPattern,
   MAX_COMPANY_NAME_CHARS,
   MAX_SETUP_REPOSITORIES,
@@ -22,6 +23,7 @@ import {
 } from "@aicoop/shared/api";
 import { isRecord } from "../approvals/context.ts";
 import { ApprovalFailure, invalidInput } from "../approvals/errors.ts";
+import { GH_HOSTNAME } from "../secrets/issue.ts";
 import { listSecrets } from "../secrets/store.ts";
 import type { Settings } from "../settings/service.ts";
 import type { ClaudeLogin } from "./claude-login.ts";
@@ -62,7 +64,14 @@ const BAD_NAME_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 function stepOf(id: string): SetupStepId | null {
   if (id === "company:name") return "company";
   if (id === "secret:anthropic") return "claude";
-  if (id === `secret:${GITHUB_SECRET_ID}` || id === "placeholder:your-org") return "github";
+  if (
+    id === `secret:${GITHUB_SECRET_ID}` ||
+    id === "placeholder:your-org" ||
+    id === "github:scopes" ||
+    id === "github:repos"
+  ) {
+    return "github";
+  }
   if (id.startsWith("image:") || id.startsWith("os:")) return "image";
   return null;
 }
@@ -117,6 +126,24 @@ export function createSetup(deps: SetupDeps): Setup {
       } catch {
         // 読めないことは、準備の確認の項目（secret:github）が知らせる
       }
+      // D-81：資格が登録されておらず、github の資格の種類が gh_cli なら、gh のログインを使う
+      const usesGh =
+        secretKind === null &&
+        config.services.find((s) => s.id === GITHUB_SECRET_ID)?.secret?.kind === "gh_cli";
+      let gh: GhLoginView | null = null;
+      if (deps.host.gh !== undefined) {
+        try {
+          const st = await deps.host.gh.status(GH_HOSTNAME);
+          gh = {
+            installed: st.installed,
+            logged_in: st.loggedIn,
+            login: st.login,
+            scopes: st.scopes === null ? null : [...st.scopes],
+          };
+        } catch {
+          gh = null;
+        }
+      }
       return {
         ready: steps.every((s) => s.ok),
         steps,
@@ -127,6 +154,8 @@ export function createSetup(deps: SetupDeps): Setup {
           secret_kind: secretKind,
           repositories: repositoriesIn(config),
           placeholder: placeholderLocations(config).some((w) => w.startsWith("groups.")),
+          uses_gh: usesGh,
+          gh,
         },
         claude_login: deps.login.current(),
         image_build: deps.images.current(),

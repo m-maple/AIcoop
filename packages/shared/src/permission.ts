@@ -129,13 +129,45 @@ export type RuleDecision =
       readonly operation: CompiledOperation;
       readonly params: Readonly<Record<string, string>>;
     }
+  | {
+      /**
+       * gh のトークンで動くサービスで、一致した許可がどれも `repo` を owner つきで制限していなかった
+       * （5.2.4 の6、D-82）
+       */
+      readonly decision: "deny";
+      readonly reason: "repo_not_limited";
+      readonly operation: CompiledOperation;
+      readonly params: Readonly<Record<string, string>>;
+    }
   | { readonly decision: "deny"; readonly reason: "no_operation"; readonly operation: null };
 
-/** 5.2.4 の1・3・4：リクエストを判定する */
+export interface EvaluateOptions {
+  /**
+   * 5.2.4 の6（D-82）：資格を gh のログインから取ったサービスの ID。これらのサービスの操作には、
+   * `repo` を owner つき（`owner/name`・`owner/*`）で制限している許可だけを使う
+   */
+  readonly repoBoundServices?: ReadonlySet<string>;
+}
+
+/** GitHub の owner（ユーザー名・組織名）の形。`*` を含まない */
+const OWNER_BOUND_REPO = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[^/]+$/;
+
+/**
+ * 5.2.4 の6：許可が `repo` を owner つきで制限しているか。制限の一覧（役職・上限・一時権限の共通部分）の
+ * どれか1つが、すべて owner に `*` のない glob なら、値はその owner の中に限られる
+ */
+export function isRepoOwnerBound(permission: EffectivePermission): boolean {
+  const lists = Object.hasOwn(permission.params, "repo") ? permission.params.repo : undefined;
+  if (lists === undefined) return false;
+  return lists.some((globs) => globs.length > 0 && globs.every((g) => OWNER_BOUND_REPO.test(g)));
+}
+
+/** 5.2.4 の1・3・4・6：リクエストを判定する */
 export function evaluateRequest(
   catalog: ServiceCatalog,
   effective: readonly EffectivePermission[],
   request: RequestTarget,
+  options: EvaluateOptions = {},
 ): RuleDecision {
   const matches = identifyOperations(catalog, request);
   const first = matches[0];
@@ -143,11 +175,22 @@ export function evaluateRequest(
     return { decision: "deny", reason: "no_operation", operation: null };
   }
 
+  const bound = options.repoBoundServices;
   let held: RuleDecision | undefined;
+  let unbound:
+    | { operation: CompiledOperation; params: Readonly<Record<string, string>> }
+    | undefined;
   for (const { operation, params } of matches) {
     for (const permission of effective) {
       if (permission.op !== operation.id) continue;
       if (!paramsSatisfy(permission.params, params)) continue;
+      if (
+        bound?.has(operation.service) === true &&
+        (!Object.hasOwn(params, "repo") || !isRepoOwnerBound(permission))
+      ) {
+        unbound ??= { operation, params };
+        continue;
+      }
       if (permission.mode === "allow") {
         return { decision: "allow", operation, params, permission };
       }
@@ -155,6 +198,7 @@ export function evaluateRequest(
     }
   }
   if (held) return held;
+  if (unbound) return { decision: "deny", reason: "repo_not_limited", ...unbound };
 
   return {
     decision: "deny",

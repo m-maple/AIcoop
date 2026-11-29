@@ -13,6 +13,7 @@ import { canonicalJson, DEFAULT_COMPANY_NAME } from "@aicoop/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { aicoopPaths } from "../paths.ts";
+import type { GhStatus } from "../secrets/gh-cli.ts";
 import { listSecrets, readSecret } from "../secrets/store.ts";
 import type { ImageBuildRunner } from "../setup/image-build.ts";
 import { spawnPty } from "../setup/pty.ts";
@@ -35,6 +36,8 @@ let home: string;
 let daemon: DaemonHandle;
 let owner: Browser;
 let fakeMode = "ok";
+/** 偽の gh のログインの状態（D-81。本物の gh は動かさない） */
+let ghState: GhStatus = { installed: false, loggedIn: false, login: null, scopes: null };
 let buildLines: ((line: string) => void) | undefined;
 let finishBuild: ((code: number) => void) | undefined;
 const builds: string[] = [];
@@ -109,6 +112,7 @@ beforeAll(async () => {
         arch: "x64",
         which: (command) => `/usr/bin/${command}`,
         canAccess: () => true,
+        gh: { status: async () => ghState },
       },
       userHome: dir.path,
       spawnPty: (_argv, env) =>
@@ -296,6 +300,29 @@ describe("5.14 の3の3：GitHub（資格とリポジトリ）", () => {
     // もう your-org がないので、準備の画面からは作らない（設定の画面で書き換える）
     const more = await owner.post("/setup/github/repositories", { repositories: ["x/y"] });
     expect(more.status).toBe(409);
+  });
+
+  it("D-81：資格を登録しなくても、gh でログインすれば GitHub の段は済む。広すぎるスコープなら済まない（D-83）", async () => {
+    const before = await owner.get("/setup");
+    expect(before.json.github).toMatchObject({
+      uses_gh: true,
+      gh: { installed: false, logged_in: false, login: null, scopes: null },
+    });
+    expect(stepOf(before.json, "github")?.ok).toBe(false);
+    try {
+      ghState = { installed: true, loggedIn: true, login: "octocat", scopes: ["repo", "read:org"] };
+      const after = await owner.get("/setup");
+      expect(after.json.github).toMatchObject({
+        uses_gh: true,
+        gh: { installed: true, logged_in: true, login: "octocat", scopes: ["repo", "read:org"] },
+      });
+      expect(stepOf(after.json, "github")?.ok).toBe(true);
+      ghState = { ...ghState, scopes: ["repo", "delete_repo"] };
+      const broad = await owner.get("/setup");
+      expect(stepOf(broad.json, "github")?.ok).toBe(false);
+    } finally {
+      ghState = { installed: false, loggedIn: false, login: null, scopes: null };
+    }
   });
 
   it("GitHub の資格は、資格の変更（署名を待つ）で登録する。署名するまで変わらない。応答に中身を出さない", async () => {

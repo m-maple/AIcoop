@@ -59,7 +59,14 @@ function setupResponse(
     steps,
     others: [],
     company: { name: "わたしの会社" },
-    github: { secret_id: "github", secret_kind: null, repositories: [], placeholder: true },
+    github: {
+      secret_id: "github",
+      secret_kind: null,
+      repositories: [],
+      placeholder: true,
+      uses_gh: false,
+      gh: null,
+    },
     claude_login: null,
     image_build: null,
     ...over,
@@ -383,12 +390,64 @@ describe("5.14 の3の3：GitHub", () => {
           secret_kind: "github_app",
           repositories: ["raporapo/*"],
           placeholder: false,
+          uses_gh: false,
+          gh: null,
         },
       }),
     });
     expect(await screen.findByText("raporapo/*")).toBeTruthy();
     expect(screen.queryByRole("textbox", { name: "リポジトリ（1行に1つ）" })).toBeNull();
     expect(screen.getByText(/もう書き換えてあります/)).toBeTruthy();
+  });
+});
+
+describe("5.14 の3の3・D-81：GitHub CLI（gh）のログイン", () => {
+  const ghSetup = (gh: SetupResponse["github"]["gh"]) =>
+    setupResponse({
+      github: {
+        secret_id: "github",
+        secret_kind: null,
+        repositories: [],
+        placeholder: true,
+        uses_gh: true,
+        gh,
+      },
+    });
+
+  test("D-81：gh がなければ、入れ方とログインのしかたを出し、確かめ直せる。貼り付けは「ほかの方法」に入る", async () => {
+    const { api } = setup({
+      setup: ghSetup({ installed: false, logged_in: false, login: null, scopes: null }),
+    });
+    expect(await screen.findByText("GitHub CLI でログインする（おすすめ）")).toBeTruthy();
+    expect(screen.getByText("sudo apt install gh")).toBeTruthy();
+    expect(screen.getByText("gh auth login")).toBeTruthy();
+    expect(screen.getByText(/ほかの方法：トークン・GitHub App/)).toBeTruthy();
+    const before = api.count("GET /setup");
+    fireEvent.click(screen.getByRole("button", { name: "確かめ直す" }));
+    await waitFor(() => expect(api.count("GET /setup")).toBeGreaterThan(before));
+  });
+
+  test("D-81：ログインしていれば、アカウント名を出す。入れ方は出さない", async () => {
+    setup({
+      setup: ghSetup({ installed: true, logged_in: true, login: "octocat", scopes: ["repo"] }),
+    });
+    expect(await screen.findByText(/アカウント octocat/)).toBeTruthy();
+    expect(screen.queryByText("sudo apt install gh")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  test("D-83：広すぎるスコープがあれば、外し方を出す", async () => {
+    setup({
+      setup: ghSetup({
+        installed: true,
+        logged_in: true,
+        login: "octocat",
+        scopes: ["repo", "delete_repo", "admin:org"],
+      }),
+    });
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("delete_repo");
+    expect(alert.textContent).toContain("--remove-scopes delete_repo,admin:org");
   });
 });
 

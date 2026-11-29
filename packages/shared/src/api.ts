@@ -938,6 +938,16 @@ export interface GetImageBuildResponse {
   readonly build: ImageBuildView | null;
 }
 
+/** GitHub CLI のログインの状態（`gh auth status` から。D-81・D-83） */
+export interface GhLoginView {
+  readonly installed: boolean;
+  readonly logged_in: boolean;
+  /** アカウントの名前 */
+  readonly login: string | null;
+  /** トークンのスコープ（読めなければ null） */
+  readonly scopes: readonly string[] | null;
+}
+
 /** `GET /setup` */
 export interface SetupResponse {
   /** 4つの段階がすべて済んだ */
@@ -956,6 +966,12 @@ export interface SetupResponse {
     readonly repositories: readonly string[];
     /** groups.yaml に、雛形の `your-org` が残っている */
     readonly placeholder: boolean;
+    /**
+     * GitHub CLI のログインを使うか（サービス github の資格の種類が gh_cli で、資格が登録されていない。D-81）
+     */
+    readonly uses_gh: boolean;
+    /** GitHub CLI（gh）のログインの状態（トークンは含まない。確かめられなければ null。D-81・D-83） */
+    readonly gh: GhLoginView | null;
   };
   readonly claude_login: ClaudeLoginView | null;
   readonly image_build: ImageBuildView | null;

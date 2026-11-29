@@ -202,6 +202,10 @@ export const realDeps: CliDeps = {
       return null;
     }
   },
+  ghStatus: async (hostname) => {
+    const { createGhCli } = await import("@aicoop/daemon");
+    return createGhCli().status(hostname);
+  },
   runInTerminal: (argv) =>
     new Promise((resolve) => {
       const [command, ...args] = argv;

@@ -60,6 +60,8 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
   - [x] ランチャーと `aicoop open`（5.14 の1・2。PR #31）
   - [x] 設定の画面と資格の画面（署名つきの変更。5.14 の4・5・6。daemon は PR #30、承認アプリは PR #32。受け入れ条件は `daemon/settings-acceptance.test.ts`）
   - [x] 準備の画面（Claude へのログイン・GitHub・イメージ。5.14 の3。daemon は PR #33、承認アプリは PR #34。受け入れは `daemon/setup-acceptance.test.ts`）
+- [x] GitHub を gh のログインでつなぐ（設計書 5.2.8 の4、5.2.4 の6、D-81〜D-84。2026-11-30 にオーナーが「ログインするだけ」と決定）：資格の種類 `gh_cli`（組み込みの github の既定）、`daemon/secrets/gh-cli.ts`（`gh auth token`・`gh auth status` をシェルなしで動かす）、資格プロキシの `repo_not_limited`、`aicoop check`・準備の画面の gh の項目
+  - [ ] オーナーの WSL（Ubuntu）で `sudo apt install gh`・`gh auth login` をして、本物の GitHub に clone・push・PR まで確かめる（gh はまだ入っていない。2026-11-30）
 - [x] 承認アプリのホーム（状態の分類。設計書 5.8 の7、D-31。2026-11-29 にオーナーが決定）
 - [x] 「CEOに聞いて自動で進める」（設計書 5.8 の7、D-34。CE-14〜CE-19）
 - [x] PC のブラウザでパスキーなしで承認する（設計書 5.8 の9、D-60〜D-62。2026-11-29 にオーナーが決定）：`approver.local_passkey`（既定 false）、`POST /auth/local/token`・`GET /auth/local`・`POST /auth/local/login`・`POST /approvals/confirm`、`aicoop open` のトークンつきの URL、承認アプリの `#/local-login` と確かめの窓での確定。スマホ（中継）は、いつもパスキー
@@ -729,3 +731,18 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | WH-5 | `generate_image` の確かめの順 | D-58 の (1) → (2) → (3) → (4)。(2) で届かなければ `host_tool_not_running`（道具待ち）。(1)・(3)・(4) に反したら `not_allowed`（理由つき。状態も `refused`） | 届かないときだけ待つ。起動のしかた・ノードが違うときは、待っても直らないので失敗にしてオーナーに見せる |
 | WH-6 | `aicoop check`・準備の画面の項目 | `host_tool:comfyui`。`runs_on: windows` のときだけ出し、そのときだけ `wslinfo --networking-mode` を呼ぶ。WSL の中でない・答えがない・`mirrored` でないなら済んでいない（直し方：`.wslconfig` の `networkingMode=mirrored` と `wsl --shutdown`） | 設定ファイルだけでは分からない（6.10 の E・W にしない） |
 | WH-7 | `runs_on: windows` の設定の検証 | `health` のホストは `127.0.0.1` だけ（`localhost`・`[::1]` は E-013）。`start`・`cwd`・`stop`・`start_timeout_seconds` は書けば E-013。`runs_on: local` では `start`・`cwd` を書かなければ E-013 | WSL の `localhost` は IPv6 になりうる。使わないキーを黙って無視しない |
+
+### GitHub を gh のログインでつなぐ（D-81〜D-84）
+
+オーナーの決定（2026-11-30）：GitHub をつなぐのは「ログインするだけ」にする（Orca と同じく、gh がそのホストで使うログインを引き継ぐ）。GitHub App の manifest の流れは手間だとして退けた。細部（下の表と D-81〜D-84）は実装で決めたので、オーナーに確かめる。
+
+| # | 内容 | いまの実装 | 理由 |
+|---|---|---|---|
+| GH-1 | gh を使う条件 | サービスの `secret.kind` が `gh_cli`（組み込みの github）で、`secrets.json` に `github` がないときだけ。登録があればそちらを使う（`static_token`・`github_app`）。`aicoop secret set --kind gh_cli` は使い方の誤り（gh のログインを案内） | 写さない。登録した資格を黙って上書きしない |
+| GH-2 | gh を呼ぶ時と回数 | 実行の開始・保留の要約・再送のたびに `gh auth token --hostname github.com`（10秒まで、シェルなし、`GH_PROMPT_DISABLED=1` など）。とっておかない。gh を呼ぶのは `aicoop daemon`・`aicoop check` の本物だけで、`startDaemon` の既定は呼ばない（テストで本物の gh を動かさない） | ログアウト・`gh auth refresh` がすぐ効く |
+| GH-3 | 取れなかったとき | 登録されていない資格と同じ（箱に渡さず、プロンプトに「登録されていない資格」と書く）。ログには理由の名前（`not_logged_in` など）だけ。gh の出力は書かない | 出力にトークンが混ざりうる |
+| GH-4 | 絞り込み（5.2.4 の6） | その実行で gh から取ったサービスだけ、owner に `*` のない `repo` の制限がある許可を使う。使えるものがなければ `repo_not_limited`。役職・上限・一時権限の片方でも owner つきなら使う（共通部分なので、その owner の外に出ない） | gh のトークンには範囲がない |
+| GH-5 | スコープ（D-83） | `gh auth status --hostname github.com --json hosts`。`--json` がなければ文字の出力（標準出力と標準エラーの両方）。アカウントは `active: true` のものだけ。`delete_repo`・`admin:*`・`site_admin`・`write:org`・`user`・`delete:packages` は済んでいない（`github:scopes`、GitHub の段）、`workflow` は注意だけ | Ubuntu の apt の gh は古く、`--json` がないことがある |
+| GH-6 | 準備の確認の項目 | `secret:github`（gh のログイン）・`github:scopes`・`github:repos`（GitHub の段）・`github:self-trigger`（D-84。ほかの項目） | 段の「済み」を、つながるかと強いスコープで決める |
+| GH-7 | 実機で確かめたこと（2026-11-30） | オーナーの WSL（Ubuntu）には gh がまだない（`command -v gh` が空）。Windows の gh 2.102.0 で、空の `GH_CONFIG_DIR` の `gh auth status --json hosts` が `{"hosts":{}}`、偽の `GH_TOKEN` で `state: "error"`・`login: ""`・`tokenSource` の形になることを確かめた（パースの形はこれに合わせた）。成功のときの形（`scopes` の欄）は gh のソースからで、本物のログインでは確かめていない。Windows の gh では、空の `GH_CONFIG_DIR` でも `gh auth token` が OS の資格情報マネージャーからトークンを返した（status は「ログインしていない」と言う）ので、トークンの有無と status が食い違いうる | オーナーの GitHub のログインを使わずに確かめられる範囲 |
+
