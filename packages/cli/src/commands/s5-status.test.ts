@@ -12,6 +12,7 @@ import {
 import type { Box, BoxDriver, ExecHandle, ExecLine } from "@aicoop/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestCli, type TestCli } from "../testing/harness.ts";
+import { useVm } from "../testing/template.ts";
 import { formatTime } from "../ui/time.ts";
 
 const TZ = "Asia/Tokyo";
@@ -60,6 +61,7 @@ async function waitFor<T>(what: string, probe: () => Promise<T | undefined>): Pr
 beforeAll(async () => {
   cli = createTestCli();
   expect((await cli.run(["init"])).code).toBe(0);
+  useVm(cli.home);
   setSecret(aicoopPaths(cli.home).secrets, "anthropic", "anthropic_oauth", {
     token: "s5-cli-test-anthropic-token",
   });

@@ -4,7 +4,7 @@
 #
 # 部署は「箱」と「できることの上限」の単位です。
 #
-# - 同じ部署の社員は、同じ箱を1人ずつ順番に使い、同じ作業フォルダ（箱の中の /work）を見ます。
+# - 同じ部署の社員は、同じ箱を1人ずつ順番に使い、同じ作業フォルダを見ます。
 #   箱は仕事のたびに作って壊し、作業フォルダ（~/.aicoop/data/groups/<部署ID>/work/）だけが残ります。
 #   ほかの部署の作業フォルダは見えません。
 # - ceiling（上限）に書いた操作だけが、その部署の社員に許されます。
@@ -40,17 +40,16 @@ groups:
   dev:
     name: "開発部"
 
-    # 箱の種類。vm は microVM（ホストとカーネルが別）で、いちばん強く閉じ込めます。
-    # 外の文章を読む部署・資格を使う部署は、必ず vm にしてください。
-    box: vm
-
-    # 箱のメモリ（MiB。512〜16384）と CPU の数（1〜8）。ビルドやテストをする部署は多めに。
-    memory_mib: 3072
-    cpus: 2
-
-    # 箱のイメージに足す Alpine Linux のパッケージ。
-    # 変えたら aicoop image build --group dev でイメージを作り直してください。
-    packages: ["nodejs", "npm"]
+    # 箱の種類（box）を書かなければ srt です。srt はコンテナのような軽い箱で、ホストとカーネルを
+    # 共有します。箱の中のツール（git・node など）は、この PC に入っているものを使います。
+    # 外への通信は、vm と同じく資格プロキシのルールで判定されます。
+    #
+    # もっと強く閉じ込めたい部署は box: vm（microVM。ホストとカーネルが別）にします。
+    # vm には QEMU と、Linux では KVM が要り、aicoop image build で箱のイメージを作ります。
+    # box: vm
+    # memory_mib: 3072           # vm の箱のメモリ（MiB。512〜16384）
+    # cpus: 2                    # vm の箱の CPU の数（1〜8）
+    # packages: ["nodejs", "npm"] # vm のイメージに足す Alpine Linux のパッケージ
 
     # [P4] ほかの部署からの依頼票を受ける社員（この部署の社員から選ぶ）
     intake_member: "dev-implementer"
@@ -82,8 +81,7 @@ groups:
 
   sales:
     name: "営業部"
-    box: vm
-    memory_mib: 1536
+    # box を書かないので srt。Web の文章を多く読む部署を強く閉じ込めたいなら box: vm に
     intake_member: "sales-researcher"
     can_request: []
 
@@ -105,17 +103,15 @@ groups:
   # ▼ [P4] 役員室・デザイン部・CEO（members.yaml・roles.yaml の同じ印の部分と一緒に）
   # executives:
   #   # 部長AIが動く部署。部員が乗っ取られても部長のレビューを書き換えられないよう、別の箱で動かす。
-  #   # 必ず box: vm。部長はサービスを直接使わないので、ceiling は空のまま。
+  #   # 必ず box: vm（QEMU と、Linux では KVM が要ります）。部長はサービスを直接使わないので、ceiling は空のまま。
   #   name: "役員室"
   #   box: vm
   #   memory_mib: 1024
   #   ceiling: []
   #
   # design:
-  #   # srt は軽い箱（カーネルはホストと共有）。通信が資格プロキシを通らないので、
-  #   # サービスの操作を許された社員は置けず、ceiling も空にする。外とは道具ゲートを通してだけ話す。
+  #   # box を書かないので srt。画像はホストの道具（ComfyUI）で作る。
   #   name: "デザイン部"
-  #   box: srt
   #   intake_member: "design-image"
   #   ceiling: []
   #

@@ -213,10 +213,10 @@ flowchart LR
 | 部品 | 動く場所 | 言語・実装 | 役割 | フェーズ |
 |---|---|---|---|---|
 | 制御サーバー | ホスト | TypeScript（Node.js 24 LTS） | 設定の読み込み、トリガーの受付、タスクの順番待ち、箱の起動と停止、プロンプトの組み立て、セッションの管理、利用枠の管理 | P1 |
-| 資格プロキシ | ホスト（制御サーバーと同じプロセス） | TypeScript（Gondolinのフック） | 箱から外への通信の仲介、ルールの判定、仮の札の差し替え、重い操作の保留と再送 | P1 |
+| 資格プロキシ | ホスト（制御サーバーと同じプロセス） | TypeScript（`vm` はGondolinのフック、`srt` は箱ごとのHTTPプロキシ。D-54） | 箱から外への通信の仲介、ルールの判定、仮の札の差し替え、重い操作の保留と再送 | P1 |
 | 道具ゲート | ホスト（制御サーバーと同じプロセス） | TypeScript（MCP公式SDK） | 箱ごとのMCPサーバー、組み込み道具、上流MCPの中継、ホストの道具のラップ、道具の説明文の固定 | P1（組み込み道具だけ）、P3（残り） |
-| 箱 `vm` | ホスト上のmicroVM | Gondolin | 部署のAI社員を閉じ込める | P1 |
-| 箱 `srt` | ホスト上のサンドボックス | Anthropic sandbox-runtime | 危険の少ない部署を軽く閉じ込める | P4 |
+| 箱 `vm` | ホスト上のmicroVM | Gondolin | `box: vm` と書いた部署のAI社員を強く閉じ込める | P1 |
+| 箱 `srt` | ホスト上のサンドボックス | Anthropic sandbox-runtime | 部署のAI社員を軽く閉じ込める（既定。D-53） | P4 |
 | CEO | ホストのプロセス（箱なし） | 公式Claude Code | 部署に仕事を振る、ホストの道具を起動・停止する | P4 |
 | 承認アプリ | スマホ・PCのブラウザ | TypeScript（React、PWA） | 承認、稼働状況・利用枠・記録の閲覧 | P2（PCのみ）、P3（スマホ） |
 | 中継 | Cloudflare Workers | TypeScript（Hono、Durable Objects） | 暗号化されたメッセージを運ぶ、GitHubのWebhookを受ける、プッシュ通知を送る | P3 |
@@ -247,7 +247,8 @@ export interface BoxSpec {
   memoryMiB?: number;          // vm のみ
   cpus?: number;               // vm のみ
   mounts: Mount[];             // 5.1.7
-  env: Record<string, string>; // 仮の札・設定のパスなど
+  env: Record<string, string>; // 設定のパスなど
+  secrets: BoxSecret[];        // 本物の資格。ドライバーが仮の札にして箱へ渡す（5.2.1）
   network: NetworkPolicy;      // 5.1.4
 }
 
@@ -260,7 +261,7 @@ export interface Mount {
 export interface NetworkPolicy {
   passthroughHosts: string[];          // Anthropic 宛て（5.2.7）
   gatewayPort: number;                 // 道具ゲートのポート（5.3.1）
-  onRequest: (req: ProxiedRequest) => Promise<ProxyDecision>; // 資格プロキシ（vm のみ）
+  onRequest: (req: ProxiedRequest) => Promise<ProxyDecision>; // 資格プロキシ（vm・srt）
 }
 
 export interface Box {
@@ -324,23 +325,25 @@ export interface BoxDriver {
 #### 5.1.2 箱の種類と使い分け `[P1: vm] [P4: srt, none]`
 
 **目的**
-- 部署によって危険の大きさが違う。外の文章を読む部署は強く閉じ込め、社内の依頼しか受けない部署は軽く閉じ込めて、メモリを節約したい。
+- 部署は、ふだんはコンテナのような軽い箱で動かし、メモリを節約したい。強く閉じ込めたい部署だけを、明示してmicroVMにしたい（D-53）。
 
 **仕様**
 
 | `box` | 隔離の強さ | 実装 | 使ってよい部署 | 既定のメモリ |
 |---|---|---|---|---|
-| `vm` | 強い（カーネルが別） | Gondolin（QEMU） | どの部署でも。外の文章を読む部署・資格を使う部署は必ず `vm` | 2048 MiB |
-| `srt` | 中くらい（カーネルはホストと共有） | Anthropic sandbox-runtime（Linuxはbubblewrap、macOSはSeatbelt） | サービスの操作（`web.read` を含む）を許可された役職が1人もいない部署。外とは道具ゲートを通してだけやり取りする | 制限しない |
+| `vm` | 強い（カーネルが別） | Gondolin（QEMU） | `box: vm` と書いた部署。役員室は必ず `vm`（E-012） | 2048 MiB |
+| `srt`（既定） | 中くらい（カーネルはホストと共有） | Anthropic sandbox-runtime（Linuxはbubblewrap、macOSはSeatbelt） | `box` を書かない部署・`box: srt` と書いた部署。サービスの操作も許可できる（通信は資格プロキシを通る。5.1.4） | 制限しない |
 | `none` | 閉じ込めない | ホストのプロセス | CEO（役職 `ceo`）だけ | 制限しない |
 
+- `groups.yaml` で `box` を書かなければ `srt` とする（D-53）。
+- `srt` はカーネルをホストと共有するので、カーネルの脆弱性で抜けられると `vm` より壁が薄い。オーナーはこれを受け入れて既定にした（D-53）。より強く閉じ込めたい部署（外の文章を多く読む部署、強い資格を使う部署など）は `box: vm` にする。
+
 設定の検証（6.10）で、次を起動時エラーにする。
-- `box: srt` の部署に、サービスの操作（`web.read` を含む）を1つでも許可する役職の社員がいる。
-  - **理由**：`srt` の箱の通信は資格プロキシを通らないので、ルールの判定ができない。
 - `box: none` の部署に、役職 `ceo` 以外の社員がいる。
 
 **受け入れ条件**
-- 上の2つの誤設定で、`aicoop check` がエラーを出し、`aicoop daemon` が起動しない。
+- 上の誤設定で、`aicoop check` がエラーを出し、`aicoop daemon` が起動しない。
+- `box` を書かない部署は `srt` の箱で動く。
 
 #### 5.1.3 1つの箱で同時に動く社員は1人 `[P1]`
 
@@ -367,12 +370,13 @@ export interface BoxDriver {
 | `box` | 外への通信 |
 |---|---|
 | `vm` | Gondolinのネットワークを使う。すべてのHTTP/HTTPSは資格プロキシのフック（5.2）を通る。`anthropic_passthrough_hosts` の宛先だけは、中身を開かずに素通しする（5.2.7）。道具ゲートへは `aicoop.internal` で届く（5.3.1）。それ以外の通信（任意のTCP、UDP）はできない |
-| `srt` | srtのネットワーク許可リストを、`anthropic_passthrough_hosts` と道具ゲートの宛先（`127.0.0.1:<その実行のゲートウェイのポート>`）だけにする。箱の中は別のネットワーク名前空間なので、道具ゲートへの通信も srt のHTTPプロキシを通す（箱の中の `NO_PROXY`・`no_proxy` を外す。D-52）。サービスへの通信は、5.1.2の検証によって発生しない |
+| `srt` | srtが箱の中からつなげるのは、箱ごとの資格プロキシ（`box-srt` のHTTPプロキシ。D-54）だけにする。すべてのHTTP/HTTPSは資格プロキシの判定（5.2）を通る。`anthropic_passthrough_hosts` の宛先（`:443`）だけは、中身を開かずに素通しする（5.2.7）。道具ゲート（`127.0.0.1:<その実行のゲートウェイのポート>`）へもこのプロキシを通して届く（箱の中は別のネットワーク名前空間なので、箱の中の `NO_PROXY`・`no_proxy` を外す。D-52）。それ以外の通信（SOCKS、TLSでないCONNECT、任意のTCP、UDP）はできない |
 | `none`（CEO） | Claude Codeの道具を、道具ゲートのMCPツールだけに制限する（5.11）。Claude Code本体のAnthropicとの通信以外は発生しない |
 
 **受け入れ条件**
 - `vm` の箱の中から、許可していないホストへの `curl` が失敗する。
 - `vm` の箱の中から、UDPでの送信が失敗する。
+- `srt` の箱の中から、許可していないホストへの `curl` が `403` になり、許可した操作は資格プロキシの判定を通って届く（仮の札が本物に置き換わる）。
 
 #### 5.1.5 同時に起動する箱の上限 `[P1]`
 
@@ -426,7 +430,8 @@ export interface BoxDriver {
 1. `vm` のベースイメージは、Gondolinの既定のAlpineイメージに、次を加えたものとする：`git`、`ripgrep`、`libgcc`、`libstdc++`、`ca-certificates`、Claude Code（公式のネイティブ版）。
 2. ベースイメージは `aicoop image build` で作る。部署ごとに追加したいパッケージは `groups.<id>.packages` に書き、`aicoop image build` で部署ごとのイメージを作る。
 3. 箱の中のgitは、HTTPSの認証に `GITHUB_TOKEN`（仮の札）を使うよう、資格ヘルパーを設定しておく（ユーザー名 `x-access-token`、パスワード `$GITHUB_TOKEN`）。
-4. `srt` の箱は、ホストにインストールされたClaude Codeを使う。
+4. `srt` の箱は、ホストにインストールされたClaude Codeを使う。箱の中のツール（git・curl など）も、ホストに入っているものを使う。
+5. `srt` の箱の中のgitにも、3 と同じ資格ヘルパーを環境変数（`GIT_CONFIG_*`）で渡す（D-54）。
 
 ---
 
@@ -438,7 +443,7 @@ export interface BoxDriver {
 - 箱の中に本物の資格を置かずに、外部サービスを使わせたい（P-2）。
 
 **仕様**
-1. 実行を始めるとき、その社員が使う可能性のあるサービス（有効な許可 E(m)、5.2.4 に含まれる操作のサービス）ごとに、本物の資格を用意し（5.2.8）、Gondolinの秘密情報の機能に渡す。Gondolinはランダムな仮の札を作り、箱の中には仮の札だけを環境変数として渡す。環境変数の名前は、サービス定義の `secret.env` とする。
+1. 実行を始めるとき、その社員が使う可能性のあるサービス（有効な許可 E(m)、5.2.4 に含まれる操作のサービス）ごとに、本物の資格を用意し（5.2.8）、箱のドライバーに渡す（`vm` はGondolinの秘密情報の機能、`srt` は `box-srt` の資格プロキシ。D-54）。ドライバーはランダムな仮の札を作り、箱の中には仮の札だけを環境変数として渡す。環境変数の名前は、サービス定義の `secret.env` とする。
 2. 仮の札は、外へ出るリクエストのヘッダーに現れたときだけ、本物に置き換わる（Basic認証の中も含む）。置き換えは、資格プロキシのルール判定が `allow` を返したあとにだけ行われる。
 3. リクエストの本文（body）の中の仮の札は置き換えない。
 4. 仮の札は、そのサービスの `hosts` に向けたリクエストでしか置き換わらない。
@@ -451,7 +456,7 @@ export interface BoxDriver {
 
 **仕様**
 1. `vm`：資格プロキシのフックは箱ごとに作るので、フックが呼ばれた時点で箱が決まる。5.1.3により、箱からその時点の社員が一意に決まる。
-2. `srt`：サービスへの通信が発生しないので、資格プロキシでの送り主の特定は要らない。道具ゲートへの通信は、ポートで実行を特定する（5.3.1）。
+2. `srt`：資格プロキシ（HTTPプロキシ）は箱ごとに作り、箱の中からはその箱のプロキシのポートにだけつながる（D-54）ので、プロキシが受けた時点で箱が決まる。道具ゲートへの通信は、ポートで実行を特定する（5.3.1）。
 3. `none`（CEO）：道具ゲートのCEO専用ポートで特定する。
 
 #### 5.2.3 サービスと操作の定義 `[P1]`
@@ -559,7 +564,7 @@ operations:
 - Claude Codeのログインとその通信を、本OSSが開いたり書き換えたりしないようにしたい（5.4.1、第15章）。
 
 **仕様**
-1. `aicoop.yaml` の `anthropic_passthrough_hosts`（既定 `["api.anthropic.com"]`）の宛先は、Gondolinの `tcp.hosts` で、暗号を解かずにそのまま流す。ルールの判定・仮の札の置き換え・中身の記録は行わない。Gondolinから接続の開始と終了を知ることができれば、その時刻とホスト名だけを監査ログに書く（できるかは 16章 V-1 で確かめる。できなければ書かない）。
+1. `aicoop.yaml` の `anthropic_passthrough_hosts`（既定 `["api.anthropic.com"]`）の宛先は、Gondolinの `tcp.hosts`（`vm`）・`box-srt` の資格プロキシのCONNECTの中継（`srt`。D-54）で、暗号を解かずにそのまま流す。ルールの判定・仮の札の置き換え・中身の記録は行わない。Gondolinから接続の開始と終了を知ることができれば、その時刻とホスト名だけを監査ログに書く（できるかは 16章 V-1 で確かめる。できなければ書かない）。
 2. 箱の中のClaude Codeには、環境変数 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` を渡す。
 3. P1で実際にClaude Codeを動かし、拒否されたAnthropicのホストがあれば、既定値に加える（16章 V-1）。
 
@@ -596,7 +601,7 @@ operations:
 **仕様**
 1. 道具ゲートは、実行ごとに `127.0.0.1` の空いているポートで、MCP（Streamable HTTP）を待ち受ける。ポートと実行は1対1なので、呼び出し元の社員はポートで決まる。実行が終わったらポートを閉じる。
 2. `vm` の箱からは `http://aicoop.internal/mcp` で届くようにする。Gondolinの `tcp.hosts` で、`aicoop.internal:80` を `127.0.0.1:<その実行のポート>` に対応づける（16章 V-2）。
-3. `srt` の箱からは `http://127.0.0.1:<その実行のポート>/mcp` で届くようにする（16章 V-5）。箱の中の `127.0.0.1` は箱自身なので、srt のHTTPプロキシを通して届ける（5.1.4、D-52）。
+3. `srt` の箱からは `http://127.0.0.1:<その実行のポート>/mcp` で届くようにする（16章 V-5）。箱の中の `127.0.0.1` は箱自身なので、箱ごとの資格プロキシ（D-54）を通して届ける（5.1.4、D-52）。
 4. CEOは、CEO専用のポートで届く。
 5. 箱の中のClaude Codeには、`--mcp-config /etc/aicoop/mcp.json` でこのゲートウェイ1つだけを渡し、`--strict-mcp-config` を付けて、ほかのMCP設定を読ませない。
 6. ゲートウェイが出す道具は次の3種類だけとする。
@@ -1371,10 +1376,7 @@ approver:
 groups:
   dev:
     name: "開発部"
-    box: vm
-    memory_mib: 3072
-    cpus: 2
-    packages: ["nodejs", "npm", "python3"]
+    # box を書かないので srt（既定。D-53）
     intake_member: "dev-implementer"
     can_request: ["marketing", "design"]
     ceiling:
@@ -1387,8 +1389,9 @@ groups:
 
   sales:
     name: "営業部"
-    box: vm
+    box: vm                 # 外の文章を多く読むので、強く閉じ込める
     memory_mib: 1536
+    packages: ["python3"]
     intake_member: "sales-researcher"
     can_request: ["marketing"]
     ceiling:
@@ -1400,8 +1403,6 @@ groups:
 
   marketing:
     name: "マーケ部"
-    box: vm
-    memory_mib: 1536
     intake_member: "marketing-sns"
     can_request: ["design"]
     ceiling:
@@ -1411,7 +1412,6 @@ groups:
 
   design:
     name: "デザイン部"
-    box: srt
     intake_member: "design-image"
     can_request: []
     ceiling: []
@@ -1433,7 +1433,7 @@ groups:
 | キー | 必須 | 型・値 | 既定 | 意味 |
 |---|---|---|---|---|
 | `name` | 必須 | 文字列 | — | 表示名 |
-| `box` | 必須 | `vm` \| `srt` \| `none` | — | 箱の種類（5.1.2） |
+| `box` | 任意 | `vm` \| `srt` \| `none` | `srt` | 箱の種類（5.1.2、D-53） |
 | `memory_mib` | 任意 | 512〜16384 | 2048 | `vm` のメモリ。`vm` 以外では無視 |
 | `cpus` | 任意 | 1〜8 | 2 | `vm` のCPU数。`vm` 以外では無視 |
 | `packages` | 任意 | 文字列の配列 | `[]` | `vm` のイメージに足すAlpineのパッケージ |
@@ -1744,7 +1744,7 @@ tools:
 |---|---|
 | E-001 | 存在しない部署・役職・社員・サービス・操作・上流MCP・ホストの道具を参照している |
 | E-002 | `box: none` の部署に `ceo` 役職以外の社員がいる。または `ceo` 役職の社員が1人ではない |
-| E-003 | `box: srt` の部署の社員の役職が、サービスの操作を1つでも許可している（`web.read` を含む） |
+| E-003 | （欠番。`srt` の箱の通信も資格プロキシを通すようにしたので外した。D-53） |
 | E-004 | `manager` 役職の社員が `executives` 以外に所属している。または `manages` がない。または同じ部署を2人以上が `manages` している |
 | E-005 | `github.git.push` に `mode: hold` を付けている（5.2.6） |
 | E-006 | `timeout_minutes` が55を超えている |
@@ -2186,7 +2186,7 @@ sequenceDiagram
 | T-8 | 依頼票を通じて、乗っ取りがほかの部署に広がる | 依頼文を外から来た文章として囲む。深さと件数を制限する。権限は依頼では渡らない。受け手の部長がレビューする | 5.6 |
 | T-9 | CEOが乗っ取られる | CEOが使えるのは道具ゲートの道具だけ。シェル・ファイルの読み書き・Webの道具を禁止する。承認はできない | 5.11 |
 | T-10 | Claudeのトークンが漏れる | 箱から届く宛先を限る。疑わしいときの手順を決めておく（10.2） | 5.4.1 |
-| T-11 | 箱から抜け出される | `vm` はカーネルが別。`srt` はサービスの操作を持たない部署だけに使う。Gondolin・srt・Claude Codeの更新を追う | 5.1.2 |
+| T-11 | 箱から抜け出される | `vm` はカーネルが別。`srt`（既定）はカーネルを共有する分だけ壁が薄いことを受け入れ、強く閉じ込めたい部署は `box: vm` にする（D-53）。どちらの箱でも通信は資格プロキシを通す。Gondolin・srt・Claude Codeの更新を追う | 5.1.2 |
 | T-12 | スマホをなくす | パスキーは本人確認（生体認証など）が必要。`aicoop devices revoke` で無効にする | 5.8 |
 | T-13 | 乗っ取られた社員が、次の実行に仕掛けを残す | 実行ごとに `~/.claude/` を作り直し、`/work` 直下の設定ファイルを隔離する | 5.4.4 |
 | T-14 | 部長が乗っ取られる | 部長にできるのは却下とオーナーに回すことだけ。最後はオーナーが決める | 5.7.2 |
@@ -2199,7 +2199,7 @@ sequenceDiagram
 | `web.read` による持ち出し | GETのURLにデータを載せれば、作業フォルダの中身を外へ送れる | W-002 が出た部署では、社内データを扱う社員と `web.read` を持つ社員を別の部署（別の箱）に分ける |
 | 同じ部署の社員は作業フォルダを共有する | 1人が乗っ取られると、同じ部署の作業フォルダはすべて読まれる | 扱うデータの重要度が違う社員は、部署を分ける |
 | Claudeのトークンが箱の中にある | 乗っ取られた箱から持ち出される可能性がある | 疑わしいときは、Anthropicのアカウント設定でトークンを取り消し、`claude setup-token` で作り直して `aicoop secret set anthropic` で登録し直す |
-| `srt` はカーネルを共有する | `vm` より壁が薄い | 外の文章を読む部署・資格を使う部署には使わない（5.1.2 で強制） |
+| `srt` はカーネルを共有する | `vm` より壁が薄い。カーネルの脆弱性で箱から抜けられると、ホストの `secrets.json` などに届く。オーナーはこれを受け入れて既定にした（D-53） | ホストのカーネルを更新し続ける。外の文章を多く読む部署・強い資格を使う部署は `box: vm` にする |
 | 公開の場所への書き込み | `github.issue.comment` などで、公開のリポジトリに書ける | 公開のリポジトリでは `issue.comment` を `hold` にする |
 | オーナーが要約だけを見て承認する | 要約に出ない部分に問題がある可能性 | 送信系の承認は、承認アプリで元のリクエストを展開して確かめる |
 
@@ -2257,6 +2257,7 @@ sequenceDiagram
 | 言語・実行環境 | TypeScript、Node.js 24 LTS | Gondolin・MCP SDK・srtと同じ言語。各自のPCで動かすなら性能は十分（D-10） |
 | microVM（`vm`） | Gondolin（`@earendil-works/gondolin`、Apache-2.0） | ネットワークとファイルをTypeScriptで制御でき、仮の札の仕組みを持つ |
 | サンドボックス（`srt`） | Anthropic sandbox-runtime（`@anthropic-ai/sandbox-runtime`） | VMなしでファイルとネットワークを隔離でき、Claude Codeを丸ごと包める |
+| 証明書（`srt` の資格プロキシ） | node-forge（1.4.4 に固定。BSD-3-Clause・GPL-2.0 のデュアルライセンスから BSD を選ぶ） | 箱ごとの使い捨ての CA とホスト名ごとの証明書を作る（D-54）。sandbox-runtime も同じものを使う |
 | MCP | `@modelcontextprotocol/sdk` | 公式のTypeScript SDK |
 | HTTPサーバー | Hono（Node.jsでは `@hono/node-server`） | 中継（Cloudflare Workers）と同じフレームワークで書ける |
 | 定期実行 | croner | cron式とタイムゾーンを扱える |
@@ -2397,7 +2398,7 @@ P1 で、GitHub Actions の ubuntu-latest（x86_64、KVM を有効にしたも�
 | V-2 | **できる** | 箱の中の `curl http://aicoop.internal/mcp` が、ホストの `127.0.0.1:<ポート>` のサーバーに届いた |
 | V-3 | **動く**。駄目だったときの決定は使わない | Windows 11 Home（AMD Ryzen 7 6800H）の WSL2（Ubuntu 26.04、カーネル 6.18.58.1-microsoft-standard-WSL2）で、`/dev/kvm` が使え、QEMU が `-accel kvm` で箱を起こした（入れ子の仮想化。WSL2 の既定の設定のまま）。`vm.integration.test.ts` の16件と、P1 の完了条件を端から端まで確かめる `p1.vm.e2e.test.ts` の13件が、CI と同じように通った。ホストには QEMU のほか、イメージを作る道具（`mke2fs`・`cpio`・`lz4`）が要る（GitHub のランナーには最初から入っているが、入れたての Ubuntu には無い。`aicoop check` で確かめる） |
 | V-4 | **できる** | `memoryMiB: 1536, cpus: 1` で QEMU が `-m 1536M -smp 1` で起動し、箱の中は CPU 1・`MemTotal` 約1.44 GiB。ホストから見た QEMU のメモリ（VmRSS）は、起動直後 約240 MiB、`claude --version` のあと 約410 MiB、`claude -p` が認証エラーで終わったあと 約590 MiB。仕事をしているときの使用量は、本物のログインで測ってから 5.1.6・11.3 の既定値を見直す |
-| V-5 | **届く**（srt のHTTPプロキシを通す。D-52）。駄目だったときの決定は使わない | Windows 11 の WSL2（Ubuntu 26.04、カーネル 6.18.58.1、bubblewrap・socat・ripgrep）で、srt 0.0.83 を使って確かめた。箱の中は別のネットワーク名前空間で、`127.0.0.1:<ポート>` に直接つなぐと届かない（srt は `NO_PROXY` に `127.0.0.1` を入れるので、そのままでは直接つなぎに行く）。許可リストに `127.0.0.1:<ポート>` を入れ、箱の中で `NO_PROXY`・`no_proxy` を外すと、srt のプロキシがホストの `127.0.0.1:<ポート>` に届けた。本物の Claude Code（2.1.332、ログインなし）を `--mcp-config`（`http://127.0.0.1:<ポート>/mcp`）で箱の中で起こすと、道具ゲートに見立てたサーバーに MCP の `initialize` が Bearer のトークンつきで届いた（`NO_PROXY` を外さないと、何も届かなかった）。許可リストにないポート・ほかの宛先は srt のプロキシが断った。`packages/box-srt/src/srt.integration.test.ts`（CI の `srt integration`）が同じことを確かめ続ける。macOS（Seatbelt）では、まだ確かめていない |
+| V-5 | **届く**（srt のHTTPプロキシを通す。D-52）。駄目だったときの決定は使わない | Windows 11 の WSL2（Ubuntu 26.04、カーネル 6.18.58.1、bubblewrap・socat・ripgrep）で、srt 0.0.83 を使って確かめた。箱の中は別のネットワーク名前空間で、`127.0.0.1:<ポート>` に直接つなぐと届かない（srt は `NO_PROXY` に `127.0.0.1` を入れるので、そのままでは直接つなぎに行く）。許可リストに `127.0.0.1:<ポート>` を入れ、箱の中で `NO_PROXY`・`no_proxy` を外すと、srt のプロキシがホストの `127.0.0.1:<ポート>` に届けた。本物の Claude Code（2.1.332、ログインなし）を `--mcp-config`（`http://127.0.0.1:<ポート>/mcp`）で箱の中で起こすと、道具ゲートに見立てたサーバーに MCP の `initialize` が Bearer のトークンつきで届いた（`NO_PROXY` を外さないと、何も届かなかった）。許可リストにないポート・ほかの宛先は srt のプロキシが断った。`packages/box-srt/src/srt.integration.test.ts`（CI の `srt integration`）が同じことを確かめ続ける。D-54 で srt のプロキシを箱ごとの資格プロキシに替えたあとも、同じ WSL2 で、道具ゲートに届くこと、箱の中の Node.js の `fetch` と curl の HTTPS が資格プロキシの判定を通り、宛先が資格の `hosts` のときだけヘッダーの仮の札が本物に置き換わること、`api.anthropic.com` は中身を開かずに届くこと（箱の中の curl が見た発行者は Google Trust Services）を確かめた。macOS（Seatbelt）では、まだ確かめていない |
 | V-6 | **できる** | 書き込める `/home/agent` の中に、読み取り専用の `/home/agent/.claude/skills` を重ねられた（読めて、書き込み・削除・作成・移動は失敗する） |
 | V-8 | **キーを確かめて使っている**（実物で効くかは一部だけ確かめた） | 公式ドキュメント（settings・managed MCP）で確かめたキーだけを使う。管理設定（`/etc/claude-code/managed-settings.json`）：`strictKnownMarketplaces: []`（プラグインのマーケットプレイスを全部禁止）、`allowedMcpServers: [{"serverUrl":"http://aicoop.internal/*"}]` と `allowManagedMcpServersOnly: true`（MCP は道具ゲートだけ）、`enableAllProjectMcpServers: false`、`disableAllHooks: true`（管理設定に書くとすべてのフックを止める）、`env`（`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`・`DISABLE_TELEMETRY`・`DISABLE_ERROR_REPORTING`）、`permissions.deny: ["WebSearch"]`。起動の引数：`--mcp-config /etc/aicoop/mcp.json --strict-mcp-config --disallowedTools WebSearch`。本物の Claude Code（2.1.332、無効なトークン）を vm の箱で起動し、init で MCP サーバーは `aicoop` だけが `connected`、MCP の道具は `mcp__aicoop__report_result` だけ、WebSearch は道具の一覧に無いことを確かめた（CI の `vm e2e`）。プラグイン・フックの禁止が実際に効くかは、本物のログインで仕事をさせるときに確かめる。CEO（5.11）の `--settings`・`--allowedTools` は P4 で確かめる |
 | V-7 | **まだ分からない**（本物のログインが要る） | P2 では、`rate_limit_event` の `utilization` が入っていればそれを記録して見せ、無ければ状態と再開予定時刻だけを見せる（駄目だったときの決定のまま動く形にした）。利用枠で止まったタスクが、再開予定時刻 + 60秒のあとに同じセッションの続きから再開することは、偽の Claude Code で確かめた（S-5、`daemon/s5-acceptance.test.ts`）。再開した実行の始めに Claude Code が `allowed` の `rate_limit_event` を出すかも、本物で確かめる |
@@ -2470,9 +2471,12 @@ P1 で、GitHub Actions の ubuntu-latest（x86_64、KVM を有効にしたも�
 | D-47 | ホストの道具が止まっていたときの流れを決める（5.12 の6）。`generate_image` が `host_tool_not_running` を返した実行は、取り消し（`cancelled`）と利用枠（`waiting_limit`）を除いて、報告していても `blocked_host_tool` で終える。CEO のタスクはトリガー `ceo`（優先度1）、`source_task_id` は道具待ちのタスク、完了の条件は決まった文とする。CEO がいない・動かせないときは作らない（承認アプリの対応待ちに出るので、オーナーが起動する）。道具が `running` になったら、道具待ちのタスクをすべて同じスレッドのまま順番待ちに戻す（道具待ちになったときにもう動いていれば、すぐ戻す） | 5.12 の6 の「CEO にタスクを作る」のトリガーと、報告して終わったときの扱いが決まっていなかった | 手動（`manual`）のタスクにする、報告したら `done` にする |
 | D-48 | ホストの道具の起動と停止の決まり（5.12 の2・3）。起動の前の確認の `custom_nodes/` の中身は、ComfyUI が読み込むもの（フォルダ・リンク・`.py` のファイル。`__pycache__` を除く）で数え、ComfyUI-Manager は `allowed_custom_nodes` に書いてあっても起動しない。`health` のポートで、すでにほかのプロセスが答えていたら起動しない。制御サーバーが起こしたプロセスだけを止め（POSIX はプロセスのグループごと）、制御サーバーが止まるときは道具も止める。起動し直した制御サーバーは、前のプロセスを引き継がない（記録は `stopped` に直す）。道具に渡す環境変数から、資格になりうるもの（トークン・API キー・パスワード・`AICOOP_*` など）を除く。`POST /host-tools/{id}/start` は受け付けたら `202` を返し、起動は裏で進む（結果は `GET /status` の `host_tools`）。`stop` は止まるまで待つ。CEO の `start_host_tool` は、動き始めるか起動できないと決まるまで待つ | ComfyUI は `custom_nodes/` の `.py` も読み込む。外で動いている ComfyUI（確認を通っていないもの）を、確かめたものとして使わない | フォルダだけを数える、外で動いている ComfyUI をそのまま使う |
 | D-49 | `generate_image` の細部（5.12 の4・5、9.3）。ComfyUI の宛先は `health` の URL のオリジン（ループバック）。プリセットは JSON として読んでから、文字列の値の `{{prompt}}`・`{{negative_prompt}}`・`{{seed}}` だけを置き換える（値が `{{seed}}` だけなら数にする）。画像は1回に16枚・1枚50MiBまでで、先頭のバイトで PNG・JPEG・WebP と分かったものだけを、制御サーバーが決めた名前（`<n>.<拡張子>`）で、無いファイルとして保存する。入力・プリセットの誤りは `invalid_input`、ComfyUI に届かないときは `host_tool_not_running`（D-47 の道具待ちになる）、ComfyUI のエラー・画像がないときは `not_allowed` とする | プロンプトの文で、ワークフローの形やノードを変えさせない（5.12 の4）。ComfyUI が返すファイル名・種類を、そのまま作業フォルダに書かない | 文字列のまま置き換えてから JSON として読む、ComfyUI のファイル名で保存する |
-| D-50 | `srt` の箱（`packages/box-srt`）は、Anthropic sandbox-runtime（`@anthropic-ai/sandbox-runtime`、版は固定）の `srt` コマンドを、`claude` を動かすたびにホストの子のプロセスとして起こし、その箱のために作った srt の設定ファイルを `srt --settings` で渡す。ホストの `~/.srt-settings.json` は読まず、書き換えない。動かせるのは `claude` だけ。資格（仮の札）は受け取らない。Linux では bubblewrap・socat・ripgrep が要り、箱を起こす前に確かめる。Windows では `srt` の箱を使わない（WSL2 の中で動かす。4.3 の4） | 箱ごとに許可リストが違い、同時に複数の箱が動く。ライブラリの `SandboxManager` はプロセスに1つしか持てないので、箱ごとに別のプロセスにする。オーナーが自分で使う srt の設定に影響しない | ライブラリの `SandboxManager` を daemon の中で使う、ホストの `~/.srt-settings.json` に書く |
+| D-50 | `srt` の箱（`packages/box-srt`）は、Anthropic sandbox-runtime（`@anthropic-ai/sandbox-runtime`、版は固定）の `srt` コマンドを、`claude` を動かすたびにホストの子のプロセスとして起こし、その箱のために作った srt の設定ファイルを `srt --settings` で渡す。ホストの `~/.srt-settings.json` は読まず、書き換えない。動かせるのは `claude` だけ。資格（仮の札）と通信の扱いは D-54。Linux では bubblewrap・socat・ripgrep が要り、箱を起こす前に確かめる。Windows では `srt` の箱を使わない（WSL2 の中で動かす。4.3 の4） | 箱ごとに許可リストが違い、同時に複数の箱が動く。ライブラリの `SandboxManager` はプロセスに1つしか持てないので、箱ごとに別のプロセスにする。オーナーが自分で使う srt の設定に影響しない | ライブラリの `SandboxManager` を daemon の中で使う、ホストの `~/.srt-settings.json` に書く |
 | D-51 | `srt` の箱からは、`daemon.home`（`~/.aicoop`）とオーナーのホームディレクトリを読めなくし、その中で読めるのは、部署の作業フォルダ・社員のホーム・その実行の `runtime/<run_id>/etc/`・箱の一時フォルダと、ホストの Claude Code・Node.js・srt の入っているフォルダだけにする。書き込めるのは、作業フォルダ・ホームと、箱の一時フォルダ（`runtime/` の中に実行ごとに作り、`TMPDIR` にし、箱を壊すときに消す）だけ（5.1.7 の4 に一時フォルダを足す） | `srt` は既定ではどこでも読めるので、そのままでは `secrets.json`・`state.db`・ほかの部署の作業フォルダ・オーナーの Claude のログインが読めてしまう（Z3 は乗っ取られている前提。4.5）。srt の既定の一時フォルダ `/tmp/claude` は箱どうしで共有になり、箱どうしが直接つながってしまう（4.5 の2） | 読み取りを制限しない、`/tmp/claude` を共有する |
 | D-52 | V-5 の結果（16章）：`srt` の箱の中は別のネットワーク名前空間なので、`127.0.0.1:<ポート>` に直接つなぐと届かない。srt の許可リストに `127.0.0.1:<その実行のゲートウェイのポート>` を入れ、箱の中の `NO_PROXY`・`no_proxy` を外して（srt は `127.0.0.1` を `NO_PROXY` に入れる）、道具ゲートへの通信を srt の HTTP プロキシ経由にすると届く。そのため、駄目だったときの決定（`generate_image` を使う部署は `vm`）は使わない | 本物の Claude Code（2.1.332）が、srt 0.0.83 の箱の中から、この方法で道具ゲートに MCP の `initialize` を送れた。ほかのポート・ほかの宛先は srt のプロキシが断る | デザイン部を `vm` にする、`allowLocalBinding` を使う（Linux では効かない） |
+| D-53 | 部署の箱の既定を `srt` にする（D-01 を改める）。`groups.yaml` の `box` は任意にし、書かなければ `srt`。microVM（`vm`）は `box: vm` と書いた部署だけで使う。`box: none` は今までどおり CEO だけ、役員室は今までどおり `box: vm`（E-012）。`srt` の部署にもサービスの操作（`web.read` を含む）を許可してよい（E-003 を外す）。`srt` の箱の通信も、`vm` と同じく資格プロキシ（ルールの判定・仮の札の置き換え・保留・監査ログ）を通す（D-54） | オーナーの決定（2026-11-29）。コンテナのような名前空間の箱を既定にして、部署を軽く（メモリ・起動の速さ）、QEMU・KVM なしで動かしたい。`srt` はカーネルをホストと共有するので、カーネルの脆弱性で抜けられると `vm` より壁が薄い。オーナーはこの違いの説明を受けたうえで受け入れた。通信の守り（P-1〜P-3）は箱の種類に関わらず同じにする | 既定を `vm` のままにする（D-01）、`srt` の部署にはサービスの操作を許さない（E-003） |
+| D-54 | `srt` の箱の資格プロキシ：`packages/box-srt` の中に、箱ごとの HTTP プロキシ（`127.0.0.1` の空いているポート）を作り、srt の設定の `network.httpProxyPort`・`network.socksProxyPort` にそのポートを書いて、srt 自身のプロキシの代わりに使わせる。CONNECT の宛先が `anthropic_passthrough_hosts` の `:443` なら中身を開かずにつなぎ（5.2.7）、`127.0.0.1:<その実行のゲートウェイのポート>` ならそのままつなぐ。それ以外は、箱ごとに作る使い捨ての CA（RSA 2048、有効期限1日、秘密鍵はメモリにだけ置く）でホスト名ごとの証明書を作って TLS を終わらせ、リクエストごとに `network.onRequest` で判定する（平文の HTTP の絶対形式のリクエストも判定する。CONNECT の宛先と SNI が食い違えば TLS をつながず、`Host` が食い違えば `403`（`invalid_request`））。仮の札は vm と同じ形（`GONDOLIN_SECRET_<48桁の16進>`。11.5 の伏せ字がそのまま効く）で箱の環境変数に入れ、判定が `forward` を返した HTTPS のリクエストのヘッダー（Basic 認証の中も）で、宛先がその資格の `hosts` のときだけ本物に置き換える。本文・クエリ・平文の HTTP では置き換えない。判定の前に、ヘッダーの中の本物の値を仮の札に戻す。リダイレクトは追わずに箱へ返す（次のリクエストとして判定する）。外へつなぐ前に名前を引き、引いたアドレスのどれかが届いてはならないアドレス（`isBlockedAddress`。`shared` に移す）なら `403`（`reason: blocked_address`）にし、確かめたアドレスにつないで本物の TLS の検証をする。SOCKS・TLS でない CONNECT・`Upgrade` は切る。CA の証明書は箱から読めて書けないフォルダに置き、`NODE_EXTRA_CA_CERTS`（CA だけ）と `SSL_CERT_FILE`・`CURL_CA_BUNDLE`・`REQUESTS_CA_BUNDLE`・`GIT_SSL_CAINFO`（CA と Node.js の同梱のルート証明書）で渡す。箱を壊すときに仮の札を無効にし、プロキシを閉じ、CA のファイルを消す。git の資格ヘルパーは、vm のイメージ（5.1.8 の3）と同じものを `GIT_CONFIG_*` の環境変数で渡す。証明書は node-forge（1.4.4 に固定）で作る | srt の CLI の設定ファイルには判定の関数を書けない。srt の `tlsTerminate`・`filterRequest`・`credentials` はライブラリの `SandboxManager`（プロセスに1つ。D-50）の中でしか使えず、実験中の機能でもある。外のプロキシのポートを渡すのは srt の設定に書いてあるやり方で、srt は箱の中からそのポートにだけつなげるようにする（Linux は socat の橋、macOS は Seatbelt）。判定・保留・監査は daemon の `createProxyHandler` を vm と同じに使える。リダイレクトを追わなければ、判定に本物を見せない | srt の `tlsTerminate`・`filterRequest` を使う（ライブラリを daemon の中で使うことになり D-50 と合わない）、Gondolin のフックを使う（`box-*` はほかのパッケージに依存しない）、平文の HTTP でも置き換える |
+| D-55 | `aicoop check`・準備の画面は、`srt` の部署があれば srt の前提（Linux は `bwrap`・`socat`・`rg`、macOS は `rg`。SR-6）を、`vm` の部署があれば vm の前提（Linux の KVM、QEMU、イメージを作る道具、イメージ）を確かめる。使わない箱の前提は確かめない。設定にエラーがあって読めないときは、両方を確かめる。Windows では「箱が動かない（WSL2 の中で動かす）」と出す | 既定が `srt` になる（D-53）と、ほとんどの会社は QEMU・KVM を使わない。要らないものを「足りない」と出さない | 今までどおり、いつも vm の前提を確かめる |
 | D-60 | PC のブラウザの承認アプリは、既定でパスキーなしで使える（オーナーの決定、2026-11-29）。`aicoop.yaml` の `approver.local_passkey`（既定 `false`）を `true` にすると、これまでどおり PC でもパスキーが要る。パスキーなしのときの信頼のもとは、オーナーの OS のユーザーとする：PC のブラウザがセッションを得られるのは、`~/.aicoop` の `0600` のファイル（`runtime/api_token`）を読めるプロセスが出した1回限りのトークン（D-61）からだけ。箱からは `~/.aicoop` を読めず（`vm` はマウントしない。`srt` は D-51）、`127.0.0.1:7070` にも届かない。CEO は道具ゲートの道具しか持たない（5.11）。スマホ（中継の `rpc_request`）は、この設定にかかわらず、いつもパスキーでログインし、パスキーで署名する（中継は信用しない。D-09・D-38 は変えない）。パスキーで登録した端末（スマホ、前に登録した PC）は、これまでどおり使える | オーナーは自分の PC で使い、PC でのパスキーを要らないと判断した。PC のブラウザの画面は、オーナーの OS のユーザーとして動くもの（ホストの道具・ほかのソフト）からも、もともと `secrets.json`・`state.db` を読めるので、PC の中でパスキーを足しても、守れるものは少ない。中継の道は乗っ取られる前提なので、パスキーを外さない | PC でもパスキーを必ず使う（オーナーが不要と判断）。中継の道でもパスキーなしにする（中継が承認を偽造できてしまう）。daemon が OS のパスワードを確かめる（WSL2 から Windows の資格を確かめる手段がなく、パスワードを扱うことになる） |
 | D-61 | パスキーなしのログイン（D-60）：`aicoop open`（ランチャーの `--launcher` も）は、`POST /auth/local/token`（CLI の Bearer だけ）で1回限りのトークン（32バイトの乱数、base64url。daemon は SHA-256 だけをメモリに持つ。5分で失効。同時に8個まで、超えたら古いものから捨てる）を受け取り、`http://localhost:<port>/app/#/local-login?token=<トークン>` を開く（フラグメントなのでサーバーのログに残らない）。承認アプリは `POST /auth/local/login`（`{ token }`）で、パスキーのログインと同じセッションクッキー（8時間。9.2）に替える。トークンは確かめる前に消す（失敗しても使い回させない）。この道は認証なしの道として、`Host`・`Origin` を確かめ（9.2）、中継から来たものは道がないもの（`404`）とする。`GET /auth/local`（認証なし。中継からは `404`）は `{ passkey_required }` を返し、承認アプリはログインの画面の出し方を決める。`approver.local_passkey: true` のときは、トークンを出さず（`409 invalid_state`）、ログインも受けず（`409 invalid_state`）、パスキーなしで作ったセッションも受けない。パスキーなしのときは、`aicoop open` は端末の登録を始めない（`aicoop pair --local` でパスキーを登録することはできる）。監査ログの actor は `owner:local` とする | トークンを読めるのは `~/.aicoop` を読めるプロセスだけで、短く1回限りなので、URL が画面や履歴に残っても使えない。セッションの仕組みはパスキーのログインと同じものを使い、クッキーの守り（HttpOnly・SameSite=Strict・Origin・Sec-Fetch-Site）を変えない | URL のクエリにトークンを入れる（サーバーのログ・Referer に出る）。CLI の Bearer トークンそのものをブラウザに渡す（長く使え、CLI だけの道にも届く）。`localhost` から来たものを認証なしで受ける（ほかの OS のユーザー・同じブラウザのほかのサイトから使える） |
 | D-62 | パスキーなしのセッション（D-61）での承認・却下：`POST /approvals/intent` は、これまでと同じ payload（`summary_sha256`・2分の期限・`nonce`。5.8 の3の3）を作り、`options` を `null` で返す。承認アプリは、要約と決定を出した確かめの窓で、オーナーが「承認する」「却下する」を押したときだけ、`POST /approvals/confirm`（`{ payload }`）を送る。daemon は、5.8 の3の6 のうち署名とカウンター以外（daemon の出した payload と完全に同じ・パスキーなしのセッションに出したもの・期限内・`nonce` が未使用・まだ承認を待っていて要約が同じ）を確かめ、すべて通ったときだけ決定を効かせる。設定・資格の変更（`config_change`・`secret_change`。5.14）も同じ。`approvals` には `device_id` を `local_session`、`assertion` を `{"method":"local_session"}` として残し、監査ログ `approval` は actor `owner:local`・`method: "local_session"` とする。端末（パスキー）のセッションに出した payload は `confirm` で、パスキーなしのセッションに出した payload は `assert` で使えない。`confirm` は、パスキーなしのセッションだけが使える（端末のクッキーは `401`、CLI の Bearer は `401`、中継は `404`） | 期限・nonce・要約のハッシュを残すので、古い画面や書き換わった中身を承認してしまうことはない。パスキーの道とは payload を混ぜないので、パスキーで登録した端末の守りは変わらない | 署名の手順を通さず、状態を直接変える道を作る（古い画面からの承認を防げない）。ブラウザの中に鍵を作って署名させる（同じ OS のユーザーから守れず、意味が変わらない） |

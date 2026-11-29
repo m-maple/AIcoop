@@ -217,6 +217,11 @@ describe("6.3 groups.yaml", () => {
     });
   });
 
+  it("6.3・D-53：box を書かなければ srt", () => {
+    const c = ok("groups.yaml", { groups: { design: { name: "デザイン部" } } });
+    expect(c.groups.design?.box).toBe("srt");
+  });
+
   it("6.3：許可項目の mode の既定は allow", () => {
     const c = ok("groups.yaml", {
       groups: {

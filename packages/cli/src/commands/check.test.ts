@@ -5,6 +5,7 @@ import { setSecret } from "@aicoop/daemon";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { startFakeDaemon } from "../testing/fake-daemon.ts";
 import { createTestCli, type TestCli } from "../testing/harness.ts";
+import { useVm } from "../testing/template.ts";
 
 let cli: TestCli;
 beforeEach(async () => {
@@ -124,7 +125,18 @@ describe("aicoop check の「準備の確認」（エラーにはしない）", 
     expect(ids).not.toContain("placeholder:your-org");
   });
 
+  it("D-55：雛形のまま（srt の部署だけ）なら、srt の前提を確かめ、vm のイメージ・KVM・QEMU は確かめない", async () => {
+    const items = JSON.parse((await cli.run(["check", "--json"])).stdout).readiness as {
+      id: string;
+    }[];
+    const ids = items.map((x) => x.id);
+    expect(ids).toContain("os:srt");
+    expect(ids.filter((id) => /^(image:|os:kvm|os:qemu|os:image-tools)/.test(id))).toEqual([]);
+    expect((await cli.run(["check"])).stdout).not.toContain("aicoop image build");
+  });
+
   it("vm のイメージがなければ aicoop image build を案内し、あれば版を出す", async () => {
+    useVm(cli.home);
     expect((await cli.run(["check"])).stdout).toContain("aicoop image build");
     makeImage();
     makeImage("dev", ["nodejs", "npm"]);
@@ -133,6 +145,7 @@ describe("aicoop check の「準備の確認」（エラーにはしない）", 
   });
 
   it("部署のイメージが packages より古ければ、作り直すように言う", async () => {
+    useVm(cli.home);
     makeImage();
     makeImage("dev", ["nodejs"]);
     const r = await cli.run(["check"]);
@@ -151,13 +164,15 @@ describe("aicoop check の「準備の確認」（エラーにはしない）", 
     }
   });
 
-  it("Linux では KVM と QEMU を確かめる", async () => {
+  it("Linux では、vm の部署があれば KVM と QEMU を確かめる", async () => {
+    useVm(cli.home);
     const r = await cli.run(["check"]);
     expect(r.stdout).toContain("/dev/kvm");
     expect(r.stdout).toContain("qemu-system-x86_64");
     const ok = createTestCli({ deps: { canAccess: () => true, which: (c) => `/usr/bin/${c}` } });
     try {
       await ok.run(["init"]);
+      useVm(ok.home);
       const r2 = await ok.run(["check", "--json"]);
       const items = JSON.parse(r2.stdout).readiness as { id: string; ok: boolean }[];
       expect(items.find((x) => x.id === "os:kvm")?.ok).toBe(true);
@@ -168,6 +183,7 @@ describe("aicoop check の「準備の確認」（エラーにはしない）", 
   });
 
   it("5.1.8：Linux ではイメージを作る道具（mke2fs・cpio・lz4）を確かめ、足りないものと入れ方を言う", async () => {
+    useVm(cli.home);
     const r = await cli.run(["check"]);
     expect(r.stdout).toContain("mke2fs・cpio・lz4");
     expect(r.stdout).toContain("sudo apt install e2fsprogs cpio lz4");
@@ -176,6 +192,7 @@ describe("aicoop check の「準備の確認」（エラーにはしない）", 
     });
     try {
       await some.run(["init"]);
+      useVm(some.home);
       const items = JSON.parse((await some.run(["check", "--json"])).stdout).readiness as {
         id: string;
         ok: boolean;
@@ -193,6 +210,7 @@ describe("aicoop check の「準備の確認」（エラーにはしない）", 
     const all = createTestCli({ deps: { canAccess: () => true, which: (c) => `/usr/bin/${c}` } });
     try {
       await all.run(["init"]);
+      useVm(all.home);
       const items = JSON.parse((await all.run(["check", "--json"])).stdout).readiness as {
         id: string;
         ok: boolean;

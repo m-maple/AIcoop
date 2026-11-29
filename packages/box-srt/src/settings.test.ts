@@ -35,6 +35,7 @@ function input(over: Partial<SrtSettingsInput> = {}): SrtSettingsInput {
     denyRead: ["/home/owner/.aicoop", "/home/owner"],
     allowRead: ["/home/owner/.local/share/claude/versions"],
     tmpDir: TMP,
+    proxyPort: 45678,
     ...over,
   };
 }
@@ -145,34 +146,29 @@ describe("5.1.7 の4・D-51：srt の箱のファイル", () => {
   });
 });
 
-describe("5.2.1・5.2.2：srt の箱には資格を渡さない", () => {
-  it("拒否：資格（secrets）があれば作らない（srt の通信は資格プロキシを通らない）", () => {
-    expect(() =>
-      buildSrtSettings(
-        input({
-          spec: spec({
-            secrets: [{ env: "GITHUB_TOKEN", hosts: ["api.github.com"], value: "ghp_REAL" }],
-          }),
+describe("D-54：srt の箱の資格プロキシ", () => {
+  it("資格（secrets）があっても作れる（資格は資格プロキシが持ち、設定ファイルには入れない）", () => {
+    const settings = buildSrtSettings(
+      input({
+        spec: spec({
+          secrets: [{ env: "GITHUB_TOKEN", hosts: ["api.github.com"], value: "ghp_REALVALUE" }],
         }),
-      ),
-    ).toThrow(/資格/);
+      }),
+    );
+    expect(JSON.stringify(settings)).not.toContain("ghp_REALVALUE");
   });
 
-  it("拒否のメッセージに本物の資格を出さない（5.2.8、11.5）", () => {
-    try {
-      buildSrtSettings(
-        input({
-          spec: spec({
-            secrets: [{ env: "GITHUB_TOKEN", hosts: ["api.github.com"], value: "ghp_REALVALUE" }],
-          }),
-        }),
-      );
-      expect.unreachable();
-    } catch (error) {
-      expect(String(error)).not.toContain("ghp_REALVALUE");
+  it("srt 自身のプロキシの代わりに、箱の資格プロキシのポートを HTTP と SOCKS の両方に渡す", () => {
+    const settings = buildSrtSettings(input({ proxyPort: 45678 }));
+    expect(settings.network.httpProxyPort).toBe(45678);
+    expect(settings.network.socksProxyPort).toBe(45678);
+  });
+
+  it("拒否：資格プロキシのポートが不正なら作らない", () => {
+    for (const port of [0, 65536, 1.5]) {
+      expect(() => buildSrtSettings(input({ proxyPort: port }))).toThrow(/ポート/);
     }
   });
-
   it("拒否：srt 以外の種類の箱は作らない", () => {
     expect(() => buildSrtSettings(input({ spec: spec({ kind: "vm" }) }))).toThrow(/srt/);
   });

@@ -7,13 +7,15 @@
  *   資格の ID は、サービスの ID と同じとみなす（例：github のサービスは secrets.json の github）
  * - 雛形の `your-org` を書き換えたか
  * - vm のイメージ（5.1.8）：ベースと、packages を書いた vm の部署のもの
- * - この OS で vm の箱が動くか（4.3 の4、11.1）：Windows は WSL2、Linux は KVM、QEMU
+ * - この OS で箱が動くか（4.3 の4、11.1）：Windows は WSL2。vm の部署があれば Linux の KVM・QEMU・
+ *   イメージを作る道具、srt の部署があれば srt の使うコマンド（SR-6）。使わない箱の前提は確かめない（D-55）
  *
  * 資格の中身は読まない（種類だけを見る）。項目の文にも入れない（5.2.8、11.5）。
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { IMAGE_METADATA_FILE, imageDir } from "@aicoop/box-gondolin";
+import { DARWIN_REQUIRED_COMMANDS, LINUX_REQUIRED_COMMANDS } from "@aicoop/box-srt";
 import {
   type CompanyConfig,
   DEFAULT_COMPANY_NAME,
@@ -230,14 +232,54 @@ function imageItems(home: string, config: CompanyConfig | undefined): ReadinessI
   return items;
 }
 
-function osItems(host: ReadinessHost): ReadinessItem[] {
+/** 設定が使う箱の種類（設定が読めないときは、どちらも使うとみなす） */
+interface BoxUse {
+  readonly vm: boolean;
+  readonly srt: boolean;
+}
+
+function boxUse(config: CompanyConfig | undefined): BoxUse {
+  if (config === undefined) return { vm: true, srt: true };
+  const kinds = new Set(Object.values(config.groups).map((g) => g.box));
+  return { vm: kinds.has("vm"), srt: kinds.has("srt") };
+}
+
+/** srt の箱が使うコマンド（SR-6。Linux は bubblewrap・socat・ripgrep、macOS は ripgrep） */
+const SRT_APT_PACKAGES: Readonly<Record<string, string>> = {
+  bwrap: "bubblewrap",
+  socat: "socat",
+  rg: "ripgrep",
+};
+
+function srtItem(host: ReadinessHost): ReadinessItem {
+  const darwin = host.platform === "darwin";
+  const required = darwin ? DARWIN_REQUIRED_COMMANDS : LINUX_REQUIRED_COMMANDS;
+  const missing = required.filter((c) => !host.which(c));
+  if (missing.length === 0) {
+    return {
+      id: "os:srt",
+      ok: true,
+      message: `srt の箱に要るコマンド（${required.join("・")}）があります`,
+    };
+  }
+  return {
+    id: "os:srt",
+    ok: false,
+    message: `srt の箱に要るコマンド（${missing.join("・")}）が見つかりません。srt の箱が動きません`,
+    hint: darwin
+      ? "brew install ripgrep"
+      : `sudo apt install ${missing.map((c) => SRT_APT_PACKAGES[c] ?? c).join(" ")}（Debian・Ubuntu の場合）`,
+  };
+}
+
+function osItems(host: ReadinessHost, use: BoxUse): ReadinessItem[] {
   const { platform } = host;
   if (platform === "win32") {
     return [
       {
         id: "os:platform",
         ok: false,
-        message: "この OS（Windows）では vm の箱は動きません",
+        message: "この OS（Windows）では箱（srt・vm）は動きません",
         hint: "WSL2 の中で aicoop を動かしてください（設計書 4.3）",
       },
     ];
@@ -248,6 +290,8 @@ function osItems(host: ReadinessHost): ReadinessItem[] {
     ];
   }
   const items: ReadinessItem[] = [];
+  if (use.srt) items.push(srtItem(host));
+  if (!use.vm) return items;
   if (platform === "linux") {
     items.push(
       host.canAccess("/dev/kvm")
@@ -353,7 +397,7 @@ export async function checkHostReadiness(
   }
 
   items.push(...imageItems(home, config));
-  items.push(...osItems(host));
+  items.push(...osItems(host, boxUse(config)));
   return items;
 }
 
