@@ -11,6 +11,8 @@ export type Route =
   | { readonly name: "pending" }
   | { readonly name: "hold"; readonly id: string }
   | { readonly name: "grant"; readonly id: string }
+  /** 5.3.5・D-42：説明文が変わった上流MCPの道具（`<上流のID>.<道具名>`） */
+  | { readonly name: "tool-pin"; readonly id: string }
   | { readonly name: "status" }
   | { readonly name: "task"; readonly id: string }
   /** `from`：「やり直す」の元のタスク（5.8 の7）。形が違えば null */
@@ -24,6 +26,9 @@ export type Route =
   | { readonly name: "secrets" }
   | { readonly name: "pair"; readonly code: string | null }
   | { readonly name: "not-found"; readonly hash: string };
+
+/** 承認の対象 tool_pin の ID（daemon の形と同じ：上流のID . 道具名） */
+const TOOL_PIN_ID = /^[a-z0-9][a-z0-9-]{0,39}\.[A-Za-z0-9_-]{1,64}$/;
 
 /** 7.1：接頭辞 + Crockford の base32 の大文字26文字（先頭は 0〜7） */
 function isId(value: string | undefined, prefix: string): value is string {
@@ -59,6 +64,8 @@ export function parseRoute(hash: string): Route {
       if (b === undefined) return { name: "pending" };
       if (b === "hold" && isId(c, "h")) return { name: "hold", id: c };
       if (b === "grant" && isId(c, "g")) return { name: "grant", id: c };
+      if (b === "tool" && c !== undefined && TOOL_PIN_ID.test(c))
+        return { name: "tool-pin", id: c };
       return notFound;
     case "tasks":
       if (c !== undefined) return notFound;
@@ -92,6 +99,8 @@ export function hrefOf(route: Route): string {
       return `#/pending/hold/${route.id}`;
     case "grant":
       return `#/pending/grant/${route.id}`;
+    case "tool-pin":
+      return `#/pending/tool/${route.id}`;
     case "task":
       return `#/tasks/${route.id}`;
     case "new-task":

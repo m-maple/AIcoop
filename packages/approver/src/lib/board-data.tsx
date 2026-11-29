@@ -80,6 +80,7 @@ export function BoardProvider({ children }: { readonly children: ReactNode }) {
   const board = classifyBoard({
     holds: pending.holds.data?.holds ?? [],
     grants: pending.grants.data?.grants ?? [],
+    toolPins: pending.toolPins.data?.tool_pins ?? [],
     tasks: [...(active.data?.tasks ?? []), ...(ended.data?.tasks ?? [])],
     warnings: status.data?.warnings.length ?? 0,
     // 読めない（スマホ・PC のブラウザでない）ときは、準備の項目を出さない
@@ -88,7 +89,7 @@ export function BoardProvider({ children }: { readonly children: ReactNode }) {
     now,
   });
 
-  const stales = [pending.holds, pending.grants, active, ended, status]
+  const stales = [pending.holds, pending.grants, pending.toolPins, active, ended, status]
     .map((r) => r.staleSince)
     .filter((s): s is number => s !== null);
   const value: BoardValue = {
@@ -97,6 +98,7 @@ export function BoardProvider({ children }: { readonly children: ReactNode }) {
     complete:
       pending.holds.data !== undefined &&
       pending.grants.data !== undefined &&
+      pending.toolPins.data !== undefined &&
       active.data !== undefined &&
       ended.data !== undefined &&
       status.data !== undefined,
