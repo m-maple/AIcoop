@@ -61,6 +61,7 @@ import {
   ReportRejectedError,
   type ReportResult,
 } from "../gateway/server.ts";
+import { ticketToolNamesFor, ticketTools } from "../gateway/ticket-tools.ts";
 import { connectUpstreamTools, type UpstreamTools } from "../gateway/upstream.ts";
 import type { HoldDeps } from "../holds/deps.ts";
 import { holdResultsForRun } from "../holds/results.ts";
@@ -358,6 +359,13 @@ class RunExecution {
           roleId: member.role.id,
           active: () => this.#acceptsCalls(),
         }),
+        // 5.6：依頼票（部署の can_request が空でない社員だけ）
+        ...ticketTools({
+          deps: holdDeps,
+          memberId: member.id,
+          task: this.#task,
+          active: () => this.#acceptsCalls(),
+        }),
         // 5.11 の3：CEO の道具（役職 ceo だけ）
         ...ceoTools({
           db,
@@ -440,7 +448,11 @@ class RunExecution {
         : buildToolsAndRules({
             catalog: this.#config.catalog,
             effective,
-            tools: [...holdToolNamesFor(member.role.id), ...(upstream?.names ?? [])],
+            tools: [
+              ...holdToolNamesFor(member.role.id),
+              ...ticketToolNamesFor(this.#config, member.id),
+              ...(upstream?.names ?? []),
+            ],
             workDir: GUEST_PATHS.work,
           }) + missingSecretsNote(prepared.missing);
     writeHomeClaudeFiles(hostHome, buildClaudeMd({ ...prompts, toolsAndRules }));
@@ -971,6 +983,7 @@ class RunExecution {
         ...(outcome.retryAt === undefined ? {} : { retryAt: outcome.retryAt }),
       });
       this.#log.info({ status: after.status }, "実行が終わりました");
+      this.#notifyFinished();
       return { taskId: this.#task.id, status: after.status, runId: this.runId };
     } catch (error) {
       this.#log.error(
@@ -983,6 +996,18 @@ class RunExecution {
         status: fallback?.status ?? outcome.status,
         runId: this.runId,
       };
+    }
+  }
+
+  /** タスクが終わりの状態になったことを daemon に知らせる（依頼票を終える。5.6 の5） */
+  #notifyFinished(): void {
+    try {
+      this.#env.onTaskFinished?.(this.#task.id);
+    } catch (error) {
+      this.#log.error(
+        { err: this.#safeError(error) },
+        "タスクが終わったあとの処理（依頼票など）に失敗しました",
+      );
     }
   }
 
