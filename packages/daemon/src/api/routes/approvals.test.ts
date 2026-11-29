@@ -115,10 +115,9 @@ describe("9.2：承認アプリのログインとセッションクッキー", (
     );
   });
 
-  it("拒否：Bearer だけの道（止める・読み直す・ペアリングのコード）は、クッキーでは 401", async () => {
+  it("拒否：Bearer だけの道（読み直す・ペアリングのコード）は、クッキーでは 401（止めるは D-67 で PC のブラウザからも受ける）", async () => {
     const { b } = await loggedIn();
     const routes: Array<["GET" | "POST", string]> = [
-      ["POST", "/shutdown"],
       ["POST", "/reload"],
       ["POST", "/pairing/local"],
       ["GET", "/pairing/local/ABCDE-FGHJK"],
@@ -136,13 +135,11 @@ describe("9.2：承認アプリのログインとセッションクッキー", (
   it("拒否：パスの書き方を変えても、Bearer だけの道にクッキーで届かない", async () => {
     const { b } = await loggedIn();
     for (const path of [
-      "/api/v1/%73hutdown",
-      "/api/v1/shutdown/",
-      "/api/v1/SHUTDOWN",
-      "/api/v1//shutdown",
+      "/api/v1/%72eload",
+      "/api/v1/RELOAD",
+      "/api/v1/reload/",
       "/api/v1/pairing/%6Cocal",
       "/api/v1/pairing/local/",
-      "/api/v1/./shutdown",
     ]) {
       const res = await apiRequest(port(), {
         method: "POST",

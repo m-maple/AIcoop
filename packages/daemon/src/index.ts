@@ -99,7 +99,7 @@ export {
 } from "./notify/desktop.ts";
 // ~/.aicoop の中の置き場所（6.1）
 export { type AicoopPaths, aicoopPaths, resolveAicoopHome } from "./paths.ts";
-// 「AIcoop を終了」のあとで WSL のディストリを止める（D-75）
+// 承認アプリの「止める」のあとで WSL のディストリを止める（D-75）
 export {
   type DistroTerminator,
   defaultDistroTerminator,

@@ -1,5 +1,5 @@
 /**
- * D-75：「AIcoop を終了」（5.14 の7）で制御サーバーが止まったあと、WSL2 のこのディストリだけを止める。
+ * D-75：承認アプリの「止める」（5.16 の2）で制御サーバーが止まったあと、WSL2 のこのディストリだけを止める。
  *
  * - WSL2 の中（Linux で /proc/version に microsoft。NT-10 と同じ）で、`WSL_DISTRO_NAME` の形が正しく、
  *   `wsl.exe`（PATH か `/mnt/c/Windows/System32/wsl.exe`）があるときだけ止める

@@ -159,7 +159,7 @@ export interface StartDaemonOptions {
    */
   readonly relayEndpoint?: string;
   /**
-   * 「AIcoop を終了」（5.14 の7）で止まったあと、WSL2 のこのディストリを止める（D-75）。既定は止めない
+   * 承認アプリの「止める」（5.16 の2）で止まったあと、WSL2 のこのディストリを止める（D-75）。既定は止めない
    * （テストで本物のディストリを止めない）。`aicoop daemon` が、この PC の本物（`defaultDistroTerminator`）を差し込む
    */
   readonly distroTerminator?: DistroTerminator;
@@ -544,10 +544,12 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
     const stopped = new Promise<void>((r) => {
       resolveStopped = r;
     });
-    // 「AIcoop を終了」（D-74・D-75）：止まったあとで WSL のディストリも止めるか
+    // 承認アプリの「止める」（D-74・D-75）：止まったあとで WSL のディストリも止めるか
     const distroTerminator = options.distroTerminator ?? NO_DISTRO_TERMINATOR;
     let terminateDistroAfterStop = false;
+    let stopRequested = false;
     const stop = (): Promise<void> => {
+      stopRequested = true;
       stopPromise ??= (async () => {
         let failed = false;
         try {
@@ -715,26 +717,23 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       taskCreated: () => scheduler.kick(),
       handleFor: (taskId) => scheduler.handleFor(taskId),
       reload: () => reloadConfig("owner:cli"),
-      shutdown() {
-        // 応答を返し終えてから止め始める
-        setTimeout(() => void stop(), 0);
-      },
-      quitInfo: () => ({ wsl: distroTerminator.wsl, wsl_distro: distroTerminator.distro }),
-      quit(actor) {
-        if (stopPromise !== undefined) return null;
-        const terminate = distroTerminator.distro !== null;
+      shutdown(actor, terminateDistro) {
+        // 止める途中なら、何も変えない（はじめに頼んだものの決め方のまま）
+        if (stopRequested) return { wsl_distro: null };
+        stopRequested = true;
+        const terminate = terminateDistro && distroTerminator.distro !== null;
         appendAudit(db, {
           actor,
-          kind: "daemon.quit",
+          kind: "daemon.stop",
           subject: "daemon",
           data: { by: actor, wsl_distro_terminate: terminate },
         });
-        logger.info("承認アプリから「AIcoop を終了」を頼まれました");
         terminateDistroAfterStop = terminate;
         // 応答を返し終えてから止め始める
         setTimeout(() => void stop(), 0);
-        return { wsl: distroTerminator.wsl, wsl_distro: distroTerminator.distro };
+        return { wsl_distro: terminate ? distroTerminator.distro : null };
       },
+      shutdownInfo: () => ({ wsl: distroTerminator.wsl, wsl_distro: distroTerminator.distro }),
       approvals,
       hostTools,
       approverDir: options.approverDir ?? defaultApproverDir(),

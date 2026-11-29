@@ -54,12 +54,12 @@ import type {
   PairingOptionsResponse,
   PairingRegisterRequest,
   PairingRegisterResponse,
-  QuitInfoResponse,
-  QuitResponse,
   RevokeDeviceResponse,
   SetupCompanyRequest,
   SetupRepositoriesRequest,
   SetupResponse,
+  ShutdownInfoResponse,
+  ShutdownResponse,
   StatusResponse,
   UsageResponse,
 } from "@aicoop/shared/api";
@@ -278,8 +278,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
     startImageBuild: () => post<ImageBuildView>("/images/build"),
     imageBuild: () => get<GetImageBuildResponse>("/images/build"),
 
-    // ---- 「AIcoop を終了」（5.14 の7、D-74。PC のブラウザだけ） ----
-    quitInfo: () => get<QuitInfoResponse>("/quit"),
-    quit: () => post<QuitResponse>("/quit", {}),
+    // ---- 止める（5.16 の2、D-67・D-74。PC のブラウザの設定の画面） ----
+    shutdownInfo: () => get<ShutdownInfoResponse>("/shutdown"),
+    shutdown: () => post<ShutdownResponse>("/shutdown", {}),
   };
 }

@@ -46,7 +46,7 @@ import type { RunHandle } from "../run/types.ts";
 import type { Settings } from "../settings/service.ts";
 import type { Setup } from "../setup/service.ts";
 import type { RunnableCheck } from "../triggers/runnable.ts";
-import { actorOf, authenticate, requireBearer, requireLocalSession } from "./auth.ts";
+import { actorOf, authenticate, callerOf, requireBearer, requirePcOwner } from "./auth.ts";
 import {
   API_PREFIX,
   type ApiError,
@@ -66,10 +66,9 @@ import {
   type ListTasksResponse,
   MAX_CEO_MESSAGE_CHARS,
   MAX_CONFIG_CHANGE_BODY_BYTES,
-  type QuitInfoResponse,
-  type QuitResponse,
   type ReloadResponse,
   type RunningBoxView,
+  type ShutdownInfoResponse,
   type ShutdownResponse,
   type StatusResponse,
   type TriggerView,
@@ -117,15 +116,17 @@ export interface ApiControl {
         readonly files: Readonly<Record<string, string>>;
       }
     | { readonly ok: false; readonly issues: readonly ConfigIssue[] };
-  /** 応答を返したあとで止め始める */
-  shutdown(): void;
-  /** 「AIcoop を終了」の確かめの窓に出すこと（5.14 の7、D-74） */
-  quitInfo(): QuitInfoResponse;
   /**
-   * 「AIcoop を終了」（D-74・D-75）：監査ログを書き、応答を返したあとで止め始める。止まったあと、WSL2 なら
-   * このディストリも止める。止める途中なら null
+   * 止める（5.16 の2、D-67・D-74）：監査ログ `daemon.stop` を書き、応答を返したあとで止め始める。
+   * `terminateDistro` なら、止まったあとで WSL2 のこのディストリも止める（D-75）。返すのは、あわせて止める
+   * ディストリ（止めないなら null）。止める途中なら、何も変えずに null
    */
-  quit(actor: `owner:${string}`): Omit<QuitResponse, "ok"> | null;
+  shutdown(
+    actor: `owner:${string}`,
+    terminateDistro: boolean,
+  ): { readonly wsl_distro: string | null };
+  /** 「止める」の確かめの窓に出すこと（D-74） */
+  shutdownInfo(): ShutdownInfoResponse;
   /** 端末の登録・ログイン・承認の署名（5.8） */
   readonly approvals: ApprovalService;
   /** 承認アプリの静的ファイル（packages/approver/dist） */
@@ -757,29 +758,32 @@ export function createApiApp(control: ApiControl): Hono {
     return c.json(body);
   });
 
-  api.post("/shutdown", requireBearer, (c) => {
-    logger.info("API から止めるよう頼まれました");
-    control.shutdown();
-    const body: ShutdownResponse = { ok: true };
+  // 5.16 の2・D-67・D-74：止める。CLI の Bearer と PC のブラウザのセッション（中継は 404。クッキーの POST の
+  // Origin は authenticate が確かめる）。WSL2 のディストリは、PC のブラウザから止めたときだけ止める（D-75）
+  api.get("/shutdown", requirePcOwner, (c) => {
+    const body: ShutdownInfoResponse = control.shutdownInfo();
     return c.json(body);
   });
-
-  // 5.14 の7・D-74：承認アプリの「AIcoop を終了」。PC のブラウザのセッションだけ（Bearer は 401、中継は 404。
-  // クッキーの POST の Origin は authenticate が確かめる）
-  api.get("/quit", requireLocalSession, (c) => {
-    const body: QuitInfoResponse = control.quitInfo();
-    return c.json(body);
-  });
-  api.post("/quit", requireLocalSession, async (c) => {
-    const body = await readJson(c);
-    if (typeof body !== "object" || body === null || Array.isArray(body)) {
-      throw invalid("本文は {} にしてください");
+  api.post("/shutdown", requirePcOwner, async (c) => {
+    // 本文は {}（空でもよい：古い CLI・テストは本文なしで送る）
+    if ((c.req.header("content-length") ?? "0") !== "0" || c.req.header("content-type")) {
+      const body = await readJson(c);
+      if (
+        typeof body !== "object" ||
+        body === null ||
+        Array.isArray(body) ||
+        Object.keys(body).length > 0
+      ) {
+        throw invalid("本文は {} にしてください");
+      }
     }
-    if (Object.keys(body).length > 0) throw invalid("本文は {} にしてください");
-    const result = control.quit(actorOf(c));
-    if (result === null) throw new ApiFailure(409, "invalid_state", "すでに止める途中です");
-    const res: QuitResponse = { ok: true, ...result };
-    return c.json(res);
+    const fromBrowser = callerOf(c)?.kind !== "bearer";
+    logger.info(
+      fromBrowser ? "承認アプリから止めるよう頼まれました" : "API から止めるよう頼まれました",
+    );
+    const result = control.shutdown(actorOf(c), fromBrowser);
+    const body: ShutdownResponse = { ok: true, wsl_distro: result.wsl_distro };
+    return c.json(body);
   });
 
   // 中継（5.9）：状態と、会社の登録（CLI の aicoop relay register・aicoop relay status。D-39）

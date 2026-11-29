@@ -18,6 +18,7 @@ import { useId, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
 import { ConfigChangeReview } from "../components/ChangeReview.tsx";
 import { IssueList } from "../components/IssueList.tsx";
+import { ServerControlSection } from "../components/StopServer.tsx";
 import { SafeText } from "../components/text.tsx";
 import { ErrorBox, LoadFailed, Loading, TimeText } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
@@ -254,6 +255,8 @@ export function SettingsScreen() {
           onSettled={onSettled}
         />
       )}
+      {/* 5.16 の2・D-67：制御サーバー（PC のブラウザだけ。スマホは中継から 404） */}
+      {app.relay === null && <ServerControlSection />}
     </>
   );
 }

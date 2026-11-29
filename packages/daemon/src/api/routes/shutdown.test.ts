@@ -1,5 +1,5 @@
 /**
- * 5.14 の7・D-74・D-75：承認アプリの「AIcoop を終了」（`GET /quit`・`POST /quit`）。
+ * 5.16 の2・D-67・D-74・D-75：止める（`GET /shutdown`・`POST /shutdown`）を、PC のブラウザの承認アプリから。
  * スマホ（中継）から使えないことは daemon/p3-acceptance.test.ts で確かめる。
  */
 import { existsSync } from "node:fs";
@@ -63,90 +63,97 @@ async function stillRunning(d: TestDaemon) {
   expect((await d.api({ path: "/status" })).status).toBe(200);
 }
 
-describe("5.14 の7・D-74：GET /quit（確かめの窓に出すこと）", () => {
-  it("PC のブラウザのセッションに、WSL2 か・止めるディストリを返す", async () => {
+function stopEntries(d: TestDaemon) {
+  const db = openStateDb(aicoopPaths(d.company.home).stateDb);
+  try {
+    return listAuditLog(db, { after: 0, limit: 1000 })
+      .filter((e) => e.kind === "daemon.stop")
+      .map((e) => ({ actor: e.actor, subject: e.subject, data: JSON.parse(e.data) as unknown }));
+  } finally {
+    db.close();
+  }
+}
+
+describe("5.16 の2・D-74：GET /shutdown（確かめの窓に出すこと）", () => {
+  it("PC のブラウザのセッションと CLI の Bearer に、WSL2 か・止めるディストリを返す", async () => {
     const { t } = await start();
     const b = await localBrowser(t);
-    const res = await b.get("/quit");
+    const res = await b.get("/shutdown");
     expect(res.status, res.text).toBe(200);
     expect(res.json).toEqual({ wsl: true, wsl_distro: "Ubuntu" });
+    expect((await t.api({ path: "/shutdown" })).status).toBe(200);
   });
 
-  it("拒否：CLI の Bearer は 401、認証なしは 401", async () => {
+  it("拒否：認証なしは 401", async () => {
     const { t } = await start();
-    expect((await t.api({ path: "/quit" })).status).toBe(401);
-    expect((await apiRequest(t.daemon.port, { path: "/quit", token: null })).status).toBe(401);
+    expect((await apiRequest(t.daemon.port, { path: "/shutdown", token: null })).status).toBe(401);
   });
 });
 
-describe("5.14 の7・D-74・D-75：POST /quit", () => {
-  it("応答を返してから止まる。監査ログ daemon.quit に押した者を残し、state.db を閉じて daemon.json・api_token を消したあとで、WSL のディストリを1回だけ止める", async () => {
+describe("5.16 の2・D-67・D-74・D-75：POST /shutdown", () => {
+  it("PC のブラウザから止めると、応答を返してから止まる。監査ログ daemon.stop に止めた者を残し、state.db を閉じて daemon.json・api_token を消したあとで、WSL のディストリを1回だけ止める", async () => {
     const { t, terminator } = await start();
     const b = await localBrowser(t);
-    const res = await b.post("/quit", {});
+    const res = await b.post("/shutdown", {});
     expect(res.status, res.text).toBe(200);
-    expect(res.json).toEqual({ ok: true, wsl: true, wsl_distro: "Ubuntu" });
+    expect(res.json).toEqual({ ok: true, wsl_distro: "Ubuntu" });
     await t.daemon.stopped;
     expect(terminator.calls).toEqual([{ daemonInfoLeft: false, apiTokenLeft: false }]);
-    const db = openStateDb(aicoopPaths(t.company.home).stateDb);
-    try {
-      const entries = listAuditLog(db, { after: 0, limit: 1000 }).filter(
-        (e) => e.kind === "daemon.quit",
-      );
-      expect(entries).toHaveLength(1);
-      expect(entries[0]).toMatchObject({ actor: "owner:local", subject: "daemon" });
-      expect(JSON.parse(entries[0]?.data ?? "null")).toEqual({
-        by: "owner:local",
-        wsl_distro_terminate: true,
-      });
-    } finally {
-      db.close();
-    }
+    expect(stopEntries(t)).toEqual([
+      {
+        actor: "owner:local",
+        subject: "daemon",
+        data: { by: "owner:local", wsl_distro_terminate: true },
+      },
+    ]);
   });
 
-  it("パスキーでログインした PC の端末からも押せる（actor はその端末）", async () => {
+  it("パスキーでログインした PC の端末からも止められる（actor はその端末）", async () => {
     const { t, terminator } = await start();
     const b = browser(t.daemon.port);
     const deviceId = await b.pair(t.daemon.token);
     expect((await b.login()).status).toBe(200);
-    const res = await b.post("/quit", {});
+    const res = await b.post("/shutdown", {});
     expect(res.status, res.text).toBe(200);
     await t.daemon.stopped;
     expect(terminator.calls).toHaveLength(1);
-    const db = openStateDb(aicoopPaths(t.company.home).stateDb);
-    try {
-      const entry = listAuditLog(db, { after: 0, limit: 1000 }).find(
-        (e) => e.kind === "daemon.quit",
-      );
-      expect(entry?.actor).toBe(`owner:${deviceId}`);
-    } finally {
-      db.close();
-    }
+    expect(stopEntries(t)[0]?.actor).toBe(`owner:${deviceId}`);
+  });
+
+  it("CLI（aicoop stop。Bearer）で止めたときは、WSL のディストリを止めない（監査ログは owner:cli）", async () => {
+    const { t, terminator } = await start();
+    const res = await t.api({ method: "POST", path: "/shutdown", body: {} });
+    expect(res.status).toBe(200);
+    expect(res.json).toEqual({ ok: true, wsl_distro: null });
+    await t.daemon.stopped;
+    expect(terminator.calls).toEqual([]);
+    expect(stopEntries(t)).toEqual([
+      {
+        actor: "owner:cli",
+        subject: "daemon",
+        data: { by: "owner:cli", wsl_distro_terminate: false },
+      },
+    ]);
   });
 
   it("WSL2 でない（止めるディストリがない）ときは、制御サーバーだけ止める", async () => {
     const { t, terminator } = await start(null);
     const b = await localBrowser(t);
-    const res = await b.post("/quit", {});
-    expect(res.status, res.text).toBe(200);
-    expect(res.json).toEqual({ ok: true, wsl: true, wsl_distro: null });
+    const res = await b.post("/shutdown", {});
+    expect(res.json).toEqual({ ok: true, wsl_distro: null });
     await t.daemon.stopped;
     expect(terminator.calls).toEqual([]);
   });
 
-  it("aicoop stop（POST /shutdown）では、WSL のディストリを止めない", async () => {
+  it("止める途中にもう一度呼ばれても、はじめの決め方のまま（監査ログも1行）", async () => {
     const { t, terminator } = await start();
-    expect((await t.api({ method: "POST", path: "/shutdown", body: {} })).status).toBe(200);
+    const first = await t.api({ method: "POST", path: "/shutdown", body: {} });
+    expect(first.status).toBe(200);
+    const b = await localBrowser(t).catch(() => null);
+    if (b !== null) await b.post("/shutdown", {}).catch(() => undefined);
     await t.daemon.stopped;
     expect(terminator.calls).toEqual([]);
-  });
-
-  it("拒否：CLI の Bearer は 401 で、止まらない（aicoop stop を使う）", async () => {
-    const { t, terminator } = await start();
-    const res = await t.api({ method: "POST", path: "/quit", body: {} });
-    expect(res.status).toBe(401);
-    await stillRunning(t);
-    expect(terminator.calls).toEqual([]);
+    expect(stopEntries(t)).toHaveLength(1);
   });
 
   it("拒否：Origin がない・違う、Sec-Fetch-Site がほかのサイトのクッキーの POST は 403 で、止まらない（CSRF）", async () => {
@@ -158,21 +165,22 @@ describe("5.14 の7・D-74・D-75：POST /quit", () => {
       `http://127.0.0.1:${t.daemon.port}`,
       "http://localhost:1",
     ]) {
-      const res = await b.post("/quit", {}, { origin });
+      const res = await b.post("/shutdown", {}, { origin });
       expect(res.status, String(origin)).toBe(403);
     }
-    const cross = await b.post("/quit", {}, { headers: { "sec-fetch-site": "cross-site" } });
+    const cross = await b.post("/shutdown", {}, { headers: { "sec-fetch-site": "cross-site" } });
     expect(cross.status).toBe(403);
     await stillRunning(t);
     expect(terminator.calls).toEqual([]);
+    expect(stopEntries(t)).toEqual([]);
   });
 
   it("拒否：ログインしていないブラウザ・知らないクッキーは 401 で、止まらない", async () => {
     const { t, terminator } = await start();
     const anon = browser(t.daemon.port);
-    expect((await anon.post("/quit", {})).status).toBe(401);
+    expect((await anon.post("/shutdown", {})).status).toBe(401);
     anon.session = "A".repeat(43);
-    expect((await anon.post("/quit", {})).status).toBe(401);
+    expect((await anon.post("/shutdown", {})).status).toBe(401);
     await stillRunning(t);
     expect(terminator.calls).toEqual([]);
   });
@@ -180,8 +188,8 @@ describe("5.14 の7・D-74・D-75：POST /quit", () => {
   it("拒否：本文が {} でなければ 400 で、止まらない", async () => {
     const { t, terminator } = await start();
     const b = await localBrowser(t);
-    for (const body of [{ force: true }, [], "x", null]) {
-      const res = await b.post("/quit", body);
+    for (const body of [{ force: true }, { wsl_terminate: true }, [], "x", null]) {
+      const res = await b.post("/shutdown", body);
       expect(res.status, JSON.stringify(body)).toBe(400);
     }
     await stillRunning(t);

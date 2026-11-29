@@ -125,10 +125,10 @@ export interface AuditDataMap {
     readonly by: string;
   };
   /**
-   * 承認アプリの「AIcoop を終了」（5.14 の7、D-74。subject は `daemon`）。押した者と、
-   * 止めたあとで WSL のディストリも止めるか（D-75）
+   * API（`POST /shutdown`）から制御サーバーを止めた（5.16 の2、D-74。subject は `daemon`）。止めた者と、
+   * 止まったあとで WSL のディストリも止めるか（D-75）
    */
-  "daemon.quit": { readonly by: string; readonly wsl_distro_terminate: boolean };
+  "daemon.stop": { readonly by: string; readonly wsl_distro_terminate: boolean };
   /** 保存期間で消した範囲（5.10 の5） */
   checkpoint: CheckpointData;
 }

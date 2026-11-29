@@ -12,7 +12,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { type ApiFailure, createApiClient } from "./api/client.ts";
-import { QuitDialog, type QuitDone, QuitDoneScreen } from "./components/QuitDialog.tsx";
+import { type ServerStopped, ServerStoppedScreen } from "./components/StopServer.tsx";
 import { ErrorBox } from "./components/ui.tsx";
 import { BoardProvider, useBoard } from "./lib/board-data.tsx";
 import { createSnapshotCache } from "./lib/cache.ts";
@@ -74,8 +74,8 @@ const NO_UPDATES: UpdateSignal = {
 export function App({ deps, update = NO_UPDATES }: { deps: AppDeps; update?: UpdateSignal }) {
   const [auth, setAuth] = useState<AuthState>({ kind: "checking" });
   const [reachable, setReachable] = useState(true);
-  // 5.14 の7・D-76：「AIcoop を終了」を終えたら、最後の画面だけを出し、制御サーバーを読まない
-  const [quit, setQuit] = useState<QuitDone | null>(null);
+  // 5.16 の2・D-76：設定の画面の「止める」のあとは、最後の画面だけを出し、制御サーバーを読まない
+  const [stopped, setStopped] = useState<ServerStopped | null>(null);
   const cache = useMemo(() => createSnapshotCache(deps.storage), [deps.storage]);
 
   const api = useMemo(
@@ -123,10 +123,10 @@ export function App({ deps, update = NO_UPDATES }: { deps: AppDeps; update?: Upd
 
   // 届かないあいだは、ときどき確かめ直す
   useEffect(() => {
-    if (auth.kind !== "unreachable" || deps.pollMs === null || quit !== null) return;
+    if (auth.kind !== "unreachable" || deps.pollMs === null || stopped !== null) return;
     const timer = setInterval(() => void checkSession(), deps.pollMs);
     return () => clearInterval(timer);
-  }, [auth.kind, deps.pollMs, checkSession, quit]);
+  }, [auth.kind, deps.pollMs, checkSession, stopped]);
 
   const endSession = useCallback(
     (reason: string) => {
@@ -162,6 +162,7 @@ export function App({ deps, update = NO_UPDATES }: { deps: AppDeps; update?: Upd
         setAuth({ kind: "logged_out", reason: "ログアウトしました" });
       },
       endSession,
+      serverStopped: setStopped,
     }),
     [api, deps, cache, reachable, auth, endSession],
   );
@@ -170,19 +171,19 @@ export function App({ deps, update = NO_UPDATES }: { deps: AppDeps; update?: Upd
 
   return (
     <AppContext.Provider value={ctx}>
-      {quit !== null ? (
-        <QuitShell done={quit} />
+      {stopped !== null ? (
+        <StoppedShell done={stopped} />
       ) : (
-        <Shell auth={auth} route={route} update={update} onRetry={checkSession} onQuit={setQuit} />
+        <Shell auth={auth} route={route} update={update} onRetry={checkSession} />
       )}
     </AppContext.Provider>
   );
 }
 
-/** 「AIcoop を終了」のあと（D-76）：ナビゲーション・警告・読み直しのない、最後の画面だけ */
-function QuitShell({ done }: { done: QuitDone }) {
+/** 「止める」のあと（D-76）：ナビゲーション・警告・読み直しのない、最後の画面だけ */
+function StoppedShell({ done }: { done: ServerStopped }) {
   useEffect(() => {
-    document.title = "AIcoop 承認（終了しました）";
+    document.title = "AIcoop 承認（止めました）";
   }, []);
   return (
     <>
@@ -193,7 +194,7 @@ function QuitShell({ done }: { done: QuitDone }) {
         </p>
       </header>
       <main id="main" tabIndex={-1}>
-        <QuitDoneScreen done={done} />
+        <ServerStoppedScreen done={done} />
       </main>
     </>
   );
@@ -204,13 +205,11 @@ function Shell({
   route,
   update,
   onRetry,
-  onQuit,
 }: {
   auth: AuthState;
   route: Route;
   update: UpdateSignal;
   onRetry: () => Promise<void>;
-  onQuit: (done: QuitDone) => void;
 }) {
   const { passkeyless } = useApp();
   const mainRef = useRef<HTMLElement>(null);
@@ -268,7 +267,7 @@ function Shell({
       >
         本文へ移る
       </button>
-      <Header signedIn={signedIn} onQuit={onQuit} />
+      <Header signedIn={signedIn} />
       <Banners update={update} />
       {signedIn && <Nav route={route} />}
       <main id="main" ref={mainRef} tabIndex={-1}>
@@ -336,11 +335,8 @@ function AttentionNotifications() {
   return null;
 }
 
-function Header({ signedIn, onQuit }: { signedIn: boolean; onQuit: (done: QuitDone) => void }) {
+function Header({ signedIn }: { signedIn: boolean }) {
   const app = useApp();
-  const [quitting, setQuitting] = useState(false);
-  // 5.14 の7・D-76：PC のブラウザでログインしているときだけ（スマホには出さない。daemon も中継からは 404）
-  const canQuit = app.session !== null && app.relay === null;
   return (
     <header className="header">
       <p className="brand">
@@ -362,12 +358,6 @@ function Header({ signedIn, onQuit }: { signedIn: boolean; onQuit: (done: QuitDo
               ログアウト
             </button>
           )}
-          {canQuit && (
-            <button type="button" className="button-small" onClick={() => setQuitting(true)}>
-              AIcoop を終了
-            </button>
-          )}
-          {quitting && <QuitDialog onCancel={() => setQuitting(false)} onQuit={onQuit} />}
         </div>
       )}
     </header>

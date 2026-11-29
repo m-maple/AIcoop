@@ -23,7 +23,7 @@ export interface DaemonEntry {
   readonly startRun: StartRun;
   /** この PC の OS の通知（5.8 の8の2）。なければ通知を出さない（テストの偽の本体） */
   readonly desktopNotifier?: () => DesktopNotifier;
-  /** 「AIcoop を終了」のあとで WSL のディストリを止める（D-75）。なければ止めない（テストの偽の本体） */
+  /** 承認アプリの「止める」のあとで WSL のディストリを止める（D-75）。なければ止めない（テストの偽の本体） */
   readonly distroTerminator?: () => DistroTerminator;
 }
 
