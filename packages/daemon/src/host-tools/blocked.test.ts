@@ -1,24 +1,29 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createTask, getTask, listTasks, type Task, transitionTask } from "../db/tasks.ts";
 import { fakeComfyuiTools } from "../testing/comfyui.ts";
-import { HOST_TOOL_FILES } from "../testing/company-config.ts";
+import { type CompanyFiles, HOST_TOOL_FILES } from "../testing/company-config.ts";
 import { createHoldTestEnv, type HoldTestEnv } from "../testing/holds.ts";
+import { type TempDir, tempDir } from "../testing/state-db.ts";
 import { handleBlockedTask, hostToolCeoPurpose, requeueBlocked } from "./blocked.ts";
 import type { HostToolManager } from "./manager.ts";
 
 let t: HoldTestEnv;
+let comfy: TempDir;
+let FILES: CompanyFiles;
 let running = false;
 const hostTools = { isRunning: () => running } as unknown as HostToolManager;
-const FILES = {
-  ...HOST_TOOL_FILES,
-  hostTools: fakeComfyuiTools({ port: 1, dir: "/nonexistent-comfyui" }),
-};
 
 beforeEach(() => {
   running = false;
+  // ComfyUI は起こさない（道具が動いているかは hostTools の偽で決める）
+  comfy = tempDir();
+  FILES = { ...HOST_TOOL_FILES, hostTools: fakeComfyuiTools({ port: 1, dir: comfy.path }) };
   t = createHoldTestEnv(FILES);
 });
-afterEach(() => t.cleanup());
+afterEach(() => {
+  t.cleanup();
+  comfy.cleanup();
+});
 
 const deps = () => ({ ...t.deps, hostTools });
 
