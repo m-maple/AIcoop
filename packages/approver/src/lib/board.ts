@@ -82,6 +82,16 @@ export function classifyBoard(input: BoardInput): Board {
   if (input.setupReady === false) act.push({ kind: "setup", key: "setup" });
   if (input.warnings > 0) act.push({ kind: "warnings", key: "warnings", count: input.warnings });
 
+  // D-34：「CEOに聞いて自動で進める」で CEO に任せた元のタスク（その CEO のタスクが読めているもの）。
+  // CEO のタスクは手動（manual）で、source_task_id に元のタスクを持つ。CEO の assign_task で作ったもの
+  // （トリガー ceo）とは分ける。取り消した CEO のタスクは読まないので、元のタスクは対応待ちに戻る
+  const handedToCeo = new Set<string>();
+  for (const t of input.tasks) {
+    if (t.trigger_kind === "manual" && t.source_task_id !== null && t.status !== "cancelled") {
+      handedToCeo.add(t.source_task_id);
+    }
+  }
+
   const placed = new Set<string>();
   for (const t of input.tasks) {
     if (placed.has(t.id)) continue;
@@ -105,7 +115,7 @@ export function classifyBoard(input: BoardInput): Board {
         break;
       }
       default: {
-        if (!NEEDS_LOOK.has(t.status) || input.seen.has(t.id)) break;
+        if (!NEEDS_LOOK.has(t.status) || input.seen.has(t.id) || handedToCeo.has(t.id)) break;
         const at = endedAt(t);
         // 時刻が読めないものは、外さずに残す（拒否側：見落とさせない）
         if (at === null || input.now - at <= ACT_WINDOW_MS) {

@@ -177,6 +177,19 @@ export interface CeoMessageResponse {
   readonly task: TaskView;
 }
 
+/**
+ * `POST /tasks/{id}/ask-ceo`（「CEOに聞いて自動で進める」。5.8 の7、D-34）。本文は `{}`。
+ * 新しく作ったら 201 と `created: true`、まだ終わっていない同じもの（同じ元のタスクの CEO のタスク）が
+ * あれば 200 と `created: false` で、それを返す
+ */
+export interface AskCeoResponse {
+  readonly task: TaskView;
+  readonly created: boolean;
+}
+
+/** 「CEOに聞いて自動で進める」を押せるタスクの状態（5.8 の7 の対応待ちのタスク） */
+export const ASK_CEO_STATUSES: readonly TaskStatus[] = ["failed", "timeout", "done_without_report"];
+
 /** CEO に頼むメッセージの長さの上限（文字） */
 export const MAX_CEO_MESSAGE_CHARS = 2000;
 

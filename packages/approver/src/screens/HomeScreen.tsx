@@ -5,6 +5,7 @@
 import type { TaskView } from "@aicoop/shared/api";
 import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
+import { AskCeoButton, AskedForNote } from "../components/AskCeo.tsx";
 import { SafeText } from "../components/text.tsx";
 import {
   Badge,
@@ -129,6 +130,7 @@ function TaskCard({ task, lane }: { readonly task: TaskView; readonly lane: Lane
           <SafeText text={clip(task.result_summary, 160)} />
         </p>
       )}
+      <AskedForNote task={task} />
       {look && (
         <p className="board-actions">
           <a
@@ -137,6 +139,7 @@ function TaskCard({ task, lane }: { readonly task: TaskView; readonly lane: Lane
           >
             やり直す
           </a>
+          <AskCeoButton taskId={task.id} />
           <button type="button" className="button-small" onClick={() => board.markSeen(task.id)}>
             確認した
           </button>
@@ -245,6 +248,13 @@ export function HomeScreen() {
             {lane.title}（{board.loading ? "…" : b[lane.id].length}件）
           </h2>
           <p className="muted small">{lane.note}</p>
+          {lane.id === "act" && (board.status.data?.ceo ?? null) !== null && (
+            <p className="muted small">
+              うまくいかなかったタスクは「CEOに聞いて自動で進める」で CEO
+              に任せられます。準備・設定の警告・道具待ちと、判断待ちの承認は、CEO
+              にはできない（承認・設定の変更はあなただけ）ので、任せられません。
+            </p>
+          )}
           {!board.loading && b[lane.id].length === 0 ? (
             <p className="empty">{lane.empty}</p>
           ) : (
