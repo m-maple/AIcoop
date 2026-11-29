@@ -75,6 +75,8 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
   - [x] 依頼票（5.6、D-45・D-46。TK-1〜）：`request_department`、部長のレビュー（`review_decision` の `assign_to`）、トリガー `ticket`、`/work/inbox/<ticket_id>/` への複製、`reply_as: task`、スレッド、`GET /tickets` と承認アプリの稼働状況
   - [x] ホストの道具（5.12、D-47〜D-49。HT-1〜）：`host_tools.yaml` の ComfyUI の起動前の確認・起動・停止、CEO の `start_host_tool`・`stop_host_tool`、`get_status` の `host_tools`、オーナーの `POST /host-tools/{id}/start|stop`・`aicoop host-tool start|stop <id>`・承認アプリの (7)、`generate_image`（プリセット → `/work/images/<task_id>/`）、`host_tool_not_running` → `blocked_host_tool` → CEO のタスク → 起動で再開
   - [ ] 本物の ComfyUI（GPU）で `generate_image` を確かめる（HT-11）
+  - [x] P4 の完了条件 S-3・S-6 を本物の daemon で通す受け入れテスト（`daemon/p4-acceptance.test.ts`。偽の claude・偽の CEO・偽の ComfyUI・偽の SNS・ソフトウェアのパスキー）。デザイン部は srt の代わりに vm（P4-1）
+  - [ ] P4 の完了条件の残り：`srt` の箱と V-5（別の作業で行う）。そのあと S-3 のデザイン部を srt にして通し直す
   - [ ] `srt` の箱
   - [ ] V-8 の CEO の分：本物の Claude Code で、`--settings` の `permissions.deny` と `--allowedTools` が効き、道具ゲートの道具しか使えないことを確かめる（CE-3）
 - [ ] 本物のログインで仕事をさせての確かめ：V-1 の3、V-4 の仕事中のメモリ、V-7、V-8 のプラグイン・フックの禁止
@@ -601,3 +603,4 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | HT-11 | 本物の ComfyUI での確かめ | まだしていない。偽の ComfyUI（`testing/fake-comfyui.mjs`。`/system_stats`・`/prompt`・`/history`・`/view` だけ）を本物の起動のしかた（`host_tools.yaml` の `start`）で起こして確かめた。GPU は使っていない | 本物の ComfyUI の API の応答の細部（`history` の形など）は、実機で確かめる |
 | HT-12 | 画像の保存先の守り | 呼んだ部署の `/work/images/<task_id>/` の途中にリンクなどがあれば保存しない。ファイルは無いものだけを作る（TK-9 と同じ。残るリスクも同じ） | 呼んだ箱は、保存のあいだも動いている |
 | HT-13 | 承認アプリのホストの道具の画面 | 状態（記号と文）・起動した時刻と者（CEO なら社員 ID、オーナーなら「オーナー」）・理由。止まっている・確認に通らなかったときは「起動する」、動いている・起動中は「止める」。`GET /status` を読み直して見せる | 5.8 の4 (7) |
+| P4-1 | S-3 の受け入れのデザイン部の箱 | 設計書の例（6.3）では `srt` だが、`srt` の箱がまだないので `vm` で通した。SNS への投稿は、組み込みにないサービス（テストの中の `services/sns.yaml`、`sns.post.create` を `mode: hold`）で、6.3 の例の `x.post.create` の代わりにした | `srt` は別の作業。依頼票・ホストの道具・重い操作の流れは箱の種類によらない |
