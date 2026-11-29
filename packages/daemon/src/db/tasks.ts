@@ -184,6 +184,16 @@ export function listTasks(
   return filtered.orderBy(asc(tasks.createdAt), asc(tasks.id)).all();
 }
 
+/** 依頼票から作られたタスク（受け手のタスク・依頼元への返しのタスク。作られた順） */
+export function listTasksForTicket(db: StateDb, ticketId: string): Task[] {
+  return db.orm
+    .select()
+    .from(tasks)
+    .where(eq(tasks.ticketId, ticketId))
+    .orderBy(asc(tasks.createdAt), asc(tasks.id))
+    .all();
+}
+
 export interface TransitionOptions {
   readonly actor?: AuditActor;
   /** 失敗の理由（tasks.error）。監査ログには書かない */

@@ -7,6 +7,7 @@ import type {
   GrantStatusView,
   HoldStatus,
   TaskView,
+  TicketStatus,
   UsageStatus,
 } from "@aicoop/shared/api";
 
@@ -70,6 +71,15 @@ export const TRIGGER_LABELS: Readonly<Record<TriggerKind, string>> = {
   on_hold_resolved: "保留の結果",
   github: "GitHub",
   cron: "定時",
+};
+
+/** 依頼票の状態（5.6） */
+export const TICKET_STATUS_LABELS: Readonly<Record<TicketStatus, StatusLabel>> = {
+  pending_review: { label: "部長のレビュー待ち", symbol: "◷", tone: "muted" },
+  accepted: { label: "受け手が作業中", symbol: "▶", tone: "active" },
+  rejected: { label: "却下", symbol: "✕", tone: "muted" },
+  done: { label: "完了", symbol: "✓", tone: "ok" },
+  failed: { label: "うまく終わらなかった", symbol: "✕", tone: "bad" },
 };
 
 export const HOLD_STATUS_LABELS: Readonly<Record<HoldStatus, StatusLabel>> = {

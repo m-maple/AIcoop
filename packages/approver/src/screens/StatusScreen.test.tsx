@@ -6,6 +6,48 @@ import { renderApp } from "../testing/render.tsx";
 
 const PENDING = { "GET /holds": ok({ holds: [] }), "GET /grants": ok({ grants: [] }) };
 
+describe("5.6・9.2：稼働状況の部署間の依頼票", () => {
+  test("依頼票の状態（記号と文）・部署・目的・依頼したタスクへのリンク・部長のコメント", async () => {
+    renderApp({
+      hash: "#/status",
+      routes: {
+        ...PENDING,
+        "GET /status": ok(status()),
+        "GET /tasks": ok({ tasks: [] }),
+        "GET /tickets": ok({
+          tickets: [
+            {
+              id: id("k", 1),
+              from_group: "dev",
+              from_member: "dev-implementer",
+              from_task_id: id("t", 30),
+              from_thread: "release",
+              to_group: "marketing",
+              purpose: "リリースの告知文を2案",
+              context: "",
+              done_when: "md",
+              reply_as: "task",
+              depth: 1,
+              thread: `ticket-${id("k", 1)}`,
+              status: "rejected",
+              assigned_member: null,
+              manager_comment: "今週は手が空いていません",
+              created_at: "2026-11-28T00:00:00.000Z",
+              done_at: "2026-11-28T00:10:00.000Z",
+            },
+          ],
+        }),
+      },
+    });
+    const region = await screen.findByRole("region", { name: "部署間の依頼票" });
+    await waitFor(() => expect(region.textContent).toContain("リリースの告知文を2案"));
+    expect(region.textContent).toContain("✕ 却下");
+    expect(region.textContent).toContain("部署 dev → marketing");
+    expect(region.textContent).toContain("今週は手が空いていません");
+    expect(within(region).getByRole("link").getAttribute("href")).toBe(`#/tasks/${id("t", 30)}`);
+  });
+});
+
 describe("5.8 の4 (3) 稼働状況：箱・タスクの一覧", () => {
   test("箱（動いているもの・上限）とタスクの数、トリガー、警告", async () => {
     renderApp({

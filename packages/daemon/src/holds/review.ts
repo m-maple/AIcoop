@@ -22,6 +22,9 @@ import { type Grant, GrantStateError, getGrant, transitionGrant } from "../db/gr
 import { getHold, type Hold, HoldStateError, transitionHold } from "../db/holds.ts";
 import { writeTransaction } from "../db/open.ts";
 import { createTask, type Task } from "../db/tasks.ts";
+import { getTicket, type Ticket, TicketStateError, transitionTicket } from "../db/tickets.ts";
+import { deliverTicketRejection, rejectionReplyContext } from "../tickets/finish.ts";
+import { createTicketReplyTask, createTicketTask } from "../tickets/tasks.ts";
 import type { HoldDeps } from "./deps.ts";
 import { expireGrantIfDue, expireHoldIfDue } from "./expire.ts";
 import type { HoldSummary } from "./prepare.ts";
@@ -104,6 +107,8 @@ export interface ReviewDecisionInput {
   readonly itemId: string;
   readonly decision: "pass" | "reject";
   readonly comment: string;
+  /** 依頼票の pass のときは必須（受け手の部署の社員ID。5.6 の3） */
+  readonly assignTo?: string;
 }
 
 export type ReviewOutcome =
@@ -115,7 +120,88 @@ export type ReviewOutcome =
     };
 
 const NOT_YOURS =
-  "その項目は、あなたのレビューの対象ではありません（担当する部署の、部長のレビューを待っている保留・一時権限の申請だけを決められます）";
+  "その項目は、あなたのレビューの対象ではありません（担当する部署の、部長のレビューを待っている保留・一時権限の申請・依頼票だけを決められます）";
+
+type TicketDecision =
+  | { readonly ok: true; readonly ticket: Ticket; readonly taskCreated: boolean }
+  | Extract<ReviewOutcome, { ok: false }>;
+
+/**
+ * 5.6 の3・4：依頼票のレビュー（トランザクションの中で呼ぶ）。
+ * - 担当する部署（`manages`）が依頼先の、`pending_review` の依頼票だけ
+ * - pass は `assign_to` 必須。依頼先の部署の AI の社員で、この daemon で動かせる者だけ。
+ *   依頼票を `accepted` にして、受け手にトリガー `ticket` のタスクを作る
+ * - reject は `rejected`。`reply_as: task` なら依頼元に返しのタスクを作る（D-45）
+ */
+function decideTicket(
+  deps: HoldDeps,
+  config: CompanyConfig,
+  manages: string,
+  by: `manager:${string}`,
+  actor: `member:${string}`,
+  input: ReviewDecisionInput,
+): TicketDecision {
+  const ticket = getTicket(deps.db, input.itemId);
+  if (ticket === undefined || ticket.toGroup !== manages) {
+    return { ok: false, code: "not_allowed", message: NOT_YOURS };
+  }
+  if (ticket.status !== "pending_review") {
+    return {
+      ok: false,
+      code: "not_allowed",
+      message: `依頼票 ${ticket.id} は、もう部長のレビューを待っていません（状態：${ticket.status}）`,
+    };
+  }
+  if (input.decision === "reject") {
+    const after = transitionTicket(deps.db, ticket.id, {
+      from: ["pending_review"],
+      to: "rejected",
+      by,
+      actor,
+      managerComment: input.comment,
+    });
+    const reply = createTicketReplyTask(
+      deps,
+      config,
+      after,
+      "rejected",
+      rejectionReplyContext(after),
+    );
+    return { ok: true, ticket: after, taskCreated: reply !== null };
+  }
+  if (input.assignTo === undefined) {
+    return {
+      ok: false,
+      code: "invalid_input",
+      message: "依頼票を pass するときは、assign_to（受け手の社員ID）を書いてください",
+    };
+  }
+  const assignee = resolveMember(config, input.assignTo);
+  if (assignee === undefined || assignee.group.id !== ticket.toGroup) {
+    return {
+      ok: false,
+      code: "invalid_input",
+      message: `社員「${input.assignTo}」は、部署「${ticket.toGroup}」の AI の社員ではありません`,
+    };
+  }
+  if (!deps.canRun(config, assignee.id)) {
+    return {
+      ok: false,
+      code: "not_allowed",
+      message: `社員「${assignee.id}」は、この PC ではまだ動かせません。ほかの社員を選んでください`,
+    };
+  }
+  const after = transitionTicket(deps.db, ticket.id, {
+    from: ["pending_review"],
+    to: "accepted",
+    by,
+    actor,
+    managerComment: input.comment,
+    assignedMember: assignee.id,
+  });
+  createTicketTask(deps, config, after, assignee);
+  return { ok: true, ticket: after, taskCreated: true };
+}
 
 /** 5.3.3 の review_decision（入力の形は呼ぶ側で確かめてある） */
 export function reviewDecision(deps: HoldDeps, input: ReviewDecisionInput): ReviewOutcome {
@@ -128,15 +214,9 @@ export function reviewDecision(deps: HoldDeps, input: ReviewDecisionInput): Revi
   const by = `manager:${manager.id}` as const;
   const actor = `member:${manager.id}` as const;
 
-  if (isId(input.itemId, "ticket")) {
-    return {
-      ok: false,
-      code: "not_allowed",
-      message: "依頼票（k_）のレビューは、まだ使えません（P4 から）",
-    };
-  }
-
   const created = { task: false };
+  /** 却下した依頼票（トランザクションのあとで、依頼元に知らせのファイルを書く） */
+  let rejectedTicket: Ticket | null = null;
   let outcome: ReviewOutcome;
   try {
     outcome = writeTransaction(deps.db, (): ReviewOutcome => {
@@ -198,14 +278,26 @@ export function reviewDecision(deps: HoldDeps, input: ReviewDecisionInput): Revi
         });
         return { ok: true, itemId: grant.id, status: after.status };
       }
+      if (isId(input.itemId, "ticket")) {
+        const decided = decideTicket(deps, config, manages, by, actor, input);
+        if (!decided.ok) return decided;
+        if (decided.ticket.status === "rejected") rejectedTicket = decided.ticket;
+        if (decided.taskCreated) created.task = true;
+        return { ok: true, itemId: decided.ticket.id, status: decided.ticket.status };
+      }
       return {
         ok: false,
         code: "invalid_input",
-        message: "item_id は保留（h_...）か一時権限の申請（g_...）の ID にしてください",
+        message:
+          "item_id は保留（h_...）・一時権限の申請（g_...）・依頼票（k_...）の ID にしてください",
       };
     });
   } catch (error) {
-    if (error instanceof HoldStateError || error instanceof GrantStateError) {
+    if (
+      error instanceof HoldStateError ||
+      error instanceof GrantStateError ||
+      error instanceof TicketStateError
+    ) {
       return {
         ok: false,
         code: "not_allowed",
@@ -214,6 +306,7 @@ export function reviewDecision(deps: HoldDeps, input: ReviewDecisionInput): Revi
     }
     throw error;
   }
+  if (rejectedTicket !== null) deliverTicketRejection(deps, rejectedTicket);
   if (created.task) deps.onTaskCreated?.();
   deps.logger?.info(
     { manager: input.managerId, item: input.itemId, decision: input.decision, ok: outcome.ok },

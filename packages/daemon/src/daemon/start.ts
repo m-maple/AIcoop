@@ -66,6 +66,7 @@ import { createImageBuilds, type ImageBuildRunner } from "../setup/image-build.t
 import type { SpawnPty } from "../setup/pty.ts";
 import type { ReadinessHost } from "../setup/readiness.ts";
 import { createSetup } from "../setup/service.ts";
+import { settleOpenTickets, settleTicketForTask } from "../tickets/finish.ts";
 import { systemTimers, type TimerHandle, type Timers } from "../timers.ts";
 import {
   createGithubWebhookHandler,
@@ -391,6 +392,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       ...(options.fetch !== undefined && { fetch: options.fetch }),
       // 実行の中で作ったタスク（部長のレビュー・on_hold_resolved）を、すぐ順番待ちに乗せる
       onTaskCreated: () => scheduler.kick(),
+      // 5.6 の5・6：受け手のタスクが終わったら、依頼票を終える
+      onTaskFinished: (taskId) => settleTicketForTask(holdDeps, taskId),
     };
     // 保留・一時権限（P2）：オーナーの承認の対象・再送・期限
     const holdDeps: HoldDeps = {
@@ -733,6 +736,12 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         expireDue(holdDeps);
       } catch (error) {
         logger.error({ err: error }, "保留・一時権限の期限を確かめられませんでした");
+      }
+      // 取り消し・再起動で終わった受け手のタスクの依頼票を終える（5.6 の5・6）
+      try {
+        settleOpenTickets(holdDeps);
+      } catch (error) {
+        logger.error({ err: error }, "依頼票を終えられませんでした");
       }
       holdTimer = timers.setTimeout(checkHoldExpiry, HOLD_EXPIRY_INTERVAL_MS);
     };
