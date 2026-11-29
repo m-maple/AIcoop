@@ -137,6 +137,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends bubblewrap socat ripgrep
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          # Ubuntu の AppArmor の bwrap-userns-restrict は、bwrap の中の入れ子の名前空間から権限を外す
+          # （srt の seccomp の道具が動かない）ので、このランナーでは外す
+          if [ -f /etc/apparmor.d/bwrap-userns-restrict ]; then
+            sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict || true
+          fi
           bwrap --version
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
