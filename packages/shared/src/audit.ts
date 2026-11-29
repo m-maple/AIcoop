@@ -124,6 +124,11 @@ export interface AuditDataMap {
     readonly to: "active" | "revoked";
     readonly by: string;
   };
+  /**
+   * API（`POST /shutdown`）から制御サーバーを止めた（5.16 の2、D-74。subject は `daemon`）。止めた者と、
+   * 止まったあとで WSL のディストリも止めるか（D-75）
+   */
+  "daemon.stop": { readonly by: string; readonly wsl_distro_terminate: boolean };
   /** 保存期間で消した範囲（5.10 の5） */
   checkpoint: CheckpointData;
 }

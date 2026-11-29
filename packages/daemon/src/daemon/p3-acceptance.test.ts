@@ -304,6 +304,15 @@ describe("5.8 の2（P3：スマホ）・D-37：中継を通した端末の登�
     );
     expect((await mobile.post("/relay/register", {})).status).toBe(401);
   });
+
+  it("5.16 の2・D-67・D-74 拒否：スマホ（中継）からは「止める」の道は道がないもの（404）で、制御サーバーは止まらない", async () => {
+    expect((await mobile.get("/shutdown")).status).toBe(404);
+    const res = await mobile.post("/shutdown", {});
+    expect(res.status).toBe(404);
+    expect(res.json.error).toBe("not_found");
+    expect((await mobile.get("/status")).status).toBe(200);
+    expect((await api({ path: "/status" })).status).toBe(200);
+  });
 });
 
 describe("P3 の完了条件：S-1（メール作成AIの送信が保留になり、営業部長AIが pass、オーナーがスマホで承認したあとに1回だけ送られる）", () => {

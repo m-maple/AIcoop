@@ -12,6 +12,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { type ApiFailure, createApiClient } from "./api/client.ts";
+import { type ServerStopped, ServerStoppedScreen } from "./components/StopServer.tsx";
 import { ErrorBox } from "./components/ui.tsx";
 import { BoardProvider, useBoard } from "./lib/board-data.tsx";
 import { createSnapshotCache } from "./lib/cache.ts";
@@ -73,6 +74,8 @@ const NO_UPDATES: UpdateSignal = {
 export function App({ deps, update = NO_UPDATES }: { deps: AppDeps; update?: UpdateSignal }) {
   const [auth, setAuth] = useState<AuthState>({ kind: "checking" });
   const [reachable, setReachable] = useState(true);
+  // 5.16 の2・D-76：設定の画面の「止める」のあとは、最後の画面だけを出し、制御サーバーを読まない
+  const [stopped, setStopped] = useState<ServerStopped | null>(null);
   const cache = useMemo(() => createSnapshotCache(deps.storage), [deps.storage]);
 
   const api = useMemo(
@@ -120,10 +123,10 @@ export function App({ deps, update = NO_UPDATES }: { deps: AppDeps; update?: Upd
 
   // 届かないあいだは、ときどき確かめ直す
   useEffect(() => {
-    if (auth.kind !== "unreachable" || deps.pollMs === null) return;
+    if (auth.kind !== "unreachable" || deps.pollMs === null || stopped !== null) return;
     const timer = setInterval(() => void checkSession(), deps.pollMs);
     return () => clearInterval(timer);
-  }, [auth.kind, deps.pollMs, checkSession]);
+  }, [auth.kind, deps.pollMs, checkSession, stopped]);
 
   const endSession = useCallback(
     (reason: string) => {
@@ -159,6 +162,7 @@ export function App({ deps, update = NO_UPDATES }: { deps: AppDeps; update?: Upd
         setAuth({ kind: "logged_out", reason: "ログアウトしました" });
       },
       endSession,
+      serverStopped: setStopped,
     }),
     [api, deps, cache, reachable, auth, endSession],
   );
@@ -167,8 +171,32 @@ export function App({ deps, update = NO_UPDATES }: { deps: AppDeps; update?: Upd
 
   return (
     <AppContext.Provider value={ctx}>
-      <Shell auth={auth} route={route} update={update} onRetry={checkSession} />
+      {stopped !== null ? (
+        <StoppedShell done={stopped} />
+      ) : (
+        <Shell auth={auth} route={route} update={update} onRetry={checkSession} />
+      )}
     </AppContext.Provider>
+  );
+}
+
+/** 「止める」のあと（D-76）：ナビゲーション・警告・読み直しのない、最後の画面だけ */
+function StoppedShell({ done }: { done: ServerStopped }) {
+  useEffect(() => {
+    document.title = "AIcoop 承認（止めました）";
+  }, []);
+  return (
+    <>
+      <header className="header">
+        <p className="brand">
+          <img src={`${import.meta.env.BASE_URL}icon.svg`} alt="" width="28" height="28" />
+          <span>AIcoop 承認</span>
+        </p>
+      </header>
+      <main id="main" tabIndex={-1}>
+        <ServerStoppedScreen done={done} />
+      </main>
+    </>
   );
 }
 

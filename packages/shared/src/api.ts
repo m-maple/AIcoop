@@ -344,9 +344,21 @@ export interface UsageResponse {
   readonly usage: UsageView | null;
 }
 
-/** `POST /shutdown`（aicoop stop。動いている実行を止めてから終わる） */
+/**
+ * `POST /shutdown`（aicoop stop・承認アプリの「止める」。動いている実行を止めてから終わる。5.16 の2、D-67・D-74）。
+ * `wsl_distro` は、止まったあとであわせて止める WSL のディストリ（D-75。PC のブラウザから止めたときだけ）
+ */
 export interface ShutdownResponse {
   readonly ok: true;
+  readonly wsl_distro: string | null;
+}
+
+/** `GET /shutdown`（承認アプリの「止める」の確かめの窓に出すこと。D-74） */
+export interface ShutdownInfoResponse {
+  /** 制御サーバーが WSL2 の中で動いているか（もう一度開く案内をスタートメニューにする） */
+  readonly wsl: boolean;
+  /** PC のブラウザから止めたときに、あわせて止める WSL のディストリ（D-75）。止めないなら null */
+  readonly wsl_distro: string | null;
 }
 
 // =============================================================================
