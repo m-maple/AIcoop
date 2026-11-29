@@ -114,6 +114,37 @@ export function extractLoginUrl(raw: string): string | null {
   return found;
 }
 
+// ---- Claude が出したエラー（準備の画面。5.14 の3の2） ----
+
+/** Claude Code の画面でエラーの行の頭に付く印（考え中の ✻ ✶ * ✢ · とは別） */
+const ERROR_MARK = "✘";
+const MAX_ERROR_CHARS = 300;
+const TOKEN_LIKE = /sk-ant-[A-Za-z0-9_-]+/g;
+const PRESS_ENTER = /Press\s*Enter/i;
+const NOT_PRINTABLE = /[\p{Cc}\p{Cf}]/gu;
+
+/**
+ * 画面の記録から、Claude Code が出したエラーの文言（✘ の行）を取り出す。描き直されたときは最後のもの。
+ * setup-token はコードを受け付けないと、終わらずに「Press Enter to retry」で待つので、
+ * 呼ぶ側はこれで失敗を知る。トークンの形の文字列は伏せ、制御文字を除き、300文字で切る。無ければ null
+ */
+export function extractSetupTokenError(raw: string): string | null {
+  const text = visibleText(raw);
+  const at = text.lastIndexOf(ERROR_MARK);
+  if (at < 0) return null;
+  const end = text.indexOf("\n", at);
+  let line = text
+    .slice(at + ERROR_MARK.length, end < 0 ? undefined : end)
+    .replace(NOT_PRINTABLE, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const press = line.search(PRESS_ENTER);
+  if (press >= 0) line = line.slice(0, press).trim();
+  line = line.replace(TOKEN_LIKE, "sk-ant-…（伏せました）");
+  if (line === "") return null;
+  return line.length > MAX_ERROR_CHARS ? `${line.slice(0, MAX_ERROR_CHARS)}…` : line;
+}
+
 // ---- 擬似端末で動かす argv ----
 
 function shellQuote(value: string): string {

@@ -18,13 +18,16 @@
 
 ## 使い方（P1）
 
-必要なもの：Node.js 24 LTS、pnpm 11。vm の箱を動かすには、Linux（KVM が使えること）か macOS と、QEMU。
+必要なもの：Node.js 24 LTS、pnpm 11、Claude Code（公式のネイティブ版）。vm の箱を動かすには、Linux（KVM が使えること）か macOS と、QEMU。
 Linux では、イメージを作る道具（`mke2fs`・`cpio`・`lz4`）も要ります（Debian・Ubuntu なら `sudo apt install qemu-system-x86 e2fsprogs cpio lz4`）。足りないものは `aicoop check` が教えます。
+Claude Code は、制御サーバーと同じ場所に入れます（`curl -fsSL https://claude.ai/install.sh | bash`。`~/.local/bin/claude` に入ります）。Claude へのログイン（`claude setup-token`）は、制御サーバーがこの `claude` を動かして行います。
 
 Windows では、WSL2 の中で動かします（設計書 4.3。Windows 11 の WSL2 で箱が動くことを確かめました。16章 V-3）。
 
 1. 管理者のターミナルで `wsl --install` を実行し、再起動して、Ubuntu のユーザー名とパスワードを決める
 2. Ubuntu の中で、上の apt のパッケージと Node.js 24・pnpm 11 を入れ、`sudo usermod -aG kvm $USER` のあと、Windows 側で `wsl --shutdown` して開き直す
+   - **Claude Code も Ubuntu の中に入れる**（`curl -fsSL https://claude.ai/install.sh | bash`）。Windows に入っている `claude` は、WSL の中の制御サーバーからは使えません（準備の画面で「claude コマンドが見つかりません」と出ます）
+   - `apt` が `archive.ubuntu.com` で止まるときは、Canonical のサーバーに届いていないことがあります。国内のミラー（`ftp.udx.icscoe.jp`・`ftp.riken.jp` など）に切り替えると入れられます
 3. リポジトリは Ubuntu の中（`~/AIcoop` など）に clone する。`/mnt/c/...`（Windows の C ドライブ）は読み書きが遅い。設定の置き場所（`AICOOP_HOME`）も `/mnt/c` に置かない（既定では `chmod 600` が効かず、`secrets.json` の確かめ（E-008）で止まる）
 4. （ランチャーを使うなら）`aicoop` コマンドを Ubuntu の `/usr/local/bin` に置き、Windows 側で `scripts/windows/install.ps1` を実行する（下の「Windows のランチャー」）
 
@@ -48,6 +51,8 @@ pnpm --filter @aicoop/approver build   # 承認アプリを作る（初めての
 powershell -ExecutionPolicy Bypass -File \\wsl.localhost\Ubuntu\home\<ユーザー>\AIcoop\scripts\windows\install.ps1
 # 既定のディストリ・既定のユーザーでないときは -Distro Ubuntu -User <ユーザー> を足す
 ```
+
+- `-Distro` を付けなければ、WSL の既定のディストリを使います。Docker Desktop を入れた PC では既定が `docker-desktop` になっていることが多いので、そのときは、ほかの Linux が1つだけならそれを選んで知らせます（2つ以上あれば、`-Distro` で指定してもらいます）。
 
 - 入れるもの：ランチャー（`%LOCALAPPDATA%\AIcoop\aicoop-launcher.ps1`）、スタートメニューの「AIcoop」、ログオン時の自動起動のタスク「AIcoop 自動起動」（あれば置き換えます）。
 - 自動起動は、WSL の中で `aicoop start --autostart` を動かします。設定（`~/.aicoop/aicoop.yaml`）がなければ何もせず、動いていれば何もせず、そうでなければ起動して `~/.aicoop/logs/autostart.log` に書きます。
@@ -95,6 +100,7 @@ aicoop pair --local                    # この PC のブラウザを端末と�
 ```
 
 - いちばん簡単なのは、ランチャー（Windows はスタートメニューの「AIcoop」、macOS・Linux は `aicoop open`）から開き、出てくる「準備」の画面で上から順に進めることです（設計書 5.14 の3）。会社の名前 → Claude へのログイン（ボタンで開いたブラウザでログインし、出たコードを貼る）→ GitHub の資格と触ってよいリポジトリ → 箱のイメージ、の順に、ターミナルを開かずに用意できます。設定・資格を変えるものは、どれもパスキーで署名してから保存します。準備の画面は、ナビの「準備」から何度でも開き直せます。
+- Claude へのログインは、ボタンを押すたびに新しい URL を作ります。前に開いたタブの URL で出たコードは使えません。Claude がコードを受け付けなかったときは、その理由（Claude の文言）を出して止めるので、もう一度「Claude にログインする」から始めてください。それでもうまくいかないときは、制御サーバーと同じ場所（Windows なら Ubuntu の中）のターミナルで `claude setup-token` を実行し、出たトークンを「資格」の画面で ID `anthropic`・種類「Claude のトークン（anthropic_oauth）」として登録できます。
 - `aicoop open` なら、ここまでを1つで行います（設定がなければ雛形を作り、制御サーバーを起動し、端末がなければコードを入れた URL をブラウザで開いて登録から始め、あれば承認アプリを開きます。ブラウザは macOS は `open`、Linux は `xdg-open`、WSL は `wslview` があれば開き、なければ URL を出します）。
 - そのあとは `http://localhost:7070/app/` を開き、パスキーでログインします。`127.0.0.1` ではパスキーを使えないので、`localhost` で開いてください。
 - 画面：承認待ち（期限の近いものから）・承認待ちの詳細（要約・部長のコメント・元のリクエスト全体）・稼働状況（手動のタスクもここから）・利用枠・記録（監査ログ）・端末。

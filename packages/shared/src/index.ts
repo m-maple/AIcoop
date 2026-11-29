@@ -114,6 +114,7 @@ export {
 export {
   extractLoginUrl,
   extractSetupToken,
+  extractSetupTokenError,
   isClaudeLoginUrl,
   setupTokenArgv,
   visibleText,

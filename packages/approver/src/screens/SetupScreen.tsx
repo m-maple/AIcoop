@@ -25,7 +25,7 @@ import {
   type SetupResponse,
   type SetupStepId,
 } from "@aicoop/shared/api";
-import { type ReactNode, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
 import { ConfigChangeReview, SecretChangeReview } from "../components/ChangeReview.tsx";
 import { SafeText } from "../components/text.tsx";
@@ -289,6 +289,20 @@ function ClaudeLogin({
   const [problem, setProblem] = useState<string | null>(null);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
   const [busy, setBusy] = useState<null | "start" | "code" | "cancel">(null);
+
+  // 制御サーバーで終わった（失敗・取り消し・期限切れ）ログインは、読み直したときにこの画面にも反映する。
+  // コードを渡して失敗したあとに、終わったログインの入力欄を残して、そこへコードを渡させないため
+  useEffect(() => {
+    if (
+      initial !== null &&
+      login !== null &&
+      initial.id === login.id &&
+      LOGIN_DONE_STATES.has(initial.state) &&
+      !LOGIN_DONE_STATES.has(login.state)
+    ) {
+      setLogin(initial);
+    }
+  }, [initial, login]);
 
   const run = async (kind: "start" | "code" | "cancel", call: () => Promise<ClaudeLoginView>) => {
     setBusy(kind);

@@ -285,6 +285,24 @@ describe("5.14 の3の2：Claude へのログイン", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("何も登録していません");
   });
 
+  test("コードを渡して失敗したら、制御サーバーの状態に合わせて入力欄を閉じ、もう一度始めるボタンを出す（終わったログインにコードを渡させない）", async () => {
+    const { api } = setup({ setup: setupResponse({ claude_login: loginView() }) });
+    const message =
+      "Claude がコードを受け付けませんでした（OAuth error: That code wasn't accepted.）。何も登録していません。もう一度始めてください";
+    api.on(`POST /setup/claude-login/${LOGIN_ID}/code`, fail(422, "login_failed", message));
+    const input = await screen.findByRole("textbox", { name: "ブラウザに出たコード" });
+    // 失敗したあとに読み直すと、制御サーバーではこのログインはもう終わっている
+    api.on(
+      "GET /setup",
+      ok(setupResponse({ claude_login: loginView({ state: "failed", url: null, message }) })),
+    );
+    fireEvent.change(input, { target: { value: CODE } });
+    fireEvent.click(screen.getByRole("button", { name: "コードを渡す" }));
+    expect(await screen.findByRole("button", { name: "Claude にログインする" })).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: "ブラウザに出たコード" })).toBeNull();
+    expect(screen.getAllByText(/That code wasn't accepted/).length).toBeGreaterThan(0);
+  });
+
   test("取り消せる。終わったログイン（10分の取り消しなど）の理由を出し、もう一度始められる", async () => {
     const { api } = setup({ setup: setupResponse({ claude_login: loginView() }) });
     api.on(
