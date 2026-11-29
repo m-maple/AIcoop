@@ -50,6 +50,8 @@ import { expireDue } from "../holds/expire.ts";
 import { pruneResolvedHoldFiles } from "../holds/prune.ts";
 import { recoverReplays } from "../holds/replay.ts";
 import { createHoldTargets } from "../holds/targets.ts";
+import { handleBlockedTask, requeueBlocked } from "../host-tools/blocked.ts";
+import { createHostToolManager, type HostToolManager } from "../host-tools/manager.ts";
 import { createDaemonLogger, type LineStream, pruneOldLogs } from "../log.ts";
 import { type DesktopNotifier, NO_DESKTOP_NOTIFIER } from "../notify/desktop.ts";
 import { startDesktopNotifications } from "../notify/watch.ts";
@@ -275,6 +277,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
   let drivers: BoxDrivers;
   let approvalTargets: ApprovalTargets;
   let stopSetup: () => Promise<void> = async () => {};
+  let hostTools: HostToolManager;
 
   try {
     // 3. ログ・state.db
@@ -377,17 +380,30 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         // 5.11：CEO（箱なし）はホストの claude を動かす
         none: createHostDriver(),
       } satisfies BoxDrivers);
+    // 5.12：ホストの道具。起動したら、道具待ちのタスクを順番待ちに戻す
+    hostTools = createHostToolManager({
+      db,
+      paths,
+      config: () => config,
+      logger,
+      now,
+      onRunning: (id) => requeueBlocked(holdDeps, id),
+    });
     const env: RunEnvironment = {
       db,
       paths,
       drivers,
+      hostTools,
       logger,
       now,
       ...(options.fetch !== undefined && { fetch: options.fetch }),
       // 実行の中で作ったタスク（部長のレビュー・on_hold_resolved）を、すぐ順番待ちに乗せる
       onTaskCreated: () => scheduler.kick(),
-      // 5.6 の5・6：受け手のタスクが終わったら、依頼票を終える
-      onTaskFinished: (taskId) => settleTicketForTask(holdDeps, taskId),
+      // 5.6 の5・6：受け手のタスクが終わったら、依頼票を終える。5.12 の6：道具待ちなら CEO に頼む
+      onTaskFinished: (taskId) => {
+        settleTicketForTask(holdDeps, taskId);
+        handleBlockedTask({ ...holdDeps, hostTools }, taskId);
+      },
     };
     // 保留・一時権限（P2）：オーナーの承認の対象・再送・期限
     const holdDeps: HoldDeps = {
@@ -493,6 +509,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
           await scheduler.stop(
             options.stopTimeoutMs === undefined ? {} : { timeoutMs: options.stopTimeoutMs },
           );
+          // 5.12：制御サーバーが起こしたホストの道具も止める（HT-5）
+          await hostTools.stopAll();
           await closeApiServer(server);
           // 準備の画面の Claude へのログイン（setup-token）と、イメージを作るのを止める
           await stopSetup();
@@ -637,6 +655,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         setTimeout(() => void stop(), 0);
       },
       approvals,
+      hostTools,
       approverDir: options.approverDir ?? defaultApproverDir(),
       settings,
       setup,

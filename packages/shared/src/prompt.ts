@@ -401,7 +401,11 @@ export function buildCeoToolsAndRules(input: CeoToolsAndRulesInput): string {
     "- あなたは CEO です。箱の外（オーナーの PC）で動きますが、ファイルを読む・書く、コマンドを動かす、Web を読む、といった道具はありません。使えるのは、下の AIcoop の道具だけです。",
     "- 外のサービス（GitHub・メールなど）は、自分では使えません。仕事は `mcp__aicoop__assign_task` で部署に振ってください。",
     "- 承認、資格の付与、ルールや設定の変更は、あなたにはできません。それが要るときは、オーナーに頼むことを `mcp__aicoop__report_result` の `summary` に書いてください。",
-    "- ホストの道具（ComfyUI など）の起動・停止は、まだ使えません。",
+    ...(input.tools.includes("start_host_tool")
+      ? [
+          "- ホストの道具（ComfyUI など。オーナーが host_tools.yaml に登録したもの）は、`mcp__aicoop__start_host_tool`・`mcp__aicoop__stop_host_tool` で起動・停止できます。GPU などの PC の資源を使うので、要るときだけ起動し、使い終わったら止めてください。社員の仕事が「ComfyUIの起動が必要」で止まっていたら、起動すると、その仕事は自動で続きから始まります。",
+        ]
+      : []),
     "",
     "## AIcoop の道具",
     "",

@@ -3,7 +3,8 @@
  *
  * - 見せるのは役職 `ceo` の社員だけ（5.3.1：見せない道具は一覧に出ず、呼べない）。CEO には
  *   `request_access`・`list_my_holds`・`review_decision` を見せない（hold-tools.ts）
- * - `start_host_tool`・`stop_host_tool`（5.12）は、ホストの道具がまだないので出さない（CE-1）
+ * - `start_host_tool`・`stop_host_tool`（5.12）：host_tools.yaml に登録したホストの道具を起動・停止する。
+ *   起動は、running・refused・stopped のどれかになるまで待って結果を返す
  * - CEO にできるのは、仕事を振る・状態を見る・結果を読む・報告することだけ。承認・資格・設定の変更・
  *   シェルの道具はない（5.11 の6）
  * - `read_task_result` が返すタスクの中身は、社員（乗っ取られうる箱の中）や外の人が書いた文章なので、
@@ -32,6 +33,7 @@ import { tasks } from "../db/schema.ts";
 import { createTask, getTask, listTasks, type Task, taskResultFiles } from "../db/tasks.ts";
 import { getUsageState } from "../db/usage.ts";
 import { safeSegments, walkToFile } from "../files/safe-files.ts";
+import type { HostToolInfo, HostToolManager } from "../host-tools/manager.ts";
 import type { AicoopPaths } from "../paths.ts";
 import { hasUnsafeChar } from "./report-result.ts";
 import type { GatewayTool, GatewayToolResult } from "./server.ts";
@@ -49,9 +51,11 @@ const THREAD = /^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]{1,200}$/u;
 const CEO_GROUP = "ceo";
 const EXECUTIVES = "executives";
 
-/** CEO の役職に見せる道具の名前（report_result を除く。5.11 の3。ホストの道具は CE-1） */
+/** CEO の役職に見せる道具の名前（report_result を除く。5.11 の3） */
 export function ceoToolNamesFor(roleId: string): string[] {
-  return roleId === "ceo" ? ["assign_task", "get_status", "read_task_result"] : [];
+  return roleId === "ceo"
+    ? ["assign_task", "get_status", "read_task_result", "start_host_tool", "stop_host_tool"]
+    : [];
 }
 
 export interface CeoToolsContext {
@@ -70,6 +74,8 @@ export interface CeoToolsContext {
   readonly active: () => boolean;
   /** タスクを作ったら順番待ちを見直す */
   readonly onTaskCreated?: () => void;
+  /** ホストの道具（5.12）。なければ start_host_tool・stop_host_tool は not_allowed */
+  readonly hostTools?: HostToolManager;
   readonly logger?: Logger;
 }
 
@@ -86,7 +92,69 @@ const invalid = (message: string): GatewayToolResult => ({
 
 export function ceoTools(ctx: CeoToolsContext): GatewayTool[] {
   if (ceoToolNamesFor(ctx.roleId).length === 0) return [];
-  return [assignTaskTool(ctx), getStatusTool(ctx), readTaskResultTool(ctx)];
+  return [
+    assignTaskTool(ctx),
+    getStatusTool(ctx),
+    readTaskResultTool(ctx),
+    hostToolTool(ctx, "start"),
+    hostToolTool(ctx, "stop"),
+  ];
+}
+
+// ---- start_host_tool・stop_host_tool（5.12 の2） ----
+
+function hostToolTool(ctx: CeoToolsContext, action: "start" | "stop"): GatewayTool {
+  return {
+    name: `${action}_host_tool`,
+    description:
+      action === "start"
+        ? "ホストの道具（host_tools.yaml に登録したもの。v1 では comfyui）を起動し、動き始めるまで待って結果を返します。起動する前の確認に通らなければ起動しません（refused）。"
+        : "ホストの道具を停止します。",
+    inputSchema: {
+      type: "object",
+      properties: { name: { type: "string", description: "道具の ID（例：comfyui）" } },
+      required: ["name"],
+      additionalProperties: false,
+    },
+    async call(args) {
+      if (!ctx.active()) return notActive;
+      const a = objectArgs(args, ["name"]);
+      if (typeof a === "string") return invalid(a);
+      const manager = ctx.hostTools;
+      const ids = manager?.ids() ?? [];
+      if (typeof a.name !== "string" || !ids.includes(a.name)) {
+        return invalid(
+          `name は登録されているホストの道具の ID にしてください（${ids.join("・") || "登録なし"}）`,
+        );
+      }
+      if (manager === undefined) return notActive;
+      const by = `member:${ctx.memberId}` as const;
+      const after =
+        action === "start" ? await manager.start(a.name, by) : await manager.stop(a.name, by);
+      ctx.logger?.info(
+        { tool: a.name, status: after.status },
+        `CEO がホストの道具を${action === "start" ? "起動" : "停止"}しました`,
+      );
+      if (action === "start" && after.status !== "running") {
+        return {
+          ok: false,
+          code: "not_allowed",
+          message: `ホストの道具「${a.name}」を起動できませんでした（${after.status}）：${after.message ?? "理由は分かりません"}。オーナーに伝えてください`,
+        };
+      }
+      return { ok: true, value: { ok: true, ...hostToolView(after) } };
+    },
+  };
+}
+
+function hostToolView(t: HostToolInfo) {
+  return {
+    name: t.id,
+    status: t.status,
+    started_at: t.startedAt,
+    started_by: t.startedBy,
+    message: t.message,
+  };
 }
 
 function guarded(ctx: CeoToolsContext, fn: (args: unknown) => GatewayToolResult) {
@@ -341,8 +409,11 @@ function getStatusTool(ctx: CeoToolsContext): GatewayTool {
               ? null
               : { status: usage.status, resets_at: usage.resetsAt, utilization: usage.utilization },
           host_tools: {
-            available: false,
-            message: "ホストの道具（ComfyUI など）は、まだ使えません",
+            available: (ctx.hostTools?.ids().length ?? 0) > 0,
+            tools: (ctx.hostTools?.list() ?? []).map(hostToolView),
+            ...((ctx.hostTools?.ids().length ?? 0) === 0 && {
+              message: "ホストの道具は登録されていません（host_tools.yaml）",
+            }),
           },
         },
       };
