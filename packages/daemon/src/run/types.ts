@@ -35,6 +35,11 @@ export interface RunEnvironment {
    * daemon が1分ごとに拾う
    */
   readonly onTaskFinished?: (taskId: string) => void;
+  /**
+   * その部署の箱が動いている（かもしれない）か（SEC-1）。daemon は、その部署のタスクを順番待ちから取り出してから、
+   * 実行が終わって外すまでを「動いている」とする（CEO の none は数えない）。渡されなければ、動いているものとして扱う
+   */
+  readonly groupBusy?: (groupId: string) => boolean;
   /** ホストの道具（5.12）。なければ generate_image は動いていないものとして扱う */
   readonly hostTools?: HostToolManager;
 }

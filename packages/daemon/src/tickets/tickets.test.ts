@@ -489,4 +489,109 @@ describe("5.6 の5・6：受け手が終えたら、ファイルを依頼元の 
     expect(settleTicketForTask(t.deps, reply.id)).toBe(false);
     expect(getTicket(t.db, ticketId)?.status).toBe("done");
   });
+
+  // SEC-1・SEC-2（セキュリティレビュー H-3）：依頼元の箱が動いているあいだに依頼元の作業フォルダへ書くと、
+  // 箱の中から途中のフォルダをリンクに差し替えられて、作業フォルダの外に書いてしまう
+  const staged = (group: string, ...rest: string[]) => join(t.paths.inboxStage(group), ...rest);
+
+  it("SEC-2・拒否：依頼元の箱が動いていれば、結果のファイルは依頼元の作業フォルダに書かず、制御サーバーの state/inbox に置く。止まったら見直しで届ける", () => {
+    const { ticketId, task } = accepted("task");
+    put("marketing", "告知文.md", "新機能が出ました");
+    put("marketing", "drafts/b.md", "案B");
+    finishTask(task.id, "done", ["告知文.md", "drafts/b.md"]);
+    t.busy.add("dev");
+    expect(settleTicketForTask(t.deps, task.id)).toBe(true);
+    expect(getTicket(t.db, ticketId)?.status).toBe("done");
+    expect(existsSync(work("dev", "inbox", ticketId))).toBe(false);
+    expect(readFileSync(staged("dev", ticketId, "drafts", "b.md"), "utf8")).toBe("案B");
+    // 返しのタスクの背景には、届く先（依頼元の箱の中のパス）を書く
+    const reply = listTasks(t.db).find((x) => x.memberId === "dev-implementer" && x.ticketId);
+    expect(reply?.context).toContain(`/work/inbox/${ticketId}/drafts/b.md`);
+
+    // まだ動いているあいだの見直しでも書かない
+    settleOpenTickets(t.deps);
+    expect(existsSync(work("dev", "inbox", ticketId))).toBe(false);
+
+    t.busy.delete("dev");
+    settleOpenTickets(t.deps);
+    expect(readFileSync(work("dev", "inbox", ticketId, "告知文.md"), "utf8")).toBe(
+      "新機能が出ました",
+    );
+    expect(readFileSync(work("dev", "inbox", ticketId, "drafts", "b.md"), "utf8")).toBe("案B");
+    expect(existsSync(staged("dev", ticketId))).toBe(false);
+  });
+
+  it("SEC-2・拒否：却下・失敗の知らせ（AICOOP_TICKET.md）も、依頼元の箱が動いているあいだは書かない", () => {
+    const asked = ask(taskFor("dev-implementer"), { to: "marketing", ...basic });
+    if (!asked.ok) throw new Error();
+    const failed = accepted("file");
+    t.busy.add("dev");
+    reviewDecision(t.deps, {
+      managerId: "mgr-marketing",
+      itemId: asked.ticket.id,
+      decision: "reject",
+      comment: "今週は手が空いていません",
+    });
+    finishTask(failed.task.id, "failed");
+    settleTicketForTask(t.deps, failed.task.id);
+    expect(getTicket(t.db, asked.ticket.id)?.status).toBe("rejected");
+    expect(getTicket(t.db, failed.ticketId)?.status).toBe("failed");
+    for (const id of [asked.ticket.id, failed.ticketId]) {
+      expect(existsSync(work("dev", "inbox", id)), id).toBe(false);
+      expect(existsSync(staged("dev", id, TICKET_NOTICE_FILE)), id).toBe(true);
+    }
+
+    t.busy.delete("dev");
+    settleOpenTickets(t.deps);
+    expect(
+      readFileSync(work("dev", "inbox", asked.ticket.id, TICKET_NOTICE_FILE), "utf8"),
+    ).toContain("今週は手が空いていません");
+    expect(existsSync(work("dev", "inbox", failed.ticketId, TICKET_NOTICE_FILE))).toBe(true);
+  });
+
+  it("SEC-3・拒否：見直しは、受け手の部署の箱が動いているあいだ、受け手が done の依頼票を終えない（受け手の作業フォルダを読まない）。失敗したものは終える", () => {
+    const done = accepted("file");
+    const cancelled = accepted("file");
+    put("marketing", "a.md", "a");
+    finishTask(done.task.id, "done", ["a.md"]);
+    transitionTask(t.db, cancelled.task.id, "cancelled");
+    t.busy.add("marketing");
+    expect(settleOpenTickets(t.deps)).toBe(1);
+    expect(getTicket(t.db, done.ticketId)?.status).toBe("accepted");
+    expect(getTicket(t.db, cancelled.ticketId)?.status).toBe("failed");
+    expect(existsSync(staged("dev", done.ticketId))).toBe(false);
+
+    t.busy.delete("marketing");
+    expect(settleOpenTickets(t.deps)).toBe(1);
+    expect(getTicket(t.db, done.ticketId)?.status).toBe("done");
+    expect(readFileSync(work("dev", "inbox", done.ticketId, "a.md"), "utf8")).toBe("a");
+  });
+
+  it("SEC-1・拒否：箱が動いているかを知る手段（groupBusy）がなければ、動いているものとして扱う", () => {
+    const { groupBusy: _, ...deps } = t.deps;
+    const { ticketId, task } = accepted("file");
+    put("marketing", "a.md", "a");
+    finishTask(task.id, "done", ["a.md"]);
+    expect(settleTicketForTask(deps, task.id)).toBe(true);
+    settleOpenTickets(deps);
+    expect(existsSync(work("dev", "inbox", ticketId))).toBe(false);
+    expect(existsSync(staged("dev", ticketId, "a.md"))).toBe(true);
+  });
+
+  it("SEC-2・拒否：state/inbox から届けるときも、依頼元の /work/inbox がリンクなら届けず、リンクの先に書かない", () => {
+    const { ticketId, task } = accepted("file");
+    put("marketing", "a.md", "a");
+    finishTask(task.id, "done", ["a.md"]);
+    t.busy.add("dev");
+    settleTicketForTask(t.deps, task.id);
+    const outside = join(t.tmp.path, "outside");
+    mkdirSync(outside);
+    mkdirSync(work("dev"), { recursive: true });
+    // Windows でも作れるフォルダのリンク（POSIX では type は無視される）
+    symlinkSync(outside, work("dev", "inbox"), "junction");
+    t.busy.delete("dev");
+    settleOpenTickets(t.deps);
+    expect(existsSync(join(outside, ticketId))).toBe(false);
+    expect(existsSync(staged("dev", ticketId))).toBe(false);
+  });
 });

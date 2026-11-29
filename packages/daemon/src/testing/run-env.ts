@@ -47,6 +47,8 @@ export interface TestRunEnv {
   readonly logs: string[];
   /** startRun に渡す環境（テストで drivers などを替えてよい） */
   env: RunEnvironment;
+  /** 箱が動いている部署（`env.groupBusy` が true を返す。SEC-1）。はじめは空 */
+  readonly busy: Set<string>;
   /** 順番待ち（queued）のタスクを作る */
   queueTask(input: Partial<NewTaskInput> & { readonly memberId: string }): Task;
   /** 設定ファイルを書き直して読み直す */
@@ -72,11 +74,13 @@ export function createTestRunEnv(options: TestRunEnvOptions = {}): TestRunEnv {
       token: options.anthropicToken ?? TEST_ANTHROPIC_TOKEN,
     });
   }
+  const busy = new Set<string>();
   const env: RunEnvironment = {
     db,
     paths,
     drivers: { vm: driver },
     logger,
+    groupBusy: (groupId) => busy.has(groupId),
     fetch:
       options.fetch ??
       (async () => {
@@ -93,6 +97,7 @@ export function createTestRunEnv(options: TestRunEnvOptions = {}): TestRunEnv {
     driver,
     logs,
     env,
+    busy,
     queueTask(input) {
       const groupId =
         input.groupId ??

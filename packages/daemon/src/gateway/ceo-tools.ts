@@ -13,7 +13,7 @@
  *
  * 引数は CEO（Z2：半分だけ信頼する）から来る。型・上限に合わないものは invalid_input にする。
  */
-import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { closeSync, fstatSync, readSync } from "node:fs";
 import {
   type CompanyConfig,
   fenceExternalText,
@@ -32,7 +32,7 @@ import type { StateDb } from "../db/open.ts";
 import { tasks } from "../db/schema.ts";
 import { createTask, getTask, listTasks, type Task, taskResultFiles } from "../db/tasks.ts";
 import { getUsageState } from "../db/usage.ts";
-import { safeSegments, walkToFile } from "../files/safe-files.ts";
+import { openSameFile, safeSegments, walkToFileStat } from "../files/safe-files.ts";
 import type { HostToolInfo, HostToolManager } from "../host-tools/manager.ts";
 import type { AicoopPaths } from "../paths.ts";
 import { hasUnsafeChar } from "./report-result.ts";
@@ -76,8 +76,17 @@ export interface CeoToolsContext {
   readonly onTaskCreated?: () => void;
   /** ホストの道具（5.12）。なければ start_host_tool・stop_host_tool は not_allowed */
   readonly hostTools?: HostToolManager;
+  /**
+   * その部署の箱が動いている（かもしれない）か（SEC-1・SEC-4）。動いているあいだは、その部署の作業フォルダの
+   * ファイルの中身を読まない。なければ、動いているものとして扱う（拒否側）
+   */
+  readonly groupBusy?: (groupId: string) => boolean;
   readonly logger?: Logger;
 }
+
+/** SEC-4：その部署の箱が動いているあいだは、ファイルの中身を読まない */
+export const GROUP_BUSY_NOTE =
+  "その部署の箱が動いているあいだは読みません。終わってから読み直してください";
 
 const notActive: GatewayToolResult = {
   ok: false,
@@ -470,7 +479,12 @@ function readTaskResultTool(ctx: CeoToolsContext): GatewayTool {
       } catch {
         files = [];
       }
-      const read = readResultFiles(ctx.paths, task.groupId, files);
+      // SEC-4：箱が動いているあいだに読むと、確かめてから開くまでに、箱の中からリンクへ差し替えられて、
+      // 作業フォルダの外（secrets.json など）を読んでしまう（セキュリティレビュー H-2）
+      const busy = ctx.groupBusy?.(task.groupId) ?? true;
+      const read = busy
+        ? files.map((path) => ({ path, text: null, note: GROUP_BUSY_NOTE, truncated: false }))
+        : readResultFiles(ctx.paths, task.groupId, files);
       return {
         ok: true,
         value: {
@@ -516,7 +530,10 @@ function renderTask(task: Task, files: readonly FileRead[]): string {
  * - パスは記録のときにも確かめているが（R-12）、読むときにもう一度確かめる：`..`・`.`・空の区切り・
  *   絶対パス・`\`・`:`・制御文字は読まない
  * - リンクを辿らない（1区切りずつ lstat）。最後はふつうのファイルだけ
+ * - 開いたものが、確かめたものと同じとき（`dev`・`ino`。Linux では、作業フォルダの中にあるかも）だけ読む（SEC-4）
  * - テキスト（UTF-8 として読め、NUL を含まない）だけ。そうでなければ中身を出さない
+ *
+ * その部署の箱が動いているあいだは呼ばない（SEC-1。呼ぶ側の read_task_result が守る）
  */
 export function readResultFiles(
   paths: AicoopPaths,
@@ -539,8 +556,8 @@ export function readResultFiles(
       skip("作業フォルダの中のパスでないので読みませんでした");
       continue;
     }
-    const resolved = walkToFile(workDir, segments);
-    if (typeof resolved !== "string") {
+    const resolved = walkToFileStat(workDir, segments);
+    if ("note" in resolved) {
       skip(resolved.note);
       continue;
     }
@@ -548,7 +565,17 @@ export function readResultFiles(
       skip("上限（合計20KB）に達したので読みませんでした");
       continue;
     }
-    const read = readTextPrefix(resolved, remaining);
+    const fd = openSameFile(resolved.path, resolved.stats, workDir);
+    if (fd === null) {
+      skip("確かめたあとで変わったので読みませんでした");
+      continue;
+    }
+    let read: ReturnType<typeof readTextPrefix>;
+    try {
+      read = readTextPrefix(fd, remaining);
+    } finally {
+      closeSync(fd);
+    }
     if (read === null) {
       skip("テキストでないので読みませんでした");
       continue;
@@ -559,18 +586,11 @@ export function readResultFiles(
   return out;
 }
 
-/** 先頭から `max` バイトまで読み、テキストなら返す。テキストでなければ null */
+/** 開いたファイル（fd）の先頭から `max` バイトまで読み、テキストなら返す。テキストでなければ null */
 function readTextPrefix(
-  path: string,
+  fd: number,
   max: number,
 ): { text: string; bytes: number; truncated: boolean } | null {
-  let fd: number;
-  try {
-    // O_NOFOLLOW は Windows にないので、lstat で確かめたうえで開き、開いたものもふつうのファイルか見る
-    fd = openSync(path, "r");
-  } catch {
-    return null;
-  }
   try {
     const st = fstatSync(fd);
     if (!st.isFile()) return null;
@@ -598,7 +618,8 @@ function readTextPrefix(
       }
     }
     return null;
-  } finally {
-    closeSync(fd);
+  } catch {
+    // 読めないものは、テキストでないものと同じ扱い（閉じるのは呼ぶ側）
+    return null;
   }
 }

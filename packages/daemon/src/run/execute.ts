@@ -68,6 +68,7 @@ import type { HoldDeps } from "../holds/deps.ts";
 import { holdResultsForRun } from "../holds/results.ts";
 import { createProxyHandler } from "../proxy/decide.ts";
 import { CredentialError, prepareBoxSecrets, readAnthropicToken } from "../secrets/issue.ts";
+import { deliverStagedInbox } from "../tickets/inbox.ts";
 import { checkRunnableMember } from "../triggers/runnable.ts";
 import { ceoClaudeArgv, ceoExecEnv } from "./ceo-command.ts";
 import { BOX_ENV, claudeArgv, claudeExecEnv, isSafeSessionId } from "./claude-command.ts";
@@ -329,6 +330,7 @@ class RunExecution {
       logger: this.#log,
       ...(this.#env.onTaskCreated !== undefined && { onTaskCreated: this.#env.onTaskCreated }),
       canRun: (config, memberId) => checkRunnableMember(config, memberId, this.#env.drivers).ok,
+      ...(this.#env.groupBusy !== undefined && { groupBusy: this.#env.groupBusy }),
     };
 
     // 5.3.4・5.3.5：役職の tools が指す上流MCPにつなぎ、説明文の固定を通った道具だけを見せる（D-41・D-42）。
@@ -402,6 +404,7 @@ class RunExecution {
           logger: this.#log,
           ...(this.#env.onTaskCreated !== undefined && { onTaskCreated: this.#env.onTaskCreated }),
           ...(this.#env.hostTools !== undefined && { hostTools: this.#env.hostTools }),
+          ...(this.#env.groupBusy !== undefined && { groupBusy: this.#env.groupBusy }),
         }),
         ...(upstream?.tools ?? []),
       ],
@@ -438,6 +441,14 @@ class RunExecution {
         "作業フォルダの直下の設定ファイルを隔離しました",
       );
     }
+    // SEC-2：この部署の箱が動いていたあいだに届けられなかった依頼票の結果・知らせを、箱を起こす前に届ける
+    // （いまこの部署の箱は動いていない。返しのタスクは、この時点で必ず受け取れる）
+    const delivered = deliverStagedInbox(
+      { paths: this.#env.paths, logger: this.#log },
+      this.#groupId,
+    );
+    if (delivered > 0)
+      this.#log.info({ tickets: delivered }, "依頼票の結果を /work/inbox に届けました");
 
     // 5.2.8：資格を用意する（CEO は外のサービスを使わないので、資格を渡さない。5.11）
     const effective =

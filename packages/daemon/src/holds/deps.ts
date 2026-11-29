@@ -19,4 +19,9 @@ export interface HoldDeps {
   readonly onTaskCreated?: () => void;
   /** その社員のタスクを、この daemon で動かせるか（on_hold_resolved のタスクを作る前に確かめる） */
   readonly canRun: (config: CompanyConfig, memberId: string) => boolean;
+  /**
+   * その部署の箱が動いている（かもしれない）か（SEC-1）。動いているあいだは、その部署の作業フォルダを読み書きしない。
+   * 渡されなければ、動いているものとして扱う（拒否側）
+   */
+  readonly groupBusy?: (groupId: string) => boolean;
 }

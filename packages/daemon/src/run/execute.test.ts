@@ -631,6 +631,25 @@ describe("5.4.4：実行ごとの掃除（箱を起こす前）", () => {
       { subject: outcome.runId, data: { paths: ["CLAUDE.md"] } },
     ]);
   });
+
+  it("SEC-2：依頼元の箱が動いていて届けられなかった依頼票の結果（state/inbox）を、箱を起こす前に /work/inbox へ届ける", async () => {
+    const ticketId = "k_01JD6V8X3S0Q5W7KQ9M2T4R6YB";
+    const stagedFile = join(t.paths.inboxStage("dev"), ticketId, "drafts", "a.md");
+    mkdirSync(join(stagedFile, ".."), { recursive: true });
+    writeFileSync(stagedFile, "受け手の結果");
+    // この実行の部署の箱は、これから起こす（いまは動いていない）。順番待ちから取り出したので busy
+    t.busy.add("dev");
+
+    let seen: string | null = null;
+    await runOnce(async (claude) => {
+      const inbox = claude.hostPath(`/work/inbox/${ticketId}/drafts/a.md`);
+      seen = existsSync(inbox) ? readFileSync(inbox, "utf8") : null;
+      return 0;
+    });
+
+    expect(seen).toBe("受け手の結果");
+    expect(existsSync(join(t.paths.inboxStage("dev"), ticketId))).toBe(false);
+  });
 });
 
 describe("5.5.5：時間制限", () => {
