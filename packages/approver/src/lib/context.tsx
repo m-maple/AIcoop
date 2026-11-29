@@ -5,6 +5,7 @@
 import type { MeResponse } from "@aicoop/shared/api";
 import { createContext, useContext } from "react";
 import type { ApiClient } from "../api/client.ts";
+import type { ServerStopped } from "../components/StopServer.tsx";
 import type { SnapshotCache } from "./cache.ts";
 import type { BrowserNotifier } from "./notify.ts";
 import type { Passkeys } from "./passkeys.ts";
@@ -56,6 +57,8 @@ export interface AppContextValue {
   readonly logout: () => Promise<void>;
   /** この端末を取り消したときなど：控えを消してログインの画面へ */
   readonly endSession: (reason: string) => void;
+  /** 設定の画面の「止める」で制御サーバーを止めたあと：最後の画面だけにする（5.16 の2、D-76） */
+  readonly serverStopped: (done: ServerStopped) => void;
 }
 
 export const AppContext = createContext<AppContextValue | null>(null);

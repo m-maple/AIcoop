@@ -315,6 +315,17 @@ export const requirePasskeylessSession: MiddlewareHandler = async (c, next) => {
   );
 };
 
+/**
+ * この道は、PC のオーナー（CLI の Bearer か、PC のブラウザの承認アプリのセッション）だけ（止める。D-67・T-17）。
+ * 中継（スマホ）から来たものは道がないもの（404）。乗っ取られたスマホ・中継から AIcoop を止めさせない
+ */
+export const requirePcOwner: MiddlewareHandler = async (c, next) => {
+  const kind = callerOf(c)?.kind;
+  if (kind === "bearer" || kind === "cookie" || kind === "local") return next();
+  if (kind === "relay") return c.json(errorBody("not_found", "その道はありません"), 404);
+  return c.json(errorBody("unauthorized", "ログインしていません"), 401);
+};
+
 /** この PC の localhost だけの道（`aicoop pair --local` のブラウザの側）：中継から来たものは、道がないもの */
 export const rejectRelay: MiddlewareHandler = async (c, next) => {
   if (relayOriginOf(c) !== undefined) {

@@ -58,6 +58,8 @@ import type {
   SetupCompanyRequest,
   SetupRepositoriesRequest,
   SetupResponse,
+  ShutdownInfoResponse,
+  ShutdownResponse,
   StatusResponse,
   UsageResponse,
 } from "@aicoop/shared/api";
@@ -275,5 +277,9 @@ export function createApiClient(options: ApiClientOptions = {}) {
       post<ClaudeLoginView>(`/setup/claude-login/${seg(id)}/cancel`),
     startImageBuild: () => post<ImageBuildView>("/images/build"),
     imageBuild: () => get<GetImageBuildResponse>("/images/build"),
+
+    // ---- 止める（5.16 の2、D-67・D-74。PC のブラウザの設定の画面） ----
+    shutdownInfo: () => get<ShutdownInfoResponse>("/shutdown"),
+    shutdown: () => post<ShutdownResponse>("/shutdown", {}),
   };
 }

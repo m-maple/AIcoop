@@ -519,7 +519,7 @@ describe("9.2：POST /shutdown", () => {
     db.close();
     const res = await other.api({ method: "POST", path: "/shutdown" });
     expect(res.status).toBe(200);
-    expect(res.json).toEqual({ ok: true });
+    expect(res.json).toEqual({ ok: true, wsl_distro: null });
     await other.daemon.stopped;
     const paths = aicoopPaths(other.company.home);
     const { existsSync } = await import("node:fs");

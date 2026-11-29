@@ -58,6 +58,7 @@ import { createDaemonLogger, type LineStream, pruneOldLogs } from "../log.ts";
 import { type DesktopNotifier, NO_DESKTOP_NOTIFIER } from "../notify/desktop.ts";
 import { startDesktopNotifications } from "../notify/watch.ts";
 import { aicoopPaths } from "../paths.ts";
+import { type DistroTerminator, NO_DISTRO_TERMINATOR } from "../power/wsl-terminate.ts";
 import { createRelayService, type RelayService } from "../relay/service.ts";
 import { removeStaleRuntimeDirs } from "../run/runtime-files.ts";
 import type { BoxDrivers, RunEnvironment, StartRun } from "../run/types.ts";
@@ -168,6 +169,11 @@ export interface StartDaemonOptions {
    * 既定は使わない（テストで本物の gh を動かさない）。`aicoop daemon` が本物（`createGhCli()`）を差し込む
    */
   readonly ghCli?: GhCli;
+  /**
+   * 承認アプリの「止める」（5.16 の2）で止まったあと、WSL2 のこのディストリを止める（D-75）。既定は止めない
+   * （テストで本物のディストリを止めない）。`aicoop daemon` が、この PC の本物（`defaultDistroTerminator`）を差し込む
+   */
+  readonly distroTerminator?: DistroTerminator;
 }
 
 /** 準備の画面（5.14 の3）が使う、この PC の部品。どれも、なければ daemon のプロセスのもの */
@@ -553,8 +559,14 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
     const stopped = new Promise<void>((r) => {
       resolveStopped = r;
     });
+    // 承認アプリの「止める」（D-74・D-75）：止まったあとで WSL のディストリも止めるか
+    const distroTerminator = options.distroTerminator ?? NO_DISTRO_TERMINATOR;
+    let terminateDistroAfterStop = false;
+    let stopRequested = false;
     const stop = (): Promise<void> => {
+      stopRequested = true;
       stopPromise ??= (async () => {
+        let failed = false;
         try {
           logger.info("制御サーバーを止めます");
           if (options.handleSignals) {
@@ -577,12 +589,21 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
           // 承認のあとの処理（保留の再送など）を待ってから state.db を閉じる
           await approvals.drain();
         } catch (error) {
+          failed = true;
           logger.error({ err: error }, "止める途中でエラーが起きました");
         } finally {
           logger.info("制御サーバーを止めました");
+          const terminateDistro = terminateDistroAfterStop && !failed;
+          if (terminateDistroAfterStop && failed) {
+            logger.warn("止める途中でエラーが起きたので、WSL のディストリは止めません（D-75）");
+          } else if (terminateDistro) {
+            logger.info({ distro: distroTerminator.distro }, "WSL のディストリを止めます（D-75）");
+          }
           // daemon.json・api_token を消し、state.db を閉じ、鍵を外す（作った順の逆）
 
           cleanup();
+          // D-75：きれいに止まって state.db を閉じたあとで、このディストリだけを止める（切り離して起こす）
+          if (terminateDistro) distroTerminator.terminate();
           resolveStopped();
         }
       })();
@@ -715,10 +736,23 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       taskCreated: () => scheduler.kick(),
       handleFor: (taskId) => scheduler.handleFor(taskId),
       reload: () => reloadConfig("owner:cli"),
-      shutdown() {
+      shutdown(actor, terminateDistro) {
+        // 止める途中なら、何も変えない（はじめに頼んだものの決め方のまま）
+        if (stopRequested) return { wsl_distro: null };
+        stopRequested = true;
+        const terminate = terminateDistro && distroTerminator.distro !== null;
+        appendAudit(db, {
+          actor,
+          kind: "daemon.stop",
+          subject: "daemon",
+          data: { by: actor, wsl_distro_terminate: terminate },
+        });
+        terminateDistroAfterStop = terminate;
         // 応答を返し終えてから止め始める
         setTimeout(() => void stop(), 0);
+        return { wsl_distro: terminate ? distroTerminator.distro : null };
       },
+      shutdownInfo: () => ({ wsl: distroTerminator.wsl, wsl_distro: distroTerminator.distro }),
       approvals,
       hostTools,
       approverDir: options.approverDir ?? defaultApproverDir(),

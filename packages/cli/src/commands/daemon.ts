@@ -64,6 +64,10 @@ export async function run(input: CommandInput): Promise<number> {
       ...(entry.desktopNotifier !== undefined && { desktopNotifier: entry.desktopNotifier() }),
       // D-81：GitHub の資格を、gh のログインから取る（secrets.json に github がないとき）
       ...(entry.ghCli !== undefined && { ghCli: entry.ghCli() }),
+      // 承認アプリの「止める」で止まったあと、WSL2 ならこのディストリも止める（D-75）
+      ...(entry.distroTerminator !== undefined && {
+        distroTerminator: entry.distroTerminator(),
+      }),
     });
   } catch (e) {
     const issues = configIssuesOf(e);

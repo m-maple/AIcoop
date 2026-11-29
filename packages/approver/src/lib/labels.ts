@@ -180,6 +180,7 @@ export const AUDIT_KIND_LABELS: Readonly<Record<string, string>> = {
   quarantine: "ファイルの隔離",
   "host_tool.state": "ホストの道具",
   "device.state": "端末",
+  "daemon.stop": "制御サーバーの停止",
   checkpoint: "古い記録の削除（つながりの印）",
 };
 
