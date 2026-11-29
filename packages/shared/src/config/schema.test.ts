@@ -610,4 +610,76 @@ describe("6.9 host_tools.yaml", () => {
   ])("6.10 E-013：%s", (path, input) => {
     expectE013("host_tools.yaml", input, path);
   });
+
+  it("D-57：runs_on を書かなければ local（今までどおり。~/ のパスも書ける）", () => {
+    expect(ok("host_tools.yaml", { tools: { comfyui } }).tools.comfyui?.runs_on).toBe("local");
+  });
+
+  const windows = {
+    runs_on: "windows",
+    start: [
+      "C:\\ComfyUI_windows_portable\\python_embeded\\python.exe",
+      "-s",
+      "ComfyUI\\main.py",
+      "--listen",
+      "127.0.0.1",
+      "--port",
+      "8188",
+    ],
+    cwd: "C:\\ComfyUI_windows_portable",
+    health: "http://127.0.0.1:8188/system_stats",
+    custom_nodes_dir: "C:\\ComfyUI_windows_portable\\ComfyUI\\custom_nodes",
+  };
+
+  it("6.9・D-58：runs_on: windows の例を読める（Windows の絶対パス）", () => {
+    const tool = ok("host_tools.yaml", { tools: { comfyui: windows } }).tools.comfyui;
+    expect(tool?.runs_on).toBe("windows");
+    expect(tool?.cwd).toBe("C:\\ComfyUI_windows_portable");
+  });
+
+  it("D-58：ドライブの直下・小文字のドライブ・EXE の大文字は書ける", () => {
+    ok("host_tools.yaml", {
+      tools: {
+        comfyui: {
+          ...windows,
+          cwd: "d:\\",
+          start: ["D:\\py\\PYTHON.EXE", ...windows.start.slice(1)],
+        },
+      },
+    });
+  });
+
+  it.each([
+    ["start.0", { start: ["/mnt/c/ComfyUI/python.exe", "main.py"] }, "WSL のパス"],
+    ["start.0", { start: ["~/ComfyUI/python.exe"] }, "~"],
+    ["start.0", { start: ["python.exe"] }, "相対パス"],
+    ["start.0", { start: ["C:\\ComfyUI\\run_nvidia_gpu.bat"] }, ".bat（シェルを通る）"],
+    ["start.0", { start: ["C:\\ComfyUI\\python.cmd"] }, ".cmd"],
+    ["start.0", { start: ["C:\\ComfyUI\\python"] }, ".exe でない"],
+    ["start.0", { start: ["C:/ComfyUI/python.exe"] }, "/ の区切り"],
+    ["start.0", { start: ["C:\\ComfyUI\\..\\python.exe"] }, ".."],
+    ["start.0", { start: ["C:\\.\\python.exe"] }, "."],
+    ["start.0", { start: ["\\\\server\\share\\python.exe"] }, "UNC"],
+    ["start.0", { start: ["\\\\?\\C:\\python.exe"] }, "\\\\?\\"],
+    ["start.0", { start: ["C:python.exe"] }, "ドライブの相対パス"],
+    ["start.1", { start: ["C:\\py\\python.exe", "main.py\n--listen"] }, "引数の改行"],
+    ["start.1", { start: ["C:\\py\\python.exe", "a\u0000b"] }, "引数の NUL"],
+    ["cwd", { cwd: "C:\\ComfyUI\\" }, "末尾の \\"],
+    ["cwd", { cwd: "C:\\Comfy\\\\UI" }, "続いた \\"],
+    ["cwd", { cwd: "C:\\Comfy|UI" }, "使えない文字"],
+    ["cwd", { cwd: 'C:\\Comfy"UI' }, "引用符"],
+    ["cwd", { cwd: "C:\\ComfyUI." }, "末尾の ."],
+    ["cwd", { cwd: "C:\\Comfy\tUI" }, "制御文字"],
+    ["cwd", { cwd: "~/ComfyUI" }, "~"],
+    ["custom_nodes_dir", { custom_nodes_dir: "/mnt/c/ComfyUI/custom_nodes" }, "WSL のパス"],
+    ["health", { health: "http://localhost:8188/system_stats" }, "localhost（127.0.0.1 だけ）"],
+    ["health", { health: "http://[::1]:8188/system_stats" }, "::1"],
+    ["runs_on", { runs_on: "wsl" }, "知らない値"],
+  ])("6.10 E-013・D-58 の拒否：%s に %j", (path, over, _why) => {
+    expectE013(
+      "host_tools.yaml",
+      { tools: { comfyui: { ...windows, ...over } } },
+      `tools.comfyui.${path}`,
+    );
+  });
 });

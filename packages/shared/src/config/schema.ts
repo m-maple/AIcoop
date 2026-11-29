@@ -11,6 +11,7 @@ import type { BoxKind } from "../box.ts";
 import type { ParseResult } from "../config-issue.ts";
 import { permissionItemSchema } from "../permission.ts";
 import { configErrorMap, zodIssuesToConfigIssues } from "./messages.ts";
+import { isWindowsAbsolutePath, isWindowsArgument } from "./windows-path.ts";
 
 // ---- ID と共通の値 ----
 
@@ -400,18 +401,63 @@ export const mcpServersFileSchema = z.strictObject({
 
 // ---- 6.9 host_tools.yaml [P4] ----
 
-export const comfyuiSchema = z.strictObject({
-  start: z.array(z.string().min(1)).min(1),
-  cwd: z.string().min(1),
-  // ホストの中の道具なので、ループバックの宛先だけ
-  health: urlSchema({ https: false, http: "loopback" }),
-  stop: z.enum(["SIGTERM", "SIGINT", "SIGKILL"]).default("SIGTERM"),
-  start_timeout_seconds: intIn(1, 600, 120),
-  custom_nodes_dir: z.string().min(1),
-  allowed_custom_nodes: z.array(z.string().min(1)).default([]),
-  /** 書いていなければ `<home>/host_tools/comfyui/presets`（6.1） */
-  presets_dir: z.string().min(1).optional(),
-});
+export const comfyuiSchema = z
+  .strictObject({
+    /** `local`：daemon と同じ OS で動かす。`windows`：WSL2 の中の daemon から、Windows の側の ComfyUI を動かす（D-57） */
+    runs_on: z.enum(["local", "windows"]).default("local"),
+    start: z.array(z.string().min(1)).min(1),
+    cwd: z.string().min(1),
+    // ホストの中の道具なので、ループバックの宛先だけ
+    health: urlSchema({ https: false, http: "loopback" }),
+    /** `runs_on: windows` では使わない（taskkill.exe /T /F で止める。D-58） */
+    stop: z.enum(["SIGTERM", "SIGINT", "SIGKILL"]).default("SIGTERM"),
+    start_timeout_seconds: intIn(1, 600, 120),
+    custom_nodes_dir: z.string().min(1),
+    allowed_custom_nodes: z.array(z.string().min(1)).default([]),
+    /** 書いていなければ `<home>/host_tools/comfyui/presets`（6.1） */
+    presets_dir: z.string().min(1).optional(),
+  })
+  .superRefine((tool, ctx) => {
+    if (tool.runs_on !== "windows") return;
+    // D-58：Windows の側の道具は、Windows の絶対パスで書く。迷う書き方は拒否側に倒す
+    const windowsPath = (value: string, path: (string | number)[], what: string) => {
+      if (isWindowsAbsolutePath(value)) return true;
+      ctx.addIssue({
+        code: "custom",
+        path,
+        message: `runs_on: windows では、${what}を Windows の絶対パス（C:\\... の形。\\ の区切りで、. や .. を含まない）で書いてください`,
+      });
+      return false;
+    };
+    const [command = "", ...args] = tool.start;
+    if (windowsPath(command, ["start", 0], "start の1つ目") && !/\.exe$/i.test(command)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["start", 0],
+        message:
+          "runs_on: windows では、start の1つ目を .exe にしてください（.bat・.cmd はシェルを通るので使えません。ComfyUI の python.exe を書きます）",
+      });
+    }
+    args.forEach((arg, i) => {
+      if (!isWindowsArgument(arg)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["start", i + 1],
+          message: "start の引数に、改行などの制御文字は書けません",
+        });
+      }
+    });
+    windowsPath(tool.cwd, ["cwd"], "cwd ");
+    windowsPath(tool.custom_nodes_dir, ["custom_nodes_dir"], "custom_nodes_dir ");
+    if (parseUrl(tool.health)?.hostname !== "127.0.0.1") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["health"],
+        message:
+          "runs_on: windows では、health のホストを 127.0.0.1 にしてください（ComfyUI は Windows の 127.0.0.1 だけで待ち受けます）",
+      });
+    }
+  });
 export type ComfyuiConfig = z.output<typeof comfyuiSchema>;
 
 export const hostToolsFileSchema = z.strictObject({

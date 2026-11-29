@@ -692,3 +692,18 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | SEC-3 | 見直しでの受け手のファイルの読み取り | 1分ごとの見直し（`settleOpenTickets`）は、受け手の部署の箱が動いているあいだは、受け手のタスクが `done` の依頼票を終えない（受け手の作業フォルダを読まない）。失敗・取り消しの依頼票は読まないので、そのまま終える。実行の終わり（`onTaskFinished`）は箱を壊したあとなので、そのまま読む | SEC-1 |
 | SEC-4 | `read_task_result` と、その部署の箱（CE-12 を変える） | タスクの部署の箱が動いているあいだは、ファイルの中身を読まず「その部署の箱が動いているあいだは読みません。終わってから読み直してください」と書く。動いていなくても、開くときに `O_NOFOLLOW` を付け、開いたものの `dev`・`ino` が、1区切りずつ lstat で確かめたものと同じときだけ読む。受け手の結果を写すときの読み取りも同じ | SEC-1。差し替えに強くする重ねの守り。ただし、1区切りずつ確かめている途中で差し替えられたものまで止められるのは、開いた場所を `/proc/self/fd` で確かめられる Linux だけ。macOS・Windows では `dev`・`ino` しか見られず、守りは SEC-1 が頼り（Windows で差し替え続けながら `readResultFiles` を直接呼ぶと、46400回のうち390回は外のファイルを読んだ） |
 | SEC-5 | 画像の保存（HT-12）は変えない | `generate_image` は、呼んだ箱が動いているあいだに `/work/images/<task_id>/` へ書く。残るリスク：差し替えに当たると、作業フォルダの外に `<番号>.<拡張子>`（中身は ComfyUI の画像）を1つ作りうる。名前も中身も選べないので、被害は小さい | 箱の中の AI が、その実行のうちに画像を見る（5.12 の5）。止めるには、読み取り専用の場所をマウントするなど、箱の作りを変える必要がある |
+
+### Windows の側の ComfyUI（D-57〜D-59）
+
+オーナーの決定（2026-11-29）：Windows では、ComfyUI を Windows の側で動かせるようにする。daemon・CEO・資格プロキシ・箱は WSL2 の中のまま。`host_tools.yaml` の `runs_on: windows`（既定の `local` は今までどおり）。
+
+| # | 内容 | いまの実装 | 理由 |
+|---|---|---|---|
+| WH-1 | 実機で確かめたこと（2026-11-29、オーナーの PC。Windows 11 Home、WSL 3.0.5.0、Ubuntu、網は NAT） | `windows.ts` の本物のスクリプトを WSL の中の node から interop で起こし、Windows の `node.exe` で偽の ComfyUI（`testing/fake-comfyui.mjs`）を `127.0.0.1:18188` に起こせた。1行目の `AICOOP_WINPID=<PID>` が届き、空白・引用符・括弧を含む引数がそのまま届き、Windows の側（`curl.exe`）からは `/system_stats` が 200。`taskkill.exe /PID <PID> /T /F` で木ごと止まり、WSL の側のプロセスも終わった。daemon の `WSLENV` に変数の名前を書いても、`windowsToolEnv` が `WSLENV` を消すので、Windows の側の ComfyUI には届かなかった。WSL の側からは ECONNREFUSED（NAT なので届かない。D-57 の理由）。WSL の側のプロセスに SIGKILL を送っても、Windows の側の偽の ComfyUI は待ち受けたまま残った（D-58 の理由） | D-57・D-58 の前提を確かめた |
+| WH-2 | まだ確かめていないこと | (1) mirrored にした WSL から Windows の `127.0.0.1` の ComfyUI に届くこと（オーナーの PC には `.wslconfig` がなく NAT。`.wslconfig` を変えず、`wsl --shutdown` もしていない）。(2) mirrored にしても、本物の `srt`・`vm` の箱から `127.0.0.1:8188` に届かないこと（単体テストでは、資格プロキシがループバック・`localhost`・`[::1]` を断ることを確かめた）。(3) 本物の ComfyUI（portable・Desktop）と GPU。(4) Windows の側の環境変数の除去（D-59）が ComfyUI の子に効くこと（試作で `ProcessStartInfo` から消えることは確かめた）。(5) daemon をランチャー・自動起動から起こしたとき（`WSL_INTEROP` の差し替え。NT-12 と同じ作り） | オーナーが mirrored にしたあとで確かめる |
+| WH-3 | 1行目の PID が来ないとき | 1行目が `AICOOP_WINPID=<1〜10桁の数>` でなければ PID にせず（その行はログに残す）、止めるときに `taskkill` しない。止めるときは PID を5秒まで待ち、来なければ WSL の側のプロセス（のグループ）に SIGTERM、`stopWait` のあと SIGKILL | 形の違う PID で、ほかのプロセスを止めない（拒否側） |
+| WH-4 | `taskkill` を呼ぶとき | PowerShell の WSL の側のプロセスが終わっていないときだけ（終わったあとの PID は使い回されうる）。出力は捨て（Windows の文字コードで化ける）、終了コードだけを見る。失敗したらログに残し、WSL の側のプロセスが `stopWait` のうちに終わらなければ SIGKILL | 止められないまま `stopped` にしない |
+| WH-5 | 状態の `pid` | はじめは WSL の側のプロセスの PID、1行目が届いたら Windows の PID に替える | オーナーが手で止めるときに `taskkill` に使える |
+| WH-6 | `aicoop check`・準備の画面の項目 | `host_tool:comfyui`。`runs_on: windows` のときだけ出し、そのときだけ `wslinfo --networking-mode` を呼ぶ。WSL の中でない・答えがない・`mirrored` でないなら済んでいない（直し方：`.wslconfig` の `networkingMode=mirrored` と `wsl --shutdown`）。起動の前の確認（5.12 の3）でも同じものを確かめて `refused` にする | 設定ファイルだけでは分からない（6.10 の E・W にしない） |
+| WH-7 | `runs_on: windows` の設定の検証 | `health` のホストは `127.0.0.1` だけ（`localhost`・`[::1]` は E-013）。`stop` は書いてあっても使わない（E-013 にはしない）。パスと `start` の1つ目の決まりは D-58 | WSL の `localhost` は IPv6 になりうる。ComfyUI は `127.0.0.1` だけで待ち受ける |
+| WH-8 | テスト | 偽の PowerShell（`testing/fake-powershell.mjs`）が `-EncodedCommand` のスクリプトから値を取り出して偽の ComfyUI を起こし、偽の `taskkill` がその木を止める。本物の PowerShell・WSL は CI では使わない | Ubuntu・macOS の CI で、起動・停止・環境変数・拒否の流れを確かめる |

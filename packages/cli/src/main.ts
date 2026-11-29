@@ -1,7 +1,7 @@
 /**
  * 本物の世界（process の標準入出力・環境変数・シグナル・子プロセス）を CliContext にして、run に渡す。
  */
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   accessSync,
   closeSync,
@@ -188,6 +188,18 @@ export const realDeps: CliDeps = {
       return /microsoft/i.test(readFileSync("/proc/version", "utf8"));
     } catch {
       return false;
+    }
+  },
+  wslNetworkingMode: () => {
+    try {
+      const out = execFileSync("wslinfo", ["--networking-mode"], {
+        encoding: "utf8",
+        timeout: 10_000,
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+      return out === "" ? null : out;
+    } catch {
+      return null;
     }
   },
   runInTerminal: (argv) =>

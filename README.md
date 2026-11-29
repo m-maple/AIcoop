@@ -32,6 +32,24 @@ Windows では、WSL2 の中で動かします（設計書 4.3。Windows 11 の 
 3. リポジトリは Ubuntu の中（`~/AIcoop` など）に clone する。`/mnt/c/...`（Windows の C ドライブ）は読み書きが遅い。設定の置き場所（`AICOOP_HOME`）も `/mnt/c` に置かない（既定では `chmod 600` が効かず、`secrets.json` の確かめ（E-008）で止まる）
 4. （ランチャーを使うなら）`aicoop` コマンドを Ubuntu の `/usr/local/bin` に置き、Windows 側で `scripts/windows/install.ps1` を実行する（下の「Windows のランチャー」）
 
+#### Windows に入れた ComfyUI を使う（任意）
+
+ComfyUI は、Ubuntu の中に入れても、Windows にじかに入れても（portable 版・Desktop 版など）使えます（設計書 5.12 の10、D-57〜D-59）。Windows に入れたものを使うときは：
+
+1. WSL の網の設定を mirrored にする。Windows の `%USERPROFILE%\.wslconfig`（なければ作る）に次を書き、Windows の PowerShell で `wsl --shutdown` を実行してから、Ubuntu を開き直す
+
+   ```ini
+   [wsl2]
+   networkingMode=mirrored
+   ```
+
+   - 既定（NAT）のままでは、WSL の中の aicoop から、Windows の `127.0.0.1` で待ち受ける ComfyUI に届きません
+   - ComfyUI は `--listen 127.0.0.1` のままにします。`--listen 0.0.0.0` にはしないでください（LAN の機器からも届いてしまいます）
+2. `~/.aicoop/host_tools.yaml` の `comfyui` に `runs_on: windows` と書き、`start` の1つ目（`python.exe`）・`cwd`・`custom_nodes_dir` を Windows のパス（`'C:\ComfyUI_windows_portable\...'`。単一引用符で囲む）で書く（例は設計書 6.9）
+3. `aicoop check` で「Windows の側の ComfyUI（127.0.0.1）に届きます」と出ることを確かめる
+
+起動と停止は今までどおり CEO・承認アプリ・`aicoop host-tool start|stop comfyui` で行います。aicoop は WSL の中から PowerShell を通して Windows の ComfyUI を起こし、止めるときは `taskkill` で止めます。
+
 #### Windows のランチャー（スタートメニューの「AIcoop」）
 
 ターミナルを開かずに、スタートメニューの「AIcoop」から承認アプリを開けます（設計書 5.14 の1）。ランチャーは WSL の中で `aicoop open --launcher` を窓なしで動かし、承認アプリを既定のブラウザで開きます。はじめて開いたときは、設定の雛形（会社の名前は「わたしの会社」。あとで変えられます）を作り、制御サーバーを起動して、この PC のブラウザを承認アプリの端末として登録します。ブラウザでパスキーを作ると6桁の確認コードが出るので、メッセージボックスの数字と同じなら「はい」を押します。

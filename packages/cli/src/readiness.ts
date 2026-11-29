@@ -95,6 +95,11 @@ export async function checkReadiness(
       which: (command) => ctx.deps.which(command),
       canAccess: (path) => ctx.deps.canAccess(path),
       now: () => ctx.deps.now(),
+      // D-57：runs_on: windows の ComfyUI があるときだけ使う
+      windowsHost: {
+        isWsl: () => ctx.platform === "linux" && ctx.deps.isWsl(),
+        networkingMode: () => ctx.deps.wslNetworkingMode(),
+      },
     },
     home,
     config,

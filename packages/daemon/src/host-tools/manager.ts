@@ -12,9 +12,11 @@
  * - daemon が止まるときは、起こした道具も止める。起動したときに `stopped`・`refused` でない記録は
  *   `stopped` に直す（前の daemon のプロセスは引き継がない。HT-5）
  * - `running` になったら `onRunning` を呼ぶ（道具待ちのタスクを順番待ちに戻す。5.12 の6）
+ * - `runs_on: windows`（5.12 の10）は、WSL の相互運用で PowerShell を通して Windows の側に起こし、
+ *   PowerShell の Windows の PID で `taskkill.exe /T /F` して止める（windows.ts。D-57〜D-59）
  */
 import { type ChildProcess, spawn } from "node:child_process";
-import { closeSync, mkdirSync, openSync } from "node:fs";
+import { closeSync, createWriteStream, mkdirSync, openSync, type WriteStream } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { AuditActor, ComfyuiConfig, CompanyConfig } from "@aicoop/shared";
@@ -25,6 +27,17 @@ import { type StateDb, writeTransaction } from "../db/open.ts";
 import { hostToolState } from "../db/schema.ts";
 import type { AicoopPaths } from "../paths.ts";
 import { checkComfyuiStart, expandHome } from "./check.ts";
+import { hostToolEnv } from "./env.ts";
+import {
+  defaultWindowsHost,
+  parseWindowsPid,
+  powershellArgs,
+  type WindowsHost,
+  windowsLaunchScript,
+  windowsToolEnv,
+} from "./windows.ts";
+
+export { hostToolEnv } from "./env.ts";
 
 export type HostToolStatus = "stopped" | "starting" | "running" | "stopping" | "refused";
 
@@ -56,6 +69,8 @@ export interface HostToolManagerDeps {
   readonly stopWaitMs?: number;
   /** 道具が running になったとき */
   readonly onRunning?: (id: string) => void;
+  /** `runs_on: windows` の道具に使う、この PC のこと（既定は本物。D-57〜D-59） */
+  readonly windows?: WindowsHost;
 }
 
 export interface HostToolManager {
@@ -80,23 +95,18 @@ export class UnknownHostToolError extends Error {
   override name = "UnknownHostToolError";
 }
 
-/** 渡さない環境変数（HT-6）：資格になりうるもの */
-const SECRET_ENV =
-  /^(?:CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_.*|AICOOP_.*|GITHUB_TOKEN|GH_TOKEN|GITHUB_PAT.*|.*_API_KEY|.*_SECRET.*|.*_TOKEN|.*PASSWORD.*)$/i;
-
-export function hostToolEnv(env: NodeJS.ProcessEnv): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(env)) {
-    if (v !== undefined && !SECRET_ENV.test(k)) out[k] = v;
-  }
-  return out;
-}
-
 interface Running {
   readonly child: ChildProcess;
   readonly exited: Promise<number | null>;
   stopping: boolean;
+  /** 終わった（exit・error） */
+  gone: boolean;
+  /** `runs_on: windows`：PowerShell の Windows の PID（1行目。形が違えば・出さずに終われば null） */
+  readonly windowsPid?: Promise<number | null>;
 }
+
+/** PowerShell の1行目を待つ上限（止めるとき） */
+const WINDOWS_PID_WAIT_MS = 5000;
 
 export function createHostToolManager(deps: HostToolManagerDeps): HostToolManager {
   const now = deps.now ?? (() => new Date());
@@ -108,6 +118,11 @@ export function createHostToolManager(deps: HostToolManagerDeps): HostToolManage
   const procs = new Map<string, Running>();
   /** 起動中の start（同じ道具を二重に起こさない） */
   const pending = new Map<string, Promise<HostToolInfo>>();
+  let windowsCache: WindowsHost | undefined;
+  const windowsHost = (): WindowsHost => {
+    windowsCache ??= deps.windows ?? defaultWindowsHost();
+    return windowsCache;
+  };
 
   // HT-5：前の daemon のプロセスは引き継がない
   writeTransaction(deps.db, () => {
@@ -196,7 +211,7 @@ export function createHostToolManager(deps: HostToolManagerDeps): HostToolManage
     const config = configOf(id);
     // 起動を受け付けたことを、すぐ見えるようにする（前の理由は消す）
     save(id, { status: "starting", pid: null }, null);
-    const check = checkComfyuiStart(config, userHome);
+    const check = checkComfyuiStart(config, userHome, { windows: windowsHost() });
     if (!check.ok) {
       deps.logger?.warn(
         { tool: id, by },
@@ -211,28 +226,67 @@ export function createHostToolManager(deps: HostToolManagerDeps): HostToolManage
         `${config.health} で、すでにほかのプロセスが答えています（制御サーバーの外で ComfyUI が動いているなど）。止めてから起動してください`,
       );
     }
-    const [command, ...args] = config.start.map((a) => expandHome(a, userHome));
     mkdirSync(deps.paths.logsDir, { recursive: true });
-    const logFd = openSync(join(deps.paths.logsDir, `host-tool-${id}.log`), "a", 0o600);
+    const logPath = join(deps.paths.logsDir, `host-tool-${id}.log`);
     let child: ChildProcess;
-    try {
-      child = spawn(command as string, args, {
-        cwd: expandHome(config.cwd, userHome),
-        env: hostToolEnv(deps.env ?? process.env),
-        stdio: ["ignore", logFd, logFd],
-        shell: false,
-        windowsHide: true,
-        detached: process.platform !== "win32",
-      });
-    } catch (error) {
+    let windowsPid: Promise<number | null> | undefined;
+    if (config.runs_on === "windows") {
+      // D-58：PowerShell を通して Windows の側に起こす（シェルは通さない）
+      const host = windowsHost();
+      const powershell = host.powershell();
+      if (powershell === null) {
+        return save(
+          id,
+          { status: "stopped", pid: null },
+          "powershell.exe が見つかりません（WSL の相互運用が切られていないか、/etc/wsl.conf の [interop] を確かめてください）",
+        );
+      }
+      const [command, ...prefix] = powershell;
+      const [exe = "", ...args] = config.start;
+      const log = createWriteStream(logPath, { flags: "a", mode: 0o600 });
+      try {
+        child = spawn(
+          command,
+          [...prefix, ...powershellArgs(windowsLaunchScript({ exe, args, cwd: config.cwd }))],
+          {
+            env: windowsToolEnv(deps.env ?? process.env, (p) => host.exists(p)),
+            stdio: ["ignore", "pipe", "pipe"],
+            shell: false,
+            windowsHide: true,
+            detached: process.platform !== "win32",
+          },
+        );
+      } catch (error) {
+        log.end();
+        return save(
+          id,
+          { status: "stopped", pid: null },
+          `起動コマンドを動かせませんでした（${shortError(error)}）`,
+        );
+      }
+      windowsPid = pipeWindowsOutput(child, log);
+    } else {
+      const [command, ...args] = config.start.map((a) => expandHome(a, userHome));
+      const logFd = openSync(logPath, "a", 0o600);
+      try {
+        child = spawn(command as string, args, {
+          cwd: expandHome(config.cwd, userHome),
+          env: hostToolEnv(deps.env ?? process.env),
+          stdio: ["ignore", logFd, logFd],
+          shell: false,
+          windowsHide: true,
+          detached: process.platform !== "win32",
+        });
+      } catch (error) {
+        closeSync(logFd);
+        return save(
+          id,
+          { status: "stopped", pid: null },
+          `起動コマンドを動かせませんでした（${shortError(error)}）`,
+        );
+      }
       closeSync(logFd);
-      return save(
-        id,
-        { status: "stopped", pid: null },
-        `起動コマンドを動かせませんでした（${shortError(error)}）`,
-      );
     }
-    closeSync(logFd);
     let spawnError: string | null = null;
     const exited = new Promise<number | null>((resolve) => {
       child.once("error", (error) => {
@@ -246,11 +300,32 @@ export function createHostToolManager(deps: HostToolManagerDeps): HostToolManage
     audit(id, "start", by);
     deps.logger?.info({ tool: id, by, pid: child.pid }, "ホストの道具を起動しています");
 
-    const running: Running = { child, exited, stopping: false };
+    const running: Running = {
+      child,
+      exited,
+      stopping: false,
+      gone: false,
+      ...(windowsPid !== undefined && { windowsPid }),
+    };
     procs.set(id, running);
+    if (windowsPid !== undefined) {
+      // 状態の pid は、止めるのに使う Windows の PID にする（taskkill で止められるもの）
+      void windowsPid.then((pid) => {
+        if (pid !== null && procs.get(id) === running && !running.gone) {
+          save(id, { status: info(id).status, pid }, messages.get(id) ?? null);
+          deps.logger?.info({ tool: id, windowsPid: pid }, "Windows の側の道具の PID");
+        } else if (pid === null && !running.gone) {
+          deps.logger?.warn(
+            { tool: id },
+            "PowerShell が Windows の PID を返しませんでした（止めるときは WSL の側のプロセスだけを止めます）",
+          );
+        }
+      });
+    }
     let gone = false;
     void exited.then((code) => {
       gone = true;
+      running.gone = true;
       procs.delete(id);
       const current = info(id).status;
       if (running.stopping || current === "stopping") {
@@ -305,8 +380,28 @@ export function createHostToolManager(deps: HostToolManagerDeps): HostToolManage
 
   async function kill(id: string, running: Running): Promise<void> {
     running.stopping = true;
-    const signal = (configSafe(id)?.stop ?? "SIGTERM") as NodeJS.Signals;
-    signalTree(running.child, signal);
+    if (running.windowsPid !== undefined) {
+      // D-58：WSL の側のプロセスを止めても Windows の側は止まらない。PowerShell の PID で木ごと止める。
+      // PowerShell がまだ動いているあいだだけ（終わったあとの PID は、ほかのプロセスに使い回されうる）
+      const pid = await Promise.race([
+        running.windowsPid,
+        sleep(WINDOWS_PID_WAIT_MS).then(() => null),
+      ]);
+      let killed = false;
+      if (pid !== null && !running.gone) {
+        killed = await windowsHost().taskkill(
+          pid,
+          windowsToolEnv(deps.env ?? process.env, (p) => windowsHost().exists(p)),
+        );
+        if (!killed)
+          deps.logger?.warn({ tool: id, windowsPid: pid }, "taskkill.exe で止められませんでした");
+      }
+      // PID がない・taskkill が失敗したら、WSL の側のプロセスだけでも止める（WH-3・WH-4）
+      if (!killed && !running.gone) signalTree(running.child, "SIGTERM");
+    } else {
+      const signal = (configSafe(id)?.stop ?? "SIGTERM") as NodeJS.Signals;
+      signalTree(running.child, signal);
+    }
     const done = await Promise.race([
       running.exited.then(() => true),
       sleep(stopWait).then(() => false),
@@ -378,6 +473,55 @@ export function createHostToolManager(deps: HostToolManagerDeps): HostToolManage
     },
   };
   return manager;
+}
+
+/** 1行目を待つ上限の長さ（これより長い1行目は PID でない） */
+const PID_LINE_MAX = 64;
+
+/**
+ * PowerShell（D-58）の出力をログへ流す。1行目（`AICOOP_WINPID=<PID>`）だけは読んで、PID を返す。
+ * 1行目の形が違う・出さずに終わったら null（拒否側。その行もログに残す）
+ */
+function pipeWindowsOutput(child: ChildProcess, log: WriteStream): Promise<number | null> {
+  return new Promise((resolve) => {
+    let head: Buffer | null = Buffer.alloc(0);
+    let pending = 2;
+    const ended = () => {
+      pending -= 1;
+      if (pending === 0) log.end();
+    };
+    const settleHead = (rest: Buffer, line: string | null) => {
+      head = null;
+      const pid = line === null ? null : parseWindowsPid(line);
+      if (pid === null && line !== null) log.write(`${line}\n`);
+      if (rest.length > 0) log.write(rest);
+      resolve(pid);
+    };
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (head === null) {
+        log.write(chunk);
+        return;
+      }
+      const buf = Buffer.concat([head, chunk]);
+      const nl = buf.indexOf(0x0a);
+      if (nl >= 0) {
+        settleHead(buf.subarray(nl + 1), buf.subarray(0, nl).toString("utf8"));
+      } else if (buf.length > PID_LINE_MAX) {
+        settleHead(buf, null);
+      } else {
+        head = buf;
+      }
+    });
+    child.stdout?.once("end", () => {
+      if (head !== null) settleHead(head, null);
+      ended();
+    });
+    child.stderr?.on("data", (chunk: Buffer) => log.write(chunk));
+    child.stderr?.once("end", ended);
+    child.once("error", () => {
+      if (head !== null) settleHead(head, null);
+    });
+  });
 }
 
 function signalTree(child: ChildProcess, signal: NodeJS.Signals): void {
