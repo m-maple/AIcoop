@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   extractLoginUrl,
   extractSetupToken,
+  extractSetupTokenError,
   isClaudeLoginUrl,
   setupTokenArgv,
   visibleText,
@@ -106,6 +107,47 @@ describe("5.14 の3の2：claude setup-token の画面の記録から、ログ�
       expect(extractLoginUrl(`${ESC}]8;;${bad}\x07x${ESC}]8;;\x07\r\n${bad}\r\n`), bad).toBeNull();
     }
     expect(extractLoginUrl("Opening browser to sign in…\r\n")).toBeNull();
+  });
+});
+
+describe("5.14 の3の2：claude setup-token の画面の記録から、Claude が出したエラーの文言を取り出す", () => {
+  // 本物（2.1.332）は、コードを受け付けないと ✘ の行と「Press Enter to retry」を出して、終わらずに待つ
+  const spinner = `${ESC}[1C${ESC}[1A${ESC}[38;5;231m✶${ESC}[39m${ESC}[3GFinishing${ESC}[13Gsign-in…\r\r\n`;
+  const rejected =
+    `${ESC}[38;5;210m✘${ESC}[39m${ESC}[3GOAuth${ESC}[9Gerror:${ESC}[16GThat${ESC}[21Gcode${ESC}[26Gwasn't${ESC}[33Gaccepted.` +
+    " It may be incomplete, expired, already used, or from an earlier sign-in attempt. Sign in again to get a new code.\r\r\n" +
+    `\r\r\n${ESC}[2GPress${ESC}[8GEnter${ESC}[14Gto${ESC}[17Gretry\r\r\n`;
+  const MESSAGE =
+    "OAuth error: That code wasn't accepted. It may be incomplete, expired, already used, or from an earlier sign-in attempt. Sign in again to get a new code.";
+
+  it("本物（2.1.332）に似せた ✘ の行から、Claude の文言を取り出す（Enter でやり直す案内は除く）", () => {
+    expect(extractSetupTokenError(spinner + rejected)).toBe(MESSAGE);
+  });
+
+  it("「Press Enter to retry」が同じ行に続いていても除く", () => {
+    expect(
+      extractSetupTokenError(
+        `✘ OAuth error: That code wasn't accepted. Press${ESC}[7GEnter to retry`,
+      ),
+    ).toBe("OAuth error: That code wasn't accepted.");
+  });
+
+  it("✘ がなければ null（考え中の記号 ✻ ✶ * ✢ · は拾わない）", () => {
+    expect(extractSetupTokenError(spinner)).toBeNull();
+    expect(extractSetupTokenError("")).toBeNull();
+  });
+
+  it("何度も描き直されたときは、最後の ✘ の行を使う", () => {
+    expect(extractSetupTokenError(`✘ first error\r\n${spinner}${rejected}`)).toBe(MESSAGE);
+  });
+
+  it("拒否側：トークンの形の文字列は伏せ、制御文字を除き、長すぎれば切る", () => {
+    const leaked = extractSetupTokenError(`✘ error ${TOKEN} \u0007bell`);
+    expect(leaked).not.toContain(BODY);
+    expect(leaked).toContain("sk-ant-");
+    expect(leaked).not.toContain("\u0007");
+    const long = extractSetupTokenError(`✘ ${"x".repeat(1000)}`) ?? "";
+    expect(long.length).toBeLessThanOrEqual(301);
   });
 });
 

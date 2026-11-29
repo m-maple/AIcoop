@@ -43,7 +43,18 @@ export const OTHER_DEVICE: DeviceView = {
   revoked_at: null,
 };
 
-export const ME: MeResponse = { device: THIS_DEVICE, expires_at: iso(NOW + 12 * HOUR) };
+export const ME: MeResponse = {
+  device: THIS_DEVICE,
+  method: "passkey",
+  expires_at: iso(NOW + 12 * HOUR),
+};
+
+/** PC のパスキーなしのセッション（5.8 の9、D-61） */
+export const LOCAL_ME: MeResponse = {
+  device: null,
+  method: "local_session",
+  expires_at: iso(NOW + 8 * HOUR),
+};
 
 function b64url(text: string): string {
   let bin = "";

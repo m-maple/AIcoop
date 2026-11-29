@@ -458,17 +458,11 @@ class RunExecution {
             grants: activeGrantsFor(db, member.id),
             now: this.#now(),
           });
-    // srt の箱には資格を渡さない（srt の通信は資格プロキシを通らない。5.1.2・5.2.2 の2）。
-    // 設定の検証（E-003）を通っていても、許可が残っていれば動かさない（SR-3。拒否側）
-    if (kind === "srt" && effective.length > 0) {
-      throw new RunFailure(
-        `社員「${member.id}」の部署「${this.#groupId}」は srt の箱ですが、サービスの操作の許可（一時権限を含む）があります。srt の箱の通信は資格プロキシを通らないので動かせません。部署を box: vm にするか、許可を外してください`,
-      );
-    }
+    // vm・srt の箱は、どちらも資格プロキシを通すので、同じに資格を用意する（D-53・D-54）
     const prepared =
-      kind === "vm"
-        ? await this.#prepareSecrets(effective)
-        : { secrets: [], missing: [], realValues: [] };
+      kind === "none"
+        ? { secrets: [], missing: [], realValues: [] }
+        : await this.#prepareSecrets(effective);
     // 道具ゲートのトークンは本物の資格ではないが、ホストのほかのプロセスに知られないようログでは伏せる
     this.#redact = createRedactor([
       anthropic.token,
@@ -536,6 +530,29 @@ class RunExecution {
       }
     }
 
+    // 5.2：資格プロキシの判定（vm・srt の箱で同じ。D-54）
+    const gatewayPort = this.#gateway.port;
+    const proxyNetwork = () => ({
+      passthroughHosts: [...this.#config.aicoop.anthropic_passthrough_hosts],
+      gatewayPort,
+      onRequest: createProxyHandler({
+        db,
+        paths: this.#env.paths,
+        config: this.#config,
+        runId: run.id,
+        taskId: this.#task.id,
+        memberId: member.id,
+        thread: this.#task.thread,
+        logger: this.#log,
+        now: this.#now,
+        active: () => this.#claudeActive,
+        fetch: holdDeps.fetch,
+        ...(this.#env.onTaskCreated !== undefined && {
+          onTaskCreated: this.#env.onTaskCreated,
+        }),
+      }),
+    });
+
     // 5.1.7・5.1.4：箱を起こす（none は箱なし：ホストのプロセス。マウント・資格・資格プロキシはない）
     const spec: BoxSpec =
       kind === "none"
@@ -561,7 +578,7 @@ class RunExecution {
           }
         : kind === "srt"
           ? {
-              // 5.1.4・5.1.7 の4：ホストのパスのまま。資格・資格プロキシはない（通信は srt の許可リストで絞る）
+              // 5.1.4・5.1.7 の4：ホストのパスのまま。通信は箱ごとの資格プロキシを通す（D-54）
               groupId: this.#groupId,
               memberId: member.id,
               runId: run.id,
@@ -572,18 +589,8 @@ class RunExecution {
                 memberId: member.id,
               }),
               env: {},
-              secrets: [],
-              network: {
-                passthroughHosts: [...this.#config.aicoop.anthropic_passthrough_hosts],
-                gatewayPort: this.#gateway.port,
-                // srt の箱には資格プロキシがない。呼ばれても外へは通さない（拒否側）
-                onRequest: async () => ({
-                  action: "respond",
-                  status: 403,
-                  headers: { "content-type": "application/json" },
-                  body: '{"aicoop":"deny","operation":null,"reason":"not_allowed"}',
-                }),
-              },
+              secrets: prepared.secrets,
+              network: proxyNetwork(),
             }
           : {
               groupId: this.#groupId,
@@ -600,26 +607,7 @@ class RunExecution {
               }),
               env: { ...BOX_ENV },
               secrets: prepared.secrets,
-              network: {
-                passthroughHosts: [...this.#config.aicoop.anthropic_passthrough_hosts],
-                gatewayPort: this.#gateway.port,
-                onRequest: createProxyHandler({
-                  db,
-                  paths: this.#env.paths,
-                  config: this.#config,
-                  runId: run.id,
-                  taskId: this.#task.id,
-                  memberId: member.id,
-                  thread: this.#task.thread,
-                  logger: this.#log,
-                  now: this.#now,
-                  active: () => this.#claudeActive,
-                  fetch: holdDeps.fetch,
-                  ...(this.#env.onTaskCreated !== undefined && {
-                    onTaskCreated: this.#env.onTaskCreated,
-                  }),
-                }),
-              },
+              network: proxyNetwork(),
             };
     try {
       this.#box = await driver.create(spec);

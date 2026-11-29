@@ -2,13 +2,13 @@
 
 自分のPCの中に「AIの会社」を作り、部署に分かれたAI社員に、営業・開発・マーケティング・デザインの仕事をさせるOSSです。
 
-- AI社員には本物の資格（トークンやパスワード）を一切渡しません。箱（microVM）に閉じ込め、外への通信はすべて資格プロキシがルールで判定します。
-- メール送信や main へのマージのような外に出る大事な操作は、オーナーがスマホでパスキー署名して承認してから実行されます。
+- AI社員には本物の資格（トークンやパスワード）を一切渡しません。箱（既定はコンテナのような `srt`、強く閉じ込めたい部署は microVM の `vm`）に閉じ込め、外への通信はすべて資格プロキシがルールで判定します。
+- メール送信や main へのマージのような外に出る大事な操作は、オーナーが承認してから実行されます（スマホはパスキーで署名。この PC のブラウザは、既定ではパスキーなしで確かめの窓から）。
 - 公式の Claude Code を、そのままオーナー本人のサブスクの枠で動かします。
 
 > **状態：P1〜P4（設計書 14章）をコードとテストのうえで作り終えたところです。**
-> AI社員は箱（`vm` の microVM か `srt`）の中で公式の Claude Code として動き、外への通信は資格プロキシのルールで判定されます。
-> 重い操作は保留され、部長AIのレビューのあと、オーナーが承認アプリ（PC かスマホ）でパスキーで署名して承認したときだけ1回送られます。
+> AI社員は箱（既定の `srt` か、`box: vm` と書いた部署の microVM）の中で公式の Claude Code として動き、外への通信は資格プロキシのルールで判定されます。
+> 重い操作は保留され、部長AIのレビューのあと、オーナーが承認アプリ（PC かスマホ）で承認したときだけ1回送られます。
 > 中継とスマホからの承認・プッシュ通知・GitHub のトリガー・上流MCP（P3）、部署間の依頼・CEO・ホストの道具（ComfyUI）・`srt` の箱（P4）もできています。
 > まだ確かめていないもの：Cloudflare への中継の公開、実際のスマホでのパスキーとプッシュ通知、本物の GitHub の Webhook、本物の ComfyUI、本物の Claude のログインで仕事をさせること（設計書 16章、`docs/development.md`）。P5（仕上げ）はこれからです。
 
@@ -18,13 +18,17 @@
 
 ## 使い方（P1）
 
-必要なもの：Node.js 24 LTS、pnpm 11。vm の箱を動かすには、Linux（KVM が使えること）か macOS と、QEMU。
-Linux では、イメージを作る道具（`mke2fs`・`cpio`・`lz4`）も要ります（Debian・Ubuntu なら `sudo apt install qemu-system-x86 e2fsprogs cpio lz4`）。足りないものは `aicoop check` が教えます。
+必要なもの：Node.js 24 LTS、pnpm 11、Linux か macOS、この PC に入れた Claude Code（`claude`）。
+既定の箱（`srt`）には、Linux では bubblewrap・socat・ripgrep（Debian・Ubuntu なら `sudo apt install bubblewrap socat ripgrep`）、macOS では ripgrep が要ります。
+`box: vm` と書いた部署（microVM）を動かすときだけ、QEMU と、Linux では KVM・イメージを作る道具（`mke2fs`・`cpio`・`lz4`。`sudo apt install qemu-system-x86 e2fsprogs cpio lz4`）が要ります。足りないものは `aicoop check` が教えます。
+Claude Code は、制御サーバーと同じ場所に入れます（`curl -fsSL https://claude.ai/install.sh | bash`。`~/.local/bin/claude` に入ります）。Claude へのログイン（`claude setup-token`）は、制御サーバーがこの `claude` を動かして行います。
 
 Windows では、WSL2 の中で動かします（設計書 4.3。Windows 11 の WSL2 で箱が動くことを確かめました。16章 V-3）。
 
 1. 管理者のターミナルで `wsl --install` を実行し、再起動して、Ubuntu のユーザー名とパスワードを決める
-2. Ubuntu の中で、上の apt のパッケージと Node.js 24・pnpm 11 を入れ、`sudo usermod -aG kvm $USER` のあと、Windows 側で `wsl --shutdown` して開き直す
+2. Ubuntu の中で、上の apt のパッケージと Node.js 24・pnpm 11・Claude Code を入れる。`vm` の部署を使うなら、`sudo usermod -aG kvm $USER` のあと、Windows 側で `wsl --shutdown` して開き直す
+   - **Claude Code も Ubuntu の中に入れる**（`curl -fsSL https://claude.ai/install.sh | bash`）。Windows に入っている `claude` は、WSL の中の制御サーバーからは使えません（準備の画面で「claude コマンドが見つかりません」と出ます）
+   - `apt` が `archive.ubuntu.com` で止まるときは、Canonical のサーバーに届いていないことがあります。国内のミラー（`ftp.udx.icscoe.jp`・`ftp.riken.jp` など）に切り替えると入れられます
 3. リポジトリは Ubuntu の中（`~/AIcoop` など）に clone する。`/mnt/c/...`（Windows の C ドライブ）は読み書きが遅い。設定の置き場所（`AICOOP_HOME`）も `/mnt/c` に置かない（既定では `chmod 600` が効かず、`secrets.json` の確かめ（E-008）で止まる）
 4. （ランチャーを使うなら）`aicoop` コマンドを Ubuntu の `/usr/local/bin` に置き、Windows 側で `scripts/windows/install.ps1` を実行する（下の「Windows のランチャー」）
 
@@ -49,6 +53,8 @@ powershell -ExecutionPolicy Bypass -File \\wsl.localhost\Ubuntu\home\<ユーザ�
 # 既定のディストリ・既定のユーザーでないときは -Distro Ubuntu -User <ユーザー> を足す
 ```
 
+- `-Distro` を付けなければ、WSL の既定のディストリを使います。Docker Desktop を入れた PC では既定が `docker-desktop` になっていることが多いので、そのときは、ほかの Linux が1つだけならそれを選んで知らせます（2つ以上あれば、`-Distro` で指定してもらいます）。
+
 - 入れるもの：ランチャー（`%LOCALAPPDATA%\AIcoop\aicoop-launcher.ps1`）、スタートメニューの「AIcoop」、ログオン時の自動起動のタスク「AIcoop 自動起動」（あれば置き換えます）。
 - 自動起動は、WSL の中で `aicoop start --autostart` を動かします。設定（`~/.aicoop/aicoop.yaml`）がなければ何もせず、動いていれば何もせず、そうでなければ起動して `~/.aicoop/logs/autostart.log` に書きます。
 - WSL の中に `aicoop` がなければ、入れ方を出して止まります。何度実行しても同じ状態になります。消すときは `scripts/windows/uninstall.ps1`（WSL の中の `~/.aicoop` は消しません）。
@@ -64,7 +70,7 @@ aicoop login                        # Claude にログインする（ブラウ�
 aicoop secret set github --kind github_app < github-app.json  # GitHub App の資格
 #   （かんたんに試すなら、fine-grained の個人アクセストークンを --kind static_token で登録してもよい）
 aicoop check                        # 設定のエラー・警告と、動かす準備を確かめる
-aicoop image build                  # vm の箱のイメージを作る（数分）
+aicoop image build                  # box: vm の部署があるときだけ：vm の箱のイメージを作る（数分）
 aicoop start                        # 制御サーバーを裏で起動する
 
 aicoop run dev-implementer --purpose "README の誤字を直す" --done-when "PR を出して URL を報告した"
@@ -83,26 +89,28 @@ aicoop stop
 
 ### 承認アプリ（P2：PC のブラウザ）
 
-外に出る重い操作（メールの送信・main へのマージなど）と、一時権限の申請は、承認アプリでパスキーで署名して承認・却下します（設計書 5.8）。
+外に出る重い操作（メールの送信・main へのマージなど）と、一時権限の申請は、承認アプリで承認・却下します（設計書 5.8）。
 承認アプリは制御サーバーが `http://localhost:7070/app/` で配ります（ポートは `aicoop.yaml` の `daemon.port`）。
 
 ```sh
 pnpm --filter @aicoop/approver build   # 承認アプリを作る（packages/approver/dist/。初めてのときと、更新したとき）
-aicoop start
-aicoop pair --local                    # この PC のブラウザを端末として登録する。コードと URL が出ます
-# 出た URL（http://localhost:7070/app/#/pair）をブラウザで開き、コードと端末の名前を入れてパスキーを作る
-# ブラウザに出た6桁の数字が、ターミナルの数字と同じか確かめて、ターミナルで y を押す
+aicoop open                            # 制御サーバーを起こし、この PC のブラウザで承認アプリを開く（パスキーは要りません）
 ```
 
-- いちばん簡単なのは、ランチャー（Windows はスタートメニューの「AIcoop」、macOS・Linux は `aicoop open`）から開き、出てくる「準備」の画面で上から順に進めることです（設計書 5.14 の3）。会社の名前 → Claude へのログイン（ボタンで開いたブラウザでログインし、出たコードを貼る）→ GitHub の資格と触ってよいリポジトリ → 箱のイメージ、の順に、ターミナルを開かずに用意できます。設定・資格を変えるものは、どれもパスキーで署名してから保存します。準備の画面は、ナビの「準備」から何度でも開き直せます。
-- `aicoop open` なら、ここまでを1つで行います（設定がなければ雛形を作り、制御サーバーを起動し、端末がなければコードを入れた URL をブラウザで開いて登録から始め、あれば承認アプリを開きます。ブラウザは macOS は `open`、Linux は `xdg-open`、WSL は `wslview` があれば開き、なければ URL を出します）。
-- そのあとは `http://localhost:7070/app/` を開き、パスキーでログインします。`127.0.0.1` ではパスキーを使えないので、`localhost` で開いてください。
+- **この PC では、既定でパスキーは要りません**（設計書 5.8 の9、D-60）。`aicoop open`（Windows はスタートメニューの「AIcoop」）が、この PC のあなたのユーザーだけが読めるファイル（`~/.aicoop/runtime/api_token`）を使って、1回限り・5分で切れるログインのリンクを開きます。承認・却下・設定や資格の保存は、確かめの窓で押したときだけ効きます（期限2分・使い回しの防ぎ・表示したあとの中身の変化の確かめは、パスキーのときと同じ）。
+- PC でもパスキーを使いたいときは、`aicoop.yaml` に `approver: { local_passkey: true }` を書いて `aicoop reload` し、`aicoop pair --local` で登録します（出た URL をブラウザで開き、コードと端末の名前を入れてパスキーを作り、6桁の数字がターミナルと同じか確かめて y を押します）。
+- スマホ（中継。P3）は、この設定にかかわらず、いつもパスキーで登録・ログイン・署名します。
+
+- いちばん簡単なのは、ランチャー（Windows はスタートメニューの「AIcoop」、macOS・Linux は `aicoop open`）から開き、出てくる「準備」の画面で上から順に進めることです（設計書 5.14 の3）。会社の名前 → Claude へのログイン（ボタンで開いたブラウザでログインし、出たコードを貼る）→ GitHub の資格と触ってよいリポジトリ → 箱のイメージ、の順に、ターミナルを開かずに用意できます。設定・資格を変えるものは、どれも確かめの窓（パスキーを使う設定ではパスキーの署名）を通してから保存します。準備の画面は、ナビの「準備」から何度でも開き直せます。
+- Claude へのログインは、ボタンを押すたびに新しい URL を作ります。前に開いたタブの URL で出たコードは使えません。Claude がコードを受け付けなかったときは、その理由（Claude の文言）を出して止めるので、もう一度「Claude にログインする」から始めてください。それでもうまくいかないときは、制御サーバーと同じ場所（Windows なら Ubuntu の中）のターミナルで `claude setup-token` を実行し、出たトークンを「資格」の画面で ID `anthropic`・種類「Claude のトークン（anthropic_oauth）」として登録できます。
+- `aicoop open` なら、ここまでを1つで行います（設定がなければ雛形を作り、制御サーバーを起動し、承認アプリを開きます。パスキーを使う設定では、端末がなければコードを入れた URL をブラウザで開いて登録から始めます。ブラウザは macOS は `open`、Linux は `xdg-open`、WSL は `wslview` があれば開き、なければ URL を出します）。
+- 開き直すときも `aicoop open` から開きます（ログインのリンクは1回限りなので、ブックマークからは入れません）。パスキーを使う設定では `http://localhost:7070/app/` を開き、パスキーでログインします。`127.0.0.1` ではパスキーを使えないので、`localhost` で開いてください。
 - 画面：承認待ち（期限の近いものから）・承認待ちの詳細（要約・部長のコメント・元のリクエスト全体）・稼働状況（手動のタスクもここから）・利用枠・記録（監査ログ）・端末。
 - 送信系の承認は、元のリクエスト全体を開いて確かめるまで「承認する」を押せません（10.2「要約だけを見て承認しない」）。
-- 承認も却下も、確かめの窓を挟んで、パスキーで署名します。署名の期限は2分です。制御サーバーに届いていないときは、最後に受け取った状態を見られますが、承認はできません。
+- 承認も却下も、確かめの窓を挟みます（パスキーの端末では、そのあとパスキーで署名します）。期限は2分です。制御サーバーに届いていないときは、最後に受け取った状態を見られますが、承認はできません。
 - 端末の一覧と取り消しは、承認アプリの「端末」か、`aicoop devices`・`aicoop devices revoke <id>` で。
-- 「設定」で `~/.aicoop` の yaml と `prompts/` の md を書き換え、「資格」で資格を登録・置き換え・削除できます（設計書 5.14）。どちらも、設定の全体の検証（設定）と差分の確認のあと、保存のたびにパスキーで署名します。この PC のブラウザからだけ使え、資格の中身は画面に出しません。
-- 保留と一時権限は、ターミナルでも `aicoop holds`（`aicoop holds <hold_id>` で詳細）・`aicoop grants` で見られます。承認・却下のコマンドはありません（承認はパスキーの署名だけ。設計書 P-4）。
+- 「設定」で `~/.aicoop` の yaml と `prompts/` の md を書き換え、「資格」で資格を登録・置き換え・削除できます（設計書 5.14）。どちらも、設定の全体の検証（設定）と差分の確認のあと、保存のたびに確かめの窓（パスキーの端末ではパスキーの署名）を通します。この PC のブラウザからだけ使え、資格の中身は画面に出しません。
+- 保留と一時権限は、ターミナルでも `aicoop holds`（`aicoop holds <hold_id>` で詳細）・`aicoop grants` で見られます。承認・却下のコマンドはありません（承認は承認アプリからだけ。設計書 P-4）。
 
 ## 開発の始め方
 
@@ -127,7 +135,7 @@ aicoop/
 │   ├── shared/        ✅ 型、設定のスキーマ（zod）と検証、ルールの判定、正規化JSON、ローカルAPI の型
 │   ├── daemon/        ✅ 制御サーバー・資格プロキシ・道具ゲート・ローカルAPI・承認の署名の確かめ
 │   ├── box-gondolin/  ✅ BoxDriver: vm（ベースイメージも、ここの image.ts で作る）
-│   ├── box-srt/          BoxDriver: srt（P4）
+│   ├── box-srt/       ✅ BoxDriver: srt（既定の箱。資格プロキシも、ここの proxy.ts）
 │   ├── cli/           ✅ aicoop コマンド
 │   ├── approver/      ✅ 承認アプリ（PWA）
 │   └── relay/            中継（Cloudflare Worker。P3）

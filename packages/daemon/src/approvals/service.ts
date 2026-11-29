@@ -15,6 +15,7 @@ import {
   toDeviceView,
 } from "./devices.ts";
 import { ApprovalFailure } from "./errors.ts";
+import { createLocalLogin, type LocalLogin } from "./local-login.ts";
 import { createLogin, type Login } from "./login.ts";
 import { createPairing, type PairingManager, type PairingMode } from "./pairing.ts";
 import { createSessionStore } from "./sessions.ts";
@@ -28,6 +29,11 @@ export interface ApprovalServiceOptions extends ApprovalContext {
   readonly relayPairing?: Extract<PairingMode, { kind: "relay" }>;
   /** 端末を取り消したとき（中継に device_remove を送る） */
   readonly onDeviceRevoked?: (device: Device) => void;
+  /**
+   * aicoop.yaml の `approver.local_passkey`（5.8 の9、D-60）。true なら PC でもパスキーが要る。
+   * 渡さなければ true（拒否側）
+   */
+  readonly localPasskey?: () => boolean;
 }
 
 export interface LoggedIn {
@@ -40,7 +46,16 @@ export interface ApprovalService {
   /** スマホの端末の登録（中継を使うときだけ） */
   readonly relayPairing: PairingManager | null;
   readonly login: Login;
+  /** PC のブラウザのパスキーなしのログイン（D-61） */
+  readonly localLogin: LocalLogin;
   readonly signer: Signer;
+  /** PC のブラウザでパスキーが要るか（`approver.local_passkey`） */
+  passkeyRequired(): boolean;
+  /**
+   * クッキーの値から、PC のパスキーなしのセッションを返す（D-61）。パスキーが要る設定なら undefined。
+   * 端末のセッションは返さない（それは sessionFor）
+   */
+  localSessionFor(token: string | undefined): { readonly expiresAt: Date } | undefined;
   /** クッキーの値から、ログイン中の端末（有効なものだけ）を返す */
   sessionFor(token: string | undefined): LoggedIn | undefined;
   logout(token: string): void;
@@ -67,16 +82,26 @@ export function createApprovalService(options: ApprovalServiceOptions): Approval
   /** スマホの端末 → セッションのトークン */
   const relaySessions = new Map<string, string>();
   const login = createLogin(options, sessions);
+  const passkeyRequired = () => options.localPasskey?.() ?? true;
+  const localLogin = createLocalLogin({ now: options.now, passkeyRequired, sessions });
   const signer = createSigner(options, options.targets);
 
   return {
     pairing,
     relayPairing,
     login,
+    localLogin,
     signer,
+    passkeyRequired,
+    localSessionFor(token) {
+      const session = sessions.resolve(token);
+      if (session === undefined || session.deviceId !== null) return undefined;
+      if (passkeyRequired()) return undefined;
+      return { expiresAt: session.expiresAt };
+    },
     sessionFor(token) {
       const session = sessions.resolve(token);
-      if (session === undefined) return undefined;
+      if (session === undefined || session.deviceId === null) return undefined;
       const device = getActiveDevice(db, session.deviceId);
       if (device === undefined) {
         sessions.removeDevice(session.deviceId);

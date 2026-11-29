@@ -468,10 +468,35 @@ export interface LoginVerifyResponse {
   readonly expires_at: string;
 }
 
+/** ログインのしかた：パスキー（端末）か、PC のパスキーなしのセッション（5.8 の9、D-60） */
+export type SessionMethod = "passkey" | "local_session";
+
 /** `GET /auth/me`（クッキー）。ログインしていなければ 401 */
 export interface MeResponse {
-  readonly device: DeviceView;
+  /** ログイン中の端末。パスキーなしのセッション（`method: "local_session"`）なら null */
+  readonly device: DeviceView | null;
+  readonly method: SessionMethod;
   readonly expires_at: string;
+}
+
+// ---- パスキーなしのログイン（PC のブラウザ。5.8 の9、D-61） ----
+
+/** `GET /auth/local`（認証なし。中継からは 404）：PC のブラウザでパスキーが要るか */
+export interface LocalLoginModeResponse {
+  /** aicoop.yaml の `approver.local_passkey`。true ならパスキーなしのログインはできない */
+  readonly passkey_required: boolean;
+}
+
+/** `POST /auth/local/token`（CLI の Bearer だけ）。`approver.local_passkey: true` なら 409 */
+export interface LocalLoginTokenResponse {
+  /** 1回限りのトークン（base64url。5分で失効）。`/app/#/local-login?token=<トークン>` で渡す */
+  readonly token: string;
+  readonly expires_at: string;
+}
+
+/** `POST /auth/local/login`（認証なし。Origin を確かめる）。通れば `Set-Cookie: aicoop_session=...` */
+export interface LocalLoginRequest {
+  readonly token: string;
 }
 
 /** `POST /auth/logout`（クッキー） */
@@ -522,9 +547,20 @@ export interface ApprovalIntentRequest {
 
 export interface ApprovalIntentResponse {
   readonly payload: ApprovalPayload;
-  /** PublicKeyCredentialRequestOptionsJSON（チャレンジは payload から作ったもの、ログイン中の端末のパスキーだけ） */
-  readonly options: WebAuthnJson;
+  /**
+   * PublicKeyCredentialRequestOptionsJSON（チャレンジは payload から作ったもの、ログイン中の端末のパスキーだけ）。
+   * パスキーなしのセッション（5.8 の9）なら null：確かめの窓のあと `POST /approvals/confirm` で確定する（D-62）
+   */
+  readonly options: WebAuthnJson | null;
 }
+
+/** `POST /approvals/confirm`（パスキーなしのセッションだけ。D-62）。返すものは `ApprovalAssertResponse` */
+export interface ApprovalConfirmRequest {
+  readonly payload: ApprovalPayload;
+}
+
+/** パスキーなしのセッションで決めた承認の `device_id`（7.2 の approvals。D-62） */
+export const LOCAL_SESSION_DEVICE_ID = "local_session";
 
 /** `POST /approvals/assert`（クッキー） */
 export interface ApprovalAssertRequest {

@@ -25,7 +25,7 @@ import {
   type SetupResponse,
   type SetupStepId,
 } from "@aicoop/shared/api";
-import { type ReactNode, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
 import { ConfigChangeReview, SecretChangeReview } from "../components/ChangeReview.tsx";
 import { SafeText } from "../components/text.tsx";
@@ -33,6 +33,7 @@ import { ErrorBox, LoadFailed, Loading } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
 import { toFailure, useResource } from "../lib/resource.ts";
 import { kindLabel, SECRET_FIELDS, secretValue } from "../lib/secret-form.ts";
+import { signPhrase } from "../lib/sign-words.ts";
 
 const STEP_TITLE: Readonly<Record<SetupStepId, string>> = {
   company: "会社の名前",
@@ -290,6 +291,20 @@ function ClaudeLogin({
   const [failure, setFailure] = useState<ApiFailure | null>(null);
   const [busy, setBusy] = useState<null | "start" | "code" | "cancel">(null);
 
+  // 制御サーバーで終わった（失敗・取り消し・期限切れ）ログインは、読み直したときにこの画面にも反映する。
+  // コードを渡して失敗したあとに、終わったログインの入力欄を残して、そこへコードを渡させないため
+  useEffect(() => {
+    if (
+      initial !== null &&
+      login !== null &&
+      initial.id === login.id &&
+      LOGIN_DONE_STATES.has(initial.state) &&
+      !LOGIN_DONE_STATES.has(login.state)
+    ) {
+      setLogin(initial);
+    }
+  }, [initial, login]);
+
   const run = async (kind: "start" | "code" | "cancel", call: () => Promise<ClaudeLoginView>) => {
     setBusy(kind);
     setFailure(null);
@@ -333,7 +348,7 @@ function ClaudeLogin({
         AI 社員は、オーナーの Claude
         のサブスクの枠で動きます（5.4.1）。ここからログインすると、制御サーバーが
         <code>claude setup-token</code> で1年有効のトークンを作り、資格 <code>anthropic</code>{" "}
-        として登録します（パスキーで署名してから）。トークンはこの画面には出ません。
+        として登録します（{signPhrase(app.passkeyless)}してから）。トークンはこの画面には出ません。
       </p>
 
       {login?.state === "waiting_code" ? (
@@ -566,7 +581,8 @@ function GitHubSecretForm({
           GitHub の資格の変更を作る
         </button>
         <p className="muted small">
-          押すと、入力した中身はすぐにこの画面から消します。パスキーで署名するまで資格は変わりません。
+          押すと、入力した中身はすぐにこの画面から消します。{signPhrase(app.passkeyless)}
+          するまで資格は変わりません。
         </p>
       </form>
       {problem !== null && (

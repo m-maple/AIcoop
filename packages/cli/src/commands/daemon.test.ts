@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type FakeDaemon, startFakeDaemon } from "../testing/fake-daemon.ts";
 import { statusResponse } from "../testing/fixtures.ts";
 import { createTestCli, type TestCli } from "../testing/harness.ts";
+import { useVm } from "../testing/template.ts";
 import type { DaemonEntry, StartDaemonOptions } from "./daemon-entry.ts";
 
 const fakeStartRun = (() => {
@@ -422,6 +423,7 @@ describe("9.1 aicoop image build：buildImage でイメージを作る（5.1.8�
       },
     });
     await cli.run(["init"]);
+    useVm(cli.home);
   });
   afterEach(() => cli.cleanup());
 

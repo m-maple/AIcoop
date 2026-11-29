@@ -1,10 +1,20 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Box, BoxSpec, ExecLine } from "@aicoop/shared";
+import { type Box, type BoxSpec, type ExecLine, isBlockedAddress } from "@aicoop/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createSrtDriver, ENV_COMMAND, type SrtDriverOptions } from "./driver.ts";
+import { type FakeUpstream, httpsViaProxy, startFakeUpstream } from "./testing/https.ts";
 
 const FAKE_SRT = fileURLToPath(new URL("./testing/fake-srt.mjs", import.meta.url));
 const ECHO_CLAUDE = fileURLToPath(new URL("./testing/echo-claude.mjs", import.meta.url));
@@ -95,7 +105,7 @@ function records(): Array<{
   argv: string[];
   settingsPath: string;
   settings: {
-    network: { allowedDomains: string[] };
+    network: { allowedDomains: string[]; httpProxyPort: number; socksProxyPort: number };
     filesystem: { denyRead: string[]; allowRead: string[]; allowWrite: string[] };
   };
   env: Record<string, string>;
@@ -136,9 +146,9 @@ describe("4.4・D-50：srt のドライバー", () => {
     ).rejects.toThrow(/Claude Code/);
   });
 
-  it("拒否：資格・srt 以外の種類・不正なマウントの箱は作らず、一時フォルダも残さない", async () => {
+  it("拒否：srt 以外の種類・不正なマウント・不正な資格の箱は作らず、一時フォルダも残さない", async () => {
     const bad: BoxSpec[] = [
-      spec({ secrets: [{ env: "GITHUB_TOKEN", hosts: ["api.github.com"], value: "ghp_X" }] }),
+      spec({ secrets: [{ env: "GITHUB_TOKEN", hosts: ["*.github.com"], value: "ghp_X" }] }),
       spec({ kind: "vm" }),
       spec({ mounts: [{ hostPath: work, guestPath: "/work", readOnly: false }] }),
     ];
@@ -188,7 +198,8 @@ describe.skipIf(!POSIX)("5.1.4・5.1.7 の4・D-51・D-52：srt の箱で claude
     // D-52：道具ゲートへの通信を srt のプロキシに通す
     expect(echo.env.NO_PROXY).toBeNull();
     expect(echo.env.no_proxy).toBeNull();
-    expect(echo.env.HTTP_PROXY).toBe("http://localhost:3128");
+    // D-54：srt のプロキシの代わりに、箱の資格プロキシ
+    expect(echo.env.HTTP_PROXY).toBe(`http://localhost:${rec.settings.network.httpProxyPort}`);
     // D-51：一時フォルダは箱ごと。書き込めて、読める
     const tmp = echo.env.CLAUDE_CODE_TMPDIR as string;
     expect(tmp.startsWith(join(tmpParent, "srt-"))).toBe(true);
@@ -276,5 +287,132 @@ describe.skipIf(!POSIX)("5.1.4・5.1.7 の4・D-51・D-52：srt の箱で claude
     await box.destroy();
     expect(existsSync(dirname(settingsPath))).toBe(false);
     expect(() => box.exec(["claude"], { cwd: work })).toThrow(/壊されて/);
+  });
+});
+
+describe.skipIf(!POSIX)("D-54：srt の箱の資格プロキシ", () => {
+  const REAL = "ghp_REALVALUE_FOR_DRIVER_TEST";
+  const SERVICE = "api.service.test";
+  let upstream: FakeUpstream;
+
+  beforeEach(async () => {
+    upstream = await startFakeUpstream();
+  });
+  afterEach(async () => {
+    await upstream.close();
+  });
+
+  const withSecret = (): BoxSpec =>
+    spec({ secrets: [{ env: "GITHUB_TOKEN", hosts: [SERVICE], value: REAL }] });
+  const testProxy = (): Partial<SrtDriverOptions> => ({
+    proxy: {
+      resolve: async () => ["127.0.0.1"],
+      isBlocked: (ip: string) => ip !== "127.0.0.1" && isBlockedAddress(ip),
+      upstreamCa: [upstream.caPem],
+    },
+  });
+
+  function canConnect(port: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      const socket = connect(port, "127.0.0.1");
+      socket.once("connect", () => {
+        socket.destroy();
+        resolve(true);
+      });
+      socket.once("error", () => resolve(false));
+    });
+  }
+
+  it("srt 自身のプロキシの代わりに、箱ごとの資格プロキシのポートを HTTP と SOCKS に渡す", async () => {
+    const box = await create();
+    const { lines } = await run(box, ["claude"], { AICOOP_FAKE_SRT_RECORD: record });
+    const net = records()[0]?.settings.network;
+    expect(net?.httpProxyPort).toBeGreaterThan(0);
+    expect(net?.socksProxyPort).toBe(net?.httpProxyPort);
+    expect(await canConnect(net?.httpProxyPort ?? 0)).toBe(true);
+    expect(echoOf(lines).env.HTTP_PROXY).toBe(`http://localhost:${net?.httpProxyPort}`);
+  });
+
+  it("5.2.1 の受け入れ条件：箱の中の環境変数には仮の札だけがあり、本物は出てこない", async () => {
+    const box = await create({}, withSecret());
+    const { lines } = await run(box, ["claude"], { AICOOP_FAKE_SRT_RECORD: record });
+    const env = echoOf(lines).env;
+    expect(env.GITHUB_TOKEN).toMatch(/^GONDOLIN_SECRET_[0-9a-f]{48}$/);
+    expect(JSON.stringify(lines)).not.toContain(REAL);
+    expect(JSON.stringify(records())).not.toContain(REAL);
+  });
+
+  it("5.1.8 の5：GITHUB_TOKEN があれば、git の資格ヘルパーを環境変数で渡す", async () => {
+    const box = await create({}, withSecret());
+    const env = echoOf((await run(box, ["claude"])).lines).env;
+    expect(env.GIT_CONFIG_COUNT).toBe("2");
+    expect(env.GIT_CONFIG_KEY_0).toBe("credential.https://github.com.helper");
+    expect(env.GIT_CONFIG_VALUE_0).toBe("");
+    const none = await create();
+    expect(echoOf((await run(none, ["claude"])).lines).env.GIT_CONFIG_COUNT).toBeNull();
+  });
+
+  it("CA の証明書を箱に渡す。箱から読めて書けないところに置き、秘密鍵は置かない", async () => {
+    const box = await create({}, withSecret());
+    const { lines } = await run(box, ["claude"], { AICOOP_FAKE_SRT_RECORD: record });
+    const env = echoOf(lines).env;
+    const caPath = env.NODE_EXTRA_CA_CERTS as string;
+    const bundle = env.SSL_CERT_FILE as string;
+    for (const name of ["CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO"]) {
+      expect(env[name], name).toBe(bundle);
+    }
+    const ca = readFileSync(caPath, "utf8");
+    expect(ca.match(/BEGIN CERTIFICATE/g)).toHaveLength(1);
+    const all = readFileSync(bundle, "utf8");
+    expect(all.startsWith(ca.trim())).toBe(true);
+    expect((all.match(/BEGIN CERTIFICATE/g) ?? []).length).toBeGreaterThan(10);
+    const fs = records()[0]?.settings.filesystem;
+    expect(fs?.allowRead).toContain(dirname(caPath));
+    expect(fs?.allowWrite.some((w) => caPath.startsWith(`${w}/`))).toBe(false);
+    for (const file of readdirSync(dirname(caPath))) {
+      expect(readFileSync(join(dirname(caPath), file), "utf8")).not.toContain("PRIVATE KEY");
+    }
+  });
+
+  it("箱のプロキシを通したリクエストは判定され、forward なら hosts 宛てで仮の札が本物になる", async () => {
+    const seen: string[] = [];
+    const base = withSecret();
+    const box = await create(testProxy(), {
+      ...base,
+      network: {
+        ...base.network,
+        onRequest: async (req) => {
+          seen.push(`${req.method} ${req.host} ${req.headers.authorization}`);
+          return { action: "forward" };
+        },
+      },
+    });
+    const { lines } = await run(box, ["claude"], { AICOOP_FAKE_SRT_RECORD: record });
+    const env = echoOf(lines).env;
+    const res = await httpsViaProxy({
+      proxyPort: records()[0]?.settings.network.httpProxyPort ?? 0,
+      ca: readFileSync(env.NODE_EXTRA_CA_CERTS as string, "utf8"),
+      host: SERVICE,
+      port: upstream.port,
+      headers: { authorization: `Bearer ${env.GITHUB_TOKEN}` },
+    });
+    expect(res.status).toBe(200);
+    expect(seen).toEqual([`GET ${SERVICE} Bearer ${env.GITHUB_TOKEN}`]);
+    expect(upstream.seen[0]?.headers.authorization).toBe(`Bearer ${REAL}`);
+  });
+
+  it("拒否：exec の環境変数で、資格と同じ名前は渡せない", async () => {
+    const box = await create({}, withSecret());
+    expect(() => box.exec(["claude"], { cwd: work, env: { GITHUB_TOKEN: REAL } })).toThrow(/資格/);
+  });
+
+  it("5.1.3 の2：destroy でプロキシを閉じ、CA のファイルも消す", async () => {
+    const box = await create({}, withSecret());
+    const { lines } = await run(box, ["claude"], { AICOOP_FAKE_SRT_RECORD: record });
+    const port = records()[0]?.settings.network.httpProxyPort ?? 0;
+    const caPath = echoOf(lines).env.NODE_EXTRA_CA_CERTS as string;
+    await box.destroy();
+    expect(await canConnect(port)).toBe(false);
+    expect(existsSync(caPath)).toBe(false);
   });
 });

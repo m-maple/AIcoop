@@ -40,9 +40,31 @@ const entry: DaemonEntry = {
   },
 };
 
-/** 偽の daemon に、open が使う道を足す */
-function routes(d: FakeDaemon, devices: readonly unknown[], states: Record<string, unknown>[]) {
+const LOCAL_TOKEN = "T".repeat(43);
+
+/**
+ * 偽の daemon に、open が使う道を足す。`passkeyless` が false（既定）なら、PC でもパスキーが要る設定
+ * （`approver.local_passkey: true`。POST /auth/local/token は 409）
+ */
+function routes(
+  d: FakeDaemon,
+  devices: readonly unknown[],
+  states: Record<string, unknown>[],
+  passkeyless = false,
+) {
   d.on("GET /status", { body: statusResponse() });
+  d.on(
+    "POST /auth/local/token",
+    passkeyless
+      ? { status: 201, body: { token: LOCAL_TOKEN, expires_at: "2026-11-28T00:05:00.000Z" } }
+      : {
+          status: 409,
+          body: {
+            error: "invalid_state",
+            message: "この PC は、承認アプリでパスキーを使う設定です",
+          },
+        },
+  );
   d.on("GET /devices", { body: { devices } });
   d.on("POST /pairing/local", {
     status: 201,
@@ -113,7 +135,43 @@ describe("5.14 の2 aicoop open：制御サーバーが動いていて、端末�
     cli.cleanup();
   });
 
-  it("5.14 の2の5：有効な端末があれば /app/ を出してブラウザで開き、登録は始めない", async () => {
+  it("5.14 の2の3・D-61：パスキーなし（既定）なら、端末がなくても登録を始めず、1回限りのトークンをフラグメントに入れた /app/#/local-login を開く", async () => {
+    await setup();
+    routes(daemon, [], [], true);
+    const r = await cli.run(["open"]);
+    expect(r.code, r.stderr).toBe(0);
+    const url = `http://localhost:${daemon.port}/app/#/local-login?token=${LOCAL_TOKEN}`;
+    expect(launched).toEqual([["xdg-open", url]]);
+    expect(paths()).toContain("POST /auth/local/token");
+    expect(paths()).not.toContain("POST /pairing/local");
+    expect(paths()).not.toContain("GET /devices");
+  });
+
+  it("D-61：古い制御サーバー（トークンの道がない。404）なら、これまでどおりパスキーの流れにする", async () => {
+    await setup();
+    routes(daemon, [DEVICE], []);
+    daemon.on("POST /auth/local/token", {
+      status: 404,
+      body: { error: "not_found", message: "見つかりません" },
+    });
+    const r = await cli.run(["open"]);
+    expect(r.code, r.stderr).toBe(0);
+    expect(launched).toEqual([["xdg-open", `http://localhost:${daemon.port}/app/`]]);
+  });
+
+  it("拒否：制御サーバーから届いたトークンの形が違えば、開かずに 1", async () => {
+    await setup();
+    routes(daemon, [], []);
+    daemon.on("POST /auth/local/token", {
+      status: 201,
+      body: { token: "abc&x=1#y", expires_at: "2026-11-28T00:05:00.000Z" },
+    });
+    const r = await cli.run(["open"]);
+    expect(r.code).toBe(1);
+    expect(launched).toEqual([]);
+  });
+
+  it("5.14 の2の6：有効な端末があれば /app/ を出してブラウザで開き、登録は始めない", async () => {
     await setup();
     routes(daemon, [DEVICE], []);
     const r = await cli.run(["open"]);
@@ -278,6 +336,20 @@ describe("5.14 の2 aicoop open --launcher：Windows のランチャー向けの
     const r = await run.done;
     return { r, ev: events(r.stdout) };
   }
+
+  it("5.14 の受け入れ条件・D-61：パスキーなし（既定）なら、open（トークンつきの /app/#/local-login）と done だけ。確かめの窓は出さない", async () => {
+    routes(daemon, [], [], true);
+    const r = await cli.run(["open", "--launcher"]);
+    expect(r.code, r.stderr).toBe(0);
+    const app = `http://localhost:${daemon.port}/app/`;
+    const ev = events(r.stdout).filter((e) => e.event !== "progress");
+    expect(ev).toEqual([
+      { v: 1, event: "open", url: `${app}#/local-login?token=${LOCAL_TOKEN}` },
+      { v: 1, event: "done", url: app, device: null },
+    ]);
+    expect(paths()).not.toContain("POST /pairing/local");
+    expect(launched).toEqual([]);
+  });
 
   it("端末があれば open（/app/）と done だけ。ブラウザはランチャーが開く（ここでは開かない）", async () => {
     routes(daemon, [DEVICE], []);

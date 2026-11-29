@@ -281,7 +281,7 @@ export function HoldScreen({ id }: { readonly id: string }) {
           }
           displayedSummary={{ value: hold.summary }}
           approveTitle={`この${opName}を承認しますか？`}
-          approveLabel="パスキーで署名して承認する"
+          approveLabel="承認する"
           approveBody={
             <>
               <p>
@@ -304,7 +304,7 @@ export function HoldScreen({ id }: { readonly id: string }) {
             </>
           }
           rejectTitle={`この${opName}を却下しますか？`}
-          rejectLabel="パスキーで署名して却下する"
+          rejectLabel="却下する"
           rejectBody={
             <p>
               却下すると、このリクエストは送られません。社員の次の実行に「却下」の結果が届きます。

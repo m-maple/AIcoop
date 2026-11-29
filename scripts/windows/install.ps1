@@ -13,7 +13,7 @@
   何度実行してもよい（置き換える）。消すときは uninstall.ps1。
 
 .PARAMETER Distro
-  WSL のディストリの名前（既定：既定のディストリ）
+  WSL のディストリの名前（既定：既定のディストリ。既定が docker-desktop なら、ほかの Linux が1つだけのときはそれ）
 
 .PARAMETER User
   WSL の中のユーザー（既定：そのディストリの既定のユーザー）
@@ -46,11 +46,7 @@ function ConvertTo-Argument([string]$Value) {
   return '"' + ($Value -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
 }
 
-# -d・-u（指定したときだけ）
-$target = @()
-if ($Distro -ne "") { $target += @("-d", $Distro) }
-if ($User -ne "") { $target += @("-u", $User) }
-$where = if ($Distro -ne "") { "WSL（$Distro）" } else { "WSL（既定のディストリ）" }
+. (Join-Path $PSScriptRoot "distro.ps1")
 
 # 1. WSL と aicoop
 if (-not (Test-Path $Wsl)) {
@@ -58,6 +54,27 @@ if (-not (Test-Path $Wsl)) {
   exit 1
 }
 $env:WSL_UTF8 = "1"
+
+# 既定のディストリが docker-desktop（Docker Desktop 用）なら、ほかの Linux を選ぶ（-Distro を指定しないとき）
+if ($Distro -eq "") {
+  $list = ConvertFrom-WslList ((& $Wsl --list --verbose) -join "`n")
+  try {
+    $picked = Select-AicoopDistro -Requested "" -Default $list.Default -Names $list.Names
+  } catch {
+    Write-Host $_.Exception.Message -ForegroundColor Red
+    exit 1
+  }
+  if ($picked.Distro -ne "") {
+    $Distro = $picked.Distro
+    Write-Step $picked.Note
+  }
+}
+
+# -d・-u（指定したときだけ）
+$target = @()
+if ($Distro -ne "") { $target += @("-d", $Distro) }
+if ($User -ne "") { $target += @("-u", $User) }
+$where = if ($Distro -ne "") { "WSL（$Distro）" } else { "WSL（既定のディストリ）" }
 # wsl -e は .profile を読まないので、ランチャー・自動起動と同じ PATH で探す
 & $Wsl @target -e sh -c "command -v aicoop" | Out-Null
 if ($LASTEXITCODE -ne 0) {

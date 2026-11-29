@@ -139,7 +139,7 @@ export function ToolPinScreen({ id }: { readonly id: string }) {
         decidable={decidable}
         displayedSummary={{ value: pin.summary }}
         approveTitle="新しい説明文の道具を使えるようにしますか？"
-        approveLabel="パスキーで署名して承認する"
+        approveLabel="承認する"
         approveBody={
           <p>
             承認すると、次の実行から、この道具を新しい説明文のまま AI
@@ -147,7 +147,7 @@ export function ToolPinScreen({ id }: { readonly id: string }) {
           </p>
         }
         rejectTitle="この道具を見せないままにしますか？"
-        rejectLabel="パスキーで署名して却下する"
+        rejectLabel="却下する"
         rejectBody={
           <p>
             却下すると、この説明文の道具は見せないままにします。上流が元の説明文に戻せば、また見せます。

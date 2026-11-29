@@ -152,7 +152,7 @@ describe("5.1.2・R-6 を外す：srt の部署の社員を srt の箱で動か�
     expect(spec.network.gatewayPort).toBe(listRunsForTask(t.db, task.id)[0]?.gatewayPort);
   });
 
-  it("拒否：srt の箱には資格を渡さない（登録されていても）。資格プロキシは何も通さない", async () => {
+  it("拒否：サービスの操作を許されていない社員には、資格があっても渡さない。資格プロキシは判定で断る", async () => {
     t.setSecret("github", "static_token", { token: "ghp_REALTOKEN0123456789" });
     await runSrt(reporting);
     const spec = srt.lastBox.spec;
@@ -171,38 +171,60 @@ describe("5.1.2・R-6 を外す：srt の部署の社員を srt の箱で動か�
     expect(decision).toMatchObject({ action: "respond", status: 403 });
   });
 
-  it("拒否（SR-3）：設定の検証をすり抜けて srt の部署にサービスの操作の許可があれば、箱を起こさず failed", async () => {
-    // 読み込める設定（デザイン部は vm）を作ってから、部署の箱だけを srt に書き換える（E-003 をすり抜けた形）
-    const valid = t.reloadConfig({
+  it("D-53・D-54：srt の部署の社員にもサービスの操作を許可でき、E(m) のサービスの資格を BoxSpec.secrets に入れ、判定は社員の許可で行う", async () => {
+    const config = t.reloadConfig({
       ...SRT_FILES,
       groups: {
         ...SRT_FILES.groups,
         design: {
           name: "デザイン部",
-          box: "vm",
-          ceiling: [{ op: "github.repo.read" }],
+          ceiling: [{ op: "github.repo.read", params: { repo: ["myorg/*"] } }],
         },
       },
       roles: {
         ...SRT_FILES.roles,
-        image: { name: "画像担当", allow: [{ op: "github.repo.read" }] },
+        image: {
+          name: "画像担当",
+          allow: [{ op: "github.repo.read", params: { repo: ["myorg/*"] } }],
+        },
       },
     });
-    const design = valid.groups.design;
-    if (design === undefined) throw new Error("design がありません");
-    const bypassed = {
-      ...valid,
-      groups: { ...valid.groups, design: { ...design, box: "srt" as const } },
-    };
+    expect(config.groups.design?.box).toBe("srt");
     t.setSecret("github", "static_token", { token: "ghp_REALTOKEN0123456789" });
-    srt.claude = reporting;
-    const queued = t.queueTask({ memberId: "design-image", purpose: "ロゴを描く" });
-    const outcome = await startRun(t.env, { taskId: queued.id, config: bypassed }).done;
-    const task = getTask(t.db, queued.id) as Task;
-    expect(outcome.status).toBe("failed");
-    expect(task.error).toMatch(/srt の箱ですが、サービスの操作の許可/);
-    expect(task.error).not.toContain("ghp_");
-    expect(srt.boxes).toHaveLength(0);
+    const decisions: unknown[] = [];
+    srt.claude = async (claude) => {
+      claude.emit(fakeEvents.init("srt-sess"));
+      for (const repo of ["myorg/app", "otherorg/app"]) {
+        decisions.push(
+          await claude.box.spec.network.onRequest({
+            method: "GET",
+            protocol: "https",
+            host: "api.github.com",
+            port: 443,
+            path: `/repos/${repo}`,
+            headers: {},
+            bodyBytes: 0,
+            readBody: async () => new Uint8Array(),
+          }),
+        );
+      }
+      await claude.reportResult("読みました");
+      claude.emit(fakeEvents.result());
+      return 0;
+    };
+    const queued = t.queueTask({ memberId: "design-image", purpose: "README を読む" });
+    const outcome = await startRun(t.env, { taskId: queued.id, config }).done;
+    expect(outcome.status).toBe("done");
+    expect(srt.lastBox.spec.secrets).toEqual([
+      {
+        env: "GITHUB_TOKEN",
+        hosts: ["api.github.com", "github.com"],
+        value: "ghp_REALTOKEN0123456789",
+      },
+    ]);
+    expect(JSON.stringify(srt.lastBox.spec.env)).not.toContain("ghp_");
+    expect(decisions[0]).toEqual({ action: "forward" });
+    expect(decisions[1]).toMatchObject({ action: "respond", status: 403 });
     expect(t.driver.boxes).toHaveLength(0);
   });
 

@@ -2,7 +2,7 @@
  * 画面が共通に使うもの（API・パスキー・時計・ログインの状態・届いているか）。
  * テストでは偽の fetch・時計を渡す。
  */
-import type { DeviceView } from "@aicoop/shared/api";
+import type { MeResponse } from "@aicoop/shared/api";
 import { createContext, useContext } from "react";
 import type { ApiClient } from "../api/client.ts";
 import type { SnapshotCache } from "./cache.ts";
@@ -27,10 +27,8 @@ export interface AppDeps {
   readonly relay?: RelayClient | null;
 }
 
-export interface Session {
-  readonly device: DeviceView;
-  readonly expires_at: string;
-}
+/** ログインしているもの。PC のパスキーなしのセッション（5.8 の9）なら device は null */
+export type Session = MeResponse;
 
 export interface AppContextValue {
   readonly api: ApiClient;
@@ -49,6 +47,11 @@ export interface AppContextValue {
   readonly reachable: boolean;
   /** ログインしている端末（届かず確かめられないときは null） */
   readonly session: Session | null;
+  /**
+   * PC のパスキーなしのセッションか（5.8 の9、D-60）。承認・設定の変更は、パスキーの署名のかわりに
+   * 確かめの窓で確定する。言い方からパスキーを除く
+   */
+  readonly passkeyless: boolean;
   readonly onLoggedIn: (session: Session) => void;
   readonly logout: () => Promise<void>;
   /** この端末を取り消したときなど：控えを消してログインの画面へ */

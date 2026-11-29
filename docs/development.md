@@ -62,6 +62,8 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
   - [x] 準備の画面（Claude へのログイン・GitHub・イメージ。5.14 の3。daemon は PR #33、承認アプリは PR #34。受け入れは `daemon/setup-acceptance.test.ts`）
 - [x] 承認アプリのホーム（状態の分類。設計書 5.8 の7、D-31。2026-11-29 にオーナーが決定）
 - [x] 「CEOに聞いて自動で進める」（設計書 5.8 の7、D-34。CE-14〜CE-19）
+- [x] PC のブラウザでパスキーなしで承認する（設計書 5.8 の9、D-60〜D-62。2026-11-29 にオーナーが決定）：`approver.local_passkey`（既定 false）、`POST /auth/local/token`・`GET /auth/local`・`POST /auth/local/login`・`POST /approvals/confirm`、`aicoop open` のトークンつきの URL、承認アプリの `#/local-login` と確かめの窓での確定。スマホ（中継）は、いつもパスキー
+  - [ ] オーナーの PC（WSL2 と Windows の既定のブラウザ）で、ランチャーから開いて承認・設定の保存まで確かめる
 
 ### この先（設計書 14章）
 
@@ -83,6 +85,8 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
   - [x] P4 の完了条件 S-3・S-6 を本物の daemon で通す受け入れテスト（`daemon/p4-acceptance.test.ts`。偽の claude・偽の CEO・偽の ComfyUI・偽の SNS・ソフトウェアのパスキー）。デザイン部は設計書の例と同じ srt（P4-1）
   - [x] P4 の完了条件の残り：`srt` の箱と V-5。S-3 のデザイン部を srt にして通し直した（P4-1）
   - [x] `srt` の箱（`packages/box-srt`、D-50〜D-52。SR-1〜）：sandbox-runtime 0.0.83 の `srt` で、ホストの Claude Code を包む。daemon の既定のドライバー（Linux・macOS）。V-5 は WSL2（Ubuntu 26.04）で確かめた（届く。D-52）。CI の `srt integration`
+  - [x] 部署の箱の既定を `srt` にし、`srt` の箱にも資格プロキシ（箱ごとの HTTP プロキシ、TLS を開いて判定・仮の札の置き換え）を付けた（D-53〜D-55。SR-11〜）
+  - [ ] 本物の git・gh・curl で、`srt` の箱から資格プロキシ越しに本物の GitHub に届くことを確かめる（SR-12）
   - [ ] macOS（Seatbelt）で `srt` の箱と V-5 を確かめる（SR-9）
   - [ ] 本物のログインの Claude Code を `srt` の箱で動かし、仕事をさせて確かめる（SR-9）
   - [ ] V-8 の CEO の分：本物の Claude Code で、`--settings` の `permissions.deny` と `--allowedTools` が効き、道具ゲートの道具しか使えないことを確かめる（CE-3）
@@ -426,6 +430,7 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | OP-10 | 確認コードの形 | 6桁の数字でなければ、聞かずに取り消す（CLI・ランチャーの両方で確かめる）。端末の名前は制御文字・向きを変える文字を除いて出す | 確かめの窓を偽らせない |
 | OP-11 | ランチャーの守り | 開くのは `^http://localhost:<port>/app/` で始まる URL だけ（ほかは開かない）。確かめの窓は最前面で、はじめのボタンは「いいえ」。二重起動は Mutex `Local\AIcoop-Launcher`（2つめは「もう開いています」と出して終わる）。JSON を出さずに終わったら、終了コードと標準エラーの最後の8行を見せる | 乗っ取られた WSL の中から、任意のファイル・プログラムを開かせない。Enter だけで「はい」にしない（UI-11 と同じ） |
 | OP-12 | install.ps1 の細部 | ランチャーは `%LOCALAPPDATA%\AIcoop\` に写す（リポジトリを直接指さない。更新したら install.ps1 をやり直す）。ショートカットは `%APPDATA%\Microsoft\Windows\Start Menu\Programs\AIcoop.lnk`（最小化で起動）。タスクは今のユーザー・ログオン時・権限は制限つき・5分で打ち切り・重ねて動かさない・電池でも動かす。uninstall.ps1 はランチャーの写しも消す。.ps1 は UTF-8（BOM つき） | 管理者の権限なしで入れる。Windows PowerShell 5.1 は BOM のない .ps1 を ANSI として読み、日本語が化ける |
+| OP-13 | install.ps1 のディストリ | `-Distro` がなく、既定のディストリが `docker-desktop`（`^docker-desktop`）なら、ほかのディストリが1つだけのときはそれを使って知らせる。0なら `wsl --install -d Ubuntu` を案内して止め、2つ以上なら `-Distro` を指定してもらって止める（勝手に選ばない）。選ぶ処理は `scripts/windows/distro.ps1`（テストは `packages/cli/src/windows-distro.test.ts`、pwsh があるときだけ）。`scripts/windows/*.ps1` が BOM つきであることもテストで確かめる | Docker Desktop を入れた PC では既定が docker-desktop になっていることが多く、`aicoop` が見つからずに止まっていた（2026-11-29 の試運転） |
 
 ### 設定の画面と資格の画面（PR #30・#32）
 
@@ -485,6 +490,10 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | SU-21 | リポジトリの欄 | 1行に1つ（`,` でも区切る。前後の空白を除き、重ねたものは1つに）。`isRepositoryPattern` で確かめてから送る。your-org がもうなければ欄を出さず、いまのリポジトリと、設定の画面での書き換えを案内する | SU-12・SU-13 |
 | SU-22 | イメージの進み具合 | 作っているあいだは、承認アプリの読み直しの間隔（5秒）で `GET /images/build` を読み直す（「進み具合を読み直す」も押せる）。段階と、ログの最後の30行を出す。終わったら準備の確認を読み直す | 5.14 の3の4「進み具合を出す」 |
 | SU-23 | 済んだログインの変更 | 資格 anthropic の変更を署名したら、「登録しました」を出し、もう一度ログインを始められるようにする。準備の画面を開き直したとき、終わったログインの変更は、資格がもう登録されていれば出さない | 使い終えた変更を、もう一度署名させない |
+| SU-24 | コードの渡し方 | コードを書いてから 300 ミリ秒あけて、Enter（`\r`）を別に書く（人が貼ってから Enter を押すのと同じ） | 1回でまとめて書くと、Claude Code 2.1.332 は貼り付けとして扱い、入力欄にコードが出ないまま送られて、受け付けられないことがあった。同じアカウントでも、人が貼れば通った（2026-11-29 の試運転。中身までは見られないので確度は中） |
+| SU-25 | Claude がコードを受け付けなかったとき | コードを渡したあとの画面に ✘ の行（`extractSetupTokenError`）が出たら、60秒待たずに止めて失敗にし、Claude の文言（トークンの形は伏せ、300文字まで）を理由に出す。ログにも残す（コード・トークンは出さない） | setup-token は、やり直せるエラーでは終わらずに「Press Enter to retry」で待つので、これまでは60秒後に「終わりませんでした」としか出せず、理由が分からなかった |
+| SU-26 | 偽の setup-token | 本物（2.1.332）と同じく、受け付けないときは ✘ の行を出して待つ（`reject`）。`FAKE_SETUP_TOKEN_STRICT_ENTER=1` では、コードと Enter が1つの塊で届くと受け付けない（daemon のテストではいつも付ける） | 本物の動きに合わせないと、SU-24・SU-25 の不具合がテストで見えない |
+| SU-27 | 失敗したあとの承認アプリ | コードを渡して失敗したら、準備の画面を読み直したときに、制御サーバーで終わった（失敗・取り消し・期限切れ）同じログインの状態に合わせ、入力欄を閉じて「Claude にログインする」を出す | 終わったログインの入力欄が残り、そこへコードを渡して「このログインは失敗しました」と断られていた |
 
 ### 承認アプリのホーム（状態の分類）
 
@@ -647,15 +656,28 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | # | 内容 | いまの実装 | 理由 |
 |---|---|---|---|
 | SR-1 | sandbox-runtime の版 | `@anthropic-ai/sandbox-runtime` を `0.0.83` に固定（`^` を付けない）。確かめたこと：README とスキーマ（`dist/sandbox/sandbox-config.js`）の `network.allowedDomains`（`127.0.0.1:<ポート>` の IP とポートの書き方）・`allowLocalBinding`・`allowAllUnixSockets`・`filesystem.denyRead`・`allowRead`・`allowWrite`・`denyWrite`・`allowNestedUserNamespaces`・`enableWeakerNestedSandbox`、CLI の `srt --settings <file> -- <command...>`（引数は単一引用符でくくって `bash -c` に渡る）、箱の中の `NO_PROXY` に `127.0.0.1` が入ること、`CLAUDE_CODE_TMPDIR` が箱の中の `TMPDIR` になること、止めた（SIGTERM）コマンドを終了コード 0 で返すこと | 0.0.x は版ごとに中身が変わる。上げるときは結合テスト（`AICOOP_SRT_IT=1`）を通して確かめる |
-| SR-2 | ドライバーが断るもの | 資格（`secrets`）がある、`kind` が srt でない、ホストと箱の中で違うパスのマウント、相対パス・`..`・`~`・ワイルドカード（`*?[]`）・制御文字・末尾の `/`・`/` そのもののパス、`claude` 以外のコマンド、作業フォルダ・ホームの外の作業ディレクトリ、不正な環境変数の名前・値、Windows。断った箱の一時フォルダは残さない | srt はワイルドカードをパターンとして読み、`/` を許すとホストのすべてが開く（拒否側） |
-| SR-3 | 設定の検証をすり抜けた許可 | srt の部署の社員に、有効な許可 E(m)（一時権限を含む）が1つでもあれば、箱を起こさず `failed`（日本語の理由） | E-003（A-6）と重ねて、資格プロキシを通らない箱でサービスを使わせない |
+| SR-2 | ドライバーが断るもの | `kind` が srt でない、不正な資格（環境変数の名前・重なり・空の値・改行・`*` や空の `hosts`。D-54 で「資格がある」を外した）、ホストと箱の中で違うパスのマウント、相対パス・`..`・`~`・ワイルドカード（`*?[]`）・制御文字・末尾の `/`・`/` そのもののパス、`claude` 以外のコマンド、作業フォルダ・ホームの外の作業ディレクトリ、不正な環境変数の名前・値、Windows。断った箱の一時フォルダは残さない | srt はワイルドカードをパターンとして読み、`/` を許すとホストのすべてが開く（拒否側） |
+| SR-3 | （D-53 で外した）設定の検証をすり抜けた許可 | srt の箱も資格プロキシを通すので、srt の部署の社員にも vm と同じく E(m) の資格を用意して渡す（E-003 も外した） | srt の通信は資格プロキシを通る（D-54）。ルールの判定は箱の種類によらない |
 | SR-4 | Claude Code の `--settings` | `runtime/<run_id>/etc/settings.json`（0600）に、vm の管理設定と同じキーを、MCP の宛先だけ `http://127.0.0.1:<ポート>/*` にして書く。`mcp.json` は CEO と同じ形（`http://127.0.0.1:<ポート>/mcp` と Bearer）。`--disallowedTools WebSearch` も付ける | 5.3.8 の1・5.4.2 の表のとおり。キーは V-8 で確かめたもの |
 | SR-5 | srt の箱の `claude` の環境変数 | CEO と同じ（`HOME`・`CLAUDE_CONFIG_DIR` は社員のホーム、`DISABLE_TELEMETRY`・`DISABLE_ERROR_REPORTING`・`DISABLE_AUTOUPDATER`、`CLAUDE_CODE_OAUTH_TOKEN`）。`IS_SANDBOX` は付けない。daemon の環境変数は `PATH`・`LANG` だけを srt に引き継ぐ | srt の箱の中は root ではない。自動更新はホストの Claude Code を書き換えようとする（書けない） |
-| SR-6 | 箱を起こす前の確かめ | Linux は `bwrap`・`socat`・`rg`、macOS は `rg` が PATH にあるか、ホストに `claude` があるかを確かめ、なければ名前を挙げて断る（`failed`：箱（srt）を起動できませんでした）。`aicoop check`・準備の画面にはまだ出さない | Ubuntu 24.04 以降は `kernel.apparmor_restrict_unprivileged_userns=0` も要る。GitHub の ubuntu-latest では、さらに AppArmor の `bwrap-userns-restrict` を外さないと srt の seccomp の道具が `nested userns is capability-restricted` で失敗した（WSL2 の Ubuntu 26.04 では要らなかった）。どちらも srt が失敗したときの文で分かる。`aicoop check` で確かめるかは、あとで決める |
+| SR-6 | 箱を起こす前の確かめ | Linux は `bwrap`・`socat`・`rg`、macOS は `rg` が PATH にあるか、ホストに `claude` があるかを確かめ、なければ名前を挙げて断る（`failed`：箱（srt）を起動できませんでした）。`aicoop check`・準備の画面でも、srt の部署があれば確かめる（`os:srt`。D-55） | Ubuntu 24.04 以降は `kernel.apparmor_restrict_unprivileged_userns=0` も要る。GitHub の ubuntu-latest では、さらに AppArmor の `bwrap-userns-restrict` を外さないと srt の seccomp の道具が `nested userns is capability-restricted` で失敗した（WSL2 の Ubuntu 26.04 では要らなかった）。どちらも srt が失敗したときの文で分かる。AppArmor の設定は `aicoop check` では確かめない |
 | SR-7 | 止める・壊す | `kill`：srt のプロセスのグループに SIGTERM、5秒で終わらなければ SIGKILL。止めたコマンドの終了コード 0 は 143 にする。`destroy`：止めてから箱の一時フォルダ（設定ファイルと `TMPDIR`）を消す。落ちた制御サーバーの残した `runtime/srt-XXXXXX/` は起動のときに消す | srt は止められたコマンドを 0 で返す（SR-1）。止めたものを成功にしない |
 | SR-8 | 生成した画像のパス | srt の箱の `generate_image` は、保存した画像をホストのパス（`<作業フォルダ>/images/<task_id>/...`）で返す | srt の箱はホストのパスで動く（5.1.7 の4）。`/work/...` は箱の中にない |
 | SR-9 | まだ確かめていないこと | macOS（Seatbelt）での srt の箱と V-5、本物のログインの Claude Code が srt の箱の中で仕事をすること（ログインなしで、道具ゲートに MCP の `initialize` が届くことまでは確かめた）、`--settings` のキーが本物で効くこと（V-8・CE-3 と同じ） | 開発機は Windows（WSL2）。macOS の実機がない |
 | SR-10 | 読めなくしたフォルダへの書き込み | srt は、読めなくしたフォルダを箱の中では空の書ける tmpfs にする。箱の中では書けたように見えるが、ホストには残らない（結合テストでホスト側を確かめる） | srt の仕様（README の Path Syntax (Linux)） |
+| SR-11 | 資格プロキシの細かいところ（D-54） | 判定と外への送信には同じ正規化したパス（`URL` で `.`・`..` を解いたもの）を使う。中継で取り除くヘッダー（`Connection` とそこに書いた名前、`Proxy-*`、`Keep-Alive`、`TE`、`Trailer`、`Transfer-Encoding`、`Upgrade`）は判定に見せず外へも送らない。改行・NUL のあるヘッダー・資格の値は断る。判定のために読む本文は 64 MiB まで（保留の上限 10 MiB は判定が見る）。外のサービスの応答を待つのは120秒。TLS の握手は10秒。名前を引いたアドレスのどれかが届かないアドレスなら断り、引けなければ `502`。ホスト名ごとの証明書は256個まで覚える | 判定したものと届くものをずらさない（拒否側）。止まった相手で箱の通信を止めたままにしない |
+| SR-12 | まだ確かめていないこと（D-54） | 本物の Claude Code・git・gh・curl・Python が、srt の箱の中で CA の環境変数を読んで、資格プロキシ越しに本物の GitHub・Gmail に届くこと。macOS（Seatbelt）で外のプロキシのポート（`httpProxyPort`）にだけつながること。Go の道具（gh など）が macOS で CA を読むか（srt の `enableWeakerNetworkIsolation` は使わない） | 結合テスト（`srt.integration.test.ts`）では、本物の srt の箱の中の Node.js の `fetch` が、偽の HTTPS のサービスに判定と置き換えを通って届くことまでを確かめる |
+| SR-13 | 役員室の箱 | D-53 のあとも、役員室（executives）は `box: vm`（E-012）のまま。雛形の役員室も `box: vm` | オーナーの決定は「部署の既定を srt にし、vm は明示したときだけ」で、E-012 は明示の1つ。役員室も srt にしてよいかは、オーナーに確かめる |
+
+### PC のパスキーなし（D-60〜D-62）
+
+| # | 内容 | いまの実装 | 理由 |
+|---|---|---|---|
+| LP-1 | `aicoop open` が古い制御サーバーにつないだとき | `POST /auth/local/token` が `404`（道がない）か `409`（パスキーが要る設定）なら、これまでのパスキーの流れ（端末の登録・`/app/` を開く）にする。届いたトークンの形（base64url の43文字）が違えば開かずに 1 | 強い側（パスキー）に倒す。形の違うものを URL に入れない |
+| LP-2 | トークンの道の確かめの順 | `POST /auth/local/login` は、中継から来たもの（404）→ `Origin`・`Sec-Fetch-Site`（403）→ 本文 → 設定（409）→ トークン（401）の順。`Origin` で断ったときは、トークンを消さない | 中継・ほかのサイトからの要求で、オーナーのトークンを使えなくさせない |
+| LP-3 | 承認アプリが開いたときの `/auth/me` | `#/local-login?token=` で開いたときは、ログインが終わるまで `/auth/me` を送らない（ログインの画面がトークンをすぐにアドレスと履歴から消す） | クッキーのない `/auth/me` の 401 が、ログインの結果を消してしまうため |
+| LP-4 | パスキーでログインした PC の端末 | パスキーなしの設定でも、パスキーでログインしたセッションは、これまでどおりパスキーで署名する（`confirm` は 401）。承認アプリは、パスキーのセッションに options のない payload が来たら確定しない | 端末の守りを変えない（D-62）。拒否側に倒す |
+| LP-5 | 画面の言い方 | パスキーなしのセッションでは、ボタンを「承認する」「保存する」などにし、説明の「パスキーで署名」を「確かめの窓で確定」にする（`lib/sign-words.ts`）。ログインしていない画面は、`GET /auth/local` が `passkey_required: false` なら「承認アプリを開く」（`aicoop open` の案内）、読めなければパスキーのログイン | オーナーにパスキーが要ると思わせない（オーナーの決定） |
 
 ### セキュリティレビューの直し：作業フォルダの読み書きの差し替え（H-2・H-3）
 
