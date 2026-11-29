@@ -367,7 +367,7 @@ export interface BoxDriver {
 | `box` | 外への通信 |
 |---|---|
 | `vm` | Gondolinのネットワークを使う。すべてのHTTP/HTTPSは資格プロキシのフック（5.2）を通る。`anthropic_passthrough_hosts` の宛先だけは、中身を開かずに素通しする（5.2.7）。道具ゲートへは `aicoop.internal` で届く（5.3.1）。それ以外の通信（任意のTCP、UDP）はできない |
-| `srt` | srtのネットワーク許可リストを、`anthropic_passthrough_hosts` と道具ゲートの宛先（`127.0.0.1:<その実行のゲートウェイのポート>`）だけにする。サービスへの通信は、5.1.2の検証によって発生しない |
+| `srt` | srtのネットワーク許可リストを、`anthropic_passthrough_hosts` と道具ゲートの宛先（`127.0.0.1:<その実行のゲートウェイのポート>`）だけにする。箱の中は別のネットワーク名前空間なので、道具ゲートへの通信も srt のHTTPプロキシを通す（箱の中の `NO_PROXY`・`no_proxy` を外す。D-52）。サービスへの通信は、5.1.2の検証によって発生しない |
 | `none`（CEO） | Claude Codeの道具を、道具ゲートのMCPツールだけに制限する（5.11）。Claude Code本体のAnthropicとの通信以外は発生しない |
 
 **受け入れ条件**
@@ -414,7 +414,7 @@ export interface BoxDriver {
 
 3. 箱の中の作業ディレクトリは、どの部署・どの社員でも必ず `/work` とする。ホームは必ず `/home/agent` とする。
    - **理由**：Claude Codeのセッションは、作業ディレクトリのパスにひもづいて保存される。パスがいつも同じなら、どの箱で再開しても同じセッションを読める。
-4. `srt` の箱では、上の表のホスト側のパスをそのまま使う。作業ディレクトリ（作業フォルダのホスト側のパス）とホーム（`HOME`）を指定し、srtの書き込み許可リストにはこの2つだけを入れる。スキルはマウントせず、実行の開始時にホームの `.claude/skills/` へ複製する。
+4. `srt` の箱では、上の表のホスト側のパスをそのまま使う。作業ディレクトリ（作業フォルダのホスト側のパス）とホーム（`HOME`）を指定し、srtの書き込み許可リストにはこの2つと、箱の一時フォルダ（`runtime/` の中に実行ごとに作り、`TMPDIR` にする。箱を壊すときに消す）だけを入れる。読み取りは、`daemon.home` とオーナーのホームディレクトリを禁止し、その中では、この2つ・`runtime/<run_id>/etc/`・箱の一時フォルダと、ホストの Claude Code・Node.js・srt の入っているフォルダだけを許す（D-51）。スキルはマウントせず、実行の開始時にホームの `.claude/skills/` へ複製する。
 5. 部署の箱の種類を `vm` と `srt` のあいだで変えると、作業ディレクトリのパスが変わるので、その部署のセッションは引き継げない（新しいセッションから始まる。`/work/notes/` の知識は残る）。
 
 **受け入れ条件**
@@ -596,7 +596,7 @@ operations:
 **仕様**
 1. 道具ゲートは、実行ごとに `127.0.0.1` の空いているポートで、MCP（Streamable HTTP）を待ち受ける。ポートと実行は1対1なので、呼び出し元の社員はポートで決まる。実行が終わったらポートを閉じる。
 2. `vm` の箱からは `http://aicoop.internal/mcp` で届くようにする。Gondolinの `tcp.hosts` で、`aicoop.internal:80` を `127.0.0.1:<その実行のポート>` に対応づける（16章 V-2）。
-3. `srt` の箱からは `http://127.0.0.1:<その実行のポート>/mcp` で届くようにする（16章 V-5）。
+3. `srt` の箱からは `http://127.0.0.1:<その実行のポート>/mcp` で届くようにする（16章 V-5）。箱の中の `127.0.0.1` は箱自身なので、srt のHTTPプロキシを通して届ける（5.1.4、D-52）。
 4. CEOは、CEO専用のポートで届く。
 5. 箱の中のClaude Codeには、`--mcp-config /etc/aicoop/mcp.json` でこのゲートウェイ1つだけを渡し、`--strict-mcp-config` を付けて、ほかのMCP設定を読ませない。
 6. ゲートウェイが出す道具は次の3種類だけとする。
@@ -715,7 +715,7 @@ claude -p "<タスク本文（5.4.3）>" \
 | 作業ディレクトリ | `/work`（`srt` では作業フォルダのホスト側のパス。5.1.7 の4） |
 | `HOME` | `/home/agent`（`srt` ではホームのホスト側のパス） |
 | `--mcp-config` のパス | `/etc/aicoop/mcp.json`（`srt` では `~/.aicoop/runtime/<run_id>/etc/mcp.json`） |
-| `--settings` | `srt` でだけ付ける。`~/.aicoop/runtime/<run_id>/etc/settings.json`（5.3.8） |
+| `--settings` | `srt` でだけ付ける。`~/.aicoop/runtime/<run_id>/etc/settings.json`（5.3.8。MCP サーバーは `http://127.0.0.1:<その実行のポート>/*` だけ） |
 | 環境変数 | `CLAUDE_CODE_OAUTH_TOKEN`、`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`、サービスごとの仮の札（例：`GITHUB_TOKEN`） |
 | `--model` | 役職の `model`（既定 `sonnet`） |
 | `--max-turns` | 役職の `max_turns`（既定 `100`） |
@@ -2381,6 +2381,7 @@ P1 で、GitHub Actions の ubuntu-latest（x86_64、KVM を有効にしたも�
 | V-2 | **できる** | 箱の中の `curl http://aicoop.internal/mcp` が、ホストの `127.0.0.1:<ポート>` のサーバーに届いた |
 | V-3 | **動く**。駄目だったときの決定は使わない | Windows 11 Home（AMD Ryzen 7 6800H）の WSL2（Ubuntu 26.04、カーネル 6.18.58.1-microsoft-standard-WSL2）で、`/dev/kvm` が使え、QEMU が `-accel kvm` で箱を起こした（入れ子の仮想化。WSL2 の既定の設定のまま）。`vm.integration.test.ts` の16件と、P1 の完了条件を端から端まで確かめる `p1.vm.e2e.test.ts` の13件が、CI と同じように通った。ホストには QEMU のほか、イメージを作る道具（`mke2fs`・`cpio`・`lz4`）が要る（GitHub のランナーには最初から入っているが、入れたての Ubuntu には無い。`aicoop check` で確かめる） |
 | V-4 | **できる** | `memoryMiB: 1536, cpus: 1` で QEMU が `-m 1536M -smp 1` で起動し、箱の中は CPU 1・`MemTotal` 約1.44 GiB。ホストから見た QEMU のメモリ（VmRSS）は、起動直後 約240 MiB、`claude --version` のあと 約410 MiB、`claude -p` が認証エラーで終わったあと 約590 MiB。仕事をしているときの使用量は、本物のログインで測ってから 5.1.6・11.3 の既定値を見直す |
+| V-5 | **届く**（srt のHTTPプロキシを通す。D-52）。駄目だったときの決定は使わない | Windows 11 の WSL2（Ubuntu 26.04、カーネル 6.18.58.1、bubblewrap・socat・ripgrep）で、srt 0.0.83 を使って確かめた。箱の中は別のネットワーク名前空間で、`127.0.0.1:<ポート>` に直接つなぐと届かない（srt は `NO_PROXY` に `127.0.0.1` を入れるので、そのままでは直接つなぎに行く）。許可リストに `127.0.0.1:<ポート>` を入れ、箱の中で `NO_PROXY`・`no_proxy` を外すと、srt のプロキシがホストの `127.0.0.1:<ポート>` に届けた。本物の Claude Code（2.1.332、ログインなし）を `--mcp-config`（`http://127.0.0.1:<ポート>/mcp`）で箱の中で起こすと、道具ゲートに見立てたサーバーに MCP の `initialize` が Bearer のトークンつきで届いた（`NO_PROXY` を外さないと、何も届かなかった）。許可リストにないポート・ほかの宛先は srt のプロキシが断った。`packages/box-srt/src/srt.integration.test.ts`（CI の `srt integration`）が同じことを確かめ続ける。macOS（Seatbelt）では、まだ確かめていない |
 | V-6 | **できる** | 書き込める `/home/agent` の中に、読み取り専用の `/home/agent/.claude/skills` を重ねられた（読めて、書き込み・削除・作成・移動は失敗する） |
 | V-8 | **キーを確かめて使っている**（実物で効くかは一部だけ確かめた） | 公式ドキュメント（settings・managed MCP）で確かめたキーだけを使う。管理設定（`/etc/claude-code/managed-settings.json`）：`strictKnownMarketplaces: []`（プラグインのマーケットプレイスを全部禁止）、`allowedMcpServers: [{"serverUrl":"http://aicoop.internal/*"}]` と `allowManagedMcpServersOnly: true`（MCP は道具ゲートだけ）、`enableAllProjectMcpServers: false`、`disableAllHooks: true`（管理設定に書くとすべてのフックを止める）、`env`（`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`・`DISABLE_TELEMETRY`・`DISABLE_ERROR_REPORTING`）、`permissions.deny: ["WebSearch"]`。起動の引数：`--mcp-config /etc/aicoop/mcp.json --strict-mcp-config --disallowedTools WebSearch`。本物の Claude Code（2.1.332、無効なトークン）を vm の箱で起動し、init で MCP サーバーは `aicoop` だけが `connected`、MCP の道具は `mcp__aicoop__report_result` だけ、WebSearch は道具の一覧に無いことを確かめた（CI の `vm e2e`）。プラグイン・フックの禁止が実際に効くかは、本物のログインで仕事をさせるときに確かめる。CEO（5.11）の `--settings`・`--allowedTools` は P4 で確かめる |
 | V-7 | **まだ分からない**（本物のログインが要る） | P2 では、`rate_limit_event` の `utilization` が入っていればそれを記録して見せ、無ければ状態と再開予定時刻だけを見せる（駄目だったときの決定のまま動く形にした）。利用枠で止まったタスクが、再開予定時刻 + 60秒のあとに同じセッションの続きから再開することは、偽の Claude Code で確かめた（S-5、`daemon/s5-acceptance.test.ts`）。再開した実行の始めに Claude Code が `allowed` の `rate_limit_event` を出すかも、本物で確かめる |
@@ -2453,3 +2454,6 @@ P1 で、GitHub Actions の ubuntu-latest（x86_64、KVM を有効にしたも�
 | D-47 | ホストの道具が止まっていたときの流れを決める（5.12 の6）。`generate_image` が `host_tool_not_running` を返した実行は、取り消し（`cancelled`）と利用枠（`waiting_limit`）を除いて、報告していても `blocked_host_tool` で終える。CEO のタスクはトリガー `ceo`（優先度1）、`source_task_id` は道具待ちのタスク、完了の条件は決まった文とする。CEO がいない・動かせないときは作らない（承認アプリの対応待ちに出るので、オーナーが起動する）。道具が `running` になったら、道具待ちのタスクをすべて同じスレッドのまま順番待ちに戻す（道具待ちになったときにもう動いていれば、すぐ戻す） | 5.12 の6 の「CEO にタスクを作る」のトリガーと、報告して終わったときの扱いが決まっていなかった | 手動（`manual`）のタスクにする、報告したら `done` にする |
 | D-48 | ホストの道具の起動と停止の決まり（5.12 の2・3）。起動の前の確認の `custom_nodes/` の中身は、ComfyUI が読み込むもの（フォルダ・リンク・`.py` のファイル。`__pycache__` を除く）で数え、ComfyUI-Manager は `allowed_custom_nodes` に書いてあっても起動しない。`health` のポートで、すでにほかのプロセスが答えていたら起動しない。制御サーバーが起こしたプロセスだけを止め（POSIX はプロセスのグループごと）、制御サーバーが止まるときは道具も止める。起動し直した制御サーバーは、前のプロセスを引き継がない（記録は `stopped` に直す）。道具に渡す環境変数から、資格になりうるもの（トークン・API キー・パスワード・`AICOOP_*` など）を除く。`POST /host-tools/{id}/start` は受け付けたら `202` を返し、起動は裏で進む（結果は `GET /status` の `host_tools`）。`stop` は止まるまで待つ。CEO の `start_host_tool` は、動き始めるか起動できないと決まるまで待つ | ComfyUI は `custom_nodes/` の `.py` も読み込む。外で動いている ComfyUI（確認を通っていないもの）を、確かめたものとして使わない | フォルダだけを数える、外で動いている ComfyUI をそのまま使う |
 | D-49 | `generate_image` の細部（5.12 の4・5、9.3）。ComfyUI の宛先は `health` の URL のオリジン（ループバック）。プリセットは JSON として読んでから、文字列の値の `{{prompt}}`・`{{negative_prompt}}`・`{{seed}}` だけを置き換える（値が `{{seed}}` だけなら数にする）。画像は1回に16枚・1枚50MiBまでで、先頭のバイトで PNG・JPEG・WebP と分かったものだけを、制御サーバーが決めた名前（`<n>.<拡張子>`）で、無いファイルとして保存する。入力・プリセットの誤りは `invalid_input`、ComfyUI に届かないときは `host_tool_not_running`（D-47 の道具待ちになる）、ComfyUI のエラー・画像がないときは `not_allowed` とする | プロンプトの文で、ワークフローの形やノードを変えさせない（5.12 の4）。ComfyUI が返すファイル名・種類を、そのまま作業フォルダに書かない | 文字列のまま置き換えてから JSON として読む、ComfyUI のファイル名で保存する |
+| D-50 | `srt` の箱（`packages/box-srt`）は、Anthropic sandbox-runtime（`@anthropic-ai/sandbox-runtime`、版は固定）の `srt` コマンドを、`claude` を動かすたびにホストの子のプロセスとして起こし、その箱のために作った srt の設定ファイルを `srt --settings` で渡す。ホストの `~/.srt-settings.json` は読まず、書き換えない。動かせるのは `claude` だけ。資格（仮の札）は受け取らない。Linux では bubblewrap・socat・ripgrep が要り、箱を起こす前に確かめる。Windows では `srt` の箱を使わない（WSL2 の中で動かす。4.3 の4） | 箱ごとに許可リストが違い、同時に複数の箱が動く。ライブラリの `SandboxManager` はプロセスに1つしか持てないので、箱ごとに別のプロセスにする。オーナーが自分で使う srt の設定に影響しない | ライブラリの `SandboxManager` を daemon の中で使う、ホストの `~/.srt-settings.json` に書く |
+| D-51 | `srt` の箱からは、`daemon.home`（`~/.aicoop`）とオーナーのホームディレクトリを読めなくし、その中で読めるのは、部署の作業フォルダ・社員のホーム・その実行の `runtime/<run_id>/etc/`・箱の一時フォルダと、ホストの Claude Code・Node.js・srt の入っているフォルダだけにする。書き込めるのは、作業フォルダ・ホームと、箱の一時フォルダ（`runtime/` の中に実行ごとに作り、`TMPDIR` にし、箱を壊すときに消す）だけ（5.1.7 の4 に一時フォルダを足す） | `srt` は既定ではどこでも読めるので、そのままでは `secrets.json`・`state.db`・ほかの部署の作業フォルダ・オーナーの Claude のログインが読めてしまう（Z3 は乗っ取られている前提。4.5）。srt の既定の一時フォルダ `/tmp/claude` は箱どうしで共有になり、箱どうしが直接つながってしまう（4.5 の2） | 読み取りを制限しない、`/tmp/claude` を共有する |
+| D-52 | V-5 の結果（16章）：`srt` の箱の中は別のネットワーク名前空間なので、`127.0.0.1:<ポート>` に直接つなぐと届かない。srt の許可リストに `127.0.0.1:<その実行のゲートウェイのポート>` を入れ、箱の中の `NO_PROXY`・`no_proxy` を外して（srt は `127.0.0.1` を `NO_PROXY` に入れる）、道具ゲートへの通信を srt の HTTP プロキシ経由にすると届く。そのため、駄目だったときの決定（`generate_image` を使う部署は `vm`）は使わない | 本物の Claude Code（2.1.332）が、srt 0.0.83 の箱の中から、この方法で道具ゲートに MCP の `initialize` を送れた。ほかのポート・ほかの宛先は srt のプロキシが断る | デザイン部を `vm` にする、`allowLocalBinding` を使う（Linux では効かない） |

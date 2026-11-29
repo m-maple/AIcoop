@@ -1,0 +1,425 @@
+/**
+ * `srt` の箱のドライバー（4.4、5.1.2、D-50）。Anthropic sandbox-runtime の `srt` コマンドで、
+ * ホストに入っている Claude Code（5.1.8 の4）を包んで動かす。
+ *
+ * - 箱を作るとき：`daemon.home` の中（`tmpParent`）に箱の一時フォルダを作り、その箱の srt の設定
+ *   （settings.ts）を書く。ホストの `~/.srt-settings.json` は読まず、書き換えない（5.3.8 の1 と同じ考え方）
+ * - `exec`：`srt --settings <箱の設定> -- /usr/bin/env -u NO_PROXY -u no_proxy <claude> ...` を子のプロセスで動かす。
+ *   srt は箱の中の `NO_PROXY` に `127.0.0.1` を入れるが、箱の中は別のネットワーク名前空間なので、
+ *   道具ゲート（`127.0.0.1:<ポート>`）には srt のプロキシを通さないと届かない（D-52、16章 V-5）
+ * - 動かせるのは `claude` だけ。作業ディレクトリは書き込めるマウント（作業フォルダ・ホーム）の中だけ
+ * - 環境変数は、渡されたものと PATH・LANG だけ。daemon の環境変数は引き継がない
+ * - 止めるときは、子のプロセスのグループごと止める（SIGTERM、待っても終わらなければ SIGKILL）
+ * - 壊すときは、箱の一時フォルダ（設定ファイルを含む）を消す
+ */
+import { type ChildProcess, spawn } from "node:child_process";
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
+import { createInterface } from "node:readline";
+import type { Box, BoxDriver, BoxSpec, ExecHandle, ExecLine } from "@aicoop/shared";
+import { assertSafePath, buildSrtSettings } from "./settings.ts";
+
+/** 箱の中で NO_PROXY を外すのに使う（Linux・macOS のどちらにもある） */
+export const ENV_COMMAND = "/usr/bin/env";
+
+/** Linux で srt が使うコマンド（sandbox-runtime の README の Platform-Specific Dependencies） */
+export const LINUX_REQUIRED_COMMANDS: readonly string[] = Object.freeze(["bwrap", "socat", "rg"]);
+/** macOS で srt が使うコマンド（Seatbelt は OS に入っている） */
+export const DARWIN_REQUIRED_COMMANDS: readonly string[] = Object.freeze(["rg"]);
+
+export interface SrtDriverOptions {
+  /** 箱から読めなくするフォルダ（`daemon.home` とオーナーのホーム。D-51） */
+  readonly denyRead: readonly string[];
+  /**
+   * 箱の一時フォルダ（設定ファイルと `TMPDIR`）を作る親のフォルダ。`denyRead` の中にすると、
+   * ほかの箱の一時フォルダは読めない（daemon は `~/.aicoop/runtime/` を渡す）
+   */
+  readonly tmpParent: string;
+  /** `claude` の代わりに動かすコマンドの先頭（既定 `["claude"]`。PATH から探す）。テストでは偽の claude */
+  readonly claudeCommand?: readonly string[];
+  /** srt を動かすコマンドの先頭（既定：この Node.js で、依存の sandbox-runtime の `dist/cli.js`）。テストでは偽の srt */
+  readonly srtCommand?: readonly string[];
+  /** ほかに箱から読めるようにするフォルダ */
+  readonly allowRead?: readonly string[];
+  /** 箱を作る前に PATH にあるか確かめるコマンド（既定：Linux は bwrap・socat・rg、macOS は rg） */
+  readonly requiredCommands?: readonly string[];
+  /** テスト用：OS を差し替える */
+  readonly platform?: NodeJS.Platform;
+  /** SIGTERM のあと、SIGKILL にするまで待つ時間（ミリ秒、既定 5000） */
+  readonly killWaitMs?: number;
+}
+
+/** daemon の環境変数のうち、srt に引き継ぐもの（コマンドを探すためだけ） */
+const INHERITED_ENV = ["PATH", "LANG"] as const;
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** kill で止めたコマンドの終了コード（128 + SIGTERM） */
+const KILLED_EXIT_CODE = 143;
+
+export function createSrtDriver(options: SrtDriverOptions): BoxDriver {
+  const platform = options.platform ?? process.platform;
+  const killWaitMs = options.killWaitMs ?? 5000;
+  return {
+    kind: "srt",
+    async create(spec: BoxSpec): Promise<Box> {
+      if (platform === "win32") {
+        throw new Error(
+          "Windows では srt の箱を使えません。WSL2 の中で aicoop daemon を動かしてください（4.3 の4）",
+        );
+      }
+      const required =
+        options.requiredCommands ??
+        (platform === "darwin" ? DARWIN_REQUIRED_COMMANDS : LINUX_REQUIRED_COMMANDS);
+      const missing = required.filter((name) => findOnPath(name) === null);
+      if (missing.length > 0) {
+        throw new Error(
+          `srt の箱に要るコマンドが見つかりません：${missing.join("・")}。${
+            platform === "darwin"
+              ? "brew install ripgrep"
+              : "sudo apt-get install bubblewrap socat ripgrep（Ubuntu・Debian）"
+          } などで入れてください`,
+        );
+      }
+      const claude = resolveClaude(options.claudeCommand ?? ["claude"]);
+      const srt = options.srtCommand ?? defaultSrtCommand();
+
+      const allowRead = unique([
+        ...claude.readDirs,
+        ...commandDirs(srt),
+        ...(options.srtCommand === undefined ? [srtPackageDir()] : []),
+        nodePrefix(),
+        ...(options.allowRead ?? []),
+      ]);
+
+      mkdirSync(options.tmpParent, { recursive: true });
+      const root = mkdtempSync(join(options.tmpParent, "srt-"));
+      try {
+        chmodSync(root, 0o700);
+        const tmpDir = join(root, "tmp");
+        mkdirSync(tmpDir, { mode: 0o700 });
+        const settings = buildSrtSettings({
+          spec,
+          denyRead: options.denyRead,
+          allowRead,
+          tmpDir,
+        });
+        const settingsPath = join(root, "srt-settings.json");
+        writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
+        return new SrtBox({
+          spec,
+          srt,
+          claude: claude.argv,
+          settingsPath,
+          root,
+          tmpDir,
+          writable: settings.filesystem.allowWrite.filter((p) => p !== tmpDir),
+          killWaitMs,
+        });
+      } catch (error) {
+        rmSync(root, { recursive: true, force: true });
+        throw error;
+      }
+    },
+  };
+}
+
+interface SrtBoxInit {
+  readonly spec: BoxSpec;
+  readonly srt: readonly string[];
+  readonly claude: readonly string[];
+  readonly settingsPath: string;
+  readonly root: string;
+  readonly tmpDir: string;
+  /** 作業ディレクトリにしてよいところ（作業フォルダ・ホーム） */
+  readonly writable: readonly string[];
+  readonly killWaitMs: number;
+}
+
+class SrtBox implements Box {
+  readonly #init: SrtBoxInit;
+  readonly #children = new Set<ChildProcess>();
+  /** kill で止めたもの */
+  readonly #killed = new WeakSet<ChildProcess>();
+  #destroying: Promise<void> | null = null;
+
+  constructor(init: SrtBoxInit) {
+    this.#init = init;
+  }
+
+  exec(
+    cmd: readonly string[],
+    opts: { readonly cwd: string; readonly env?: Readonly<Record<string, string>> },
+  ): ExecHandle {
+    if (this.#destroying !== null) throw new Error("箱はもう壊されています");
+    if (cmd[0] !== "claude") throw new Error("srt の箱で動かせるのは claude だけです");
+    if (!this.#isWorkDir(opts.cwd)) {
+      throw new Error("作業ディレクトリは、箱の作業フォルダかホームの中にしてください");
+    }
+    const env = this.#env(opts.env);
+    const init = this.#init;
+    const [file, ...prefix] = init.srt as [string, ...string[]];
+    const child = spawn(
+      file,
+      [
+        ...prefix,
+        "--settings",
+        init.settingsPath,
+        "--",
+        ENV_COMMAND,
+        "-u",
+        "NO_PROXY",
+        "-u",
+        "no_proxy",
+        ...init.claude,
+        ...cmd.slice(1),
+      ],
+      {
+        cwd: opts.cwd,
+        env,
+        stdio: ["ignore", "pipe", "pipe"],
+        // プロセスのグループを作り、止めるときはグループごと止める
+        detached: true,
+        shell: false,
+      },
+    );
+    this.#children.add(child);
+
+    const lines = new Lines();
+    let open = 2;
+    const closeOne = () => {
+      open -= 1;
+      if (open === 0) lines.end();
+    };
+    for (const [stream, name] of [
+      [child.stdout, "stdout"],
+      [child.stderr, "stderr"],
+    ] as const) {
+      if (stream === null) {
+        closeOne();
+        continue;
+      }
+      const reader = createInterface({ input: stream, crlfDelay: Number.POSITIVE_INFINITY });
+      reader.on("line", (line) => lines.push({ stream: name, line }));
+      reader.on("close", closeOne);
+    }
+
+    const exitCode = new Promise<number>((resolve) => {
+      child.once("error", (error: NodeJS.ErrnoException) => {
+        this.#children.delete(child);
+        lines.push({
+          stream: "stderr",
+          line: `srt を起動できませんでした（${error.code ?? error.name}）`,
+        });
+        lines.end();
+        resolve(error.code === "ENOENT" ? 127 : 126);
+      });
+      child.once("close", (code, signal) => {
+        this.#children.delete(child);
+        // srt は、止められた（SIGTERM）コマンドの終わりを 0 で返す。止めたものは成功にしない
+        if (this.#killed.has(child) && (code === 0 || code === null)) {
+          resolve(KILLED_EXIT_CODE);
+          return;
+        }
+        resolve(code ?? (signal === null ? 1 : 128 + signalNumber(signal)));
+      });
+    });
+
+    return { exitCode, [Symbol.asyncIterator]: () => lines.iterator() };
+  }
+
+  async kill(): Promise<void> {
+    await Promise.all([...this.#children].map((child) => this.#stop(child)));
+  }
+
+  destroy(): Promise<void> {
+    this.#destroying ??= (async () => {
+      try {
+        await this.kill();
+      } finally {
+        rmSync(this.#init.root, { recursive: true, force: true });
+      }
+    })();
+    return this.#destroying;
+  }
+
+  #isWorkDir(cwd: string): boolean {
+    try {
+      assertSafePath(cwd, "作業ディレクトリ");
+    } catch {
+      return false;
+    }
+    return this.#init.writable.some((dir) => cwd === dir || cwd.startsWith(`${dir}/`));
+  }
+
+  /** srt に渡す環境変数：PATH・LANG ＋ 箱の環境変数 ＋ exec の環境変数 ＋ 箱の一時フォルダ */
+  #env(execEnv: Readonly<Record<string, string>> | undefined): Record<string, string> {
+    const env: Record<string, string> = {};
+    for (const name of INHERITED_ENV) {
+      const value = process.env[name];
+      if (typeof value === "string") env[name] = value;
+    }
+    for (const [name, value] of [
+      ...Object.entries(this.#init.spec.env),
+      ...Object.entries(execEnv ?? {}),
+    ]) {
+      if (!ENV_NAME.test(name) || typeof value !== "string" || value.includes("\u0000")) {
+        throw new Error(`環境変数 ${JSON.stringify(name)} の名前か値が不正です`);
+      }
+      env[name] = value;
+    }
+    // srt は箱の中の TMPDIR を CLAUDE_CODE_TMPDIR にする（既定の /tmp/claude は箱どうしで共有になる。D-51）
+    env.CLAUDE_CODE_TMPDIR = this.#init.tmpDir;
+    return env;
+  }
+
+  async #stop(child: ChildProcess): Promise<void> {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    this.#killed.add(child);
+    const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+    signal(child, "SIGTERM");
+    const timer = setTimeout(() => signal(child, "SIGKILL"), this.#init.killWaitMs);
+    try {
+      await closed;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
+/** ホストの claude を探し、実体のパスと、箱から読めるようにするフォルダを決める */
+function resolveClaude(command: readonly string[]): {
+  argv: string[];
+  readDirs: string[];
+} {
+  if (command.length === 0 || command.some((part) => typeof part !== "string" || part === "")) {
+    throw new TypeError("claude のコマンドが不正です");
+  }
+  const [head, ...rest] = command as [string, ...string[]];
+  const found = isAbsolute(head) ? (isExecutable(head) ? head : null) : findOnPath(head);
+  if (found === null) {
+    throw new Error(
+      "ホストに Claude Code（claude）が見つかりません。srt の箱は、ホストに入れた Claude Code を使います（5.1.8 の4）",
+    );
+  }
+  const real = realpathSync(found);
+  return { argv: [real, ...rest], readDirs: [dirname(real), ...commandDirs(rest)] };
+}
+
+/** コマンドの中の絶対パスのファイルが入っているフォルダ（実体） */
+function commandDirs(parts: readonly string[]): string[] {
+  const dirs: string[] = [];
+  for (const part of parts) {
+    if (!isAbsolute(part)) continue;
+    try {
+      dirs.push(dirname(realpathSync(part)));
+    } catch {
+      // 無いファイル。読めるようにするものはない
+    }
+  }
+  return dirs;
+}
+
+/** この Node.js の入っているところ（`<prefix>/bin/node` の `<prefix>`）。偽の claude・npm 版の claude が使う */
+function nodePrefix(): string {
+  return dirname(dirname(realpathSync(process.execPath)));
+}
+
+const require = createRequire(import.meta.url);
+
+/** 依存の sandbox-runtime のフォルダ（箱の中で seccomp の道具 `vendor/` を読む） */
+function srtPackageDir(): string {
+  return dirname(realpathSync(require.resolve("@anthropic-ai/sandbox-runtime/package.json")));
+}
+
+function defaultSrtCommand(): string[] {
+  return [process.execPath, join(srtPackageDir(), "dist", "cli.js")];
+}
+
+/** PATH から実行できるファイルを探す（見つからなければ null） */
+export function findOnPath(name: string, path = process.env.PATH ?? ""): string | null {
+  if (name.includes("/")) return null;
+  for (const dir of path.split(delimiter)) {
+    if (dir === "") continue;
+    // 相対パスの PATH は使わない（作業ディレクトリしだいで別のものを動かしてしまう）
+    if (!isAbsolute(dir)) continue;
+    const candidate = join(dir, name);
+    if (isExecutable(candidate)) return candidate;
+  }
+  return null;
+}
+
+function isExecutable(path: string): boolean {
+  try {
+    if (!statSync(path).isFile()) return false;
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function unique(values: readonly string[]): string[] {
+  return [...new Set(values)];
+}
+
+function signal(child: ChildProcess, name: NodeJS.Signals): void {
+  try {
+    if (child.pid !== undefined) process.kill(-child.pid, name);
+    else child.kill(name);
+  } catch {
+    try {
+      child.kill(name);
+    } catch {
+      // もう終わっている
+    }
+  }
+}
+
+function signalNumber(signal: NodeJS.Signals): number {
+  return signal === "SIGKILL" ? 9 : signal === "SIGTERM" ? 15 : signal === "SIGINT" ? 2 : 1;
+}
+
+/** 出力の行を、読み手が来るまでためておく */
+class Lines {
+  readonly #items: ExecLine[] = [];
+  readonly #waiters: ((result: IteratorResult<ExecLine>) => void)[] = [];
+  #done = false;
+
+  push(item: ExecLine): void {
+    if (this.#done) return;
+    const waiter = this.#waiters.shift();
+    if (waiter) waiter({ value: item, done: false });
+    else this.#items.push(item);
+  }
+
+  end(): void {
+    if (this.#done) return;
+    this.#done = true;
+    for (const waiter of this.#waiters.splice(0)) waiter({ value: undefined, done: true });
+  }
+
+  iterator(): AsyncIterator<ExecLine> {
+    return {
+      next: () => {
+        const item = this.#items.shift();
+        if (item !== undefined) return Promise.resolve({ value: item, done: false });
+        if (this.#done) return Promise.resolve({ value: undefined, done: true });
+        return new Promise((resolve) => this.#waiters.push(resolve));
+      },
+      return: () => {
+        this.#items.length = 0;
+        return Promise.resolve({ value: undefined, done: true });
+      },
+    };
+  }
+}

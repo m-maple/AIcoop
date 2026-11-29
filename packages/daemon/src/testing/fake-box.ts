@@ -323,7 +323,8 @@ function gatewayHeaders(box: FakeBox, cmd: readonly string[]): Record<string, st
   try {
     const at = cmd.indexOf("--mcp-config");
     const path = at >= 0 ? (cmd[at + 1] ?? "/etc/aicoop/mcp.json") : "/etc/aicoop/mcp.json";
-    const hostPath = box.spec.kind === "none" ? path : box.hostPath(path);
+    // none・srt はホストのパスそのもの（5.1.7 の4）
+    const hostPath = box.spec.kind === "vm" ? box.hostPath(path) : path;
     const config = JSON.parse(readFileSync(hostPath, "utf8")) as {
       mcpServers?: { aicoop?: { headers?: Record<string, string> } };
     };

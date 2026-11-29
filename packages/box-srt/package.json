@@ -1,0 +1,18 @@
+{
+  "name": "@aicoop/box-srt",
+  "version": "0.0.0",
+  "private": true,
+  "description": "AIcoop の箱 srt（Anthropic sandbox-runtime）。shared の BoxDriver だけを実装する",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@aicoop/shared": "workspace:*",
+    "@anthropic-ai/sandbox-runtime": "0.0.83"
+  }
+}

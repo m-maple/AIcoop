@@ -23,6 +23,7 @@ import { isId } from "@aicoop/shared";
 import type { AicoopPaths } from "../paths.ts";
 import { ceoMcpConfig, ceoSettings } from "./ceo-command.ts";
 import { managedSettings, mcpConfig } from "./managed-settings.ts";
+import { srtClaudeSettings } from "./srt-command.ts";
 
 /** ホームの `.claude/` に CLAUDE.md と `{}` の settings.json を書く（毎回上書きする） */
 export function writeHomeClaudeFiles(homeDir: string, claudeMd: string): void {
@@ -42,6 +43,8 @@ export interface RuntimeDirResult {
 }
 
 const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
+/** srt のドライバーが `runtime/` に作る箱の一時フォルダ（mkdtemp の `srt-` ＋ 6文字） */
+const SRT_TMP_DIR = /^srt-[A-Za-z0-9]{6}$/;
 
 export interface RuntimeDirOptions {
   /** その実行の道具ゲートのトークン（mcp.json の Authorization ヘッダーに書く） */
@@ -69,6 +72,11 @@ export function prepareRuntimeDir(
     `${JSON.stringify(managedSettings(), null, 2)}\n`,
   );
 
+  return copySkills(paths, skills, skillsDir);
+}
+
+/** 役職の `skills` を `~/.aicoop/skills/` から `dest/<name>/` に複製する（5.3.6） */
+function copySkills(paths: AicoopPaths, skills: readonly string[], dest: string): RuntimeDirResult {
   const copied: string[] = [];
   const missing: string[] = [];
   const skipped: string[] = [];
@@ -79,10 +87,44 @@ export function prepareRuntimeDir(
       missing.push(name);
       continue;
     }
-    copyTree(source, join(skillsDir, name), name, skipped);
+    copyTree(source, join(dest, name), name, skipped);
     copied.push(name);
   }
   return { copied, missing, skipped };
+}
+
+/**
+ * srt の箱の `runtime/<run_id>/etc/`（5.1.7 の4、5.4.2）：`mcp.json`（その実行の道具ゲート
+ * `127.0.0.1:<ポート>` だけ）と `settings.json`（`--settings`。5.3.8 の1）。どちらもオーナーだけが読める（0600）。
+ * スキルはマウントせず、ホームの `.claude/skills/` へ複製する（掃除 5.4.4 の1 で毎回消える）
+ */
+export function prepareSrtRuntimeDir(
+  paths: AicoopPaths,
+  runId: string,
+  skills: readonly string[],
+  options: {
+    readonly gatewayPort: number;
+    readonly gatewayToken: string;
+    readonly homeDir: string;
+  },
+): RuntimeDirResult & { readonly mcpConfigPath: string; readonly settingsPath: string } {
+  const etc = paths.runEtc(runId);
+  mkdirSync(etc, { recursive: true, mode: 0o700 });
+  const mcpConfigPath = join(etc, "mcp.json");
+  const settingsPath = join(etc, "settings.json");
+  writeFileSync(
+    mcpConfigPath,
+    `${JSON.stringify(ceoMcpConfig(options.gatewayPort, options.gatewayToken), null, 2)}\n`,
+    { mode: 0o600 },
+  );
+  writeFileSync(
+    settingsPath,
+    `${JSON.stringify(srtClaudeSettings(options.gatewayPort), null, 2)}\n`,
+    { mode: 0o600 },
+  );
+  const skillsDir = join(options.homeDir, ".claude", "skills");
+  mkdirSync(skillsDir, { recursive: true });
+  return { ...copySkills(paths, skills, skillsDir), mcpConfigPath, settingsPath };
 }
 
 /**
@@ -154,7 +196,8 @@ export function removeStaleRuntimeDirs(paths: AicoopPaths): string[] {
   }
   const removed: string[] = [];
   for (const name of names) {
-    if (!isId(name, "run")) continue;
+    // srt の箱の一時フォルダ（`srt-XXXXXX`。D-51）も、落ちた制御サーバーの残りとして消す
+    if (!isId(name, "run") && !SRT_TMP_DIR.test(name)) continue;
     rmSync(join(paths.runtimeDir, name), { recursive: true, force: true });
     removed.push(name);
   }

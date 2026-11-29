@@ -80,9 +80,11 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
   - [x] 依頼票（5.6、D-45・D-46。TK-1〜）：`request_department`、部長のレビュー（`review_decision` の `assign_to`）、トリガー `ticket`、`/work/inbox/<ticket_id>/` への複製、`reply_as: task`、スレッド、`GET /tickets` と承認アプリの稼働状況
   - [x] ホストの道具（5.12、D-47〜D-49。HT-1〜）：`host_tools.yaml` の ComfyUI の起動前の確認・起動・停止、CEO の `start_host_tool`・`stop_host_tool`、`get_status` の `host_tools`、オーナーの `POST /host-tools/{id}/start|stop`・`aicoop host-tool start|stop <id>`・承認アプリの (7)、`generate_image`（プリセット → `/work/images/<task_id>/`）、`host_tool_not_running` → `blocked_host_tool` → CEO のタスク → 起動で再開
   - [ ] 本物の ComfyUI（GPU）で `generate_image` を確かめる（HT-11）
-  - [x] P4 の完了条件 S-3・S-6 を本物の daemon で通す受け入れテスト（`daemon/p4-acceptance.test.ts`。偽の claude・偽の CEO・偽の ComfyUI・偽の SNS・ソフトウェアのパスキー）。デザイン部は srt の代わりに vm（P4-1）
-  - [ ] P4 の完了条件の残り：`srt` の箱と V-5（別の作業で行う）。そのあと S-3 のデザイン部を srt にして通し直す
-  - [ ] `srt` の箱
+  - [x] P4 の完了条件 S-3・S-6 を本物の daemon で通す受け入れテスト（`daemon/p4-acceptance.test.ts`。偽の claude・偽の CEO・偽の ComfyUI・偽の SNS・ソフトウェアのパスキー）。デザイン部は設計書の例と同じ srt（P4-1）
+  - [x] P4 の完了条件の残り：`srt` の箱と V-5。S-3 のデザイン部を srt にして通し直した（P4-1）
+  - [x] `srt` の箱（`packages/box-srt`、D-50〜D-52。SR-1〜）：sandbox-runtime 0.0.83 の `srt` で、ホストの Claude Code を包む。daemon の既定のドライバー（Linux・macOS）。V-5 は WSL2（Ubuntu 26.04）で確かめた（届く。D-52）。CI の `srt integration`
+  - [ ] macOS（Seatbelt）で `srt` の箱と V-5 を確かめる（SR-9）
+  - [ ] 本物のログインの Claude Code を `srt` の箱で動かし、仕事をさせて確かめる（SR-9）
   - [ ] V-8 の CEO の分：本物の Claude Code で、`--settings` の `permissions.deny` と `--allowedTools` が効き、道具ゲートの道具しか使えないことを確かめる（CE-3）
 - [ ] 本物のログインで仕事をさせての確かめ：V-1 の3、V-4 の仕事中のメモリ、V-7、V-8 のプラグイン・フックの禁止
 
@@ -217,7 +219,7 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | DM-7 | `POST /tasks` の上限 | purpose・done_when は2000文字、context は32000文字。改行・タブ以外の制御文字は 400。知らないキーも 400。`Content-Type: application/json` でなければ 415 | 設計書に上限がない。拒否側 |
 | DM-8 | CLI からの操作の監査ログの actor | `owner:cli`（手動のタスク・取り消し・読み直し） | 7.2 の actor は `owner:<device_id>` だが、CLI には端末IDがない。`api_token` を読めるのはPCのオーナー本人 |
 | DM-9 | 手動・cron のタスクの `context_untrusted` | false | どちらもオーナーが書いた文章 |
-| DM-10 | P1 で動かせる社員 | AI の社員で、動く部署（部長は役員室）の箱の種類にドライバーがあるもの（P1 は vm だけ）。CEO（none）・srt・人間・設定にいない社員は、API では 422 `unknown_member`、cron では起こさない（ログに警告） | P1 の範囲で動かせないものを、作ってから失敗させない |
+| DM-10 | P1 で動かせる社員 | AI の社員で、動く部署（部長は役員室）の箱の種類にドライバーがあるもの（P1 は vm だけ。いまは vm・srt（Windows 以外）・CEO の none）。ドライバーのない箱・人間・設定にいない社員は、API では 422 `unknown_member`、cron では起こさない（ログに警告） | P1 の範囲で動かせないものを、作ってから失敗させない |
 | DM-11 | `github`・`on_hold_resolved` のトリガー | 設定にあっても動かさず、`/status` の triggers では `enabled: false`（ログに警告）。動かせない社員の cron も同じ | `/status` の `enabled` を「この daemon が実際に起こすか」にそろえる |
 | DM-12 | cron が遅れたとき | PCが眠っていたなどで遅れたら、遅れた回を1回だけ起こし、次は今より後の回。daemon が止まっていたあいだの回は起こさない | まとめて何度も起こさない |
 | DM-13 | 同じ cron のタスクが重なったとき | 前のタスクが終わっていなくても、新しいタスクを作る（順番待ちに並ぶ） | 設計書に決めがない。黙って飛ばすと気づきにくい |
@@ -243,7 +245,7 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | R-3 | GitHub App のトークンのリポジトリ | E(m) の github の項目の `repo` が、すべてワイルドカードなしの値で、同じ owner のときだけ名前で絞る。それ以外（制限のない項目・`*`・複数の owner）は絞らず、資格プロキシの判定で守る | インストールトークンは1つの owner のリポジトリしか名前で指定できない。指示のとおり |
 | R-4 | 資格の発行に失敗したとき・未登録のとき | 発行の失敗（HTTP のエラー、通信できない）は `failed`（箱を起こさない）。未登録は渡さずに警告し、CLAUDE.md の「使える道具とルール」の最後に「登録されていない資格」の節を足す | 失敗したまま動かすと、原因の分からない認証エラーになる |
 | R-5 | 準備の順番 | 道具ゲートを開く → 実行を作る → 掃除 → 資格 → ファイル → 箱 | `runs.gateway_port` が必須、隔離先 `.aicoop-quarantine/<run_id>/` に run_id が要る |
-| R-6 | vm 以外の箱 | `srt` は、ドライバーが渡されても `failed`（P4）。`none`（CEO）は D-33 で作った（CE-1〜） | 起動のしかたが違う（`none` で `--dangerously-skip-permissions` を付けてはならない。5.4.2、5.11） |
+| R-6 | vm 以外の箱 | `srt` は D-50〜D-52 で作った（SR-1〜）。`none`（CEO）は D-33 で作った（CE-1〜） | 起動のしかたが違う（`none` で `--dangerously-skip-permissions` を付けてはならない。5.4.2、5.11） |
 | R-7 | 資格プロキシのポートとプロトコル | 既定でないポート（https の 443、http の 80 以外）と、資格を使うサービスへの http は、どの操作にも当てない（`deny`・`no_operation`） | 5.2.4 はポートを見ない。平文で本物の資格を流さない |
 | R-8 | 保留のファイルの形 | 1行目に `{"format":"aicoop-hold/1","method","url","headers","body_bytes"}` の JSON と改行、そのあとに本文。除くヘッダーは `authorization`・`proxy-authorization`・`cookie` と、その資格の `header` | 5.2.6 の1 に形の決めがない |
 | R-9 | 保留の要約（P1） | `{kind, method, host, path, body_bytes}` だけ。5.7.1 の表の要約は P2 で作る | 部長のレビューは P2 |
@@ -638,4 +640,19 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | HT-11 | 本物の ComfyUI での確かめ | まだしていない。偽の ComfyUI（`testing/fake-comfyui.mjs`。`/system_stats`・`/prompt`・`/history`・`/view` だけ）を本物の起動のしかた（`host_tools.yaml` の `start`）で起こして確かめた。GPU は使っていない | 本物の ComfyUI の API の応答の細部（`history` の形など）は、実機で確かめる |
 | HT-12 | 画像の保存先の守り | 呼んだ部署の `/work/images/<task_id>/` の途中にリンクなどがあれば保存しない。ファイルは無いものだけを作る（TK-9 と同じ。残るリスクも同じ） | 呼んだ箱は、保存のあいだも動いている |
 | HT-13 | 承認アプリのホストの道具の画面 | 状態（記号と文）・起動した時刻と者（CEO なら社員 ID、オーナーなら「オーナー」）・理由。止まっている・確認に通らなかったときは「起動する」、動いている・起動中は「止める」。`GET /status` を読み直して見せる | 5.8 の4 (7) |
-| P4-1 | S-3 の受け入れのデザイン部の箱 | 設計書の例（6.3）では `srt` だが、`srt` の箱がまだないので `vm` で通した。SNS への投稿は、組み込みにないサービス（テストの中の `services/sns.yaml`、`sns.post.create` を `mode: hold`）で、6.3 の例の `x.post.create` の代わりにした | `srt` は別の作業。依頼票・ホストの道具・重い操作の流れは箱の種類によらない |
+| P4-1 | S-3 の受け入れのデザイン部の箱 | 設計書の例（6.3）と同じ `srt`（はじめは `srt` の箱がなかったので `vm` で通し、D-50 のあとで `srt` にした。受け入れの箱は偽物なので、srt のドライバーそのものは `box-srt` の結合テストで確かめる）。SNS への投稿は、組み込みにないサービス（テストの中の `services/sns.yaml`、`sns.post.create` を `mode: hold`）で、6.3 の例の `x.post.create` の代わりにした | `srt` は別の作業。依頼票・ホストの道具・重い操作の流れは箱の種類によらない |
+
+### srt の箱（P4）
+
+| # | 内容 | いまの実装 | 理由 |
+|---|---|---|---|
+| SR-1 | sandbox-runtime の版 | `@anthropic-ai/sandbox-runtime` を `0.0.83` に固定（`^` を付けない）。確かめたこと：README とスキーマ（`dist/sandbox/sandbox-config.js`）の `network.allowedDomains`（`127.0.0.1:<ポート>` の IP とポートの書き方）・`allowLocalBinding`・`allowAllUnixSockets`・`filesystem.denyRead`・`allowRead`・`allowWrite`・`denyWrite`・`allowNestedUserNamespaces`・`enableWeakerNestedSandbox`、CLI の `srt --settings <file> -- <command...>`（引数は単一引用符でくくって `bash -c` に渡る）、箱の中の `NO_PROXY` に `127.0.0.1` が入ること、`CLAUDE_CODE_TMPDIR` が箱の中の `TMPDIR` になること、止めた（SIGTERM）コマンドを終了コード 0 で返すこと | 0.0.x は版ごとに中身が変わる。上げるときは結合テスト（`AICOOP_SRT_IT=1`）を通して確かめる |
+| SR-2 | ドライバーが断るもの | 資格（`secrets`）がある、`kind` が srt でない、ホストと箱の中で違うパスのマウント、相対パス・`..`・`~`・ワイルドカード（`*?[]`）・制御文字・末尾の `/`・`/` そのもののパス、`claude` 以外のコマンド、作業フォルダ・ホームの外の作業ディレクトリ、不正な環境変数の名前・値、Windows。断った箱の一時フォルダは残さない | srt はワイルドカードをパターンとして読み、`/` を許すとホストのすべてが開く（拒否側） |
+| SR-3 | 設定の検証をすり抜けた許可 | srt の部署の社員に、有効な許可 E(m)（一時権限を含む）が1つでもあれば、箱を起こさず `failed`（日本語の理由） | E-003（A-6）と重ねて、資格プロキシを通らない箱でサービスを使わせない |
+| SR-4 | Claude Code の `--settings` | `runtime/<run_id>/etc/settings.json`（0600）に、vm の管理設定と同じキーを、MCP の宛先だけ `http://127.0.0.1:<ポート>/*` にして書く。`mcp.json` は CEO と同じ形（`http://127.0.0.1:<ポート>/mcp` と Bearer）。`--disallowedTools WebSearch` も付ける | 5.3.8 の1・5.4.2 の表のとおり。キーは V-8 で確かめたもの |
+| SR-5 | srt の箱の `claude` の環境変数 | CEO と同じ（`HOME`・`CLAUDE_CONFIG_DIR` は社員のホーム、`DISABLE_TELEMETRY`・`DISABLE_ERROR_REPORTING`・`DISABLE_AUTOUPDATER`、`CLAUDE_CODE_OAUTH_TOKEN`）。`IS_SANDBOX` は付けない。daemon の環境変数は `PATH`・`LANG` だけを srt に引き継ぐ | srt の箱の中は root ではない。自動更新はホストの Claude Code を書き換えようとする（書けない） |
+| SR-6 | 箱を起こす前の確かめ | Linux は `bwrap`・`socat`・`rg`、macOS は `rg` が PATH にあるか、ホストに `claude` があるかを確かめ、なければ名前を挙げて断る（`failed`：箱（srt）を起動できませんでした）。`aicoop check`・準備の画面にはまだ出さない | Ubuntu 24.04 以降は `kernel.apparmor_restrict_unprivileged_userns=0` も要る（srt が失敗したときの文で分かる） |
+| SR-7 | 止める・壊す | `kill`：srt のプロセスのグループに SIGTERM、5秒で終わらなければ SIGKILL。止めたコマンドの終了コード 0 は 143 にする。`destroy`：止めてから箱の一時フォルダ（設定ファイルと `TMPDIR`）を消す。落ちた制御サーバーの残した `runtime/srt-XXXXXX/` は起動のときに消す | srt は止められたコマンドを 0 で返す（SR-1）。止めたものを成功にしない |
+| SR-8 | 生成した画像のパス | srt の箱の `generate_image` は、保存した画像をホストのパス（`<作業フォルダ>/images/<task_id>/...`）で返す | srt の箱はホストのパスで動く（5.1.7 の4）。`/work/...` は箱の中にない |
+| SR-9 | まだ確かめていないこと | macOS（Seatbelt）での srt の箱と V-5、本物のログインの Claude Code が srt の箱の中で仕事をすること（ログインなしで、道具ゲートに MCP の `initialize` が届くことまでは確かめた）、`--settings` のキーが本物で効くこと（V-8・CE-3 と同じ） | 開発機は Windows（WSL2）。macOS の実機がない |
+| SR-10 | 読めなくしたフォルダへの書き込み | srt は、読めなくしたフォルダを箱の中では空の書ける tmpfs にする。箱の中では書けたように見えるが、ホストには残らない（結合テストでホスト側を確かめる） | srt の仕様（README の Path Syntax (Linux)） |
