@@ -17,7 +17,12 @@
 import { randomUUID } from "node:crypto";
 import { accessSync, constants } from "node:fs";
 import { join } from "node:path";
-import { extractLoginUrl, extractSetupToken, setupTokenArgv } from "@aicoop/shared";
+import {
+  extractLoginUrl,
+  extractSetupToken,
+  extractSetupTokenError,
+  setupTokenArgv,
+} from "@aicoop/shared";
 import {
   CLAUDE_LOGIN_TTL_MS,
   type ClaudeLoginState,
@@ -36,6 +41,11 @@ export const LOGIN_TERMINAL_COLUMNS = 2000;
 const URL_TIMEOUT_MS = 60 * 1000;
 /** コードを渡してから、setup-token が終わるまで待つ長さ */
 const EXCHANGE_TIMEOUT_MS = 60 * 1000;
+/**
+ * コードを書いてから Enter（\r）を書くまでの間。人が貼ってから Enter を押すのと同じにする。
+ * まとめて1回で書くと、Claude Code（2.1.332）は貼り付けとして扱い、コードを受け付けないことがあった
+ */
+const ENTER_DELAY_MS = 300;
 /** 画面の記録の上限（超えたら古いものから捨てる。URL は先に読み取っている） */
 const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 /** 終わったログインの状態を覚えておく長さ（準備の画面に結果を出すため。記録は持たない） */
@@ -91,6 +101,10 @@ interface Session {
   exitCode: number | null | undefined;
   ttl: TimerHandle | undefined;
   onUrl: (() => void) | undefined;
+  /** コードを渡したときの chunks の位置（そのあとの画面だけから Claude のエラーを探す） */
+  codeAt: number | null;
+  /** Claude がエラー（✘ の行）を出したら、その文言で呼ぶ */
+  onRejected: ((message: string) => void) | undefined;
 }
 
 const unavailable = (message: string) => new ApprovalFailure(409, "unavailable", message);
@@ -258,6 +272,8 @@ export function createClaudeLogin(deps: ClaudeLoginDeps): ClaudeLogin {
         exitCode: undefined,
         ttl: undefined,
         onUrl: undefined,
+        codeAt: null,
+        onRejected: undefined,
       };
       session = s;
       const urlFound = new Promise<void>((resolve) => {
@@ -276,6 +292,7 @@ export function createClaudeLogin(deps: ClaudeLoginDeps): ClaudeLogin {
           const old = s.chunks.shift() as Buffer;
           s.size -= old.length;
           old.fill(0);
+          if (s.codeAt !== null && s.codeAt > 0) s.codeAt--;
         }
         if (s.state === "starting") {
           const url = extractLoginUrl(Buffer.concat(s.chunks).toString("utf8"));
@@ -284,6 +301,17 @@ export function createClaudeLogin(deps: ClaudeLoginDeps): ClaudeLogin {
             s.state = "waiting_code";
             s.onUrl?.();
           }
+        } else if (s.state === "exchanging" && s.codeAt !== null) {
+          // コードを受け付けないと、setup-token は終わらずに「Press Enter to retry」で待つ。
+          // コードを渡したあとの画面に ✘ の行が出たら、待たずに失敗にする
+          const after = Buffer.concat(s.chunks.slice(s.codeAt));
+          let error: string | null;
+          try {
+            error = extractSetupTokenError(after.toString("utf8"));
+          } finally {
+            after.fill(0);
+          }
+          if (error !== null) s.onRejected?.(error);
         }
       });
       void proc.exited.then((code) => {
@@ -333,14 +361,39 @@ export function createClaudeLogin(deps: ClaudeLoginDeps): ClaudeLogin {
       }
       const value = parseLoginCode(code);
       s.state = "exchanging";
-      s.proc.write(`${value}\r`);
-      logger.info({ login_id: s.id }, "Claude へのログインのコードを setup-token に渡しました");
-
-      const exited = await waitFor(s.proc.exited, EXCHANGE_TIMEOUT_MS);
+      s.codeAt = s.chunks.length;
+      const rejected = new Promise<{ readonly rejected: string }>((resolve) => {
+        s.onRejected = (message) => resolve({ rejected: message });
+      });
+      // 人が貼ってから Enter を押すのと同じく、コードと Enter を分けて書く（ENTER_DELAY_MS）
+      s.proc.write(value);
+      await new Promise<void>((resolve) => timers.setTimeout(resolve, ENTER_DELAY_MS));
       if (s.state !== "exchanging") {
         // 待っているあいだに、取り消し・10分の期限が来た
         throw new ApprovalFailure(409, "invalid_state", s.message ?? STATE_MESSAGE[s.state]);
       }
+      s.proc.write("\r");
+      logger.info({ login_id: s.id }, "Claude へのログインのコードを setup-token に渡しました");
+
+      const result = await waitFor(
+        Promise.race([s.proc.exited.then((code) => ({ code })), rejected]),
+        EXCHANGE_TIMEOUT_MS,
+      );
+      s.onRejected = undefined;
+      if (s.state !== "exchanging") {
+        // 待っているあいだに、取り消し・10分の期限が来た
+        throw new ApprovalFailure(409, "invalid_state", s.message ?? STATE_MESSAGE[s.state]);
+      }
+      if (result !== "timeout" && "rejected" in result) {
+        const message = `Claude がコードを受け付けませんでした（${result.rejected}）。何も登録していません。準備の画面で、もう一度始めてください`;
+        logger.warn(
+          { login_id: s.id, claude_message: result.rejected },
+          "setup-token がコードを受け付けなかったので止めました",
+        );
+        finish(s, "failed", message);
+        throw loginFailed(message);
+      }
+      const exited = result === "timeout" ? "timeout" : result.code;
       if (exited === "timeout") {
         const message =
           "コードを渡したあと、claude setup-token が終わりませんでした（コードが違うかもしれません）。何も登録していません。もう一度始めてください";

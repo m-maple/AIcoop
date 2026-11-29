@@ -35,6 +35,8 @@ function make(mode: string, over: Partial<ClaudeLoginDeps> = {}): ClaudeLogin {
         FAKE_SETUP_TOKEN_MODE: mode,
         FAKE_SETUP_TOKEN_VALUE: TOKEN,
         FAKE_SETUP_TOKEN_RECORD: record(),
+        // 本物（2.1.332）と同じく、コードと Enter が1つの塊で届いたら受け付けない
+        FAKE_SETUP_TOKEN_STRICT_ENTER: "1",
       });
     },
     timers: systemTimers,
@@ -106,6 +108,35 @@ describe("5.14 の3の2：Claude へのログイン（setup-token を擬似端�
     expect(logs.join("\n")).not.toContain("FAKE_LOGIN_TOKEN");
     expect(logs.join("\n")).not.toContain(GOOD_CODE);
     // 終わったら、次のログインを始められる
+    expect((await login.start()).state).toBe("waiting_code");
+  });
+
+  it("コードと Enter は分けて渡す（まとめて書くと、本物の 2.1.332 は貼り付けとして扱い、受け付けないことがあった）", async () => {
+    const { id } = await make("ok").start();
+    const done = await login.submitCode(id, GOOD_CODE);
+    expect(done.state).toBe("done");
+    expect(readFileSync(record(), "utf8")).toBe(GOOD_CODE);
+    expect(proposed).toEqual([TOKEN]);
+  });
+
+  it("Claude がコードを受け付けず Enter を待ったら、60秒待たずにすぐ失敗にし、Claude の文言を出す。何も作らない", async () => {
+    const { id } = await make("reject").start();
+    const t = Date.now();
+    const e = await failure(login.submitCode(id, GOOD_CODE));
+    expect(Date.now() - t).toBeLessThan(5_000);
+    expect(e.status).toBe(422);
+    expect(e.code).toBe("login_failed");
+    expect(e.message).toContain("That code wasn't accepted");
+    expect(e.message).toContain("何も登録していません");
+    expect(e.message).not.toContain("Press Enter");
+    expect(e.message).not.toContain(GOOD_CODE);
+    expect(proposed).toEqual([]);
+    expect(login.current()?.state).toBe("failed");
+    expect(login.current()?.message).toContain("That code wasn't accepted");
+    expect(logs.join("\n")).not.toContain(GOOD_CODE);
+    // setup-token は止めた（Enter を待ったまま残さない）
+    await login.settled();
+    // 次のログインを始められる
     expect((await login.start()).state).toBe("waiting_code");
   });
 
@@ -244,6 +275,8 @@ describe.skipIf(process.platform !== "linux")(
           ...process.env,
           FAKE_SETUP_TOKEN_VALUE: TOKEN,
           FAKE_SETUP_TOKEN_RECORD: record(),
+          // 擬似端末を通っても、コードと Enter が別々に届くこと
+          FAKE_SETUP_TOKEN_STRICT_ENTER: "1",
         },
         timers,
         now: () => new Date(),
