@@ -55,7 +55,28 @@ export interface RunEnvironment {
    * なければ gh を使わない（`aicoop daemon` が本物を差し込む。テストでは本物の gh を動かさない）
    */
   readonly ghCli?: GhCli;
+  /**
+   * 会話のターン（トリガー chat。5.17）の出来事。実行は、ターンのときだけ呼ぶ。文は、実行の記録と同じ
+   * 伏せ字（11.5）と、制御文字・向きを変える文字の取り除きをしてから渡す（D-93）
+   */
+  readonly onChatEvent?: (taskId: string, event: ChatRunEvent) => void;
 }
+
+/** 会話のターンの実行の出来事（5.17 の3・4、D-92・D-93） */
+export type ChatRunEvent =
+  /** Claude Code が動き始めた */
+  | { readonly kind: "running" }
+  /** 返事の文（assistant の text。4000文字まで） */
+  | { readonly kind: "text"; readonly text: string }
+  /** 使っている道具の名前と短い要約（120文字まで） */
+  | { readonly kind: "tool"; readonly name: string; readonly summary: string | null }
+  /** 実行が終わった（タスクの状態を変えたあと）。返事は最後の result の文（なければ null） */
+  | {
+      readonly kind: "finished";
+      readonly status: TaskStatus;
+      readonly reply: string | null;
+      readonly error: string | null;
+    };
 
 export interface RunRequest {
   /** queued のタスク */

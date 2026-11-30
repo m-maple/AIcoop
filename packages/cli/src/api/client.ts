@@ -142,6 +142,82 @@ export class DaemonClient {
     return this.request<T>("POST", path, body, options);
   }
 
+  /**
+   * Server-Sent Events を読む（会話の流れ。5.17 の4）。つなげたら返し、`events` で1つずつ受け取る。
+   * `signal` で閉じる。つなげなければ ApiRequestError か DaemonUnavailableError
+   */
+  async stream(
+    path: string,
+    signal: AbortSignal,
+    options: RequestOptions = {},
+  ): Promise<AsyncIterable<{ readonly event: string; readonly data: string }>> {
+    const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    // 待つのはつながるまで（流れそのものは、閉じるまで続く）
+    const abort = new AbortController();
+    const onAbort = () => abort.abort();
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) abort.abort();
+    const timer = setTimeout(
+      () => abort.abort(new DOMException("timeout", "TimeoutError")),
+      timeoutMs,
+    );
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${this.baseUrl}${path}`, {
+        method: "GET",
+        headers: { authorization: `Bearer ${this.token}`, accept: "text/event-stream" },
+        redirect: "manual",
+        signal: abort.signal,
+      });
+    } catch (e) {
+      signal.removeEventListener("abort", onAbort);
+      throw this.networkError(
+        abort.signal.reason instanceof DOMException ? abort.signal.reason : e,
+        timeoutMs,
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+    if (res.status < 200 || res.status >= 300 || res.body === null) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(await res.text());
+      } catch {
+        parsed = undefined;
+      }
+      throw new ApiRequestError(res.status, isApiError(parsed) ? parsed : null);
+    }
+    const body = res.body;
+    return {
+      async *[Symbol.asyncIterator]() {
+        const decoder = new TextDecoder();
+        let buffer = "";
+        try {
+          for await (const chunk of body) {
+            buffer += decoder.decode(chunk as Uint8Array, { stream: true }).replace(/\r\n?/g, "\n");
+            let at = buffer.indexOf("\n\n");
+            while (at >= 0) {
+              const block = buffer.slice(0, at);
+              buffer = buffer.slice(at + 2);
+              at = buffer.indexOf("\n\n");
+              let event = "message";
+              const data: string[] = [];
+              for (const line of block.split("\n")) {
+                if (line.startsWith(":")) continue;
+                if (line.startsWith("event:")) event = line.slice(6).trim();
+                else if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
+              }
+              if (data.length > 0) yield { event, data: data.join("\n") };
+            }
+          }
+        } catch (e) {
+          if (signal.aborted) return;
+          throw e;
+        }
+      },
+    };
+  }
+
   private networkError(e: unknown, timeoutMs: number): CliError {
     const name = (e as { name?: unknown }).name;
     if (name === "TimeoutError" || name === "AbortError") {

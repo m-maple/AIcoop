@@ -159,6 +159,21 @@ const DESIGN_TABLES: Record<string, string[]> = {
   used_nonces: ["nonce", "expires_at"],
   // 版4（D-40）
   github_deliveries: ["delivery_id", "event", "received_at"],
+  // 版7（5.17・D-95）
+  conversations: ["id", "kind", "member_id", "group_id", "title", "created_at", "last_message_at"],
+  conversation_messages: [
+    "id",
+    "conversation_id",
+    "author",
+    "member_id",
+    "body",
+    "to_members",
+    "reply_to",
+    "task_id",
+    "actor",
+    "created_at",
+  ],
+  conversation_turns: ["task_id", "conversation_id", "message_id", "member_id", "created_at"],
   audit_log: ["seq", "ts", "actor", "kind", "subject", "data", "prev_hash", "hash"],
 };
 
@@ -176,6 +191,9 @@ const DRIZZLE_TABLES: SQLiteTable[] = [
   schema.hostToolState,
   schema.usedNonces,
   schema.githubDeliveries,
+  schema.conversations,
+  schema.conversationMessages,
+  schema.conversationTurns,
   schema.auditLog,
 ];
 

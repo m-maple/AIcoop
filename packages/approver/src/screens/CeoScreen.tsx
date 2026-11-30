@@ -1,5 +1,5 @@
 /**
- * 5.8 の4 (8) CEO に頼む（`POST /ceo/messages`。トリガー manual、9.1 の aicoop ceo と同じ。5.11 の4）。
+ * 5.8 の4 (8) CEO に頼む（`POST /ceo/messages`。CEO との会話への発言。トリガー chat、9.1 の aicoop ceo と同じ。5.11 の4・5.17 の6・D-94）。
  * CEO がいない（A-4）・この daemon で動かせないときは、`GET /status` の `ceo` が null なので、
  * 欄を出さずに、そう伝える（D-33）。
  */

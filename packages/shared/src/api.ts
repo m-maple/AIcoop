@@ -199,9 +199,219 @@ export interface CeoMessageRequest {
   readonly message: string;
 }
 
+/**
+ * `POST /ceo/messages` の応答。CEO との会話への発言（5.17 の6、D-94）として、CEO といちばん新しく話した会話
+ * （なければ「CEO との会話」を作る）に発言し、そのターン（トリガー chat）のタスクを返す
+ */
 export interface CeoMessageResponse {
   readonly task: TaskView;
+  readonly conversation_id: string;
+  readonly message_id: string;
 }
+
+// =============================================================================
+// 会話（5.17、D-92〜D-95）
+// =============================================================================
+//
+// どの道も、CLI の Bearer と PC のブラウザのセッション（パスキーでログインした PC の端末・パスキーなし）から受ける。
+// 中継（スマホ）から来たものは、道がないもの（404）とする（D-93）。
+//
+// | 道 | 入力 | 出力 |
+// |---|---|---|
+// | `GET /conversations?limit=` | — | `ListConversationsResponse`（最後に発言が足された順。新しいものが先） |
+// | `POST /conversations` | `CreateConversationRequest` | 201 `CreateConversationResponse` |
+// | `GET /conversations/{id}` | — | `GetConversationResponse`（参加する社員を含む） |
+// | `GET /conversations/{id}/messages?after=<m_>&limit=` | — | `ListConversationMessagesResponse`（古い順） |
+// | `POST /conversations/{id}/messages` | `PostConversationMessageRequest` | 201 `PostConversationMessageResponse` |
+// | `POST /conversations/{id}/stop` | `StopConversationRequest` | `StopConversationResponse` |
+// | `GET /conversations/{id}/events?after=<m_>` | — | `text/event-stream`（`ConversationEvent`。下の説明） |
+//
+// SSE（`GET /conversations/{id}/events`）：
+// - 1つのイベントは `event: <名前>` と `data: <JSON>` の2行（と空行）。名前と data の形は `ConversationEvent`
+// - つないだら、まず `after` より後の発言（`after` がなければ送らない）を `message` で古い順に送り、
+//   続けて、そのあとに起きたことを流す。15秒ごとにコメントの行（`: ping`）を送る
+// - `text`・`tool` は流すだけで、state.db には残さない。返事が残ったら `message`（author: member）が来る
+// - つなぎは、1つの会話で4本・全体で16本まで（超えたら 409 invalid_state）
+// - 画面は、`GET /conversations/{id}/messages` で読んでから、最後の発言の ID を `after` に付けてつなぐ
+
+/** 会話の種類（5.17 の1）。`direct`：オーナーと AI の社員1人。`room`：部署の部屋 */
+export type ConversationKind = "direct" | "room";
+
+export const CONVERSATION_KINDS: readonly ConversationKind[] = ["direct", "room"];
+
+/** 会話の上限（5.17・D-95） */
+export const CONVERSATION_LIMITS = {
+  /** 会社の会話の数 */
+  conversations: 500,
+  /** 1つの会話の発言の数（超えたら 409。新しい会話を作る） */
+  messagesPerConversation: 2000,
+  /** オーナーの発言の本文（文字） */
+  ownerMessageChars: 4000,
+  /** 社員の返事（文字。超えた分は切る） */
+  replyChars: 16000,
+  /** 1つの発言の宛先の社員 */
+  recipients: 5,
+  /** 1つの会話の、終わっていないターン */
+  activeTurns: 5,
+  /** 会話の題（文字） */
+  titleChars: 60,
+  /** SSE の `text` の1つの文（文字） */
+  streamTextChars: 4000,
+  /** SSE の `tool` の要約（文字） */
+  toolSummaryChars: 120,
+  /** SSE のつなぎ：1つの会話 */
+  streamsPerConversation: 4,
+  /** SSE のつなぎ：全体 */
+  streams: 16,
+} as const;
+
+export interface ConversationView {
+  readonly id: string;
+  readonly kind: ConversationKind;
+  /** direct の相手の社員（room は null） */
+  readonly member_id: string | null;
+  /** room の部署（direct は null） */
+  readonly group_id: string | null;
+  readonly title: string;
+  /** この会話のスレッド（`chat-<id>`。5.4.5 の2） */
+  readonly thread: string;
+  readonly created_at: string;
+  /** 最後に発言が足された時刻（まだなければ created_at） */
+  readonly last_message_at: string;
+  /** 終わっていないターンの数（queued・starting・running・waiting_limit・blocked_host_tool） */
+  readonly active_turns: number;
+}
+
+/** 会話に参加する AI の社員（direct は相手1人、room はその部署の AI の社員。@ の候補） */
+export interface ConversationParticipantView {
+  readonly member_id: string;
+  readonly name: string;
+  readonly role_id: string;
+  readonly role_name: string;
+  readonly group_id: string;
+  /** 部署の受け手（room で宛先がないときに呼ばれる） */
+  readonly intake: boolean;
+  /** いま、この制御サーバーで動かせるか（動かせなければ、宛先にできない） */
+  readonly runnable: boolean;
+  /** 動かせない理由（日本語） */
+  readonly message: string | null;
+}
+
+/** `GET /conversations?limit=<1〜500、既定100>` */
+export interface ListConversationsResponse {
+  readonly conversations: readonly ConversationView[];
+}
+
+/**
+ * `POST /conversations`。direct は AI の社員（CEO を含む）、room は部署（`ceo`・`executives` は不可）。
+ * 題（1〜60文字）がなければ「<名前>との会話」「<部署名>の部屋」
+ */
+export type CreateConversationRequest =
+  | { readonly kind: "direct"; readonly member: string; readonly title?: string }
+  | { readonly kind: "room"; readonly group: string; readonly title?: string };
+
+/** `POST /conversations` は 201 */
+export interface CreateConversationResponse {
+  readonly conversation: ConversationView;
+}
+
+/** `GET /conversations/{id}` */
+export interface GetConversationResponse {
+  readonly conversation: ConversationView;
+  readonly participants: readonly ConversationParticipantView[];
+}
+
+/** 発言した者（`owner`：オーナー、`member`：社員の返事、`system`：返事がないまま終わったターンの知らせ） */
+export type ConversationAuthor = "owner" | "member" | "system";
+
+export interface ConversationMessageView {
+  readonly id: string;
+  readonly conversation_id: string;
+  readonly author: ConversationAuthor;
+  /** member の発言の社員。system の発言では、そのターンの社員。owner は null */
+  readonly member_id: string | null;
+  /** 本文。ただの文字として出す（HTML・Markdown として読まない） */
+  readonly body: string;
+  /** owner の発言の宛先の社員（ほかは null） */
+  readonly to: readonly string[] | null;
+  /** member・system の発言の、元のオーナーの発言 */
+  readonly reply_to: string | null;
+  /** member・system の発言のターンのタスク */
+  readonly task_id: string | null;
+  readonly created_at: string;
+}
+
+/** ターン：オーナーの1つの発言に対する、1人の社員の返事までの1つのタスク（トリガー chat） */
+export interface ConversationTurnView {
+  readonly task_id: string;
+  readonly conversation_id: string;
+  /** 元のオーナーの発言 */
+  readonly message_id: string;
+  readonly member_id: string;
+  readonly status: TaskStatus;
+  /** 失敗の理由（tasks.error） */
+  readonly error: string | null;
+  readonly created_at: string;
+  readonly started_at: string | null;
+  readonly ended_at: string | null;
+}
+
+/** `GET /conversations/{id}/messages?after=<発言ID>&limit=<1〜500、既定200>`。古い順 */
+export interface ListConversationMessagesResponse {
+  readonly messages: readonly ConversationMessageView[];
+  /** 返した owner の発言のターン（作った順） */
+  readonly turns: readonly ConversationTurnView[];
+}
+
+/**
+ * `POST /conversations/{id}/messages`。`text` は1〜4000文字（改行・タブ以外の制御文字、文字の向きを変える文字は不可）。
+ * `to` は room の宛先の社員 ID（1〜5人）。なければ本文の `@<社員ID>`、それもなければ部署の受け手。
+ * direct では `to` を書かないか、相手の社員だけにする
+ */
+export interface PostConversationMessageRequest {
+  readonly text: string;
+  readonly to?: readonly string[];
+}
+
+/** `POST /conversations/{id}/messages` は 201 */
+export interface PostConversationMessageResponse {
+  readonly message: ConversationMessageView;
+  readonly turns: readonly ConversationTurnView[];
+}
+
+/** `POST /conversations/{id}/stop`。`{}` なら終わっていないターンをすべて、`task_id` ならそれだけ止める */
+export interface StopConversationRequest {
+  readonly task_id?: string;
+}
+
+export interface StopConversationResponse {
+  /** 取り消したターンのタスク */
+  readonly cancelled: readonly string[];
+}
+
+/** SSE の `text`：社員の返事の文（伏せ字ずみ。1つ4000文字まで） */
+export interface ConversationTextEvent {
+  readonly conversation_id: string;
+  readonly task_id: string;
+  readonly member_id: string;
+  readonly text: string;
+}
+
+/** SSE の `tool`：社員が使っている道具の名前と短い要約（伏せ字ずみ。要約は120文字まで、ないこともある） */
+export interface ConversationToolEvent {
+  readonly conversation_id: string;
+  readonly task_id: string;
+  readonly member_id: string;
+  readonly name: string;
+  readonly summary: string | null;
+}
+
+/** `GET /conversations/{id}/events` で流すイベント（`event:` の名前と `data:` の形） */
+export type ConversationEvent =
+  | { readonly event: "message"; readonly data: ConversationMessageView }
+  | { readonly event: "turn"; readonly data: ConversationTurnView }
+  | { readonly event: "text"; readonly data: ConversationTextEvent }
+  | { readonly event: "tool"; readonly data: ConversationToolEvent };
 
 /**
  * `POST /tasks/{id}/ask-ceo`（「CEOに聞いて自動で進める」。5.8 の7、D-34）。本文は `{}`。

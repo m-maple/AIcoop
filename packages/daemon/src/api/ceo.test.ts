@@ -1,10 +1,10 @@
 import type { BoxDriver } from "@aicoop/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { CHAT_DONE_WHEN } from "../conversations/service.ts";
 import { withLaterPhaseMembers } from "../testing/company.ts";
 import { startTestDaemon, type TestDaemon, unusedVmDriver } from "../testing/daemon.ts";
 import { fakeStartRun } from "../testing/fake-start-run.ts";
 import { apiRequest } from "../testing/http.ts";
-import { CEO_MESSAGE_DONE_WHEN } from "./server.ts";
 
 /** 動かさない箱なしのドライバー（偽の実行を使う） */
 const unusedNoneDriver: BoxDriver = {
@@ -28,22 +28,45 @@ afterAll(async () => {
 const post = (body: unknown, extra: Record<string, unknown> = {}) =>
   t.api({ method: "POST", path: "/ceo/messages", body, ...extra });
 
-describe("9.2・5.11 の4：POST /ceo/messages（CEO への手動のタスク）", () => {
-  it("CEO に manual のタスクを作る。目的はオーナーの頼みごと、背景は囲まない", async () => {
+describe("9.2・5.11 の4・5.17 の6：POST /ceo/messages（CEO との会話への発言。D-94）", () => {
+  it("CEO との会話のターン（chat）を作る。目的はオーナーの頼みごと、背景は囲まない", async () => {
     const res = await post({ message: "来週の発表の準備を、部署に振って進めて" });
     expect(res.status).toBe(201);
     expect(res.json.task).toMatchObject({
       member_id: "ceo",
       group_id: "ceo",
-      trigger_kind: "manual",
+      trigger_kind: "chat",
       priority: 0,
       status: "queued",
       purpose: "来週の発表の準備を、部署に振って進めて",
-      done_when: CEO_MESSAGE_DONE_WHEN,
+      done_when: CHAT_DONE_WHEN,
       context: "",
       context_untrusted: false,
       source_task_id: null,
+      thread: `chat-${res.json.conversation_id}`,
     });
+    expect(res.json.conversation_id).toMatch(/^v_/);
+    expect(res.json.message_id).toMatch(/^m_/);
+    // 会話に、オーナーの発言として残る
+    const conv = await t.api({ path: `/conversations/${res.json.conversation_id}/messages` });
+    expect(conv.json.messages).toEqual([
+      expect.objectContaining({
+        id: res.json.message_id,
+        author: "owner",
+        body: "来週の発表の準備を、部署に振って進めて",
+        to: ["ceo"],
+      }),
+    ]);
+    expect(conv.json.turns).toEqual([
+      expect.objectContaining({ task_id: res.json.task.id, member_id: "ceo" }),
+    ]);
+  });
+
+  it("2回目は、CEO といちばん新しく話した同じ会話に発言する（同じスレッド）", async () => {
+    const a = await post({ message: "1つ目" });
+    const b = await post({ message: "2つ目" });
+    expect(b.json.conversation_id).toBe(a.json.conversation_id);
+    expect(b.json.task.thread).toBe(a.json.task.thread);
   });
 
   it("GET /status の ceo に、CEO の社員を出す", async () => {

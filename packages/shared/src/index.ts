@@ -75,10 +75,12 @@ export {
 } from "./permission.ts";
 export {
   buildCeoToolsAndRules,
+  buildChatPrompt,
   buildClaudeMd,
   buildTaskPrompt,
   buildToolsAndRules,
   type CeoToolsAndRulesInput,
+  type ChatPromptInput,
   type ClaudeMdParts,
   EXTERNAL_TEXT_BEGIN,
   EXTERNAL_TEXT_END,
