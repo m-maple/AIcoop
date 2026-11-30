@@ -2,7 +2,12 @@
  * 5.8 の7 ホームの分類に要るもの（タスク・設定の警告・準備）を、画面をまたいで1か所で読み直す。
  * ナビゲーションのホームの件数と、ホームの画面の両方が使う。保留と申請は PendingProvider のものを使う。
  */
-import type { ListTasksResponse, SetupResponse, StatusResponse } from "@aicoop/shared/api";
+import type {
+  ListTasksResponse,
+  SetupResponse,
+  StatusResponse,
+  TaskView,
+} from "@aicoop/shared/api";
 import { createContext, type ReactNode, useCallback, useContext, useMemo, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
 import { type Board, classifyBoard, createSeenStore } from "./board.ts";
@@ -28,6 +33,8 @@ export interface BoardValue {
   readonly errors: readonly { readonly what: string; readonly error: ApiFailure }[];
   readonly status: Resource<StatusResponse>;
   readonly setup: Resource<SetupResponse>;
+  /** 終わっていないタスク（右の詳細の「いま動いている仕事」。5.8 の10の4） */
+  readonly activeTasks: readonly TaskView[];
   /** 失敗などを「確認した」（この端末だけ） */
   readonly markSeen: (taskId: string) => void;
   /** タスクの一覧を読み直す（CEO に任せたあとなど） */
@@ -113,6 +120,7 @@ export function BoardProvider({ children }: { readonly children: ReactNode }) {
     ],
     status,
     setup,
+    activeTasks: active.data?.tasks ?? [],
     markSeen,
     reload: async () => {
       await Promise.all([active.reload(), ended.reload()]);

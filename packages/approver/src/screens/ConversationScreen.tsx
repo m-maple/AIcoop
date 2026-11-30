@@ -1,0 +1,906 @@
+/**
+ * 5.8 の10・11（D-100〜D-102）：社長室・会話の画面・会話の一覧と新しい会話。
+ * API は 5.17（`@aicoop/shared/api` の「会話」）。PC のブラウザだけ（中継からは 404）。
+ */
+import {
+  CONVERSATION_LIMITS,
+  type ConversationMessageView,
+  type ConversationParticipantView,
+  type ConversationTurnView,
+  type ConversationView,
+  type DirectoryMemberView,
+} from "@aicoop/shared/api";
+import {
+  type FormEvent,
+  type KeyboardEvent,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
+import type { ApiFailure } from "../api/client.ts";
+import { SafeText } from "../components/text.tsx";
+import { Badge, ErrorBox, Loading, TimeText } from "../components/ui.tsx";
+import {
+  activeTurns,
+  chatReducer,
+  EMPTY_CHAT,
+  filterMentions,
+  insertMention,
+  type MentionQuery,
+  mentionAt,
+  type StreamItem,
+} from "../lib/chat.ts";
+import {
+  findGroup,
+  findMember,
+  latestConversation,
+  targetName,
+  targetOf,
+  useChatData,
+} from "../lib/chat-data.tsx";
+import { useApp } from "../lib/context.tsx";
+import { connectConversationEvents, type EventsState } from "../lib/conversation-events.ts";
+import { statusLabel, TASK_STATUS_LABELS } from "../lib/labels.ts";
+import { Markdown, PlainText } from "../lib/markdown.tsx";
+import { toFailure } from "../lib/resource.ts";
+import { hrefOf, navigate, type TalkTarget } from "../lib/router.ts";
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: 制御文字を弾くため（5.17・D-95）
+const BAD_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f؜‎‏‪-‮⁦-⁩]/;
+
+/** 送る前の確かめ（日本語の理由。なければ null） */
+export function messageProblem(text: string): string | null {
+  if (text.trim() === "") return "書いてから送ってください";
+  if (Array.from(text).length > CONVERSATION_LIMITS.ownerMessageChars) {
+    return `${CONVERSATION_LIMITS.ownerMessageChars}文字までにしてください`;
+  }
+  if (BAD_CHARS.test(text)) return "改行・タブ以外の制御文字と、文字の向きを変える文字は送れません";
+  return null;
+}
+
+/** 社長室で、まだ発言がないときに入力欄へ入れる例（D-102。自動では送らない） */
+export const OFFICE_EXAMPLES: readonly string[] = [
+  "いまの会社の形（部署と社員、それぞれができること）を説明して、足りないところを教えてください。",
+  "個人で受託開発をする会社にしたいです。最初に要る部署と社員の案を出してください。",
+  "今週やることを一緒に決めたいです。まず、何を聞きたいか質問してください。",
+];
+
+// ---- 社長室・相手・会話（道ごとの入口） ----
+
+export function OfficeScreen() {
+  const chat = useChatData();
+  const dir = chat?.directory;
+  const ceo = dir?.data?.ceo_member_id ?? null;
+  useEffect(() => {
+    // D-100：CEO がいなければホームへ
+    if (dir?.data !== undefined && ceo === null) navigate({ name: "home" });
+  }, [dir?.data, ceo]);
+  if (chat === null) return <NoChat />;
+  if (dir?.data === undefined) {
+    return dir?.error !== undefined ? (
+      <ErrorBox error={dir.error} title="会話の相手を読めませんでした" />
+    ) : (
+      <Loading what="社長室" />
+    );
+  }
+  if (ceo === null) return <Loading what="ホーム" />;
+  return <TalkScreen target={{ kind: "member", id: ceo }} office />;
+}
+
+export function TalkScreen({ target, office = false }: { target: TalkTarget; office?: boolean }) {
+  const chat = useChatData();
+  if (chat === null) return <NoChat />;
+  const list = chat.conversations;
+  if (list.data === undefined) {
+    return list.error !== undefined ? (
+      <ErrorBox error={list.error} title="会話の一覧を読めませんでした" />
+    ) : (
+      <Loading what="会話" />
+    );
+  }
+  const latest = latestConversation(list.data.conversations, target);
+  return (
+    <ConversationPane
+      key={`${target.kind}:${target.id}`}
+      conversationId={latest?.id ?? null}
+      target={target}
+      office={office}
+    />
+  );
+}
+
+export function ChatScreen({ id }: { id: string }) {
+  const chat = useChatData();
+  if (chat === null) return <NoChat />;
+  const ceo = chat.directory.data?.ceo_member_id ?? null;
+  const c = chat.conversations.data?.conversations.find((x) => x.id === id);
+  const office = c !== undefined && c.kind === "direct" && c.member_id === ceo;
+  return <ConversationPane key={id} conversationId={id} target={null} office={office} />;
+}
+
+function NoChat() {
+  return (
+    <>
+      <h1>会話</h1>
+      <p>会話は、PC のブラウザの承認アプリだけで使えます（スマホからは使えません）。</p>
+    </>
+  );
+}
+
+// ---- 会話の画面（5.8 の11） ----
+
+interface PaneProps {
+  /** 開く会話。null なら、最初の発言で `target` との会話を作る */
+  readonly conversationId: string | null;
+  readonly target: TalkTarget | null;
+  readonly office: boolean;
+}
+
+function participantFromMember(
+  m: DirectoryMemberView,
+  intake: boolean,
+): ConversationParticipantView {
+  return {
+    member_id: m.member_id,
+    name: m.name,
+    role_id: m.role_id,
+    role_name: m.role_name,
+    group_id: m.group_id,
+    intake,
+    runnable: m.runnable,
+    message: m.message,
+  };
+}
+
+/** 発言をすべて読む（500件ずつ） */
+async function loadAll(
+  api: ReturnType<typeof useApp>["api"],
+  id: string,
+): Promise<{ messages: ConversationMessageView[]; turns: ConversationTurnView[] }> {
+  const messages: ConversationMessageView[] = [];
+  const turns: ConversationTurnView[] = [];
+  let after: string | undefined;
+  for (let i = 0; i < 10; i++) {
+    const res = await api.conversationMessages(id, { limit: 500, ...(after && { after }) });
+    messages.push(...res.messages);
+    turns.push(...res.turns);
+    if (res.messages.length < 500) break;
+    after = res.messages.at(-1)?.id;
+  }
+  return { messages, turns };
+}
+
+export function ConversationPane({ conversationId, target, office }: PaneProps) {
+  const app = useApp();
+  const chat = useChatData();
+  const dir = chat?.directory.data;
+  const [createdId, setCreatedId] = useState<string | null>(null);
+  const id = conversationId ?? createdId;
+  const [state, dispatch] = useReducer(chatReducer, EMPTY_CHAT);
+  const [conversation, setConversation] = useState<ConversationView | null>(null);
+  const [participants, setParticipants] = useState<readonly ConversationParticipantView[] | null>(
+    null,
+  );
+  const [loadError, setLoadError] = useState<ApiFailure | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [connection, setConnection] = useState<EventsState | "none">("none");
+  const prevId = useRef<string | null>(id);
+
+  // 開いたら読む。SSE が使えれば、読んでから after を付けてつなぐ（切れたらつなぎ直す）
+  useEffect(() => {
+    if (id === null) return;
+    // 別の会話に移ったら、前の会話のものは出さない（作ったばかりの会話は、送った発言を残す）
+    if (prevId.current !== null && prevId.current !== id) {
+      dispatch({ type: "reset" });
+      setConversation(null);
+      setParticipants(null);
+      setLoaded(false);
+    }
+    prevId.current = id;
+    let alive = true;
+    const load = async (): Promise<string | null> => {
+      try {
+        const [detail, all] = await Promise.all([
+          app.api.getConversation(id),
+          loadAll(app.api, id),
+        ]);
+        if (!alive) return null;
+        setConversation(detail.conversation);
+        setParticipants(detail.participants);
+        dispatch({ type: "loaded", messages: all.messages, turns: all.turns });
+        setLoadError(null);
+        setLoaded(true);
+        return all.messages.at(-1)?.id ?? null;
+      } catch (e) {
+        if (alive) setLoadError(toFailure(e));
+        throw e;
+      }
+    };
+    if (app.openEvents === null) {
+      void load().catch(() => {});
+      return () => {
+        alive = false;
+      };
+    }
+    const stop = connectConversationEvents({
+      open: app.openEvents,
+      conversationId: id,
+      load,
+      onEvent: (event) => dispatch({ type: "event", event }),
+      onState: setConnection,
+    });
+    return () => {
+      alive = false;
+      stop();
+    };
+  }, [id, app.api, app.openEvents]);
+
+  const resolvedTarget: TalkTarget | null =
+    target ?? (conversation !== null ? targetOf(conversation) : null);
+
+  // 宛先の候補（まだ会話がなければ、相手の一覧から）
+  const people: readonly ConversationParticipantView[] = useMemo(() => {
+    if (participants !== null) return participants;
+    if (resolvedTarget === null || dir === undefined) return [];
+    if (resolvedTarget.kind === "member") {
+      const m = findMember(dir, resolvedTarget.id);
+      return m === undefined ? [] : [participantFromMember(m, false)];
+    }
+    const g = findGroup(dir, resolvedTarget.id);
+    return dir.members
+      .filter((m) => m.group_id === resolvedTarget.id)
+      .map((m) => participantFromMember(m, g?.intake_member === m.member_id));
+  }, [participants, resolvedTarget, dir]);
+  const names = useMemo(() => new Map(people.map((p) => [p.member_id, p])), [people]);
+
+  const isRoom = resolvedTarget?.kind === "group" || conversation?.kind === "room";
+  const title = office
+    ? "社長室"
+    : (conversation?.title ?? (resolvedTarget !== null ? targetName(dir, resolvedTarget) : "会話"));
+
+  const unknownTarget =
+    id === null &&
+    resolvedTarget !== null &&
+    dir !== undefined &&
+    (resolvedTarget.kind === "member"
+      ? findMember(dir, resolvedTarget.id) === undefined
+      : findGroup(dir, resolvedTarget.id)?.room !== true);
+
+  const active = activeTurns(state);
+  const [stopError, setStopError] = useState<ApiFailure | null>(null);
+  const stopTurns = async (taskId?: string) => {
+    if (id === null) return;
+    setStopError(null);
+    try {
+      await app.api.stopConversation(id, taskId === undefined ? {} : { task_id: taskId });
+    } catch (e) {
+      setStopError(toFailure(e));
+    }
+  };
+
+  const send = async (text: string): Promise<boolean> => {
+    let cid = id;
+    if (cid === null) {
+      if (resolvedTarget === null) return false;
+      const res = await app.api.createConversation(
+        resolvedTarget.kind === "member"
+          ? { kind: "direct", member: resolvedTarget.id }
+          : { kind: "room", group: resolvedTarget.id },
+      );
+      cid = res.conversation.id;
+      prevId.current = cid;
+      setCreatedId(cid);
+      setConversation(res.conversation);
+    }
+    const res = await app.api.postConversationMessage(cid, { text });
+    dispatch({ type: "posted", message: res.message, turns: res.turns });
+    void chat?.conversations.reload();
+    return true;
+  };
+
+  // 新しい発言・流れが来たら、下にいるときだけ下までスクロールする
+  const logRef = useRef<HTMLDivElement>(null);
+  const nearBottom = useRef(true);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 中身が変わったときだけ
+  useEffect(() => {
+    const el = logRef.current;
+    if (el !== null && nearBottom.current) el.scrollTop = el.scrollHeight;
+  }, [state]);
+
+  if (unknownTarget) {
+    return (
+      <>
+        <h1>{title}</h1>
+        <p className="notice notice-error">
+          その相手（{resolvedTarget?.kind === "member" ? "社員" : "部署"}「
+          <SafeText text={resolvedTarget?.id ?? ""} />
+          」）とは話せません。設定にいないか、部屋にできない部署です。
+        </p>
+      </>
+    );
+  }
+
+  const empty = loaded || id === null ? state.messages.length === 0 : false;
+  const direct = !isRoom ? people[0] : undefined;
+
+  return (
+    <div className="chat">
+      <header className="chat-head">
+        <div>
+          <h1>
+            <SafeText text={title} />
+          </h1>
+          <p className="muted small chat-sub">
+            {isRoom
+              ? `部署の部屋・社員 ${people.length}人（@ で呼び分け。呼ばなければ受け手が答えます）`
+              : direct !== undefined
+                ? `${direct.name}（${direct.role_name}）との1対1の会話`
+                : "1対1の会話"}
+            {office && conversation !== null && (
+              <>
+                ・<SafeText text={conversation.title} />
+              </>
+            )}
+          </p>
+        </div>
+        <div className="chat-head-actions">
+          {connection === "retrying" && (
+            <span className="badge tone-wait" role="status">
+              <span aria-hidden="true">⚠</span> つながっていません。つなぎ直しています…
+            </span>
+          )}
+          <a className="button-link button-small" href={hrefOf({ name: "chats" })}>
+            新しい会話
+          </a>
+        </div>
+      </header>
+
+      {direct !== undefined && !direct.runnable && (
+        <p className="notice notice-warn">
+          <span aria-hidden="true">⚠ </span>
+          {direct.name} は、いまこの制御サーバーで動かせません
+          {direct.message !== null && (
+            <>
+              ：<SafeText text={direct.message} />
+            </>
+          )}
+        </p>
+      )}
+      {loadError !== null && <ErrorBox error={loadError} title="会話を読めませんでした" />}
+
+      <div
+        className="chat-log"
+        ref={logRef}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        }}
+      >
+        {id !== null && !loaded && loadError === null && <Loading what="発言" />}
+        {empty && office && <OfficeIntro />}
+        {empty && !office && (
+          <p className="muted chat-empty">
+            まだ発言はありません。{id === null ? "最初の発言で会話を始めます。" : ""}
+          </p>
+        )}
+        {state.messages.length > 0 && (
+          <ol className="messages" aria-label="発言">
+            {state.messages.map((m) => (
+              <MessageItem key={m.id} message={m} names={names} />
+            ))}
+          </ol>
+        )}
+        {active.length > 0 && (
+          <section className="turns" aria-label="動いているターン">
+            {active.map((t) => (
+              <TurnItem
+                key={t.task_id}
+                turn={t}
+                stream={state.streams[t.task_id] ?? []}
+                name={names.get(t.member_id)?.name ?? t.member_id}
+                onStop={() => void stopTurns(t.task_id)}
+              />
+            ))}
+          </section>
+        )}
+      </div>
+
+      {active.length > 0 && (
+        <div className="turn-bar">
+          <span aria-live="polite">
+            <span aria-hidden="true">▶ </span>
+            {active.length}件のターンが動いています
+          </span>
+          <button
+            type="button"
+            className="button-small button-danger"
+            onClick={() => void stopTurns()}
+          >
+            {active.length > 1 ? "すべて止める" : "止める"}
+          </button>
+        </div>
+      )}
+      {stopError !== null && <ErrorBox error={stopError} title="止められませんでした" />}
+
+      <Composer
+        key={id ?? "new"}
+        room={isRoom}
+        people={people}
+        office={office}
+        examples={office && empty}
+        onSend={send}
+        placeholderName={direct?.name ?? null}
+      />
+    </div>
+  );
+}
+
+function MessageItem({
+  message: m,
+  names,
+}: {
+  message: ConversationMessageView;
+  names: ReadonlyMap<string, ConversationParticipantView>;
+}) {
+  const who = m.member_id !== null ? names.get(m.member_id) : undefined;
+  const name = who?.name ?? m.member_id ?? "";
+  if (m.author === "owner") {
+    return (
+      <li className="msg msg-owner">
+        <p className="msg-head">
+          <strong>あなた</strong>
+          {m.to !== null && m.to.length > 0 && (
+            <span className="muted small">
+              {" "}
+              → {m.to.map((id) => names.get(id)?.name ?? id).join("・")}
+            </span>
+          )}{" "}
+          <span className="muted small">
+            <TimeText iso={m.created_at} relative={false} />
+          </span>
+        </p>
+        <PlainText text={m.body} />
+      </li>
+    );
+  }
+  if (m.author === "system") {
+    return (
+      <li className="msg msg-system">
+        <p className="msg-head">
+          <span className="badge tone-muted">
+            <span aria-hidden="true">ⓘ</span> 知らせ
+          </span>{" "}
+          {name !== "" && <SafeText text={name} />}{" "}
+          <span className="muted small">
+            <TimeText iso={m.created_at} relative={false} />
+          </span>
+        </p>
+        <PlainText text={m.body} />
+      </li>
+    );
+  }
+  return (
+    <li className="msg msg-member">
+      <p className="msg-head">
+        <strong>
+          <SafeText text={name} />
+        </strong>
+        {who !== undefined && <span className="muted small">（{who.role_name}）</span>}{" "}
+        <span className="muted small">
+          <TimeText iso={m.created_at} relative={false} />
+        </span>
+      </p>
+      <Markdown text={m.body} />
+    </li>
+  );
+}
+
+function TurnItem({
+  turn,
+  stream,
+  name,
+  onStop,
+}: {
+  turn: ConversationTurnView;
+  stream: readonly StreamItem[];
+  name: string;
+  onStop: () => void;
+}) {
+  return (
+    <article className="turn" aria-label={`${name}のターン`}>
+      <p className="turn-head">
+        <strong>
+          <SafeText text={name} />
+        </strong>{" "}
+        <Badge status={statusLabel(TASK_STATUS_LABELS, turn.status)} />{" "}
+        <a className="small" href={hrefOf({ name: "task", id: turn.task_id })}>
+          タスク
+        </a>
+        <button type="button" className="button-small" onClick={onStop}>
+          止める
+        </button>
+      </p>
+      {stream.length === 0 && (
+        <p className="muted small">
+          {turn.status === "queued" ? "順番を待っています…" : "考えています…"}
+        </p>
+      )}
+      {stream.map((item, i) =>
+        item.kind === "tool" ? (
+          // biome-ignore lint/suspicious/noArrayIndexKey: 足すだけで並びは変わらない
+          <p key={i} className="turn-tool small">
+            <span aria-hidden="true">▸ </span>
+            <SafeText text={item.name} />
+            を使っています
+            {item.summary !== null && item.summary !== "" && (
+              <>
+                ：<SafeText text={item.summary} />
+              </>
+            )}
+          </p>
+        ) : (
+          // biome-ignore lint/suspicious/noArrayIndexKey: 足すだけで並びは変わらない
+          <div key={i} className="turn-text">
+            <Markdown text={item.text} />
+          </div>
+        ),
+      )}
+    </article>
+  );
+}
+
+function OfficeIntro() {
+  return (
+    <section className="office-intro" aria-label="社長室の始め方">
+      <h2>CEO と一緒に、会社を作っていきましょう</h2>
+      <ol>
+        <li>
+          どんな会社にしたいか（作りたいもの・お客さま・最初の仕事）を、CEO に話してください。
+        </li>
+        <li>
+          CEO
+          が、部署・社員の形や仕事の進め方を一緒に考えます。会社の形を変えるときは、あなたが承認してから変わります。
+        </li>
+        <li>部署の部屋や社員との会話で、仕事を頼めます（左の一覧から開けます）。</li>
+      </ol>
+      <p className="muted small">
+        CEO は、あなたが送るまで動きません。送るたびに Claude の利用枠を使います。
+      </p>
+    </section>
+  );
+}
+
+// ---- 入力欄（5.8 の11の4） ----
+
+function Composer({
+  room,
+  people,
+  office,
+  examples,
+  onSend,
+  placeholderName,
+}: {
+  room: boolean;
+  people: readonly ConversationParticipantView[];
+  office: boolean;
+  examples: boolean;
+  onSend: (text: string) => Promise<boolean>;
+  placeholderName: string | null;
+}) {
+  const [text, setText] = useState("");
+  const [mention, setMention] = useState<MentionQuery | null>(null);
+  const [pick, setPick] = useState(0);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [error, setError] = useState<ApiFailure | null>(null);
+  const [busy, setBusy] = useState(false);
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const listId = useId();
+  const hintId = useId();
+  const candidates = room && mention !== null ? filterMentions(people, mention.query) : [];
+  const chars = Array.from(text).length;
+
+  const update = (value: string, caret: number) => {
+    setText(value);
+    setProblem(null);
+    const m = room ? mentionAt(value, caret) : null;
+    setMention(m);
+    setPick(0);
+  };
+
+  const choose = (memberId: string) => {
+    if (mention === null) return;
+    const next = insertMention(text, mention, memberId);
+    setText(next.text);
+    setMention(null);
+    setTimeout(() => {
+      ref.current?.focus();
+      ref.current?.setSelectionRange(next.caret, next.caret);
+    }, 0);
+  };
+
+  const submit = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (busy) return;
+    const found = messageProblem(text);
+    setProblem(found);
+    setError(null);
+    if (found !== null) return;
+    setBusy(true);
+    try {
+      if (await onSend(text)) {
+        setText("");
+        setMention(null);
+      }
+    } catch (err) {
+      setError(toFailure(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    // かなの変換中の Enter では送らない
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (candidates.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setPick((p) => (p + 1) % candidates.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setPick((p) => (p - 1 + candidates.length) % candidates.length);
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        const c = candidates[Math.min(pick, candidates.length - 1)];
+        if (c !== undefined) choose(c.member_id);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setMention(null);
+        return;
+      }
+    }
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void submit();
+    }
+  };
+
+  return (
+    <form className="composer" onSubmit={(e) => void submit(e)}>
+      {examples && text === "" && (
+        <fieldset className="examples">
+          <legend className="sr-only">例の文</legend>
+          {OFFICE_EXAMPLES.map((ex) => (
+            <button
+              key={ex}
+              type="button"
+              className="button-small example"
+              onClick={() => {
+                setText(ex);
+                ref.current?.focus();
+              }}
+            >
+              {ex}
+            </button>
+          ))}
+        </fieldset>
+      )}
+      {candidates.length > 0 && (
+        <div className="mentions" id={listId} role="listbox" aria-label="呼ぶ社員の候補">
+          {candidates.map((c, i) => (
+            <div
+              key={c.member_id}
+              id={`${listId}-${i}`}
+              role="option"
+              tabIndex={-1}
+              aria-selected={i === pick}
+              className={i === pick ? "mention-on" : undefined}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                choose(c.member_id);
+              }}
+            >
+              <strong>@{c.member_id}</strong> <SafeText text={c.name} />
+              <span className="muted small">（{c.role_name}）</span>
+              {c.intake && <span className="muted small">・受け手</span>}
+              {!c.runnable && <span className="muted small">・いま動かせません</span>}
+            </div>
+          ))}
+        </div>
+      )}
+      <textarea
+        ref={ref}
+        value={text}
+        rows={3}
+        aria-label="メッセージ"
+        aria-describedby={hintId}
+        aria-controls={candidates.length > 0 ? listId : undefined}
+        aria-activedescendant={candidates.length > 0 ? `${listId}-${pick}` : undefined}
+        placeholder={
+          office
+            ? "CEO に話しかける"
+            : room
+              ? "部屋に書く（@ で社員を呼ぶ）"
+              : placeholderName !== null
+                ? `${placeholderName} に書く`
+                : "書く"
+        }
+        onChange={(e) => update(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)}
+        onKeyDown={onKeyDown}
+        onSelect={(e) => {
+          if (room) setMention(mentionAt(text, e.currentTarget.selectionStart ?? 0));
+        }}
+      />
+      <div className="composer-bar">
+        <span className="muted small" id={hintId}>
+          Enter で送る・Shift+Enter で改行{room ? "・@ で社員を呼ぶ" : ""}
+        </span>
+        {chars > CONVERSATION_LIMITS.ownerMessageChars - 500 && (
+          <span
+            className={
+              chars > CONVERSATION_LIMITS.ownerMessageChars ? "small tone-bad" : "small muted"
+            }
+          >
+            {chars} / {CONVERSATION_LIMITS.ownerMessageChars}文字
+          </span>
+        )}
+        <button type="submit" className="button-primary" disabled={busy}>
+          {busy ? "送っています…" : "送る"}
+        </button>
+      </div>
+      {problem !== null && (
+        <p className="notice notice-error" role="alert">
+          {problem}
+        </p>
+      )}
+      {error !== null && <ErrorBox error={error} title="送れませんでした" />}
+    </form>
+  );
+}
+
+// ---- 会話の一覧と新しい会話（5.8 の10の6） ----
+
+export function ChatsScreen() {
+  const app = useApp();
+  const chat = useChatData();
+  const [choice, setChoice] = useState("");
+  const [title, setTitle] = useState("");
+  const [error, setError] = useState<ApiFailure | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const create = useCallback(
+    async (e: FormEvent) => {
+      e.preventDefault();
+      setError(null);
+      const [kind, target] = choice.split(":", 2);
+      if ((kind !== "member" && kind !== "group") || target === undefined) {
+        setProblem("話す相手を選んでください");
+        return;
+      }
+      const t = title.trim();
+      if (Array.from(t).length > CONVERSATION_LIMITS.titleChars || /[\r\n]/.test(t)) {
+        setProblem(`題は1行で${CONVERSATION_LIMITS.titleChars}文字までにしてください`);
+        return;
+      }
+      setProblem(null);
+      setBusy(true);
+      try {
+        const res = await app.api.createConversation(
+          kind === "member"
+            ? { kind: "direct", member: target, ...(t !== "" && { title: t }) }
+            : { kind: "room", group: target, ...(t !== "" && { title: t }) },
+        );
+        await chat?.conversations.reload();
+        navigate({ name: "chat", id: res.conversation.id });
+      } catch (err) {
+        setError(toFailure(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [app.api, chat, choice, title],
+  );
+  if (chat === null) return <NoChat />;
+  const dir = chat.directory.data;
+  const list = chat.conversations.data?.conversations;
+  const memberName = (id: string | null) => (id === null ? "" : (findMember(dir, id)?.name ?? id));
+  const groupName = (id: string | null) => (id === null ? "" : (findGroup(dir, id)?.name ?? id));
+
+  return (
+    <>
+      <h1>会話</h1>
+      <section className="card" aria-labelledby="new-chat">
+        <h2 id="new-chat">新しい会話</h2>
+        {chat.directory.error !== undefined && (
+          <ErrorBox error={chat.directory.error} title="会話の相手を読めませんでした" />
+        )}
+        <form className="form" onSubmit={(e) => void create(e)}>
+          <label>
+            話す相手
+            <select value={choice} onChange={(e) => setChoice(e.currentTarget.value)}>
+              <option value="">選んでください</option>
+              <optgroup label="社員（1対1）">
+                {(dir?.members ?? []).map((m) => (
+                  <option key={m.member_id} value={`member:${m.member_id}`}>
+                    {m.name}（{m.role_name}・{groupName(m.group_id)}）
+                    {m.runnable ? "" : " ・いま動かせません"}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="部署の部屋">
+                {(dir?.groups ?? [])
+                  .filter((g) => g.room)
+                  .map((g) => (
+                    <option key={g.id} value={`group:${g.id}`}>
+                      {g.name}の部屋
+                    </option>
+                  ))}
+              </optgroup>
+            </select>
+          </label>
+          <label>
+            題（なくてもよい）
+            <input
+              value={title}
+              maxLength={CONVERSATION_LIMITS.titleChars}
+              onChange={(e) => setTitle(e.currentTarget.value)}
+            />
+          </label>
+          {problem !== null && (
+            <p className="notice notice-error" role="alert">
+              {problem}
+            </p>
+          )}
+          {error !== null && <ErrorBox error={error} title="会話を作れませんでした" />}
+          <p>
+            <button type="submit" className="button-primary" disabled={busy}>
+              会話を作る
+            </button>
+          </p>
+          <p className="muted small">作るだけでは、社員は動きません（発言したときに動きます）。</p>
+        </form>
+      </section>
+
+      <h2>会話の一覧</h2>
+      {list === undefined ? (
+        chat.conversations.error !== undefined ? (
+          <ErrorBox error={chat.conversations.error} title="会話の一覧を読めませんでした" />
+        ) : (
+          <Loading what="会話の一覧" />
+        )
+      ) : list.length === 0 ? (
+        <p className="empty">まだ会話はありません。</p>
+      ) : (
+        <ul className="chat-list">
+          {list.map((c) => (
+            <li key={c.id}>
+              <a href={hrefOf({ name: "chat", id: c.id })}>
+                <SafeText text={c.title} />
+              </a>{" "}
+              <span className="muted small">
+                {c.kind === "direct"
+                  ? `1対1・${memberName(c.member_id)}`
+                  : `部屋・${groupName(c.group_id)}`}
+                ・最後の発言 <TimeText iso={c.last_message_at} />
+              </span>
+              {c.active_turns > 0 && (
+                <span className="badge tone-active">
+                  <span aria-hidden="true">▶</span> 動いているターン {c.active_turns}
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}

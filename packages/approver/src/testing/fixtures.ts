@@ -3,6 +3,11 @@
  */
 import type {
   AuditEntryView,
+  ConversationDirectoryResponse,
+  ConversationMessageView,
+  ConversationParticipantView,
+  ConversationTurnView,
+  ConversationView,
   DeviceView,
   GrantView,
   HoldDetailView,
@@ -330,6 +335,152 @@ export function auditEntry(seq: number, overrides: Partial<AuditEntryView> = {})
     kind: "task.state",
     subject: id("t", seq),
     data: { from: "queued", to: "starting" },
+    ...overrides,
+  };
+}
+
+// ---- 会話（5.17、5.8 の10・11） ----
+
+/** 会話の相手の一覧（D-103）：CEO・開発部（実装AI・レビューAI）・役員室の部長・営業部 */
+export const DIRECTORY: ConversationDirectoryResponse = {
+  groups: [
+    { id: "ceo", name: "CEO", box: "none", intake_member: null, room: false },
+    { id: "executives", name: "役員室", box: "vm", intake_member: null, room: false },
+    { id: "dev", name: "開発部", box: "srt", intake_member: "dev-implementer", room: true },
+    { id: "sales", name: "営業部", box: "srt", intake_member: "sales-researcher", room: true },
+  ],
+  members: [
+    {
+      member_id: "ceo",
+      name: "CEO AI",
+      role_id: "ceo",
+      role_name: "CEO",
+      group_id: "ceo",
+      manages: null,
+      ceo: true,
+      runnable: true,
+      message: null,
+      permissions: [],
+    },
+    {
+      member_id: "mgr-dev",
+      name: "開発部長AI",
+      role_id: "manager",
+      role_name: "部長",
+      group_id: "executives",
+      manages: "dev",
+      ceo: false,
+      runnable: false,
+      message: "vm の箱を動かせません（KVM がありません）",
+      permissions: [],
+    },
+    {
+      member_id: "dev-implementer",
+      name: "実装AI",
+      role_id: "implementer",
+      role_name: "実装",
+      group_id: "dev",
+      manages: null,
+      ceo: false,
+      runnable: true,
+      message: null,
+      permissions: [
+        { op: "github.repo.read", mode: "allow" },
+        { op: "github.git.push", mode: "allow" },
+        { op: "github.pr.merge", mode: "hold" },
+      ],
+    },
+    {
+      member_id: "dev-reviewer",
+      name: "レビューAI",
+      role_id: "reviewer",
+      role_name: "レビュー",
+      group_id: "dev",
+      manages: null,
+      ceo: false,
+      runnable: true,
+      message: null,
+      permissions: [{ op: "github.repo.read", mode: "allow" }],
+    },
+    {
+      member_id: "sales-researcher",
+      name: "調査AI",
+      role_id: "researcher",
+      role_name: "調査",
+      group_id: "sales",
+      manages: null,
+      ceo: false,
+      runnable: true,
+      message: null,
+      permissions: [{ op: "web.read", mode: "allow" }],
+    },
+  ],
+  ceo_member_id: "ceo",
+};
+
+export function participant(memberId: string): ConversationParticipantView {
+  const m = DIRECTORY.members.find((x) => x.member_id === memberId);
+  if (m === undefined) throw new Error(memberId);
+  return {
+    member_id: m.member_id,
+    name: m.name,
+    role_id: m.role_id,
+    role_name: m.role_name,
+    group_id: m.group_id,
+    intake: memberId === "dev-implementer",
+    runnable: m.runnable,
+    message: m.message,
+  };
+}
+
+export function conversation(overrides: Partial<ConversationView> = {}): ConversationView {
+  const cid = overrides.id ?? id("v", 1);
+  return {
+    id: cid,
+    kind: "direct",
+    member_id: "ceo",
+    group_id: null,
+    title: "CEO AIとの会話",
+    thread: `chat-${cid}`,
+    created_at: iso(NOW - HOUR),
+    last_message_at: iso(NOW - 10 * MIN),
+    active_turns: 0,
+    ...overrides,
+  };
+}
+
+export function chatMessage(
+  n: number,
+  overrides: Partial<ConversationMessageView> = {},
+): ConversationMessageView {
+  return {
+    id: id("m", n),
+    conversation_id: id("v", 1),
+    author: "owner",
+    member_id: null,
+    body: `発言${n}`,
+    to: ["ceo"],
+    reply_to: null,
+    task_id: null,
+    created_at: iso(NOW - (60 - n) * MIN),
+    ...overrides,
+  };
+}
+
+export function chatTurn(
+  n: number,
+  overrides: Partial<ConversationTurnView> = {},
+): ConversationTurnView {
+  return {
+    task_id: id("t", 100 + n),
+    conversation_id: id("v", 1),
+    message_id: id("m", n),
+    member_id: "ceo",
+    status: "running",
+    error: null,
+    created_at: iso(NOW - MIN),
+    started_at: iso(NOW - MIN),
+    ended_at: null,
     ...overrides,
   };
 }
