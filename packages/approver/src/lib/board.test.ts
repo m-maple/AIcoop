@@ -12,6 +12,7 @@ import {
   MERGE_HOLD,
   MIN,
   NOW,
+  orgProposal,
   PUSH_GRANT,
   task,
 } from "../testing/fixtures.ts";
@@ -48,6 +49,33 @@ describe("5.8 の7 ホームの分類", () => {
     // 部長のレビュー待ちは、オーナーの手が要らない
     expect(ids(b.waiting)).toEqual(expect.arrayContaining([MANAGER_HOLD.id, MANAGER_GRANT.id]));
     expect(ids(b.act)).toEqual([]);
+  });
+
+  test("5.11 の7・D-119：承認を待つ組織の提案も判断待ち。保留・申請のあとに期限が近い順。決まったもの・期限を過ぎたものは入れない", () => {
+    const soon = orgProposal({ id: id("o", 2), expires_at: iso(NOW + HOUR) });
+    const later = orgProposal({ id: id("o", 3), expires_at: iso(NOW + 10 * HOUR) });
+    const b = classifyBoard(
+      input({
+        holds: [holdView(MAIL_HOLD)],
+        orgProposals: [
+          later,
+          soon,
+          orgProposal({ id: id("o", 4), status: "applied" }),
+          orgProposal({ id: id("o", 5), expires_at: iso(NOW - MIN) }),
+        ],
+      }),
+    );
+    expect(ids(b.decide)).toEqual([MAIL_HOLD.id, soon.id, later.id]);
+    expect(b.decide[1]?.kind).toBe("org_proposal");
+    expect(b.attention).toBe(3);
+    expect(b.decideCount).toBe(3);
+  });
+
+  test("D-119：判断待ちと対応待ちの件数を分けて持つ", () => {
+    const b = classifyBoard(input({ holds: [holdView(MAIL_HOLD)], setupReady: false }));
+    expect(b.decideCount).toBe(1);
+    expect(b.actCount).toBe(1);
+    expect(b.attention).toBe(2);
   });
 
   test("決まった保留・申請（承認済み・却下など）は、どこにも入れない", () => {

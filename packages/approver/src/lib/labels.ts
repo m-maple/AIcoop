@@ -3,7 +3,7 @@
  * 呼び名は CLI（packages/cli/src/ui/labels.ts）とそろえる。
  */
 import type {
-  ApprovalSubjectType,
+  ApprovalTargetType,
   GrantStatusView,
   HoldStatus,
   TaskView,
@@ -107,7 +107,7 @@ export const USAGE_LABELS: Readonly<Record<UsageStatus, StatusLabel>> = {
   rejected: { label: "止まっている（枠に達した）", symbol: "■", tone: "bad" },
 };
 
-export const SUBJECT_TYPE_LABELS: Readonly<Record<ApprovalSubjectType, string>> = {
+export const SUBJECT_TYPE_LABELS: Readonly<Record<ApprovalTargetType, string>> = {
   hold: "保留",
   grant: "一時権限",
   tool_pin: "道具の説明文",
@@ -116,6 +116,7 @@ export const SUBJECT_TYPE_LABELS: Readonly<Record<ApprovalSubjectType, string>> 
   human_result: "人宛ての依頼の結果",
   config_change: "設定の変更",
   secret_change: "資格の変更",
+  org_change: "組織の提案",
 };
 
 /** 知らない値（新しい版の daemon など）は、そのままの値を見せる */

@@ -28,6 +28,18 @@ describe("ハッシュのルーター（サーバーのルートに依存しな�
     }
   });
 
+  test("5.15・D-117：組織の画面と、提案の詳細の道。提案の ID の形でないものは入れない", () => {
+    const O = "o_01JQ0000000000000000000004";
+    expect(parseRoute("#/org")).toEqual({ name: "org" });
+    expect(parseRoute(`#/org/proposals/${O}`)).toEqual({ name: "org-proposal", id: O });
+    expect(hrefOf({ name: "org-proposal", id: O })).toBe(`#/org/proposals/${O}`);
+    expect(hrefOf({ name: "org" })).toBe("#/org");
+    for (const bad of [H, O.toLowerCase(), "..", `${O}x`]) {
+      expect(parseRoute(`#/org/proposals/${bad}`), bad).toMatchObject({ name: "not-found" });
+    }
+    expect(parseRoute("#/org/x")).toMatchObject({ name: "not-found" });
+  });
+
   test("5.3.5・D-42：説明文が変わった道具の道。形の違う ID は入れない", () => {
     expect(parseRoute("#/pending/tool/notion.search")).toEqual({
       name: "tool-pin",

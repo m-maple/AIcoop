@@ -1,0 +1,264 @@
+/**
+ * 組織の画面（5.15、D-117・D-118）と、組織の提案のカード（5.8 の11の6、D-116）の、画面によらないところ：
+ * 状態・変更の種類の呼び名、要約の読み方、フォームの入力の確かめと、変更（`OrgChange`）の組み立て。
+ */
+import {
+  ORG_LIMITS,
+  type OrgChangeSummaryItem,
+  type OrgChangeType,
+  type OrgEffectivePermissionView,
+  type OrgOperationView,
+  type OrgPermissionItem,
+  type OrgProposalApprovalSummary,
+  type OrgProposalStatus,
+  type OrgProposalView,
+} from "@aicoop/shared/api";
+import type { StatusLabel } from "./labels.ts";
+import { parseTime } from "./time.ts";
+
+// ---- 状態と呼び名 ----
+
+export const PROPOSAL_STATUS_LABELS: Readonly<Record<OrgProposalStatus, StatusLabel>> = {
+  pending_owner: { label: "承認待ち", symbol: "●", tone: "attention" },
+  applied: { label: "効いた", symbol: "✓", tone: "ok" },
+  rejected: { label: "却下", symbol: "✕", tone: "muted" },
+  stale: { label: "あいだに設定が変わったので使えません", symbol: "△", tone: "wait" },
+  expired: { label: "期限切れ", symbol: "−", tone: "muted" },
+};
+
+/**
+ * 画面で扱う状態（D-116 の4）：`pending_owner` でも期限を過ぎていれば期限切れ。
+ * 期限が読めないものは、決められない側（期限切れ）に倒す
+ */
+export function proposalStatusAt(p: OrgProposalView, now: number): OrgProposalStatus {
+  if (p.status !== "pending_owner") return p.status;
+  const expires = parseTime(p.expires_at);
+  return expires === null || expires <= now ? "expired" : "pending_owner";
+}
+
+export const CHANGE_TYPE_LABELS: Readonly<Record<OrgChangeType, string>> = {
+  hire: "採用",
+  fire: "解雇",
+  update: "異動・変更",
+  group_create: "部署を作る",
+  group_update: "部署を変える",
+  group_delete: "部署を消す",
+  role_create: "役職を作る",
+  role_update: "役職を変える",
+  role_delete: "役職を消す",
+};
+
+const TARGET_KIND_LABELS: Readonly<Record<OrgChangeSummaryItem["target_kind"], string>> = {
+  member: "社員",
+  group: "部署",
+  role: "役職",
+};
+
+/** 「採用：社員 sales-mailer」 */
+export function changeTitle(item: OrgChangeSummaryItem): string {
+  const type = CHANGE_TYPE_LABELS[item.type] ?? item.type;
+  const kind = TARGET_KIND_LABELS[item.target_kind] ?? item.target_kind;
+  return `${type}：${kind} ${item.target}`;
+}
+
+/** 項目の名前（groups.yaml・roles.yaml・members.yaml のキー）の呼び名。知らないものはそのまま */
+const FIELD_LABELS: Readonly<Record<string, string>> = {
+  name: "名前",
+  group: "部署",
+  role: "役職",
+  intake: "受け手",
+  intake_member: "受け手",
+  box: "箱",
+  memory_mib: "メモリ（MiB）",
+  cpus: "CPU の数",
+  packages: "パッケージ",
+  can_request: "依頼できる部署",
+  ceiling: "許可の上限",
+  allow: "許可",
+  model: "モデル",
+  max_turns: "ターン数の上限",
+  tools: "道具",
+  skills: "スキル",
+  manages: "担当",
+  prompt: "指示書のファイル",
+};
+
+export function fieldLabel(key: string): string {
+  return FIELD_LABELS[key] ?? key;
+}
+
+/** 前後の値を1行の文字にする（なければ「なし」。配列は「・」でつなぐ。許可の項目は書いた形で） */
+export function valueText(value: unknown): string {
+  if (value === null || value === undefined) return "なし";
+  if (typeof value === "boolean") return value ? "はい" : "いいえ";
+  if (typeof value === "string" || typeof value === "number") return String(value);
+  if (Array.isArray(value)) {
+    if (value.length === 0) return "なし";
+    return value.map((v) => (isPermissionItem(v) ? permissionItemText(v) : valueText(v))).join("・");
+  }
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function isPermissionItem(v: unknown): v is OrgPermissionItem {
+  return typeof v === "object" && v !== null && typeof (v as { op?: unknown }).op === "string";
+}
+
+/** 書いた許可の項目：`github.repo.read（repo: acme/*）・承認が要る` */
+export function permissionItemText(item: OrgPermissionItem): string {
+  const params = Object.entries(item.params ?? {});
+  const limit =
+    params.length === 0
+      ? "（⚠ 制限なし）"
+      : `（${params.map(([k, v]) => `${k}: ${v.join(" / ")}`).join("、")}）`;
+  return `${item.op}${limit}${item.mode === "hold" ? "・承認が要る" : ""}`;
+}
+
+/** 有効な許可のパラメーターの制限（どの一覧にも一致する値だけが通る） */
+export function effectiveParamsText(p: OrgEffectivePermissionView): string {
+  if (p.unrestricted) return "⚠ 制限なし（この操作のすべてに効く）";
+  const parts = Object.entries(p.params).map(
+    ([k, lists]) => `${k}: ${lists.map((l) => l.join(" / ")).join(" かつ ")}`,
+  );
+  return parts.length === 0 ? "⚠ 制限なし（この操作のすべてに効く）" : parts.join("、");
+}
+
+/** ⚠ を付ける許可（D-96：制限のない許可・外へ送る操作） */
+export function isRiskyPermission(p: OrgEffectivePermissionView): boolean {
+  return p.unrestricted || p.tags.includes("sends_external");
+}
+
+export const TAG_LABELS: Readonly<Record<string, string>> = {
+  reads_external: "外の文章を読む",
+  reads_internal: "社内のものを読む",
+  sends_external: "外へ送る",
+};
+
+/** 承認の対象 `org_change` の要約（署名の前に `summary_sha256` と照らすもの。D-97） */
+export function proposalApprovalSummary(p: OrgProposalView): OrgProposalApprovalSummary {
+  return { proposal_id: p.id, reason: p.reason, summary: p.summary };
+}
+
+// ---- フォームの確かめ（D-118 の5。最後の判定は daemon） ----
+
+/** 部署・役職の ID（6.3） */
+export const CONFIG_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
+/** 社員の ID（6.5） */
+export const MEMBER_ID = /^[a-z0-9-]{1,40}$/;
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: 制御文字を弾くため（5.15 の2）
+const BAD_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f؜‎‏‪-‮⁦-⁩]/;
+
+/** 名前（1〜60文字。改行・タブも入れない） */
+export function nameProblem(name: string): string | null {
+  const n = Array.from(name.trim()).length;
+  if (n === 0) return "名前を入れてください";
+  if (n > ORG_LIMITS.nameChars) return `名前は${ORG_LIMITS.nameChars}文字までにしてください`;
+  if (BAD_CHARS.test(name) || /[\n\t]/.test(name)) {
+    return "名前に、制御文字と文字の向きを変える文字は入れられません";
+  }
+  return null;
+}
+
+/** 指示書・やり方の md（8000文字まで。改行とタブはよい） */
+export function instructionsProblem(text: string): string | null {
+  if (Array.from(text).length > ORG_LIMITS.instructionsChars) {
+    return `${ORG_LIMITS.instructionsChars}文字までにしてください`;
+  }
+  if (BAD_CHARS.test(text)) {
+    return "改行・タブ以外の制御文字と、文字の向きを変える文字は入れられません";
+  }
+  return null;
+}
+
+export function idProblem(id: string, kind: "member" | "config"): string | null {
+  const re = kind === "member" ? MEMBER_ID : CONFIG_ID;
+  if (!re.test(id)) {
+    return kind === "member"
+      ? "ID は英小文字・数字・ハイフンで、40文字までにしてください"
+      : "ID は英小文字か数字で始め、英小文字・数字・ハイフンで40文字までにしてください";
+  }
+  return null;
+}
+
+// ---- 許可の欄（5.15 の7の4、D-118 の2） ----
+
+/** フォームで編む許可の1行。`params` はパスのパラメーターごとの glob（改行かカンマで区切った文字） */
+export interface PermissionDraft {
+  readonly op: string;
+  readonly mode: "allow" | "hold";
+  readonly params: Readonly<Record<string, string>>;
+}
+
+/** glob の一覧（改行・カンマで区切り、空は捨てる） */
+export function splitGlobs(text: string): string[] {
+  return text
+    .split(/[\n,、]/)
+    .map((s) => s.trim())
+    .filter((s) => s !== "");
+}
+
+/** E-005：`github.git.push` の `hold` は選べない */
+export function holdAllowed(op: string): boolean {
+  return op !== "github.git.push";
+}
+
+export function draftOf(item: OrgPermissionItem): PermissionDraft {
+  const params: Record<string, string> = {};
+  for (const [k, v] of Object.entries(item.params ?? {})) params[k] = v.join("\n");
+  return { op: item.op, mode: item.mode ?? "allow", params };
+}
+
+/**
+ * 許可の行を項目にする。知らない操作・パスにないパラメーター・E-005 は、問題として返す（拒否側）
+ */
+export function permissionItems(
+  drafts: readonly PermissionDraft[],
+  operations: readonly OrgOperationView[],
+): { readonly items: OrgPermissionItem[]; readonly problems: string[] } {
+  const items: OrgPermissionItem[] = [];
+  const problems: string[] = [];
+  const seen = new Set<string>();
+  for (const d of drafts) {
+    const op = operations.find((o) => o.op === d.op);
+    if (op === undefined) {
+      problems.push(`操作「${d.op}」は選べません`);
+      continue;
+    }
+    if (d.mode === "hold" && !holdAllowed(d.op)) {
+      problems.push(`${d.op} は「承認が要る」にできません（E-005）`);
+      continue;
+    }
+    const params: Record<string, string[]> = {};
+    let bad = false;
+    for (const [k, text] of Object.entries(d.params)) {
+      const globs = splitGlobs(text);
+      if (!op.path_params.includes(k)) {
+        if (globs.length > 0) {
+          problems.push(`${d.op} にパラメーター「${k}」はありません`);
+          bad = true;
+        }
+        continue;
+      }
+      if (globs.length > 0) params[k] = globs;
+    }
+    if (bad) continue;
+    const key = `${d.op}:${d.mode}:${JSON.stringify(params)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push({
+      op: d.op,
+      ...(d.mode === "hold" ? { mode: "hold" as const } : {}),
+      ...(Object.keys(params).length > 0 ? { params } : {}),
+    });
+  }
+  return { items, problems };
+}
+
+/** 許可の行に制限がない（どのパラメーターにも glob がない） */
+export function draftUnrestricted(d: PermissionDraft): boolean {
+  return Object.values(d.params).every((t) => splitGlobs(t).length === 0);
+}

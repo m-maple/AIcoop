@@ -2,7 +2,7 @@
  * 5.8 の4 (1) 承認待ちの一覧：オーナーの承認を待っている保留（pending_owner）と一時権限の申請。
  * 期限の近いものを先に、目立たせて出す。部長のレビュー待ち（pending_manager）は別に、押せない形で。
  */
-import type { GrantView, HoldView, ToolPinView } from "@aicoop/shared/api";
+import type { GrantView, HoldView, OrgProposalView, ToolPinView } from "@aicoop/shared/api";
 import { SafeText } from "../components/text.tsx";
 import { DeadlineText, LoadFailed, StaleNote, TimeText } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
@@ -17,11 +17,15 @@ import { deadline, parseTime } from "../lib/time.ts";
 type Item =
   | { readonly kind: "hold"; readonly hold: HoldView }
   | { readonly kind: "grant"; readonly grant: GrantView }
-  | { readonly kind: "tool_pin"; readonly pin: ToolPinView };
+  | { readonly kind: "tool_pin"; readonly pin: ToolPinView }
+  | { readonly kind: "org_proposal"; readonly proposal: OrgProposalView };
 
 function sortKey(item: Item): [number, number] {
   if (item.kind === "hold") {
     return [parseTime(item.hold.expires_at) ?? 0, parseTime(item.hold.created_at) ?? 0];
+  }
+  if (item.kind === "org_proposal") {
+    return [parseTime(item.proposal.expires_at) ?? 0, parseTime(item.proposal.created_at) ?? 0];
   }
   if (item.kind === "tool_pin") {
     return [Number.POSITIVE_INFINITY, parseTime(item.pin.found_at) ?? 0];
@@ -88,6 +92,23 @@ export function ToolPinLine({ pin }: { readonly pin: ToolPinView }) {
   );
 }
 
+/** 5.11 の7・D-119：CEO の組織の提案（変更の数と ⚠ の数だけ。中身は詳細で） */
+export function OrgProposalLine({ proposal: p }: { readonly proposal: OrgProposalView }) {
+  const alerts = p.summary.alerts.length;
+  return (
+    <>
+      <span className="pending-kind">CEO の組織の提案：変更 {p.changes.length}件</span>
+      <span className="pending-what">
+        {alerts > 0 ? `⚠ 先に確かめること ${alerts}件・` : ""}
+        <SafeText text={Array.from(p.reason.split(/\r?\n/)[0] ?? "").slice(0, 80).join("")} />
+      </span>
+      <span className="pending-who">
+        出した <TimeText iso={p.created_at} />
+      </span>
+    </>
+  );
+}
+
 export function PendingScreen() {
   const app = useApp();
   const now = useNow(app.now);
@@ -96,6 +117,7 @@ export function PendingScreen() {
     ...pending.ownerHolds.map((hold): Item => ({ kind: "hold", hold })),
     ...pending.ownerGrants.map((grant): Item => ({ kind: "grant", grant })),
     ...pending.ownerToolPins.map((pin): Item => ({ kind: "tool_pin", pin })),
+    ...pending.ownerOrgProposals.map((proposal): Item => ({ kind: "org_proposal", proposal })),
   ].sort(byDeadline);
   const manager: Item[] = [
     ...pending.managerHolds.map((hold): Item => ({ kind: "hold", hold })),
@@ -121,13 +143,19 @@ export function PendingScreen() {
           <ul className="pending-list">
             {owner.map((item) => {
               const level =
-                item.kind === "hold" ? deadline(item.hold.expires_at, now).level : "normal";
+                item.kind === "hold"
+                  ? deadline(item.hold.expires_at, now).level
+                  : item.kind === "org_proposal"
+                    ? deadline(item.proposal.expires_at, now).level
+                    : "normal";
               const href =
                 item.kind === "hold"
                   ? hrefOf({ name: "hold", id: item.hold.id })
                   : item.kind === "grant"
                     ? hrefOf({ name: "grant", id: item.grant.id })
-                    : hrefOf({ name: "tool-pin", id: item.pin.id });
+                    : item.kind === "org_proposal"
+                      ? hrefOf({ name: "org-proposal", id: item.proposal.id })
+                      : hrefOf({ name: "tool-pin", id: item.pin.id });
               return (
                 <li key={href}>
                   <a href={href} className={`pending-item level-${level}`}>
@@ -140,6 +168,13 @@ export function PendingScreen() {
                       </>
                     ) : item.kind === "grant" ? (
                       <GrantLine grant={item.grant} />
+                    ) : item.kind === "org_proposal" ? (
+                      <>
+                        <OrgProposalLine proposal={item.proposal} />
+                        <span className="pending-deadline">
+                          <DeadlineText iso={item.proposal.expires_at} />
+                        </span>
+                      </>
                     ) : (
                       <ToolPinLine pin={item.pin} />
                     )}
@@ -165,7 +200,9 @@ export function PendingScreen() {
                     ? item.hold.id
                     : item.kind === "grant"
                       ? item.grant.id
-                      : item.pin.id
+                      : item.kind === "tool_pin"
+                        ? item.pin.id
+                        : item.proposal.id
                 }
                 className="pending-item pending-inert"
               >
@@ -178,8 +215,10 @@ export function PendingScreen() {
                   </>
                 ) : item.kind === "grant" ? (
                   <GrantLine grant={item.grant} />
-                ) : (
+                ) : item.kind === "tool_pin" ? (
                   <ToolPinLine pin={item.pin} />
+                ) : (
+                  <OrgProposalLine proposal={item.proposal} />
                 )}
               </li>
             ))}

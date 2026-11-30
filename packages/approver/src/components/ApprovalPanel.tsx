@@ -13,7 +13,7 @@
 import type {
   ApprovalAssertResponse,
   ApprovalDecision,
-  ApprovalSubjectType,
+  ApprovalTargetType,
 } from "@aicoop/shared/api";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
@@ -30,7 +30,7 @@ import { IssueList } from "./IssueList.tsx";
 export type Decidable = { readonly ok: true } | { readonly ok: false; readonly reason: string };
 
 export interface ApprovalPanelProps {
-  readonly type: ApprovalSubjectType;
+  readonly type: ApprovalTargetType;
   readonly id: string;
   readonly decidable: Decidable;
   /** 承認だけを止める理由（元のリクエストをまだ開いていない、など）。null なら押せる */

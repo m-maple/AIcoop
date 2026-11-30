@@ -1,19 +1,23 @@
 /**
  * 承認待ち（保留と一時権限の申請と、説明文が変わった上流MCPの道具）を、画面をまたいで1か所で読み直す。
  * ナビゲーションの件数と、承認待ちの一覧の両方が使う。
+ * CEO の組織の提案（5.11 の7、D-119）も、PC のブラウザでだけ読む（中継のスマホでは道がない）。
  */
 import type {
   GrantView,
   HoldView,
   ListGrantsResponse,
   ListHoldsResponse,
+  ListOrgProposalsResponse,
   ListToolPinsResponse,
+  OrgProposalView,
   ToolPinView,
 } from "@aicoop/shared/api";
 import { createContext, type ReactNode, useContext } from "react";
 import { ApiFailure } from "../api/client.ts";
 import { grantsForCache, holdsForCache } from "./cache.ts";
 import { useApp } from "./context.tsx";
+import { proposalStatusAt } from "./org.ts";
 import { type Resource, useResource } from "./resource.ts";
 
 export interface PendingValue {
@@ -21,11 +25,15 @@ export interface PendingValue {
   readonly grants: Resource<ListGrantsResponse>;
   /** 5.3.5・D-42：説明文が変わった上流MCPの道具 */
   readonly toolPins: Resource<ListToolPinsResponse>;
+  /** 5.11 の7・D-119：承認を待つ CEO の組織の提案（中継のスマホでは読まず、いつも空） */
+  readonly orgProposals: Resource<ListOrgProposalsResponse>;
   /** オーナーの承認を待っているものの件数（まだ読めていなければ null） */
   readonly ownerCount: number | null;
   readonly ownerHolds: readonly HoldView[];
   readonly ownerGrants: readonly GrantView[];
   readonly ownerToolPins: readonly ToolPinView[];
+  /** 期限内で承認を待つ組織の提案（期限が近い順） */
+  readonly ownerOrgProposals: readonly OrgProposalView[];
   readonly managerHolds: readonly HoldView[];
   readonly managerGrants: readonly GrantView[];
   readonly errors: readonly { readonly what: string; readonly error: ApiFailure }[];
@@ -59,6 +67,22 @@ export function PendingProvider({ children }: { readonly children: ReactNode }) 
     { key: "tool-pins", pollWhenHidden: true },
   );
 
+  const relay = app.relay !== null;
+  const orgProposals = useResource(
+    async (): Promise<ListOrgProposalsResponse> => {
+      // 中継からは組織の道を使えない（404。D-27）ので、呼ばない
+      if (relay) return { proposals: [] };
+      try {
+        return await app.api.listOrgProposals(["pending_owner"]);
+      } catch (error) {
+        // P4 より前の制御サーバーには、この道がない
+        if (error instanceof ApiFailure && error.status === 404) return { proposals: [] };
+        throw error;
+      }
+    },
+    { key: "org-proposals", pollWhenHidden: true },
+  );
+
   const allHolds = holds.data?.holds ?? [];
   const allGrants = grants.data?.grants ?? [];
   const ownerHolds = allHolds.filter((h) => h.status === "pending_owner");
@@ -66,6 +90,10 @@ export function PendingProvider({ children }: { readonly children: ReactNode }) 
   const ownerToolPins = (toolPins.data?.tool_pins ?? []).filter(
     (p) => p.status === "pending_owner",
   );
+  const now = app.now();
+  const ownerOrgProposals = (orgProposals.data?.proposals ?? [])
+    .filter((p) => proposalStatusAt(p, now) === "pending_owner")
+    .sort((a, b) => (a.expires_at < b.expires_at ? -1 : a.expires_at > b.expires_at ? 1 : 0));
   const ready = holds.data !== undefined || grants.data !== undefined;
   const errors: { what: string; error: ApiFailure }[] = [];
   if (holds.error !== undefined && holds.error.code !== "offline") {
@@ -77,15 +105,22 @@ export function PendingProvider({ children }: { readonly children: ReactNode }) 
   if (toolPins.error !== undefined && toolPins.error.code !== "offline") {
     errors.push({ what: "説明文が変わった道具", error: toolPins.error });
   }
+  if (orgProposals.error !== undefined && orgProposals.error.code !== "offline") {
+    errors.push({ what: "組織の提案", error: orgProposals.error });
+  }
 
   const value: PendingValue = {
     holds,
     grants,
     toolPins,
-    ownerCount: ready ? ownerHolds.length + ownerGrants.length + ownerToolPins.length : null,
+    orgProposals,
+    ownerCount: ready
+      ? ownerHolds.length + ownerGrants.length + ownerToolPins.length + ownerOrgProposals.length
+      : null,
     ownerHolds,
     ownerGrants,
     ownerToolPins,
+    ownerOrgProposals,
     managerHolds: allHolds.filter((h) => h.status === "pending_manager"),
     managerGrants: allGrants.filter((g) => g.status === "pending_manager"),
     errors,

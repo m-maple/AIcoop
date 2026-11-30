@@ -4,7 +4,8 @@
  *
  * 「確認した」（失敗などを対応待ちから外す）は、この端末のストレージにだけ覚える。
  */
-import type { GrantView, HoldView, TaskView, ToolPinView } from "@aicoop/shared/api";
+import type { GrantView, HoldView, OrgProposalView, TaskView, ToolPinView } from "@aicoop/shared/api";
+import { proposalStatusAt } from "./org.ts";
 import { parseTime } from "./time.ts";
 
 export const LANE_IDS = ["decide", "act", "working", "waiting", "done"] as const;
@@ -20,6 +21,8 @@ export type BoardItem =
   | { readonly kind: "grant"; readonly key: string; readonly grant: GrantView }
   /** 5.3.5・D-42：説明文が変わった上流MCPの道具 */
   | { readonly kind: "tool_pin"; readonly key: string; readonly pin: ToolPinView }
+  /** 5.11 の7・D-119：CEO の組織の提案（PC のブラウザだけ） */
+  | { readonly kind: "org_proposal"; readonly key: string; readonly proposal: OrgProposalView }
   | { readonly kind: "setup"; readonly key: "setup" }
   | { readonly kind: "warnings"; readonly key: "warnings"; readonly count: number }
   | { readonly kind: "task"; readonly key: string; readonly task: TaskView };
@@ -27,6 +30,10 @@ export type BoardItem =
 export type Board = Readonly<Record<LaneId, readonly BoardItem[]>> & {
   /** オーナーの手が要るものの件数（判断待ち + 対応待ち） */
   readonly attention: number;
+  /** 判断待ちの件数（サイドバーの「あなたの判断待ち」。D-119） */
+  readonly decideCount: number;
+  /** 対応待ちの件数（サイドバーの「あなたの対応待ち」。D-119） */
+  readonly actCount: number;
 };
 
 export interface BoardInput {
@@ -34,6 +41,8 @@ export interface BoardInput {
   readonly grants: readonly GrantView[];
   /** 説明文が変わった上流MCPの道具（なければ空） */
   readonly toolPins?: readonly ToolPinView[];
+  /** 承認を待つ CEO の組織の提案（読めない・スマホなら空） */
+  readonly orgProposals?: readonly OrgProposalView[];
   readonly tasks: readonly TaskView[];
   /** 設定の警告の数 */
   readonly warnings: number;
@@ -88,6 +97,11 @@ export function classifyBoard(input: BoardInput): Board {
     .sort((a, b) => time(a.found_at) - time(b.found_at))
     .map((pin) => ({ kind: "tool_pin", key: toolPinKey(pin), pin }));
 
+  const decideProposals: BoardItem[] = [...(input.orgProposals ?? [])]
+    .filter((p) => proposalStatusAt(p, input.now) === "pending_owner")
+    .sort((a, b) => time(a.expires_at) - time(b.expires_at))
+    .map((proposal) => ({ kind: "org_proposal", key: proposal.id, proposal }));
+
   if (input.setupReady === false) act.push({ kind: "setup", key: "setup" });
   if (input.warnings > 0) act.push({ kind: "warnings", key: "warnings", count: input.warnings });
 
@@ -137,7 +151,7 @@ export function classifyBoard(input: BoardInput): Board {
   actTasks.sort((a, b) => b.at - a.at);
   working.sort((a, b) => a.at - b.at);
   done.sort((a, b) => b.at - a.at);
-  const decide = [...decideHolds, ...decideGrants, ...decidePins];
+  const decide = [...decideHolds, ...decideGrants, ...decidePins, ...decideProposals];
   const actAll = [...act, ...actTasks.map((x) => x.item)];
   return {
     decide,
@@ -146,6 +160,8 @@ export function classifyBoard(input: BoardInput): Board {
     waiting,
     done: done.map((x) => x.item),
     attention: decide.length + actAll.length,
+    decideCount: decide.length,
+    actCount: actAll.length,
   };
 }
 
