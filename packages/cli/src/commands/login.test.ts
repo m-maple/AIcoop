@@ -184,3 +184,137 @@ describe("aicoop login：AI 社員専用の場所で、公式の claude auth log
     expect(calls).toEqual([]);
   });
 });
+
+describe("D-105：aicoop login --pause（準備の画面が開いた窓のため）", () => {
+  const ttyWith = (data: string) => ({ tty: true, stdin: new FakeInput({ tty: true, data }) });
+
+  it("ログインしたあと、Enter を待ってから 0 で終わる（窓がすぐ閉じない）", async () => {
+    await setup();
+    const r = await cli.run(["login", "--pause"], ttyWith("\n"));
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stdout).toContain("Claude にログインしました");
+    expect(r.stderr).toContain("Enter を押すと、この窓を閉じます");
+  });
+
+  it("失敗しても、理由を出してから Enter を待つ（終了コードは失敗のまま）", async () => {
+    await setup({ deps: { which: () => null } });
+    const r = await cli.run(["login", "--pause"], ttyWith("\n"));
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("https://claude.ai/install.sh");
+    expect(r.stderr).toContain("Enter を押すと、この窓を閉じます");
+  });
+
+  it("端末でなければ待たない", async () => {
+    await setup({ loggedIn: true });
+    const r = await cli.run(["login", "--pause"]);
+    expect(r.code).toBe(0);
+    expect(r.stderr).not.toContain("Enter を押すと");
+  });
+});
+
+describe("D-106：aicoop login --github（gh auth login を端末で動かすだけ）", () => {
+  interface Gh {
+    installed: boolean;
+    loggedIn: boolean;
+    login: string | null;
+    scopes: string[] | null;
+  }
+  async function ghSetup(
+    options: {
+      readonly gh?: boolean;
+      readonly loggedIn?: boolean;
+      readonly exitCode?: number;
+    } = {},
+  ) {
+    // gh のログインの状態は変わらない（動かしても、ログインしていないまま）
+    const state: Gh = {
+      installed: options.gh !== false,
+      loggedIn: options.loggedIn === true,
+      login: options.loggedIn === true ? "kaede" : null,
+      scopes: null,
+    };
+    return setup({
+      exitCode: options.exitCode ?? 0,
+      deps: {
+        which: (c) => (c === "gh" && options.gh !== false ? "/usr/bin/gh" : null),
+        ghStatus: async () => state,
+      },
+    });
+  }
+
+  it("端末から：gh auth login --hostname github.com --git-protocol https --web を動かし、gh auth status で確かめる", async () => {
+    let state: Gh = { installed: true, loggedIn: false, login: null, scopes: null };
+    const calls: Call[] = [];
+    cli = createTestCli({
+      platform: "linux",
+      deps: {
+        which: (c) => (c === "gh" ? "/usr/bin/gh" : null),
+        ghStatus: async () => state,
+        runInteractive: async (argv, env) => {
+          calls.push({ argv, env });
+          state = { ...state, loggedIn: true, login: "kaede" };
+          return 0;
+        },
+      },
+    });
+    await cli.run(["init", "--template", "sample"]);
+    const r = await cli.run(["login", "--github"], tty());
+    expect(r.code, r.stderr).toBe(0);
+    expect(calls).toEqual([
+      {
+        argv: [
+          "/usr/bin/gh",
+          "auth",
+          "login",
+          "--hostname",
+          "github.com",
+          "--git-protocol",
+          "https",
+          "--web",
+        ],
+        env: undefined,
+      },
+    ]);
+    expect(r.stdout).toContain("GitHub にログインしました");
+    expect(r.stdout).toContain("kaede");
+    expect(r.stderr).toContain("AIcoop はトークンを受け取りません");
+  });
+
+  it("拒否：gh がなければ動かさずに 1 で、入れ方（sudo apt install gh）を言う", async () => {
+    const { calls } = await ghSetup({ gh: false });
+    const r = await cli.run(["login", "--github"], tty());
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("sudo apt install gh");
+    expect(calls).toEqual([]);
+  });
+
+  it("もうログインしていれば、動かさずに 0", async () => {
+    const { calls } = await ghSetup({ loggedIn: true });
+    const r = await cli.run(["login", "--github"]);
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stdout).toContain("もう GitHub CLI で github.com にログインしています");
+    expect(calls).toEqual([]);
+  });
+
+  it("拒否：端末でなければ動かさずに 2。gh auth login が途中で終われば 1", async () => {
+    const first = await ghSetup();
+    expect((await cli.run(["login", "--github"])).code).toBe(2);
+    expect(first.calls).toEqual([]);
+    cli.cleanup();
+    await ghSetup({ exitCode: 1 });
+    const r = await cli.run(["login", "--github"], tty());
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("gh auth login が途中で終わりました");
+  });
+
+  it("拒否：--relogin とは一緒に使えない（2）。Windows では WSL2 で実行するように言う", async () => {
+    const { calls } = await ghSetup();
+    expect((await cli.run(["login", "--github", "--relogin"], tty())).code).toBe(2);
+    expect(calls).toEqual([]);
+    cli.cleanup();
+    await setup({ platform: "win32" });
+    const r = await cli.run(["login", "--github"], tty());
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("WSL2");
+  });
+});

@@ -74,10 +74,12 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
     - [ ] 本物の Gondolin（vm の箱）で `/memory` に読み書きできることを、vm の結合テスト（`AICOOP_VM_IT=1`）で確かめる（MM-9）
     - [ ] 本物のログインの Claude Code が、記憶のフォルダに書き、次の実行で「# あなたの記憶」を読んで使うことを確かめる（MM-9）
   - [ ] AI社員専用の Claude のログイン（D-89〜D-91）
+- [x] オーナーが Windows で AIcoop を開いて、Claude にログインするだけで使い始められるようにする（2026-12-01 のオーナーの依頼。設計書 5.14、D-105〜D-109）：準備の画面の「ログインの窓を開く」（`POST /setup/claude/login-terminal`・`POST /setup/github/login-terminal`、`daemon/setup/login-terminal.ts`）、`aicoop login --pause`・`--github`、窓を開いたあとの読み直し、最初の起動（ランチャーが何も聞かずに会社を作る）の受け入れテスト、`aicoop check` の AppArmor の制限（`os:userns`）
+  - [ ] オーナーの PC で、スタートメニューの「AIcoop」から最初に開き（`~/.aicoop` がない状態）、準備の画面の「ログインの窓を開く」で開いた窓から本物のログインをして、画面が次の段へ進むことを確かめる（LW-7）
 - [ ] オーナーが CEO・社員・部署と話す、CEO と話しながら会社を作る（2026-12-01 にオーナーが決定。Orca Bots を会社の組織と権限で作り直す）
   - [x] 会話の daemon と CLI（設計書 5.17、D-92〜D-95）：会話・部署の部屋・発言・ターン（トリガー `chat`）、`--resume` での続き、返事を会話に残す、SSE（`GET /conversations/{id}/events`）、止める、`aicoop chat`、`aicoop ceo` を CEO との会話への発言に。受け入れは `daemon/conversations-flow.test.ts`
   - [x] 承認アプリを PC 向けに作り直し、会話の画面を作る（設計書 5.8 の10〜12、D-100〜D-104）：幅の広い画面（1024px 以上）の3列（サイドバー：社長室・部署の部屋と社員・あなたの判断待ち・仕事・そのほか／真ん中／右の詳細：役職・部署・できる操作・いま動いている仕事・記憶の要約と記憶の画面へのリンク）、会話の画面（Markdown の一部を自前で読む `lib/markdown.tsx`、text・tool の流れ、止める、Enter で送る・@ の候補、SSE のつなぎ直し `lib/conversation-events.ts`）、社長室の始め方の案内（CEO を自動で動かさない）、会話の相手の一覧 `GET /conversations/directory`、最初に開いたときは Claude のログインだけを案内。モックは `dev/mock-chat.ts`（`?mock` で SSE も流れる）。狭い画面とスマホは今までの形
-    - [ ] サイドバーの「そのほか」に組織の画面（5.15、D-66）を足す。`GET /org` ができたら、`GET /conversations/directory`（D-103）をそちらに寄せるかを決める
+    - [ ] サイドバーの「そのほか」に組織の画面（5.15、D-66）を足す。`GET /conversations/directory`（D-103）は会話の画面用に残し、組織の画面は `GET /org` を使う（D-115）
     - [ ] オーナーの PC の本物のブラウザ（Edge）で、本物の daemon の SSE（15秒の ping・切れたときのつなぎ直し）と、かなの変換中の Enter を確かめる
   - [x] CEO と会社を作る（D-96〜D-99。受け入れは `daemon/org-acceptance.test.ts`）：CEO の組織の提案で部署・役職を新しく作る・変える案（ceiling・箱・allow・tools・skills・やり方の md・採用。増える権限に ⚠）、会話と案を結びつけて「承認待ちの案」を会話に出し、決まったら会話に結果を返す、CEO が会社の今の形を読む道具（`get_org`）、CEO だけの最初の会社（`aicoop init`）と雛形の `prompts/roles/ceo.md`・役職の雛形。T-16・5.15・5.11 の7・10.1 を直す。前提として、5.15 の組織の変更（D-64〜D-66・D-73）がまだできていない（下の「この先」の組織の変更・CEO の組織の提案・組織の画面）ので、その上に作る
   - [ ] スマホ（中継）で会話を読む・話すかは、あとで決める（D-93。いまは会話の道は中継から 404）
@@ -710,7 +712,7 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | SR-3 | （D-53 で外した）設定の検証をすり抜けた許可 | srt の箱も資格プロキシを通すので、srt の部署の社員にも vm と同じく E(m) の資格を用意して渡す（E-003 も外した） | srt の通信は資格プロキシを通る（D-54）。ルールの判定は箱の種類によらない |
 | SR-4 | Claude Code の `--settings` | `runtime/<run_id>/etc/settings.json`（0600）に、vm の管理設定と同じキーを、MCP の宛先だけ `http://127.0.0.1:<ポート>/*` にして書く。`mcp.json` は CEO と同じ形（`http://127.0.0.1:<ポート>/mcp` と Bearer）。`--disallowedTools WebSearch` も付ける | 5.3.8 の1・5.4.2 の表のとおり。キーは V-8 で確かめたもの |
 | SR-5 | srt の箱の `claude` の環境変数 | CEO と同じ（`HOME`・`CLAUDE_CONFIG_DIR` は社員のホーム、`DISABLE_TELEMETRY`・`DISABLE_ERROR_REPORTING`・`DISABLE_AUTOUPDATER`、`CLAUDE_CODE_OAUTH_TOKEN`）。`IS_SANDBOX` は付けない。daemon の環境変数は `PATH`・`LANG` だけを srt に引き継ぐ（D-78：`CLAUDE_CODE_OAUTH_TOKEN` は渡さない。ログインは社員のホームの `.claude/.credentials.json` のハードリンク） | srt の箱の中は root ではない。自動更新はホストの Claude Code を書き換えようとする（書けない） |
-| SR-6 | 箱を起こす前の確かめ | Linux は `bwrap`・`socat`・`rg`、macOS は `rg` が PATH にあるか、ホストに `claude` があるかを確かめ、なければ名前を挙げて断る（`failed`：箱（srt）を起動できませんでした）。`aicoop check`・準備の画面でも、srt の部署があれば確かめる（`os:srt`。D-55） | Ubuntu 24.04 以降は `kernel.apparmor_restrict_unprivileged_userns=0` も要る。GitHub の ubuntu-latest では、さらに AppArmor の `bwrap-userns-restrict` を外さないと srt の seccomp の道具が `nested userns is capability-restricted` で失敗した（WSL2 の Ubuntu 26.04 では要らなかった）。どちらも srt が失敗したときの文で分かる。AppArmor の設定は `aicoop check` では確かめない |
+| SR-6 | 箱を起こす前の確かめ | Linux は `bwrap`・`socat`・`rg`、macOS は `rg` が PATH にあるか、ホストに `claude` があるかを確かめ、なければ名前を挙げて断る（`failed`：箱（srt）を起動できませんでした）。`aicoop check`・準備の画面でも、srt の部署があれば確かめる（`os:srt`。D-55） | Ubuntu 24.04 以降は `kernel.apparmor_restrict_unprivileged_userns=0` も要る。GitHub の ubuntu-latest では、さらに AppArmor の `bwrap-userns-restrict` を外さないと srt の seccomp の道具が `nested userns is capability-restricted` で失敗した（WSL2 の Ubuntu 26.04 では要らなかった）。どちらも srt が失敗したときの文で分かる。AppArmor の設定は、D-109 で `aicoop check`・準備の画面が確かめるようにした（`os:userns`。LW-6） |
 | SR-7 | 止める・壊す | `kill`：srt のプロセスのグループに SIGTERM、5秒で終わらなければ SIGKILL。止めたコマンドの終了コード 0 は 143 にする。`destroy`：止めてから箱の一時フォルダ（設定ファイルと `TMPDIR`）を消す。落ちた制御サーバーの残した `runtime/srt-XXXXXX/` は起動のときに消す | srt は止められたコマンドを 0 で返す（SR-1）。止めたものを成功にしない |
 | SR-8 | 生成した画像のパス | srt の箱の `generate_image` は、保存した画像をホストのパス（`<作業フォルダ>/images/<task_id>/...`）で返す | srt の箱はホストのパスで動く（5.1.7 の4）。`/work/...` は箱の中にない |
 | SR-9 | まだ確かめていないこと | macOS（Seatbelt）での srt の箱と V-5（D-56 の macOS の読める一覧 `/usr`・`/bin`・`/sbin`・`/System`・`/Library/Developer/CommandLineTools`・`/dev`・`/private/etc` の `passwd`・`group`・`hosts`・`ssl`・`/private/var/select` で、Claude Code・Node.js・git・シェルが動くか、`/Volumes`・`/Users/Shared` が読めないかを含む。CI の macOS は `pnpm verify` だけで、srt の結合テストは動かさない）、本物のログインの Claude Code が srt の箱の中で仕事をすること（ログインなしで、道具ゲートに MCP の `initialize` が届くことまでは確かめた）、`--settings` のキーが本物で効くこと（V-8・CE-3 と同じ） | 開発機は Windows（WSL2）。macOS の実機がない |
@@ -795,6 +797,20 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | MM-7 | API の細部 | `GET /memory` は、設定の AI の社員と、記憶のフォルダが残っている設定にいない社員（`in_config: false`）。知らない社員・形の違う ID は 404。記録の ID は16進数の7〜64文字だけ（`HEAD`・`--…` などは 404・400）。動いているかは、いま動いている箱の社員で見る。修理モードでは受けない（503） | 解雇しても記憶は残る（6.1）ので、見て消せるようにする。git にオプション・参照の名前を渡さない |
 | MM-8 | CLI | `aicoop memory show <member> [--commit <記録>] [--json]`・`memory reset <member>`・`memory restore <member> <記録>`。確かめの `[y/N]` は付けない（戻せるので）。端末に出すときは制御文字を取り除く | ほかの CLI と同じ形 |
 | MM-9 | まだ確かめていないこと | 本物の Gondolin の `/memory` のマウント（vm の結合テストは KVM の CI か実機）、本物のログインの Claude Code が記憶を書いて次の実行で使うこと。srt の箱で記憶のフォルダに書けて、ほかの社員の記憶が読めないことは WSL2 の結合テスト（`AICOOP_SRT_IT=1`）で確かめた | 本物のログインで claude を動かさない（オーナーの利用枠） |
+
+### 準備の画面のログインの窓（D-105〜D-109）
+
+オーナーの依頼（2026-12-01）：「次にあなたに会うときには、claude にログインするだけで使えるように環境を整備してください」。GitHub のログインは、使うときに後からでよい。
+
+| # | 内容 | いまの実装 | 理由 |
+|---|---|---|---|
+| LW-1 | 決定の番号 | D-105〜D-109 にした。D-96〜D-99 は CEO と会社を作る PR、D-100〜D-104 は承認アプリの PC 向けの作り直しの PR が使う | 番号を重ねない |
+| LW-2 | 窓の開き方 | `cmd.exe /d /c start wsl.exe -d <WSL_DISTRO_NAME> -u <os.userInfo().username> --cd ~ -e aicoop login [--github] --pause [--home <home>]` を、`spawn`（`shell: false`・`detached`・`stdio: "ignore"`）で起こす。作業フォルダは `cmd.exe` のあるフォルダ（UNC の警告を出さない）。`WSL_INTEROP` は D-75 と同じ `wslInteropEnv`。引数はすべて `^[A-Za-z0-9._~/:=-]+$`（`SAFE_ARG`）でなければ起こさない。`wsl.exe -e` は `.profile` を読まないので、`aicoop` は `install.ps1` と同じく `/usr/local/bin` などにある前提 | `cmd.exe` の `start` は、先頭が引用符でなければそれを動かすコマンドとして読むので、題の引数が要らない（引用符を `cmd.exe` に渡さない）。Windows 11 の既定のターミナルが Windows ターミナルなら、そこで開く |
+| LW-3 | 差し込みとテスト | `startDaemon` の `loginTerminal` は既定で開かない（`NO_LOGIN_TERMINAL`。手順だけを返す）。`aicoop daemon` が `defaultLoginTerminal(home)` を差し込む（`DaemonEntry.loginTerminal`）。テストは偽の `spawn` で、起こすコマンドの引数の並びを確かめる | テストで本物の窓を開かない（QT-4 と同じ） |
+| LW-4 | 10秒に1つ | 種類（Claude・GitHub）ごとに、最後に開いた時刻から10秒は `busy`（`409 invalid_state`）。時計が戻ったときは開ける | 二度押しで窓が重ならないように |
+| LW-5 | 画面 | `LoginWindowButton`（`SetupScreen.tsx`）。`opened` なら3秒ごとに `GET /setup`（10分まで）、済んだら、Claude は「これで CEO と話せます」と社長室（`#/office`）へのリンク（`setup-claude-done`。D-104）、GitHub は `setup-image-heading` にフォーカス（`h2` に `tabIndex=-1`）。今までの手順の表示と「確かめる」のボタンはそのまま残す | 承認アプリの作り直し（D-100〜D-104）とぶつけない |
+| LW-6 | AppArmor の確かめ（`os:userns`） | `ReadinessHost.readText`（daemon は `readSmallText`、CLI は `CliDeps.readSystemText`。どちらも 4 KiB まで、読めなければ null）で、`/proc/sys/kernel/apparmor_restrict_unprivileged_userns`・`/sys/module/apparmor/parameters/enabled`・`/etc/apparmor.d/bwrap-userns-restrict`・`/etc/apparmor.d/disable/bwrap-userns-restrict` だけを読む。srt の部署があり Linux のときだけ。`readText` のないホストでは項目を出さない | コマンド（`bwrap` など）を動かさない。CI（ubuntu-latest）で要った2つの外し方（`ci.yml`）と同じものを案内する |
+| LW-7 | 本物での確かめ | 開発機（Windows 11・WSL2 の Ubuntu、2026-12-01）で、WSL の一時フォルダに展開したこのブランチから、本物の `selectLoginTerminal`（`WSL_DISTRO_NAME`・ユーザー名・`cmd.exe` の場所）で選んだ `cmd.exe /d /c start wsl.exe -d Ubuntu -u kaede --cd ~ -e …` を `spawnLoginTerminal` で起こし（`setsid` で切り離した node から。node はすぐ終わる）、Windows ターミナルの窓が開いて、その中の WSL のプロセスが `kaede` で動くことを確かめた。窓の中のコマンドは `aicoop login --pause` でなく `sleep 20` に替えた（本物のログインをしない・オーナーの `~/AIcoop`・`~/.aicoop` に触らない）。20秒で窓は閉じた。オーナーの PC で、本物の `aicoop login --pause` の窓からログインすることは、まだ確かめていない | オーナーの環境を変えない |
 
 ### 会話（D-92〜D-95）
 

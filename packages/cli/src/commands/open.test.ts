@@ -476,6 +476,37 @@ describe("5.14 の2の1・2 aicoop open：設定がない・制御サーバー�
     expect(r.stdout).toContain(`http://localhost:${spawned?.port}/app/`);
   });
 
+  it("D-108：ランチャー（--launcher）は、設定がなければ何も聞かずに雛形を作り、起動して、ログインの URL を開く", async () => {
+    cli.cleanup();
+    cli = createTestCli({
+      deps: {
+        loadDaemonEntry: async () => entry,
+        spawnDaemon: (home) => {
+          spawnCalls++;
+          void startFakeDaemon(home, { pid: 9999 }).then((d) => {
+            // パスキーなし（既定）：端末がなくても登録を始めない
+            routes(d, [], [], true);
+            spawned = d;
+          });
+          return { pid: 9999, exited: new Promise(() => undefined) };
+        },
+      },
+    });
+    // 入力を閉じない（答えを待てば終わらない）：何も聞かないことを確かめる
+    const r = await cli.run(["open", "--launcher"], { stdin: new FakeInput({ open: true }) });
+    expect(r.code, r.stderr).toBe(0);
+    expect(readFileSync(join(cli.home, "aicoop.yaml"), "utf8")).toContain("わたしの会社");
+    expect(spawnCalls).toBe(1);
+    const ev = events(r.stdout);
+    expect(ev.some((e) => e.event === "confirm")).toBe(false);
+    const app = `http://localhost:${spawned?.port}/app/`;
+    expect(ev.filter((e) => e.event !== "progress")).toEqual([
+      { v: 1, event: "open", url: `${app}#/local-login?token=${LOCAL_TOKEN}` },
+      { v: 1, event: "done", url: app, device: null },
+    ]);
+    expect(JSON.stringify(ev.filter((e) => e.event === "progress"))).toContain("雛形を作りました");
+  });
+
   it("5.14 の2の1：設定があれば作り直さない（会社の名前・ID はそのまま）", async () => {
     await cli.run(["init", "--template", "sample", "--name", "サンプル商会"]);
     const before = readFileSync(join(cli.home, "aicoop.yaml"), "utf8");

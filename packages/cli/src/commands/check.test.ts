@@ -270,6 +270,36 @@ describe("aicoop check の「準備の確認」（エラーにはしない）", 
     }
   });
 
+  it("D-109：srt の部署（雛形）があり、AppArmor が名前空間を絞っていれば、理由と直し方を日本語で出す", async () => {
+    const restricted = createTestCli({
+      deps: {
+        which: (c) => `/usr/bin/${c}`,
+        readSystemText: (p) =>
+          p === "/proc/sys/kernel/apparmor_restrict_unprivileged_userns" ? "1\n" : null,
+      },
+    });
+    try {
+      await restricted.run(["init", "--template", "sample"]);
+      const r = await restricted.run(["check"]);
+      expect(r.stdout).toContain("AppArmor");
+      expect(r.stdout).toContain("srt の箱が動きません");
+      expect(r.stdout).toContain("kernel.apparmor_restrict_unprivileged_userns=0");
+      const items = JSON.parse((await restricted.run(["check", "--json"])).stdout).readiness as {
+        id: string;
+        ok: boolean;
+      }[];
+      expect(items.find((x) => x.id === "os:userns")?.ok).toBe(false);
+    } finally {
+      restricted.cleanup();
+    }
+    await cli.run(["init", "--template", "sample"]);
+    const items = JSON.parse((await cli.run(["check", "--json"])).stdout).readiness as {
+      id: string;
+      ok: boolean;
+    }[];
+    expect(items.find((x) => x.id === "os:userns")?.ok).toBe(true);
+  });
+
   it("5.1.8：Linux ではイメージを作る道具（mke2fs・cpio・lz4）を確かめ、足りないものと入れ方を言う", async () => {
     useVm(cli.home);
     const r = await cli.run(["check"]);

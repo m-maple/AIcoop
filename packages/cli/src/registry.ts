@@ -223,7 +223,7 @@ export const COMMANDS: readonly CommandDef[] = [
     name: "login",
     section: "secret",
     summary: "公式の Claude Code で、AI 社員専用の Claude のログインをする",
-    usage: ["login [--relogin]"],
+    usage: ["login [--relogin] [--pause]", "login --github [--pause]"],
     description: [
       "AI 社員専用のログインの場所（<home>/claude。既定 ~/.aicoop/claude）を作り、そこを CLAUDE_CONFIG_DIR にして、",
       "公式の claude auth login を、この端末でそのまま動かします。ブラウザで Claude のアカウントにログインすると、",
@@ -232,6 +232,8 @@ export const COMMANDS: readonly CommandDef[] = [
       "オーナー個人のログインは切れません。AI 社員は、仕事のたびに、このログインを使い、更新もします（D-90）。",
       "すでにログインしていれば、そう伝えて終わります。端末から実行してください。Claude Code（claude コマンド）が要ります。",
       "macOS では、まだ使えません（Claude Code がログインをキーチェーンに置くため）。",
+      "--github は、代わりに GitHub CLI の gh auth login（github.com・HTTPS・ブラウザ）を動かします（D-106）。",
+      "準備の画面の「ログインの窓を開く」は、Windows の側に窓を開いて aicoop login --pause を動かします（D-105）。",
     ],
     options: [
       {
@@ -240,11 +242,23 @@ export const COMMANDS: readonly CommandDef[] = [
         description:
           "その場所で claude auth logout を動かしてから、ログインし直す（取り消したとき・ほかのアカウントにするとき）",
       },
+      {
+        name: "github",
+        type: "boolean",
+        description:
+          "Claude の代わりに、GitHub CLI（gh auth login）で github.com にログインする（トークンは gh が持つ）",
+      },
+      {
+        name: "pause",
+        type: "boolean",
+        description: "終わったあと Enter を待つ（準備の画面が開いた窓が、すぐ閉じないように）",
+      },
     ],
     positionals: [],
     examples: [
       { command: "login", note: "AI 社員専用の Claude のログインをする（最初の1回）" },
       { command: "login --relogin", note: "ログインし直す（疑わしいとき・切れたとき）" },
+      { command: "login --github", note: "GitHub CLI で github.com にログインする" },
     ],
     related: ["check", "secret list"],
     load: () => import("./commands/login.ts"),

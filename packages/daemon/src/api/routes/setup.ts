@@ -6,15 +6,20 @@
  * | `GET /setup` | 準備の確認を、4つの段階（会社の名前 → Claude → GitHub → イメージ）に分けたもの |
  * | `POST /setup/company` | `{name}`：aicoop.yaml の company.name を書き換える設定の変更（署名を待つ） |
  * | `POST /setup/github/repositories` | `{repositories}`：groups.yaml の your-org を書き換える設定の変更（署名を待つ） |
+ * | `POST /setup/claude/login-terminal` | WSL2 なら、Windows の側にターミナルの窓を開き、`aicoop login --pause` を動かす（D-105） |
+ * | `POST /setup/github/login-terminal` | 同じく `aicoop login --github --pause`（D-106） |
  * | `POST /images/build` / `GET /images/build` | 箱のイメージを作る（同時に1つ）・進み具合 |
  *
  * どれも PC のブラウザのセッションだけ（`requireLocalSession`。Bearer は 401、P3 の中継から来たものは 404）。
  * GitHub の資格は、資格の画面と同じ `POST /secrets/changes` で登録する。
- * Claude へのログインは、オーナーがホストで公式の Claude Code に自分でログインする（D-77）。ここには道を足さず、
- * `GET /setup` が、ログインしたかを確かめ直す。
+ * Claude へのログインは、オーナーがホストで公式の Claude Code に自分でログインする（D-77）。ログインの窓を開く道
+ * （D-105・D-106）は窓を開くだけで、窓の画面・入力・トークン・URL・コードを受け取らない。ログインしたかは
+ * `GET /setup` が確かめ直す。
  */
-import { Hono } from "hono";
+import type { ApiError } from "@aicoop/shared/api";
+import { type Context, Hono } from "hono";
 import type { Logger } from "pino";
+import type { LoginTarget } from "../../setup/login-terminal.ts";
 import type { Setup } from "../../setup/service.ts";
 import { requireLocalSession } from "../auth.ts";
 import { jsonBody, withErrors } from "./approvals.ts";
@@ -37,8 +42,38 @@ export function setupRoutes(options: SetupRoutesOptions): Hono {
     c.json(setup.proposeRepositories(await jsonBody(c)), 201),
   );
 
+  const loginTerminal = (target: LoginTarget) => async (c: Context) => {
+    if (!(await emptyBody(c))) {
+      const body: ApiError = { error: "invalid_input", message: "本文は {} にしてください" };
+      return c.json(body, 400);
+    }
+    const res = setup.openLoginTerminal(target);
+    // 窓を開いたことだけを書く（監査ログには書かない。設定・資格を変えないので。D-105 の6）
+    if (res.opened) options.logger.info({ target }, "ログインの窓を開きました（D-105）");
+    return c.json(res);
+  };
+  app.post("/setup/claude/login-terminal", loginTerminal("claude"));
+  app.post("/setup/github/login-terminal", loginTerminal("github"));
+
   app.post("/images/build", (c) => c.json(setup.images.start(), 202));
   app.get("/images/build", (c) => c.json({ build: setup.images.current() }));
 
   return withErrors(app, options.logger);
+}
+
+/** 本文は {} か空（D-105 の1）。オーナーの入力を受けない */
+async function emptyBody(c: Context): Promise<boolean> {
+  const raw = await c.req.text();
+  if (raw.trim() === "") return true;
+  try {
+    const body: unknown = JSON.parse(raw);
+    return (
+      typeof body === "object" &&
+      body !== null &&
+      !Array.isArray(body) &&
+      Object.keys(body).length === 0
+    );
+  } catch {
+    return false;
+  }
 }
