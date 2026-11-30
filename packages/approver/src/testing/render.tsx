@@ -58,6 +58,8 @@ export function renderApp(options: RenderOptions = {}) {
     now: options.now ?? (() => NOW),
     timeZone: "Asia/Tokyo",
     pollMs: options.pollMs ?? null,
+    // D-114：起動し直すあいだに新しい制御サーバーを見に行く間隔（テストでは短く）
+    restartPollMs: 5,
     ...(options.hiddenPollMs !== undefined && { hiddenPollMs: options.hiddenPollMs }),
     ...(options.notifier !== undefined && { notifier: options.notifier }),
     ...(options.relay !== undefined && { relay: options.relay }),

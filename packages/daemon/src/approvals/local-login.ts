@@ -27,6 +27,11 @@ const LOGIN_FAILED =
 
 export interface LocalLogin {
   issue(): { readonly token: string; readonly expiresAt: Date };
+  /**
+   * 起動し直す前の制御サーバーが出したトークン（D-113）を、SHA-256 と期限のまま受ける。
+   * パスキーが要る設定・形の違うもの・期限切れは受けない（false）
+   */
+  seed(sha256: string, expiresAt: Date): boolean;
   login(body: unknown): { readonly token: string; readonly expiresAt: Date };
 }
 
@@ -62,6 +67,18 @@ export function createLocalLogin(options: {
       const expiresAt = now().getTime() + LOCAL_LOGIN_TOKEN_TTL_MS;
       tokens.set(sha256Hex(token), expiresAt);
       return { token, expiresAt: new Date(expiresAt) };
+    },
+    seed(sha256, expiresAt) {
+      if (options.passkeyRequired()) return false;
+      if (!/^[0-9a-f]{64}$/.test(sha256) || expiresAt.getTime() <= now().getTime()) return false;
+      prune();
+      while (tokens.size >= MAX_LOCAL_LOGIN_TOKENS) {
+        const oldest = tokens.keys().next().value;
+        if (oldest === undefined) break;
+        tokens.delete(oldest);
+      }
+      tokens.set(sha256, expiresAt.getTime());
+      return true;
     },
     login(raw) {
       const body = objectBody(raw, ["token"]);

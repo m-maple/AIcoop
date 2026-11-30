@@ -57,6 +57,7 @@ import type {
   LoginVerifyRequest,
   LoginVerifyResponse,
   LogoutResponse,
+  MemoryChangeResponse,
   MeResponse,
   PairingOptionsRequest,
   PairingOptionsResponse,
@@ -64,6 +65,8 @@ import type {
   PairingRegisterResponse,
   PostConversationMessageRequest,
   PostConversationMessageResponse,
+  ReloadResponse,
+  RestartResponse,
   RevokeDeviceResponse,
   SetupCompanyRequest,
   SetupRepositoriesRequest,
@@ -268,6 +271,10 @@ export function createApiClient(options: ApiClientOptions = {}) {
     getMemory: (member: string) => get<GetMemoryResponse>(`/memory/${seg(member)}`),
     getMemoryCommit: (member: string, commit: string) =>
       get<GetMemoryCommitResponse>(`/memory/${seg(member)}/commits/${seg(commit)}`),
+    // D-110：消す・戻す（軽い確かめの窓のあと。署名は要らない）
+    resetMemory: (member: string) => post<MemoryChangeResponse>(`/memory/${seg(member)}/reset`, {}),
+    restoreMemory: (member: string, commit: string) =>
+      post<MemoryChangeResponse>(`/memory/${seg(member)}/restore`, { commit }),
     // 9.2・5.6：依頼票の一覧
     listTickets: () => get<ListTicketsResponse>("/tickets?limit=50"),
     approvalIntent: (req: ApprovalIntentRequest) =>
@@ -305,7 +312,9 @@ export function createApiClient(options: ApiClientOptions = {}) {
     startImageBuild: () => post<ImageBuildView>("/images/build"),
     imageBuild: () => get<GetImageBuildResponse>("/images/build"),
 
-    // ---- 止める（5.16 の2、D-67・D-74。PC のブラウザの設定の画面） ----
+    // ---- 読み直す・起動し直す・止める（5.16 の2、D-67・D-74・D-111・D-112。PC のブラウザの設定の画面） ----
+    reload: () => post<ReloadResponse>("/reload", {}),
+    restart: () => post<RestartResponse>("/restart", {}),
     shutdownInfo: () => get<ShutdownInfoResponse>("/shutdown"),
     shutdown: () => post<ShutdownResponse>("/shutdown", {}),
   };

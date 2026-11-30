@@ -689,6 +689,17 @@ export interface ShutdownResponse {
   readonly wsl_distro: string | null;
 }
 
+/**
+ * `POST /restart`（承認アプリの「起動し直す」。5.16 の2、D-112・D-113）。
+ * `login_token` は、パスキーなしのセッションから呼んだときだけ（新しい制御サーバーで1回だけ、2分まで使える）。
+ * `port` は新しい制御サーバーが待ち受けるポート
+ */
+export interface RestartResponse {
+  readonly ok: true;
+  readonly login_token: string | null;
+  readonly port: number;
+}
+
 /** `GET /shutdown`（承認アプリの「止める」の確かめの窓に出すこと。D-74） */
 export interface ShutdownInfoResponse {
   /** 制御サーバーが WSL2 の中で動いているか（もう一度開く案内をスタートメニューにする） */

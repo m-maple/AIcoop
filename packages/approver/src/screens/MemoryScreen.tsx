@@ -5,11 +5,19 @@
  * - `#/memory/<member>`：ファイルの一覧・MEMORY.md・履歴。記録ごとに差分を開ける
  *
  * 記憶は AI 社員が書いたものなので、文字のまま出し（リンクにせず、HTML として読まない）、見えない文字は印にする。
- * 消す・戻すのボタンはまだない（それまでは CLI の aicoop memory reset・restore。development.md の未完了）。
+ *
+ * D-110：PC のブラウザでは「記憶を消す」と、履歴の記録ごとの「この時点に戻す」を置く。消す・戻すは履歴に残って
+ * 戻せるので、署名ではなく軽い確かめの窓（はじめのフォーカスは「やめる」）だけで送る。社員が動いているあいだは
+ * 押せない（読んだあとで動き出したら 409 を窓に出して、読み直す）。中継から開いたスマホには出さない。
  */
-import type { GetMemoryCommitResponse, MemoryCommitView } from "@aicoop/shared/api";
+import type {
+  GetMemoryCommitResponse,
+  MemoryChangeResponse,
+  MemoryCommitView,
+} from "@aicoop/shared/api";
 import { useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
+import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import { SafeText } from "../components/text.tsx";
 import { ErrorBox, LoadFailed, Loading, StaleNote, TimeText } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
@@ -28,8 +36,7 @@ export function MemoryScreen() {
       <h1>社員の記憶</h1>
       <p>
         AI 社員が実行をまたいで残す、自分の仕事のやり方・学んだことです。索引の MEMORY.md
-        の先頭が、次の実行のプロンプトに入ります。実行の前と後に履歴を残しています。消す・戻すは、いまは
-        PC のターミナルで aicoop memory reset・aicoop memory restore を使ってください。
+        の先頭が、次の実行のプロンプトに入ります。実行の前と後に履歴を残しています。社員の画面から、記憶を消す・履歴の時点に戻すことができます（消す・戻す前の中身も履歴に残るので、あとから戻せます）。
       </p>
       <StaleNote since={res.staleSince} />
       {members === undefined ? (
@@ -62,10 +69,37 @@ export function MemoryScreen() {
   );
 }
 
+/** 確かめの窓で確かめている操作（D-110） */
+type Change =
+  | { readonly kind: "reset" }
+  | { readonly kind: "restore"; readonly commit: MemoryCommitView };
+
+const short = (commit: string) => commit.slice(0, 12);
+
+function doneMessage(change: Change, result: MemoryChangeResponse): string {
+  if (change.kind === "reset") {
+    return result.after === null
+      ? "変わりませんでした（記憶はもともと空でした）。"
+      : "消しました。戻すときは、履歴の「オーナーが消す前の記憶」の「この時点に戻す」を押してください。";
+  }
+  return result.after === null
+    ? "変わりませんでした（いまの中身と同じです）。"
+    : `${short(change.commit.commit)} の時点に戻しました。前の中身に戻すときは、履歴の「オーナーが戻す前の記憶」の「この時点に戻す」を押してください。`;
+}
+
 export function MemoryMemberScreen({ member }: { readonly member: string }) {
   const app = useApp();
   const res = useResource(() => app.api.getMemory(member), { key: `memory:${member}` });
   const view = res.data;
+  // D-110：消す・戻すは PC のブラウザだけ（中継から開いたスマホには出さない）
+  const canChange = app.relay === null;
+  const [change, setChange] = useState<Change | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  const running = view?.running === true;
+  const ask = (next: Change) => {
+    setDone(null);
+    setChange(next);
+  };
   return (
     <>
       <p>
@@ -87,6 +121,29 @@ export function MemoryMemberScreen({ member }: { readonly member: string }) {
             場所：<span className="mono">{view.dir}</span>
             {view.running && "（いま動いています）"}
           </p>
+          {canChange && (
+            <section aria-label="記憶を消す・戻す" className="actions">
+              <button
+                type="button"
+                className="button-danger"
+                disabled={running}
+                onClick={() => ask({ kind: "reset" })}
+              >
+                記憶を消す
+              </button>
+              {running && (
+                <p className="small muted">
+                  この社員はいま動いています。終わってから消す・戻すことができます。
+                </p>
+              )}
+            </section>
+          )}
+          {done !== null && (
+            <p className="notice notice-info" role="status">
+              <span aria-hidden="true">✓ </span>
+              {done}
+            </p>
+          )}
           {!view.exists ? (
             <p className="empty">まだ記憶はありません（初めての実行で作られます）。</p>
           ) : (
@@ -152,17 +209,123 @@ export function MemoryMemberScreen({ member }: { readonly member: string }) {
           ) : (
             <ul className="task-list" aria-label="記憶の履歴">
               {view.history.map((c) => (
-                <HistoryItem key={c.commit} member={member} commit={c} />
+                <HistoryItem
+                  key={c.commit}
+                  member={member}
+                  commit={c}
+                  {...(canChange && {
+                    onRestore: () => ask({ kind: "restore", commit: c }),
+                    restoreDisabled: running,
+                  })}
+                />
               ))}
             </ul>
           )}
         </>
       )}
+      {change !== null && (
+        <MemoryChangeDialog
+          member={member}
+          change={change}
+          onCancel={() => setChange(null)}
+          onDone={(message) => {
+            setChange(null);
+            setDone(message);
+            void res.reload();
+          }}
+          onConflict={() => void res.reload()}
+        />
+      )}
     </>
   );
 }
 
-function HistoryItem({ member, commit }: { member: string; commit: MemoryCommitView }) {
+/** D-110：消す・戻すの確かめの窓（署名はしない。押したら送る） */
+function MemoryChangeDialog({
+  member,
+  change,
+  onCancel,
+  onDone,
+  onConflict,
+}: {
+  readonly member: string;
+  readonly change: Change;
+  readonly onCancel: () => void;
+  readonly onDone: (message: string) => void;
+  readonly onConflict: () => void;
+}) {
+  const app = useApp();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ApiFailure | null>(null);
+  const confirm = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const result =
+        change.kind === "reset"
+          ? await app.api.resetMemory(member)
+          : await app.api.restoreMemory(member, change.commit.commit);
+      onDone(doneMessage(change, result));
+    } catch (e) {
+      const failure = toFailure(e);
+      setError(failure);
+      setBusy(false);
+      // 読んだあとで社員が動き出した：画面の「動いている」を読み直す
+      if (failure.status === 409) onConflict();
+    }
+  };
+  const reset = change.kind === "reset";
+  return (
+    <ConfirmDialog
+      title={reset ? `${member} の記憶を消しますか` : `${member} の記憶を、この時点に戻しますか`}
+      confirmLabel={reset ? "消す" : "戻す"}
+      tone={reset ? "danger" : "primary"}
+      busy={busy}
+      onConfirm={() => void confirm()}
+      onCancel={onCancel}
+    >
+      {reset ? (
+        <>
+          <p>
+            次の実行から、{member} は空の記憶で始めます（MEMORY.md
+            を含め、記憶のフォルダの中をすべて消します）。
+          </p>
+          <p>
+            消す前の中身は、履歴に「オーナーが消す前の記憶」として残すので、あとから「この時点に戻す」で戻せます。
+          </p>
+        </>
+      ) : (
+        <>
+          <p>
+            記録 <span className="mono">{short(change.commit.commit)}</span>（
+            <TimeText iso={change.commit.time} />
+            ）「
+            <SafeText text={change.commit.message} />」
+          </p>
+          <p>
+            次の実行から、この時点の記憶を使います。いまの中身は、履歴に「オーナーが戻す前の記憶」として残すので、あとから戻せます。
+          </p>
+        </>
+      )}
+      {error !== null && (
+        <ErrorBox error={error} title={reset ? "消せませんでした" : "戻せませんでした"} />
+      )}
+    </ConfirmDialog>
+  );
+}
+
+function HistoryItem({
+  member,
+  commit,
+  onRestore,
+  restoreDisabled = false,
+}: {
+  member: string;
+  commit: MemoryCommitView;
+  /** D-110：「この時点に戻す」（PC のブラウザだけ） */
+  onRestore?: () => void;
+  restoreDisabled?: boolean;
+}) {
   const app = useApp();
   const [patch, setPatch] = useState<GetMemoryCommitResponse | null>(null);
   const [error, setError] = useState<ApiFailure | null>(null);
@@ -200,13 +363,21 @@ function HistoryItem({ member, commit }: { member: string; commit: MemoryCommitV
         )}
       </p>
       {error !== null && <ErrorBox error={error} title="差分を読めませんでした" />}
-      {patch === null ? (
+      {(patch === null || onRestore !== undefined) && (
         <p className="actions">
-          <button type="button" disabled={busy} onClick={open}>
-            差分を見る
-          </button>
+          {patch === null && (
+            <button type="button" disabled={busy} onClick={open}>
+              差分を見る
+            </button>
+          )}
+          {onRestore !== undefined && (
+            <button type="button" disabled={restoreDisabled} onClick={onRestore}>
+              この時点に戻す
+            </button>
+          )}
         </p>
-      ) : (
+      )}
+      {patch !== null && (
         <>
           <figure aria-label={`記録 ${commit.commit.slice(0, 12)} の差分`}>
             <pre className="data mono">

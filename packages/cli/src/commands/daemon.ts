@@ -5,7 +5,8 @@
  * 制御サーバーの本体は `daemon-entry.ts` の1か所から読み込む。
  */
 import { existsSync } from "node:fs";
-import { defaultClaudeLoginHost } from "@aicoop/daemon";
+import { join } from "node:path";
+import { aicoopPaths, defaultClaudeLoginHost } from "@aicoop/daemon";
 import { probeDaemon } from "../api/client.ts";
 import type { CommandInput } from "../command.ts";
 import { CliError } from "../errors.ts";
@@ -18,6 +19,7 @@ import {
   DAEMON_MISSING_HINTS,
   type DaemonHandle,
 } from "./daemon-entry.ts";
+import { CONSOLE_LOG } from "./start.ts";
 
 export async function run(input: CommandInput): Promise<number> {
   const { home, values, err, ctx } = input;
@@ -71,6 +73,12 @@ export async function run(input: CommandInput): Promise<number> {
       ...(entry.distroTerminator !== undefined && {
         distroTerminator: entry.distroTerminator(),
       }),
+      // 承認アプリの「起動し直す」で止まったあと、aicoop start と同じ形で新しい制御サーバーを裏で起こす（D-112）
+      relauncher: {
+        relaunch: () => {
+          ctx.deps.spawnDaemon(home, join(aicoopPaths(home).logsDir, CONSOLE_LOG));
+        },
+      },
     });
   } catch (e) {
     const issues = configIssuesOf(e);

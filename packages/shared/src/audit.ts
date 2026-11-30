@@ -130,6 +130,11 @@ export interface AuditDataMap {
    */
   "daemon.stop": { readonly by: string; readonly wsl_distro_terminate: boolean };
   /**
+   * API（`POST /restart`）から制御サーバーを起動し直した（5.16 の2、D-112。subject は `daemon`）。起動し直した者と、
+   * 新しい制御サーバーで使うログインのトークンを出したか（D-113）
+   */
+  "daemon.restart": { readonly by: string; readonly login_token: boolean };
+  /**
    * オーナーが社員の記憶を消した（D-88。subject は社員）。消す前と消したあとの記録（git のコミット。変わって
    * いなければ null）
    */

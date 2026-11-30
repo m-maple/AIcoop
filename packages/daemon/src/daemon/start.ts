@@ -83,6 +83,7 @@ import {
 } from "../triggers/github.ts";
 import { checkRunnableMember } from "../triggers/runnable.ts";
 import { createCronTask, startTriggers, type TriggerSet } from "../triggers/triggers.ts";
+import { consumeRestartLogin, writeRestartLogin } from "./restart-login.ts";
 import {
   acquireDaemonLock,
   type DaemonLock,
@@ -183,6 +184,17 @@ export interface StartDaemonOptions {
    * （テストで本物のディストリを止めない）。`aicoop daemon` が、この PC の本物（`defaultDistroTerminator`）を差し込む
    */
   readonly distroTerminator?: DistroTerminator;
+  /**
+   * 承認アプリの「起動し直す」（5.16 の2、D-112）で止まったあと、新しい制御サーバーを起こす。なければ起動し直せない
+   * （`POST /restart` は 409）。`aicoop daemon` が、`aicoop start` と同じ形で裏に起こすものを差し込む
+   */
+  readonly relauncher?: DaemonRelauncher;
+}
+
+/** 起動し直すときに、止まったあとで新しい制御サーバーを起こすもの（D-112） */
+export interface DaemonRelauncher {
+  /** 切り離して起こす（待たない）。起こせなければ投げてよい */
+  relaunch(): void;
 }
 
 /** 準備の画面（5.14 の3）が使う、この PC の部品。どれも、なければ daemon のプロセスのもの */
@@ -517,6 +529,14 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       localPasskey: () => config.aicoop.approver.local_passkey,
     });
     relay.setPairing(approvals.relayPairing, approvals);
+    // D-113：起動し直す前の制御サーバーが残したログインのトークン。待ち受ける前に読んで、すぐに消す
+    const restartSeed = consumeRestartLogin(paths.restartLogin, now());
+    if (
+      restartSeed !== null &&
+      approvals.localLogin.seed(restartSeed.sha256, restartSeed.expiresAt)
+    ) {
+      logger.info("起動し直す前に出したログインのトークンを受けました（D-113）");
+    }
 
     const canRun = (memberId: string) => checkRunnableMember(config, memberId, drivers);
     const buildTriggers = (): TriggerSet =>
@@ -572,6 +592,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
     // 承認アプリの「止める」（D-74・D-75）：止まったあとで WSL のディストリも止めるか
     const distroTerminator = options.distroTerminator ?? NO_DISTRO_TERMINATOR;
     let terminateDistroAfterStop = false;
+    // 承認アプリの「起動し直す」（D-112）：止まったあとで新しい制御サーバーを起こすか
+    let relaunchAfterStop = false;
     let stopRequested = false;
     const stop = (): Promise<void> => {
       stopRequested = true;
@@ -611,11 +633,28 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
           } else if (terminateDistro) {
             logger.info({ distro: distroTerminator.distro }, "WSL のディストリを止めます（D-75）");
           }
+          if (relaunchAfterStop) {
+            logger.info(
+              failed
+                ? "止める途中でエラーが起きましたが、新しい制御サーバーを起こします（残ったものは 8.6 で片付けます。D-112）"
+                : "新しい制御サーバーを起こします（D-112）",
+            );
+          }
           // daemon.json・api_token を消し、state.db を閉じ、鍵を外す（作った順の逆）
 
           cleanup();
           // D-75：きれいに止まって state.db を閉じたあとで、このディストリだけを止める（切り離して起こす）
           if (terminateDistro) distroTerminator.terminate();
+          // D-112：鍵を外したあとで、新しい制御サーバーを起こす（ログはもう閉じているので、標準エラーに書く）
+          if (relaunchAfterStop && options.relauncher !== undefined) {
+            try {
+              options.relauncher.relaunch();
+            } catch (error) {
+              process.stderr.write(
+                `新しい制御サーバーを起こせませんでした：${error instanceof Error ? error.message : String(error)}\n`,
+              );
+            }
+          }
           resolveStopped();
         }
       })();
@@ -752,7 +791,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       canRun,
       taskCreated: () => scheduler.kick(),
       handleFor: (taskId) => scheduler.handleFor(taskId),
-      reload: () => reloadConfig("owner:cli"),
+      reload: (actor) => reloadConfig(actor),
       shutdown(actor, terminateDistro) {
         // 止める途中なら、何も変えない（はじめに頼んだものの決め方のまま）
         if (stopRequested) return { wsl_distro: null };
@@ -770,6 +809,43 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         return { wsl_distro: terminate ? distroTerminator.distro : null };
       },
       shutdownInfo: () => ({ wsl: distroTerminator.wsl, wsl_distro: distroTerminator.distro }),
+      restart(actor, issueLoginToken) {
+        if (stopRequested) {
+          return {
+            ok: false,
+            reason: "invalid_state",
+            message:
+              "制御サーバーは止まるところです。起動するときは、ランチャーか aicoop start を使ってください",
+          };
+        }
+        if (options.relauncher === undefined) {
+          return {
+            ok: false,
+            reason: "invalid_state",
+            message:
+              "この制御サーバーは、画面から起動し直せない起動のしかたで動いています。aicoop stop のあとで aicoop start してください",
+          };
+        }
+        // D-112：新しい制御サーバーが起動できるかを先に確かめる（修理モードができるまでは、起動できずに止まったままになる）
+        const next = loadConfig(home, { now: now() });
+        if (!next.ok) return { ok: false, reason: "config_invalid", issues: next.issues };
+        // D-113：パスキーなしのセッションで、パスキーなしの設定のときだけ、新しい制御サーバーで使うトークンを出す
+        const loginToken =
+          issueLoginToken && !next.config.aicoop.approver.local_passkey
+            ? writeRestartLogin(paths.restartLogin, now())
+            : null;
+        stopRequested = true;
+        appendAudit(db, {
+          actor,
+          kind: "daemon.restart",
+          subject: "daemon",
+          data: { by: actor, login_token: loginToken !== null },
+        });
+        relaunchAfterStop = true;
+        // 応答を返し終えてから止め始める
+        setTimeout(() => void stop(), 0);
+        return { ok: true, login_token: loginToken, port: next.config.aicoop.daemon.port };
+      },
       approvals,
       hostTools,
       memoryHistory,

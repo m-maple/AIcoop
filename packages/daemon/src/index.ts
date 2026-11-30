@@ -26,6 +26,7 @@ export { isProcessAlive, readDaemonInfo } from "./daemon/runtime-files.ts";
 // 制御サーバー本体（aicoop daemon）
 export {
   type DaemonHandle,
+  type DaemonRelauncher,
   DaemonStartError,
   type DaemonStartErrorCode,
   type SetupOptions,
