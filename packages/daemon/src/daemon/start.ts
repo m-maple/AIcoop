@@ -98,6 +98,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const LOCK_FILE = "daemon.lock";
 /** 保留・一時権限の期限を見る間隔 */
 const HOLD_EXPIRY_INTERVAL_MS = 60 * 1000;
+/** 会話から振った仕事の状態を見る間隔（D-121） */
+const ASSIGNMENT_SYNC_INTERVAL_MS = 3 * 1000;
 
 export type DaemonStartErrorCode =
   /** 設定にエラーがある（issues に誤り） */
@@ -318,6 +320,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
   let triggers: TriggerSet;
   let maintenanceTimer: TimerHandle | undefined;
   let holdTimer: TimerHandle | undefined;
+  let assignmentTimer: TimerHandle | undefined;
   let stopNotifications: () => void = () => {};
   let info: DaemonInfo;
   let drivers: BoxDrivers;
@@ -472,10 +475,16 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       onChatEvent: (taskId, event) => conversations?.runEvent(taskId, event),
       // 5.11 の7・D-99：CEO の組織の提案と get_org
       org: () => orgService,
+      // D-121：CEO が会話のターンで振った仕事を、その会話に出す
+      onTaskAssigned: (sourceTaskId, task) => {
+        conversations?.noticeAssignment(sourceTaskId, task);
+      },
       // 5.6 の5・6：受け手のタスクが終わったら、依頼票を終える。5.12 の6：道具待ちなら CEO に頼む
       onTaskFinished: (taskId) => {
         settleTicketForTask(holdDeps, taskId);
         handleBlockedTask({ ...holdDeps, hostTools }, taskId);
+        // D-122・D-123：会話から振った仕事なら、結果を会話に出し、すべて終わっていれば CEO を起こす
+        conversations?.syncAssignments();
       },
     };
     // 保留・一時権限（P2）：オーナーの承認の対象・再送・期限
@@ -617,6 +626,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
           }
           if (maintenanceTimer !== undefined) timers.clearTimeout(maintenanceTimer);
           if (holdTimer !== undefined) timers.clearTimeout(holdTimer);
+          if (assignmentTimer !== undefined) timers.clearTimeout(assignmentTimer);
           stopNotifications();
           relay.stop();
           triggers.stop();
@@ -802,6 +812,12 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       handleFor: (taskId) => scheduler.handleFor(taskId),
     });
     conversations = conversationService;
+    // D-121〜D-123：会話から振った仕事の状態を3秒ごとに見る（取り消し・起動の失敗・再起動で変わったものも拾う）
+    const syncAssignments = () => {
+      conversationService.syncAssignments();
+      assignmentTimer = timers.setTimeout(syncAssignments, ASSIGNMENT_SYNC_INTERVAL_MS);
+    };
+    syncAssignments();
     const control: ApiControl = {
       db,
       paths,

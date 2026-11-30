@@ -1,4 +1,5 @@
 import type {
+  ConversationAssignmentView,
   ConversationMessageView,
   ConversationParticipantView,
   ConversationTurnView,
@@ -142,5 +143,39 @@ describe("5.8 の11の5・D-101：つなぎ直すまでの待ち", () => {
   test("1・2・4・8・16・30秒、以降30秒", () => {
     expect(RETRY_DELAYS_MS).toEqual([1000, 2000, 4000, 8000, 16000, 30000]);
     expect([0, 1, 5, 6, 20].map(retryDelay)).toEqual([1000, 2000, 30000, 30000, 30000]);
+  });
+});
+
+describe("5.8 の11の6・D-125：振った仕事の行の状態", () => {
+  const TASK = "t_01JQ0000000000000000000009";
+  const assignment = (
+    status: ConversationAssignmentView["status"],
+  ): ConversationAssignmentView => ({
+    task_id: TASK,
+    conversation_id: V,
+    source_task_id: "t_01JQ0000000000000000000001",
+    group_id: "dev",
+    member_id: "dev-implementer",
+    status,
+    message_id: msg(2).id,
+    result_message_id: null,
+    created_at: "2026-11-28T03:00:00.000Z",
+    started_at: null,
+    ended_at: null,
+  });
+
+  test("読んだ仕事の姿を持ち、SSE の assignment で状態を替える", () => {
+    let s = chatReducer(EMPTY_CHAT, {
+      type: "loaded",
+      messages: [msg(1)],
+      turns: [],
+      assignments: [assignment("queued")],
+    });
+    expect(s.assignments[TASK]?.status).toBe("queued");
+    s = chatReducer(s, { type: "event", event: { event: "assignment", data: assignment("done") } });
+    expect(s.assignments[TASK]?.status).toBe("done");
+    // 読み直しで assignments がなくても（古い制御サーバー）、持っているものは消さない
+    s = chatReducer(s, { type: "loaded", messages: [], turns: [] });
+    expect(s.assignments[TASK]?.status).toBe("done");
   });
 });

@@ -82,6 +82,8 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
     - [ ] サイドバーの「そのほか」に組織の画面（5.15、D-66）を足す。`GET /conversations/directory`（D-103）は会話の画面用に残し、組織の画面は `GET /org` を使う（D-115）
     - [ ] オーナーの PC の本物のブラウザ（Edge）で、本物の daemon の SSE（15秒の ping・切れたときのつなぎ直し）と、かなの変換中の Enter を確かめる
   - [x] CEO と会社を作る（D-96〜D-99。受け入れは `daemon/org-acceptance.test.ts`）：CEO の組織の提案で部署・役職を新しく作る・変える案（ceiling・箱・allow・tools・skills・やり方の md・採用。増える権限に ⚠）、会話と案を結びつけて「承認待ちの案」を会話に出し、決まったら会話に結果を返す、CEO が会社の今の形を読む道具（`get_org`）、CEO だけの最初の会社（`aicoop init`）と雛形の `prompts/roles/ceo.md`・役職の雛形。T-16・5.15・5.11 の7・10.1 を直す。前提として、5.15 の組織の変更（D-64〜D-66・D-73）がまだできていない（下の「この先」の組織の変更・CEO の組織の提案・組織の画面）ので、その上に作る
+  - [x] CEO が部署に振った仕事の流れを会話に出す（設計書 5.17 の11・12、5.11 の3、5.8 の8の1・11、D-121〜D-125）：会話のターンの `assign_task` を会話に結びつけて「頼みました」（`assigned_task_id`）、3秒ごとに仕事の状態を見て SSE の `assignment`、終わったら結果の要点（外から来た文章として600文字まで）、すべて終わったら CEO のターンを1回（オーナーの発言のあと3回まで・`stop` で次の発言まで止める）、未読（`POST /conversations/{id}/seen`）とサイドバー・会話の一覧の印、会話のブラウザの通知。受け入れは `daemon/assignments-acceptance.test.ts`・`conversations/assignments.test.ts`。モックは社長室で CEO に話すと流れる
+    - [ ] オーナーの PC の本物のブラウザで、通知（タブが裏のとき）と未読の印を確かめる
   - [ ] スマホ（中継）で会話を読む・話すかは、あとで決める（D-93。いまは会話の道は中継から 404）
   - [ ] 返事を文字ごとに流す（`--include-partial-messages`）かは、あとで決める（D-93。いまは `assistant` の行ごと）
   - [ ] 会話を消す道（D-95。いまは会社で500まで）
@@ -843,3 +845,14 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | CV-9 | CEO に頼む | `POST /ceo/messages` は CEO といちばん新しく話した direct の会話（なければ「CEO との会話」）のターン。応答に `conversation_id`・`message_id` を足した（今までの `task` はそのまま） | D-94。承認アプリの「CEOに頼む」はそのまま動く |
 | CV-10 | CLI | `aicoop chat <社員ID\|#部署ID> "<発言>"`：先に SSE につないでから発言し、この発言のターンの流れだけを出す。返事（`message`）は標準出力、途中の文・道具は標準エラー。全部のターンが終わり・利用枠待ち・道具待ちになったら終わる。Ctrl+C は `POST /conversations/{id}/stop` で止めて終了コード 130 | 返事だけをスクリプトで受けられる |
 | CV-11 | 表の版 | state.db の版7（`conversations`・`conversation_messages`・`conversation_turns`）。並行の PR が版を足したら、マージの順で番号を付け直す | 一度出した SQL は書き換えない |
+
+### 振った仕事の流れを会話に出す（D-121〜D-125）
+
+| # | 内容 | いまの実装 | 理由 |
+|---|---|---|---|
+| AS-1 | 決定の番号 | D-121〜D-125 にした。D-116〜D-120 は組織の画面・会話の中の提案のカードの PR が使う | 番号を重ねない |
+| AS-2 | 状態の見方 | `conversations/service.ts` の `syncAssignments` を3秒ごと（`ASSIGNMENT_SYNC_INTERVAL_MS`）と `onTaskFinished` で呼ぶ。結果を出していない仕事だけを読み、状態が変わったら `assignment` を流す | 取り消し・起動の失敗・再起動のどれで変わっても拾える |
+| AS-3 | 表の版 | state.db の版9（`conversation_assignments`、`conversation_messages.assigned_task_id`、`conversations.seen_message_id`・`wake_paused_at`）。並行の PR が版を足したら、マージの順で番号を付け直す | 一度出した SQL は書き換えない |
+| AS-4 | 起こす回数の数え方 | `conversation_assignments.wake_task_id` のターンのうち、元の発言がオーナーの最後の発言より後のもの（発言の ID は作った順） | 時刻の同じミリ秒で迷わない |
+| AS-5 | 見えない文字 | 「頼みました」の目的と結果の要点は、`cleanDisplayText` に加えて書式の文字（Cf。ゼロ幅の文字）も除く（`plainText`） | report_result は向きを変える文字を断るが、ゼロ幅の文字は通る |
+| AS-6 | 画面 | 仕事の行は `role="group"`「振った仕事」に状態の印と「タスクの詳細」（`#/tasks/<ID>`）。見たと送るのは `isLookingAtTab()` のときだけ（窓の focus・visibilitychange でも送り直す）。会話の一覧は見えていないあいだも読み直す（`pollWhenHidden`） | 見ていないのに既読にしない |

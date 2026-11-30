@@ -1,7 +1,7 @@
 /**
  * 5.8 の10・D-100：PC の形（幅の広い画面）の、左のサイドバーと右の詳細。
  */
-import type { DirectoryMemberView, TaskView } from "@aicoop/shared/api";
+import type { ConversationView, DirectoryMemberView, TaskView } from "@aicoop/shared/api";
 import { useBoard } from "../lib/board-data.tsx";
 import { findGroup, findMember, targetOf, useChatData } from "../lib/chat-data.tsx";
 import { useApp } from "../lib/context.tsx";
@@ -52,6 +52,16 @@ function Current({ on }: { on: boolean }) {
   return on ? <span className="sr-only">（開いています）</span> : null;
 }
 
+/** 5.8 の11の7・D-124：未読の印（その相手の会話のどれかが未読） */
+function Unread({ on }: { on: boolean }) {
+  return on ? (
+    <span className="sb-unread" title="未読の発言があります">
+      <span aria-hidden="true">●</span>
+      <span className="sr-only">未読があります</span>
+    </span>
+  ) : null;
+}
+
 export function Sidebar({ route }: { route: Route }) {
   const app = useApp();
   const board = useBoard();
@@ -61,14 +71,15 @@ export function Sidebar({ route }: { route: Route }) {
   const attention = board.loading ? null : board.board.attention;
   const ceo = dir?.ceo_member_id ?? board.status.data?.ceo?.member_id ?? null;
   const company = board.status.data?.company.name;
-  const busy = new Set(
-    (chat?.conversations.data?.conversations ?? [])
-      .filter((c) => c.active_turns > 0)
-      .map((c) => {
+  const keysWhere = (pred: (c: ConversationView) => boolean) =>
+    new Set(
+      (chat?.conversations.data?.conversations ?? []).filter(pred).map((c) => {
         const t = targetOf(c);
         return t === null ? "" : `${t.kind}:${t.id}`;
       }),
-  );
+    );
+  const busy = keysWhere((c) => c.active_turns > 0);
+  const unread = keysWhere((c) => c.unread === true);
 
   const member = (m: DirectoryMemberView) => {
     const t: TalkTarget = { kind: "member", id: m.member_id };
@@ -92,6 +103,7 @@ export function Sidebar({ route }: { route: Route }) {
               <span className="sr-only">動いています</span>
             </span>
           )}
+          <Unread on={unread.has(`member:${m.member_id}`)} />
           <Current on={on} />
         </a>
       </li>
@@ -153,6 +165,7 @@ export function Sidebar({ route }: { route: Route }) {
                     <span className="sr-only">動いています</span>
                   </span>
                 )}
+                <Unread on={unread.has(`member:${ceo}`)} />
               </a>
             </li>
           </ul>
@@ -192,6 +205,7 @@ export function Sidebar({ route }: { route: Route }) {
                           <span className="sr-only">動いています</span>
                         </span>
                       )}
+                      <Unread on={unread.has(`group:${g.id}`)} />
                       <Current on={on} />
                     </a>
                   </li>

@@ -7,6 +7,7 @@
  * - 同じ PC のほかのタブがもう知らせたもの（この端末のストレージに10分覚える）は出さない
  * - 許可は、オーナーがボタンを押したときだけ求める（`request`）
  */
+import type { ConversationView } from "@aicoop/shared/api";
 import { useEffect, useRef } from "react";
 import type { Board } from "./board.ts";
 
@@ -225,6 +226,61 @@ export function useAttentionNotifications(opts: AttentionNotificationsOptions): 
       optsRef.current.onOpen(),
     );
   }, [board, ready]);
+}
+
+// --- 会話（D-125） ---
+
+/** 未読の会話の、最後の発言の ID（作った順に並ぶ。ほかのタブと分け合うキー） */
+export function conversationNoticeKeys(list: readonly ConversationView[]): string[] {
+  return list.flatMap((c) => (c.unread && c.last_message_id !== null ? [c.last_message_id] : []));
+}
+
+export function conversationNoticeLine(count: number): string {
+  return `会話に新しい発言が ${count} 件あります`;
+}
+
+export interface ConversationNotificationsOptions {
+  /** 会話の一覧（まだ読めていなければ undefined） */
+  readonly conversations: readonly ConversationView[] | undefined;
+  readonly notifier: BrowserNotifier;
+  readonly storage: Storage | null;
+  readonly now: () => number;
+  readonly isLooking: () => boolean;
+  /** 押したとき。未読の会話が1つならその ID、ほかは null（社長室） */
+  readonly onOpen: (conversationId: string | null) => void;
+}
+
+/**
+ * 5.8 の8の1・D-125：未読の会話に、このタブが前に見ていなかった発言が増え、オーナーがこのタブを見ていないときに、
+ * 「会話に新しい発言が N 件あります」（N は未読の会話の数）を出す。題・名前・中身は出さない
+ */
+export function useConversationNotifications(opts: ConversationNotificationsOptions): void {
+  const prev = useRef<ReadonlySet<string> | null>(null);
+  const optsRef = useRef(opts);
+  optsRef.current = opts;
+  const { conversations } = opts;
+  useEffect(() => {
+    if (conversations === undefined) return;
+    const o = optsRef.current;
+    const keys = conversationNoticeKeys(conversations);
+    const before = prev.current;
+    prev.current = new Set(keys);
+    // 開いてはじめに読んだものでは知らせない
+    if (before === null) return;
+    const store = createNotifiedStore(o.storage, o.now);
+    const notified = store.read();
+    const fresh = keys.filter((k) => !before.has(k) && !notified.has(k));
+    if (fresh.length === 0) return;
+    const enabled = o.notifier.permission() === "granted" && !readNotifyOff(o.storage);
+    if (!enabled) return;
+    store.add(fresh);
+    if (o.isLooking()) return;
+    const unread = conversations.filter((c) => c.unread);
+    const single = unread.length === 1 ? (unread[0]?.id ?? null) : null;
+    o.notifier.show({ title: NOTICE_TITLE, body: conversationNoticeLine(unread.length) }, () =>
+      optsRef.current.onOpen(single),
+    );
+  }, [conversations]);
 }
 
 /** オーナーがこのタブを見ているか */

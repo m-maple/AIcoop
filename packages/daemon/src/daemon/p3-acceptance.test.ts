@@ -373,6 +373,14 @@ describe("5.8 の2（P3：スマホ）・D-37：中継を通した端末の登�
     expect(posted.json.error).toBe("not_found");
     expect((await mobile.post("/conversations", { kind: "room", group: "dev" })).status).toBe(404);
     expect((await mobile.post(`/conversations/${id}/stop`, {})).status).toBe(404);
+    // 5.17 の12・D-124：見たところを進める道も、中継からは 404
+    expect(
+      (
+        await mobile.post(`/conversations/${id}/seen`, {
+          message_id: "m_01J00000000000000000000000",
+        })
+      ).status,
+    ).toBe(404);
     const messages = await api({ path: `/conversations/${id}/messages` });
     expect(messages.json.messages).toEqual([]);
   });

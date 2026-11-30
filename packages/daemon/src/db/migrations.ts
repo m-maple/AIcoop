@@ -293,4 +293,22 @@ CREATE INDEX org_proposals_task ON org_proposals (task_id);
 
 ALTER TABLE conversation_messages ADD COLUMN proposal_id TEXT;
 `,
+  // 版9（P4）：CEO が会話から振った仕事（5.17 の11・7.2・D-121〜D-123）と、会話の未読（D-124）
+  `
+CREATE TABLE conversation_assignments (
+  task_id TEXT PRIMARY KEY NOT NULL,
+  conversation_id TEXT NOT NULL,
+  source_task_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  result_message_id TEXT,
+  settled_at TEXT,
+  wake_task_id TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX conversation_assignments_conversation ON conversation_assignments (conversation_id, created_at);
+
+ALTER TABLE conversation_messages ADD COLUMN assigned_task_id TEXT;
+ALTER TABLE conversations ADD COLUMN seen_message_id TEXT;
+ALTER TABLE conversations ADD COLUMN wake_paused_at TEXT;
+`,
 ];

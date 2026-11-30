@@ -69,6 +69,7 @@ import type {
   ReloadResponse,
   RestartResponse,
   RevokeDeviceResponse,
+  SeenConversationResponse,
   SetupCompanyRequest,
   SetupRepositoriesRequest,
   SetupResponse,
@@ -255,6 +256,9 @@ export function createApiClient(options: ApiClientOptions = {}) {
       post<PostConversationMessageResponse>(`/conversations/${seg(id)}/messages`, req),
     stopConversation: (id: string, req: StopConversationRequest = {}) =>
       post<StopConversationResponse>(`/conversations/${seg(id)}/stop`, req),
+    /** 5.17 の12・D-124：オーナーが見た最後の発言を進める */
+    seenConversation: (id: string, messageId: string) =>
+      post<SeenConversationResponse>(`/conversations/${seg(id)}/seen`, { message_id: messageId }),
 
     // ---- 保留・一時権限・承認（5.7、5.8 の3） ----
     listHolds: (statuses?: readonly HoldStatus[]) =>

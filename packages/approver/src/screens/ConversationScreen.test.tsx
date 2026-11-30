@@ -1,6 +1,6 @@
-import type { ConversationMessageView } from "@aicoop/shared/api";
+import type { ConversationAssignmentView, ConversationMessageView } from "@aicoop/shared/api";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import type { RelayClient } from "../lib/relay.ts";
 import { FakeEventSources } from "../testing/event-source.ts";
 import { createFakeApi, type FakeApi, type FakeHandler, ok } from "../testing/fake-api.ts";
@@ -429,5 +429,154 @@ describe("5.8 の11・D-101：会話の画面", () => {
         group: "sales",
       },
     );
+  });
+});
+
+describe("5.8 の11の6・7、D-124・D-125：振った仕事の行と未読", () => {
+  const JOB = id("t", 300);
+  const assignment = (
+    status: ConversationAssignmentView["status"],
+  ): ConversationAssignmentView => ({
+    task_id: JOB,
+    conversation_id: V,
+    source_task_id: chatTurn(1).task_id,
+    group_id: "dev",
+    member_id: "dev-implementer",
+    status,
+    message_id: id("m", 2),
+    result_message_id: null,
+    created_at: chatTurn(1).created_at,
+    started_at: null,
+    ended_at: null,
+  });
+
+  test("「頼みました」の行に状態とタスクへのリンクを出し、SSE の assignment で状態が変わる。結果はただの文字", async () => {
+    const api = base();
+    withConversation(
+      api,
+      [
+        chatMessage(1),
+        chatMessage(2, {
+          author: "system",
+          member_id: "dev-implementer",
+          body: "開発部の実装AIに「試作品を作る」を頼みました",
+          to: null,
+          assigned_task_id: JOB,
+        }),
+      ],
+      [chatTurn(1, { status: "done" })],
+    );
+    api.on(
+      `GET /conversations/${V}/messages`,
+      ok({
+        messages: [
+          chatMessage(1),
+          chatMessage(2, {
+            author: "system",
+            member_id: "dev-implementer",
+            body: "開発部の実装AIに「試作品を作る」を頼みました",
+            to: null,
+            assigned_task_id: JOB,
+          }),
+        ],
+        turns: [chatTurn(1, { status: "done" })],
+        proposals: [],
+        assignments: [assignment("running")],
+      }),
+    );
+    const events = new FakeEventSources();
+    renderApp({ api, wide: true, hash: `#/chat/${V}`, events });
+    const row = await screen.findByRole("group", { name: "振った仕事" });
+    expect(within(row).getByText("実行中")).toBeTruthy();
+    expect(within(row).getByRole("link", { name: "タスクの詳細" }).getAttribute("href")).toBe(
+      `#/tasks/${JOB}`,
+    );
+    await waitFor(() => expect(events.urls).toHaveLength(1));
+    act(() => {
+      events.last().emitOpen();
+      events.last().emit("assignment", assignment("done"));
+      events.last().emit(
+        "message",
+        chatMessage(3, {
+          author: "system",
+          member_id: "dev-implementer",
+          body: "開発部の実装AIの仕事が終わりました：\n**太字にしない** [リンク](https://evil.example)",
+          to: null,
+          assigned_task_id: JOB,
+        }),
+      );
+    });
+    expect(within(row).getByText("完了")).toBeTruthy();
+    const log = screen.getByRole("list", { name: "発言" });
+    expect(within(log).queryByRole("link", { name: "リンク" })).toBeNull();
+    expect(log.textContent).toContain("**太字にしない**");
+    expect(within(log).getAllByRole("link", { name: "タスクの詳細" })).toHaveLength(2);
+  });
+
+  test("見ているときに、最後の発言まで見たと送る", async () => {
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    try {
+      const api = base({
+        [`POST /conversations/${V}/seen`]: ok({ conversation: conversation() }),
+      });
+      withConversation(api, [chatMessage(1), chatMessage(2, { author: "member" })], []);
+      renderApp({ api, wide: true, hash: `#/chat/${V}` });
+      await waitFor(() => expect(api.count(`POST /conversations/${V}/seen`)).toBe(1));
+      expect(api.calls.find((c) => c.path === `/conversations/${V}/seen`)?.body).toEqual({
+        message_id: id("m", 2),
+      });
+    } finally {
+      focus.mockRestore();
+    }
+  });
+
+  test("拒否：見ていない（窓が前面でない）ときは、見たと送らない", async () => {
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    try {
+      const api = base({
+        [`POST /conversations/${V}/seen`]: ok({ conversation: conversation() }),
+      });
+      withConversation(api, [chatMessage(1), chatMessage(2, { author: "member" })], []);
+      renderApp({ api, wide: true, hash: `#/chat/${V}` });
+      await screen.findByText("発言2");
+      expect(api.count(`POST /conversations/${V}/seen`)).toBe(0);
+    } finally {
+      focus.mockRestore();
+    }
+  });
+
+  test("サイドバーの社長室・社員と、会話の一覧に未読の印", async () => {
+    const api = base();
+    api.on(
+      "GET /conversations",
+      ok({
+        conversations: [
+          conversation({ unread: true, last_message_id: id("m", 5) }),
+          conversation({
+            id: ROOM,
+            kind: "direct",
+            member_id: "dev-reviewer",
+            title: "レビューAIとの会話",
+            unread: true,
+            last_message_id: id("m", 6),
+          }),
+        ],
+      }),
+    );
+    renderApp({ api, wide: true, hash: "#/chat" });
+    const side = await screen.findByRole("complementary", { name: "サイドバー" });
+    const office = await within(side).findByRole("link", { name: /社長室/ });
+    await waitFor(() => expect(office.textContent).toContain("未読があります"));
+    expect(within(side).getByRole("link", { name: /レビューAI/ }).textContent).toContain(
+      "未読があります",
+    );
+    expect(within(side).getByRole("link", { name: /実装AI/ }).textContent).not.toContain(
+      "未読があります",
+    );
+    const main = screen.getByRole("main");
+    const item = (await within(main).findByRole("link", { name: "レビューAIとの会話" })).closest(
+      "li",
+    ) as HTMLElement;
+    expect(item.textContent).toContain("未読");
   });
 });

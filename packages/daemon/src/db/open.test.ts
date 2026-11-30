@@ -160,7 +160,18 @@ const DESIGN_TABLES: Record<string, string[]> = {
   // 版4（D-40）
   github_deliveries: ["delivery_id", "event", "received_at"],
   // 版7（5.17・D-95）
-  conversations: ["id", "kind", "member_id", "group_id", "title", "created_at", "last_message_at"],
+  conversations: [
+    "id",
+    "kind",
+    "member_id",
+    "group_id",
+    "title",
+    "created_at",
+    "last_message_at",
+    // 版9（D-123・D-124）
+    "seen_message_id",
+    "wake_paused_at",
+  ],
   conversation_messages: [
     "id",
     "conversation_id",
@@ -174,8 +185,21 @@ const DESIGN_TABLES: Record<string, string[]> = {
     "created_at",
     // 版8（D-98）
     "proposal_id",
+    // 版9（D-121）
+    "assigned_task_id",
   ],
   conversation_turns: ["task_id", "conversation_id", "message_id", "member_id", "created_at"],
+  // 版9（5.17 の11・D-121〜D-123）
+  conversation_assignments: [
+    "task_id",
+    "conversation_id",
+    "source_task_id",
+    "message_id",
+    "result_message_id",
+    "settled_at",
+    "wake_task_id",
+    "created_at",
+  ],
   // 版8（5.11 の7・D-65・D-98）
   org_proposals: [
     "id",
@@ -212,6 +236,7 @@ const DRIZZLE_TABLES: SQLiteTable[] = [
   schema.conversations,
   schema.conversationMessages,
   schema.conversationTurns,
+  schema.conversationAssignments,
   schema.orgProposals,
   schema.auditLog,
 ];

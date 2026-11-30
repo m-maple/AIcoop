@@ -3,6 +3,7 @@
  * 発言・ターン・流れてきた返事の状態、`@` の候補、SSE をつなぎ直すまでの待ち。
  */
 import type {
+  ConversationAssignmentView,
   ConversationEvent,
   ConversationMessageView,
   ConversationParticipantView,
@@ -66,9 +67,11 @@ export interface ChatState {
   readonly turns: Readonly<Record<string, ConversationTurnView>>;
   /** ターン（タスクの ID）ごとの、流れてきた返事の文と道具 */
   readonly streams: Readonly<Record<string, readonly StreamItem[]>>;
+  /** CEO が会話から振った仕事（タスクの ID ごと。D-121・D-125） */
+  readonly assignments: Readonly<Record<string, ConversationAssignmentView>>;
 }
 
-export const EMPTY_CHAT: ChatState = { messages: [], turns: {}, streams: {} };
+export const EMPTY_CHAT: ChatState = { messages: [], turns: {}, streams: {}, assignments: {} };
 
 /** 1つのターンにためる流れの上限 */
 export const MAX_STREAM_ITEMS = 200;
@@ -78,6 +81,8 @@ export type ChatAction =
       readonly type: "loaded";
       readonly messages: readonly ConversationMessageView[];
       readonly turns: readonly ConversationTurnView[];
+      /** 古い制御サーバー・モックでは、ないこともある */
+      readonly assignments?: readonly ConversationAssignmentView[];
     }
   | {
       readonly type: "posted";
@@ -122,7 +127,14 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       for (const t of action.turns) {
         if (isTerminalTask(t.status)) streams = withoutKey(streams, t.task_id);
       }
-      return { messages: mergeMessages(state.messages, action.messages), turns, streams };
+      const assignments = { ...state.assignments };
+      for (const a of action.assignments ?? []) assignments[a.task_id] = a;
+      return {
+        messages: mergeMessages(state.messages, action.messages),
+        turns,
+        streams,
+        assignments,
+      };
     }
     case "posted":
       return {
@@ -150,6 +162,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
               ? withoutKey(state.streams, t.task_id)
               : state.streams,
           };
+        }
+        case "assignment": {
+          const a = event.data;
+          return { ...state, assignments: { ...state.assignments, [a.task_id]: a } };
         }
         case "text":
         case "tool": {

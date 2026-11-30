@@ -4,6 +4,7 @@
  */
 import {
   CONVERSATION_LIMITS,
+  type ConversationAssignmentView,
   type ConversationMessageView,
   type ConversationParticipantView,
   type ConversationTurnView,
@@ -46,6 +47,7 @@ import { useApp } from "../lib/context.tsx";
 import { connectConversationEvents, type EventsState } from "../lib/conversation-events.ts";
 import { statusLabel, TASK_STATUS_LABELS } from "../lib/labels.ts";
 import { Markdown, PlainText } from "../lib/markdown.tsx";
+import { isLookingAtTab } from "../lib/notify.ts";
 import { toFailure } from "../lib/resource.ts";
 import { hrefOf, navigate, type TalkTarget } from "../lib/router.ts";
 
@@ -160,18 +162,25 @@ function participantFromMember(
 async function loadAll(
   api: ReturnType<typeof useApp>["api"],
   id: string,
-): Promise<{ messages: ConversationMessageView[]; turns: ConversationTurnView[] }> {
+): Promise<{
+  messages: ConversationMessageView[];
+  turns: ConversationTurnView[];
+  assignments: ConversationAssignmentView[];
+}> {
   const messages: ConversationMessageView[] = [];
   const turns: ConversationTurnView[] = [];
+  const assignments: ConversationAssignmentView[] = [];
   let after: string | undefined;
   for (let i = 0; i < 10; i++) {
     const res = await api.conversationMessages(id, { limit: 500, ...(after && { after }) });
     messages.push(...res.messages);
     turns.push(...res.turns);
+    // 古い制御サーバー・モックでは、ないこともある（D-121）
+    assignments.push(...(res.assignments ?? []));
     if (res.messages.length < 500) break;
     after = res.messages.at(-1)?.id;
   }
-  return { messages, turns };
+  return { messages, turns, assignments };
 }
 
 export function ConversationPane({ conversationId, target, office }: PaneProps) {
@@ -189,6 +198,8 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
   const [loaded, setLoaded] = useState(false);
   const [connection, setConnection] = useState<EventsState | "none">("none");
   const prevId = useRef<string | null>(id);
+  const reloadList = useRef<(() => Promise<void>) | undefined>(undefined);
+  reloadList.current = chat?.conversations.reload;
 
   // 開いたら読む。SSE が使えれば、読んでから after を付けてつなぐ（切れたらつなぎ直す）
   useEffect(() => {
@@ -211,7 +222,12 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
         if (!alive) return null;
         setConversation(detail.conversation);
         setParticipants(detail.participants);
-        dispatch({ type: "loaded", messages: all.messages, turns: all.turns });
+        dispatch({
+          type: "loaded",
+          messages: all.messages,
+          turns: all.turns,
+          assignments: all.assignments,
+        });
         setLoadError(null);
         setLoaded(true);
         return all.messages.at(-1)?.id ?? null;
@@ -230,7 +246,11 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
       open: app.openEvents,
       conversationId: id,
       load,
-      onEvent: (event) => dispatch({ type: "event", event }),
+      onEvent: (event) => {
+        dispatch({ type: "event", event });
+        // 会話の一覧（未読・最後の発言）も読み直す（D-124）
+        if (event.event === "message") void reloadList.current?.();
+      },
       onState: setConnection,
     });
     return () => {
@@ -311,6 +331,31 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
     if (el !== null && nearBottom.current) el.scrollTop = el.scrollHeight;
   }, [state]);
 
+  // 5.17 の12・D-124：見ているときに、最後の発言まで見たと送る（窓が前面に戻ったときも）
+  const lastId = state.messages.at(-1)?.id ?? null;
+  const sentSeen = useRef<string | null>(null);
+  useEffect(() => {
+    if (id === null || lastId === null) return;
+    const mark = () => {
+      if (!isLookingAtTab() || sentSeen.current === lastId) return;
+      sentSeen.current = lastId;
+      app.api
+        .seenConversation(id, lastId)
+        .then(() => reloadList.current?.())
+        .catch(() => {
+          // 送れなければ、次に見たときに送り直す
+          sentSeen.current = null;
+        });
+    };
+    mark();
+    window.addEventListener("focus", mark);
+    document.addEventListener("visibilitychange", mark);
+    return () => {
+      window.removeEventListener("focus", mark);
+      document.removeEventListener("visibilitychange", mark);
+    };
+  }, [id, lastId, app.api]);
+
   if (unknownTarget) {
     return (
       <>
@@ -390,7 +435,14 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
         {state.messages.length > 0 && (
           <ol className="messages" aria-label="発言">
             {state.messages.map((m) => (
-              <MessageItem key={m.id} message={m} names={names} />
+              <MessageItem
+                key={m.id}
+                message={m}
+                names={names}
+                assignment={
+                  m.assigned_task_id != null ? state.assignments[m.assigned_task_id] : undefined
+                }
+              />
             ))}
           </ol>
         )}
@@ -442,9 +494,12 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
 function MessageItem({
   message: m,
   names,
+  assignment,
 }: {
   message: ConversationMessageView;
   names: ReadonlyMap<string, ConversationParticipantView>;
+  /** 振った仕事のいまの姿（D-125。`assigned_task_id` の発言だけ） */
+  assignment?: ConversationAssignmentView | undefined;
 }) {
   const who = m.member_id !== null ? names.get(m.member_id) : undefined;
   const name = who?.name ?? m.member_id ?? "";
@@ -479,7 +534,11 @@ function MessageItem({
             <TimeText iso={m.created_at} relative={false} />
           </span>
         </p>
+        {/* 結果の要点は外から来た文章なので、ただの文字として出す（D-122） */}
         <PlainText text={m.body} />
+        {m.assigned_task_id != null && (
+          <AssignmentRow taskId={m.assigned_task_id} assignment={assignment} />
+        )}
       </li>
     );
   }
@@ -496,6 +555,27 @@ function MessageItem({
       </p>
       <Markdown text={m.body} />
     </li>
+  );
+}
+
+/** 5.8 の11の6・D-125：振った仕事の行（状態と、タスクの詳細へのリンク） */
+function AssignmentRow({
+  taskId,
+  assignment,
+}: {
+  taskId: string;
+  assignment: ConversationAssignmentView | undefined;
+}) {
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: 状態とリンクのまとまり（fieldset ではない）
+    <div className="assignment-row" role="group" aria-label="振った仕事">
+      {assignment !== undefined && (
+        <Badge status={statusLabel(TASK_STATUS_LABELS, assignment.status)} />
+      )}{" "}
+      <a className="small" href={hrefOf({ name: "task", id: taskId })}>
+        タスクの詳細
+      </a>
+    </div>
   );
 }
 
@@ -895,6 +975,11 @@ export function ChatsScreen() {
               {c.active_turns > 0 && (
                 <span className="badge tone-active">
                   <span aria-hidden="true">▶</span> 動いているターン {c.active_turns}
+                </span>
+              )}
+              {c.unread && (
+                <span className="badge tone-attention">
+                  <span aria-hidden="true">●</span> 未読
                 </span>
               )}
             </li>
