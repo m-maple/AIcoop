@@ -213,6 +213,8 @@ export interface ToolsAndRulesInput {
   readonly workDir?: string;
   /** 箱の中の社員の記憶のフォルダ（既定 `/memory`。srt ではホスト側のパス。D-86 の2） */
   readonly memoryDir?: string;
+  /** 会話のターン（トリガー chat）なら true。「仕事の終え方」を「会話の返し方」に替える（5.17 の3、D-92） */
+  readonly chat?: boolean;
 }
 
 /** 組み込みのサービス定義の操作の説明 */
@@ -357,12 +359,16 @@ export function buildToolsAndRules(input: ToolsAndRulesInput): string {
 
   lines.push(
     "",
-    "## 仕事の終え方",
-    "",
-    "- 仕事は必ず `mcp__aicoop__report_result` で終えてください。呼ばずに終えると「報告なしで終了」（`done_without_report`）として記録され、結果が伝わりません。",
-    "- `summary` には、やったこと・結果・残ったことを書きます。保留になった操作があれば、その `hold_id` と内容も書きます。",
-    "- うまくいかなかったときも、何ができて何ができなかったかを `summary` に書いて終えてください。",
-    "- 作ったファイルは、作業ディレクトリ以下のパスで `files` に入れます。",
+    ...(input.chat === true
+      ? chatReplyRules()
+      : [
+          "## 仕事の終え方",
+          "",
+          "- 仕事は必ず `mcp__aicoop__report_result` で終えてください。呼ばずに終えると「報告なしで終了」（`done_without_report`）として記録され、結果が伝わりません。",
+          "- `summary` には、やったこと・結果・残ったことを書きます。保留になった操作があれば、その `hold_id` と内容も書きます。",
+          "- うまくいかなかったときも、何ができて何ができなかったかを `summary` に書いて終えてください。",
+          "- 作ったファイルは、作業ディレクトリ以下のパスで `files` に入れます。",
+        ]),
     "",
     ...memoryAndNotes(workDir, (input.memoryDir ?? "/memory").replace(/\/+$/, "") || "/"),
     "",
@@ -387,6 +393,18 @@ function memoryAndNotes(workDir: string, memoryDir: string): string[] {
   ];
 }
 
+/** 会話のターンの「会話の返し方」の節（社員と CEO で同じ。5.17 の3、D-92） */
+function chatReplyRules(): string[] {
+  return [
+    "## 会話の返し方",
+    "",
+    "- これはオーナーとの会話です。返事は、ふつうの文で書いて終えてください。最後の文が、そのままオーナーに届きます。",
+    "- `mcp__aicoop__report_result` は要りません（仕事の結果を記録しておきたいときは、使ってかまいません）。",
+    "- 頼まれた仕事を進めたときは、やったこと・結果・残ったこと・オーナーに決めてほしいことを、返事に書いてください。",
+    "- 部署の部屋では、あなた宛ての発言だけが届きます。ほかの社員の返事は届きません。",
+  ];
+}
+
 /** 「外から来た文章の扱い」の節（社員と CEO で同じ） */
 function externalTextRules(): string[] {
   return [
@@ -408,6 +426,8 @@ export interface CeoToolsAndRulesInput {
   readonly tools: readonly string[];
   /** CEO の作業フォルダのホストのパス（5.11 の2） */
   readonly workDir: string;
+  /** 会話のターン（トリガー chat）なら true（5.17 の3、D-92） */
+  readonly chat?: boolean;
 }
 
 /**
@@ -423,7 +443,9 @@ export function buildCeoToolsAndRules(input: CeoToolsAndRulesInput): string {
     "",
     "- あなたは CEO です。箱の外（オーナーの PC）で動きますが、ファイルを読む・書く、コマンドを動かす、Web を読む、といった道具はありません。使えるのは、下の AIcoop の道具だけです。",
     "- 外のサービス（GitHub・メールなど）は、自分では使えません。仕事は `mcp__aicoop__assign_task` で部署に振ってください。",
-    "- 承認、資格の付与、ルールや設定の変更は、あなたにはできません。それが要るときは、オーナーに頼むことを `mcp__aicoop__report_result` の `summary` に書いてください。",
+    input.chat === true
+      ? "- 承認、資格の付与、ルールや設定の変更は、あなたにはできません。それが要るときは、オーナーに頼むことを返事に書いてください。"
+      : "- 承認、資格の付与、ルールや設定の変更は、あなたにはできません。それが要るときは、オーナーに頼むことを `mcp__aicoop__report_result` の `summary` に書いてください。",
     ...(input.tools.includes("start_host_tool")
       ? [
           "- ホストの道具（ComfyUI など。オーナーが host_tools.yaml に登録したもの）は、`mcp__aicoop__start_host_tool`・`mcp__aicoop__stop_host_tool` で起動・停止できます。GPU などの PC の資源を使うので、要るときだけ起動し、使い終わったら止めてください。社員の仕事が「ComfyUIの起動が必要」で止まっていたら、起動すると、その仕事は自動で続きから始まります。",
@@ -438,11 +460,15 @@ export function buildCeoToolsAndRules(input: CeoToolsAndRulesInput): string {
   for (const name of toolList(input.tools)) lines.push(describeTool(name, workDir));
   lines.push(
     "",
-    "## 仕事の終え方",
-    "",
-    "- 仕事は必ず `mcp__aicoop__report_result` で終えてください。呼ばずに終えると「報告なしで終了」（`done_without_report`）として記録され、結果が伝わりません。",
-    "- `summary` には、振った仕事（タスクの ID）・分かった結果・オーナーが次に決めることを、分けて書きます。",
-    "- うまくいかなかったときも、何ができて何ができなかったかを `summary` に書いて終えてください。",
+    ...(input.chat === true
+      ? chatReplyRules()
+      : [
+          "## 仕事の終え方",
+          "",
+          "- 仕事は必ず `mcp__aicoop__report_result` で終えてください。呼ばずに終えると「報告なしで終了」（`done_without_report`）として記録され、結果が伝わりません。",
+          "- `summary` には、振った仕事（タスクの ID）・分かった結果・オーナーが次に決めることを、分けて書きます。",
+          "- うまくいかなかったときも、何ができて何ができなかったかを `summary` に書いて終えてください。",
+        ]),
     "",
     ...(input.tools.includes("save_memory")
       ? [
@@ -612,6 +638,34 @@ export interface HoldResultInput {
   readonly responseBody?: string | null;
   /** 部長のコメント。外から来た文章として囲む（部長も外の文章を読むので） */
   readonly comment?: string | null;
+}
+
+/** 会話のターンのタスク本文の入力（5.17 の3、D-92） */
+export interface ChatPromptInput {
+  /** オーナーの発言（オーナーが書いた文なので囲まない） */
+  readonly message: string;
+  readonly holdResults?: readonly HoldResultInput[];
+}
+
+/**
+ * 5.17 の3：会話のターンのタスク本文（5.4.3 の3 の代わり）。発言の中の囲みの印は無害化する
+ * （本文の中の囲みは、保留の結果に AIcoop が入れたものだけになる）
+ */
+export function buildChatPrompt(input: ChatPromptInput): string {
+  const message = sanitizeExternalText(normalizeNewlines(input.message)).replace(/\s+$/, "");
+  if (message.trim() === "") throw new TypeError("発言が空です");
+  const lines = [
+    "# オーナーからの発言",
+    message,
+    "",
+    "（これはオーナーとの会話です。返事の文で終えてください。最後の文が、そのままオーナーに届きます）",
+  ];
+  const holds = input.holdResults ?? [];
+  if (holds.length > 0) {
+    lines.push("", "## 保留の結果");
+    for (const h of holds) lines.push("", ...describeHoldResult(h));
+  }
+  return `${lines.join("\n")}\n`;
 }
 
 export interface TaskPromptInput {

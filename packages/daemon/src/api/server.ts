@@ -33,6 +33,7 @@ import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { Logger } from "pino";
 import type { ApprovalService } from "../approvals/service.ts";
+import { ConversationError, type ConversationService } from "../conversations/service.ts";
 import { listAuditLog } from "../db/audit.ts";
 import { type StateDb, writeTransaction } from "../db/open.ts";
 import { listRunsForTask } from "../db/runs.ts";
@@ -80,6 +81,7 @@ import {
 } from "./contract.ts";
 import { appRoutes } from "./routes/app.ts";
 import { protectedApprovalRoutes, publicApprovalRoutes } from "./routes/approvals.ts";
+import { registerConversationRoutes } from "./routes/conversations.ts";
 import { registerHoldRoutes } from "./routes/holds.ts";
 import { registerMemoryRoutes } from "./routes/memory.ts";
 import { settingsRoutes } from "./routes/settings.ts";
@@ -146,6 +148,10 @@ export interface ApiControl {
    * なければ、この API の中で作る
    */
   readonly memoryHistory?: MemoryHistory;
+  /** 会話（5.17） */
+  readonly conversations: ConversationService;
+  /** 会話の SSE のコメントの行の間隔（ミリ秒。テストで短くする） */
+  readonly conversationPingMs?: number;
 }
 
 export function toHostToolView(t: HostToolInfo): HostToolView {
@@ -302,10 +308,6 @@ function parseCreateTask(body: unknown): CreateTaskRequest {
     ...(timeout !== undefined && { timeout_minutes: timeout }),
   };
 }
-
-/** CEO に頼んだタスクの完了の条件（CE-9） */
-export const CEO_MESSAGE_DONE_WHEN =
-  "頼まれたことを部署に振って進め、結果とオーナーが次に決めることを report_result で報告した";
 
 /** 「CEOに聞いて自動で進める」で CEO に渡す本文（決まった文。元のタスクの ID だけを入れる。D-34） */
 export function askCeoPurpose(taskId: string): string {
@@ -582,30 +584,23 @@ export function createApiApp(control: ApiControl): Hono {
     return c.json(body, 201);
   });
 
-  // 5.11 の4・9.2：CEO への手動のタスク（aicoop ceo、承認アプリの「CEOに頼む」）
+  // 5.11 の4・5.17 の6・9.2（D-94）：CEO との会話への発言（aicoop ceo、承認アプリの「CEOに頼む」）。
+  // CEO といちばん新しく話した会話（なければ作る）のターンを作る
   api.post("/ceo/messages", async (c) => {
     const parsed = await readJson(c);
     const message = parseCeoMessage(parsed);
     const config = control.config();
     const ceo = requireCeo(config, control);
-    const task = createTask(
-      db,
-      {
-        memberId: ceo.id,
-        groupId: ceo.group.id,
-        triggerKind: "manual",
-        purpose: message,
-        context: "",
-        // オーナーが自分で書いた文章なので、外から来た文章としては囲まない
-        contextUntrusted: false,
-        doneWhen: CEO_MESSAGE_DONE_WHEN,
-        timeoutMinutes: timeoutMinutesFor(config),
-      },
-      { actor: actorOf(c) },
+    const posted = control.conversations.postToCeo(ceo, message, actorOf(c));
+    logger.info(
+      { task_id: posted.task.id, conversation: posted.conversationId },
+      "CEO との会話に発言しました",
     );
-    logger.info({ task_id: task.id, member: task.memberId }, "CEO に手動のタスクを作りました");
-    control.taskCreated();
-    const body: CeoMessageResponse = { task: toTaskView(task) };
+    const body: CeoMessageResponse = {
+      task: toTaskView(posted.task),
+      conversation_id: posted.conversationId,
+      message_id: posted.messageId,
+    };
     return c.json(body, 201);
   });
 
@@ -847,12 +842,23 @@ export function createApiApp(control: ApiControl): Hono {
   // 準備の画面（5.14 の3）。PC のブラウザのセッションだけ（requireLocalSession）
   api.route("/", setupRoutes({ setup: control.setup, logger }));
 
+  // 会話（5.17）。CLI の Bearer と PC のブラウザのセッションだけ（中継は 404。D-93）
+  registerConversationRoutes(api, {
+    conversations: control.conversations,
+    logger,
+    readJson,
+    ...(control.conversationPingMs !== undefined && { pingMs: control.conversationPingMs }),
+  });
+
   app.route(API_PREFIX, api);
 
   app.notFound((c) => c.json(errorBody("not_found", "その道はありません"), 404));
   app.onError((error, c: Context) => {
     if (error instanceof ApiFailure) {
       return c.json(errorBody(error.code, error.message, error.issues), error.status);
+    }
+    if (error instanceof ConversationError) {
+      return c.json(errorBody(error.code, error.message), error.status);
     }
     logger.error(
       { err: error, method: c.req.method, path: c.req.path },

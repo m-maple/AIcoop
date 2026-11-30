@@ -9,6 +9,7 @@ import type { BoxKind } from "./box.ts";
 /** トリガーの種類（5.5.1、7.2 の tasks.trigger_kind） */
 export const TRIGGER_KINDS = [
   "manual",
+  "chat",
   "ceo",
   "review",
   "ticket",
@@ -22,6 +23,8 @@ export type TriggerKind = (typeof TRIGGER_KINDS)[number];
 /** 5.5.1：優先度（小さいほど先）。利用枠やホストの道具を待って戻ったタスクも、元の優先度のまま */
 export const TRIGGER_PRIORITY: Readonly<Record<TriggerKind, number>> = {
   manual: 0,
+  /** 会話のターン（5.17・D-92）。オーナーが返事を待っている */
+  chat: 0,
   ceo: 1,
   review: 1,
   ticket: 2,

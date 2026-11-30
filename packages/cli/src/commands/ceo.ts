@@ -1,5 +1,5 @@
 /**
- * `aicoop ceo "<メッセージ>"`（9.1、5.11 の4）：POST /ceo/messages で、CEO に手動のタスクを作る。
+ * `aicoop ceo "<メッセージ>"`（9.1、5.11 の4、5.17 の6）：POST /ceo/messages で、CEO との会話に発言する（D-94）。
  * CEO がいなければ（A-4）、daemon が 422 no_ceo を返すので、直し方を添えて伝える。
  */
 import { type CeoMessageResponse, MAX_CEO_MESSAGE_CHARS, type TaskView } from "@aicoop/daemon";
@@ -53,6 +53,7 @@ export async function run(input: CommandInput): Promise<number> {
     `    状態        ${taskStatusLabel(created.status, style)}`,
     "",
     style.bold("次に"),
+    `  ${style.cyan(`aicoop chat ${created.member_id}`)}  CEO との会話で返事を読む（続けて話せます）`,
     `  ${style.cyan(`aicoop logs ${created.id} --follow`)}  CEO の実行の記録を見る`,
     `  ${style.cyan("aicoop tasks")}  CEO が振ったタスクも一覧に出ます`,
   ]);

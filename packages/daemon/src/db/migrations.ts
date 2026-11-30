@@ -235,4 +235,40 @@ ALTER TABLE tool_pins ADD COLUMN pending_status TEXT;
 ALTER TABLE tickets ADD COLUMN manager_comment TEXT;
 CREATE INDEX tickets_from ON tickets (from_group, created_at);
 `,
+  // 版7（P4）：会話（5.17・7.2・D-95）。会話・発言と、ターン（会話の発言から作ったタスク）
+  `
+CREATE TABLE conversations (
+  id TEXT PRIMARY KEY NOT NULL,
+  kind TEXT NOT NULL,
+  member_id TEXT,
+  group_id TEXT,
+  title TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  last_message_at TEXT NOT NULL
+);
+CREATE INDEX conversations_recent ON conversations (last_message_at);
+
+CREATE TABLE conversation_messages (
+  id TEXT PRIMARY KEY NOT NULL,
+  conversation_id TEXT NOT NULL,
+  author TEXT NOT NULL,
+  member_id TEXT,
+  body TEXT NOT NULL,
+  to_members TEXT,
+  reply_to TEXT,
+  task_id TEXT,
+  actor TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX conversation_messages_conversation ON conversation_messages (conversation_id, id);
+
+CREATE TABLE conversation_turns (
+  task_id TEXT PRIMARY KEY NOT NULL,
+  conversation_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  member_id TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX conversation_turns_conversation ON conversation_turns (conversation_id, message_id);
+`,
 ];

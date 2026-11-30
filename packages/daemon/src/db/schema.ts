@@ -262,6 +262,56 @@ export const githubDeliveries = sqliteTable(
   (t) => [index("github_deliveries_received").on(t.receivedAt)],
 );
 
+/** 会話（5.17・D-95）。スレッドは `chat-<id>` */
+export const conversations = sqliteTable(
+  "conversations",
+  {
+    id: text("id").primaryKey(),
+    kind: text("kind").$type<"direct" | "room">().notNull(),
+    /** direct の相手の社員 */
+    memberId: text("member_id"),
+    /** room の部署 */
+    groupId: text("group_id"),
+    title: text("title").notNull(),
+    createdAt: text("created_at").notNull(),
+    lastMessageAt: text("last_message_at").notNull(),
+  },
+  (t) => [index("conversations_recent").on(t.lastMessageAt)],
+);
+
+/** 会話の発言（5.17・D-95） */
+export const conversationMessages = sqliteTable(
+  "conversation_messages",
+  {
+    id: text("id").primaryKey(),
+    conversationId: text("conversation_id").notNull(),
+    author: text("author").$type<"owner" | "member" | "system">().notNull(),
+    memberId: text("member_id"),
+    body: text("body").notNull(),
+    /** owner の発言の宛先（JSON の配列） */
+    toMembers: text("to_members"),
+    replyTo: text("reply_to"),
+    taskId: text("task_id"),
+    /** owner の発言の、発言した者（監査ログの actor と同じ形） */
+    actor: text("actor"),
+    createdAt: text("created_at").notNull(),
+  },
+  (t) => [index("conversation_messages_conversation").on(t.conversationId, t.id)],
+);
+
+/** ターン：会話の発言から作ったタスク（トリガー chat。5.17 の2・D-95） */
+export const conversationTurns = sqliteTable(
+  "conversation_turns",
+  {
+    taskId: text("task_id").primaryKey(),
+    conversationId: text("conversation_id").notNull(),
+    messageId: text("message_id").notNull(),
+    memberId: text("member_id").notNull(),
+    createdAt: text("created_at").notNull(),
+  },
+  (t) => [index("conversation_turns_conversation").on(t.conversationId, t.messageId)],
+);
+
 export const auditLog = sqliteTable(
   "audit_log",
   {

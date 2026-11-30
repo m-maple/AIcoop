@@ -43,6 +43,7 @@ import type { ApprovalTargets } from "../approvals/types.ts";
 import { createHostDriver } from "../box/host.ts";
 import { createDaemonSrtDriver } from "../box/srt.ts";
 import { type ClaudeLoginHost, claudeLoginItem, findClaudeCommand } from "../claude/login.ts";
+import { type ConversationService, createConversationService } from "../conversations/service.ts";
 import { appendAudit, pruneAuditLog } from "../db/audit.ts";
 import { openStateDb, type StateDb } from "../db/open.ts";
 import { recoverAfterRestart } from "../db/restart.ts";
@@ -148,6 +149,8 @@ export interface StartDaemonOptions {
   readonly hostToolPollMs?: number;
   /** 実行が外へ HTTP を送るときの fetch（テスト用。RunEnvironment に渡す） */
   readonly fetch?: typeof fetch;
+  /** 会話の SSE のコメントの行の間隔（ミリ秒。テスト用。既定 15000。D-93） */
+  readonly conversationPingMs?: number;
   /** SIGINT・SIGTERM を受けたら止める（`aicoop daemon` は true にする） */
   readonly handleSignals?: boolean;
   /** タイマー（テスト用。cron・見直し・1日1回の片付け） */
@@ -302,6 +305,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
   let approvalTargets: ApprovalTargets;
   let stopSetup: () => Promise<void> = async () => {};
   let hostTools: HostToolManager;
+  let conversations: ConversationService | undefined;
 
   try {
     // 3. ログ・state.db
@@ -444,6 +448,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       ...(options.ghCli !== undefined && { ghCli: options.ghCli }),
       // 実行の中で作ったタスク（部長のレビュー・on_hold_resolved）を、すぐ順番待ちに乗せる
       onTaskCreated: () => scheduler.kick(),
+      // 5.17：会話のターンの出来事（返事の文・道具・終わり）を、会話と SSE に渡す
+      onChatEvent: (taskId, event) => conversations?.runEvent(taskId, event),
       // 5.6 の5・6：受け手のタスクが終わったら、依頼票を終える。5.12 の6：道具待ちなら CEO に頼む
       onTaskFinished: (taskId) => {
         settleTicketForTask(holdDeps, taskId);
@@ -587,6 +593,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
           );
           // 5.12：制御サーバーが起こしたホストの道具も止める（HT-5）
           await hostTools.stopAll();
+          // 5.17：会話の SSE のつなぎを閉じてから、API のサーバーを閉じる
+          conversations?.close();
           await closeApiServer(server);
           // 準備の画面のイメージを作るのを止める
           await stopSetup();
@@ -712,6 +720,16 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       await setup.images.stop();
     };
 
+    // 5.17：会話（会話・発言・ターンと、SSE のつなぎ）
+    const conversationService = createConversationService({
+      db,
+      logger,
+      config: () => config,
+      canRun,
+      taskCreated: () => scheduler.kick(),
+      handleFor: (taskId) => scheduler.handleFor(taskId),
+    });
+    conversations = conversationService;
     const control: ApiControl = {
       db,
       paths,
@@ -759,6 +777,10 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       settings,
       setup,
       relay,
+      conversations: conversationService,
+      ...(options.conversationPingMs !== undefined && {
+        conversationPingMs: options.conversationPingMs,
+      }),
     };
 
     const apiApp = createApiApp(control);

@@ -324,6 +324,31 @@ describe("5.8 の2（P3：スマホ）・D-37：中継を通した端末の登�
     expect((await mobile.get("/status")).status).toBe(200);
     expect((await api({ path: "/status" })).status).toBe(200);
   });
+
+  it("5.17 の7・D-93 拒否：スマホ（中継）からは会話の道は道がないもの（404）で、会話は作られない", async () => {
+    const created = await api({
+      method: "POST",
+      path: "/conversations",
+      body: { kind: "direct", member: "dev-implementer" },
+    });
+    expect(created.status, created.text).toBe(201);
+    const id = created.json.conversation.id as string;
+    for (const path of [
+      "/conversations",
+      `/conversations/${id}`,
+      `/conversations/${id}/messages`,
+      `/conversations/${id}/events`,
+    ]) {
+      expect((await mobile.get(path)).status, path).toBe(404);
+    }
+    const posted = await mobile.post(`/conversations/${id}/messages`, { text: "スマホから" });
+    expect(posted.status).toBe(404);
+    expect(posted.json.error).toBe("not_found");
+    expect((await mobile.post("/conversations", { kind: "room", group: "dev" })).status).toBe(404);
+    expect((await mobile.post(`/conversations/${id}/stop`, {})).status).toBe(404);
+    const messages = await api({ path: `/conversations/${id}/messages` });
+    expect(messages.json.messages).toEqual([]);
+  });
 });
 
 describe("P3 の完了条件：S-1（メール作成AIの送信が保留になり、営業部長AIが pass、オーナーがスマホで承認したあとに1回だけ送られる）", () => {

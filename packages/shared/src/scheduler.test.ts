@@ -51,6 +51,8 @@ describe("5.5.1：トリガーの種類ごとの優先度（小さいほど先�
   it("表のとおり", () => {
     expect(TRIGGER_PRIORITY).toEqual({
       manual: 0,
+      // 5.17・D-92：会話のターンは、オーナーが待っているので手動と同じ
+      chat: 0,
       ceo: 1,
       review: 1,
       ticket: 2,
