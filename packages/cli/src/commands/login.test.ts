@@ -54,7 +54,7 @@ async function setup(
       ...options.deps,
     },
   });
-  await cli.run(["init"]);
+  await cli.run(["init", "--template", "sample"]);
   return { calls, homes };
 }
 

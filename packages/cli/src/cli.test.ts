@@ -144,7 +144,7 @@ describe("11.7：知らないコマンド・オプションには「もしかし
       },
     });
     try {
-      await broken.run(["init"]);
+      await broken.run(["init", "--template", "sample"]);
       const r = await broken.run(["daemon"]);
       expect(r.code).toBe(1);
       expect(r.stderr).toContain("思いがけないエラーが起きました：boom");
@@ -166,7 +166,7 @@ describe("11.7：知らないコマンド・オプションには「もしかし
       },
     });
     try {
-      await broken.run(["init"]);
+      await broken.run(["init", "--template", "sample"]);
       const { startFakeDaemon } = await import("./testing/fake-daemon.ts");
       const d = await startFakeDaemon(broken.home);
       try {

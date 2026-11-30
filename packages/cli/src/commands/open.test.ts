@@ -127,7 +127,7 @@ describe("5.14 の2 aicoop open：制御サーバーが動いていて、端末�
         ...options.deps,
       },
     });
-    await cli.run(["init"]);
+    await cli.run(["init", "--template", "sample"]);
     daemon = await startFakeDaemon(cli.home);
   }
   afterEach(async () => {
@@ -316,7 +316,7 @@ describe("5.14 の2 aicoop open --launcher：Windows のランチャー向けの
         which: (c) => `/usr/bin/${c}`,
       },
     });
-    await cli.run(["init"]);
+    await cli.run(["init", "--template", "sample"]);
     daemon = await startFakeDaemon(cli.home);
   });
   afterEach(async () => {
@@ -477,7 +477,7 @@ describe("5.14 の2の1・2 aicoop open：設定がない・制御サーバー�
   });
 
   it("5.14 の2の1：設定があれば作り直さない（会社の名前・ID はそのまま）", async () => {
-    await cli.run(["init", "--name", "サンプル商会"]);
+    await cli.run(["init", "--template", "sample", "--name", "サンプル商会"]);
     const before = readFileSync(join(cli.home, "aicoop.yaml"), "utf8");
     const r = await cli.run(["open"]);
     expect(r.code, r.stderr).toBe(0);
@@ -501,7 +501,7 @@ describe("5.14 の2の1・2 aicoop open：設定がない・制御サーバー�
   });
 
   it("5.14 の2の2：設定にエラーがあれば起動せず、--launcher では error にまとめる", async () => {
-    await cli.run(["init"]);
+    await cli.run(["init", "--template", "sample"]);
     const path = join(cli.home, "aicoop.yaml");
     writeFileSync(
       path,

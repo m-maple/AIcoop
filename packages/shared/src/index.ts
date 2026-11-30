@@ -60,6 +60,8 @@ export {
   type OperationMatch,
   type RequestTarget,
 } from "./operation.ts";
+// 組織の変更・組織の提案・組織図（5.15・5.11 の7、D-96〜D-99）
+export * from "./org/index.ts";
 export { compilePathPattern, type PathPattern, PathPatternError } from "./path-pattern.ts";
 export {
   type EffectivePermission,

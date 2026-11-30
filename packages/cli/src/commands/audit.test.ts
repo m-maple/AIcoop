@@ -6,7 +6,7 @@ import { createTestCli, type TestCli } from "../testing/harness.ts";
 let cli: TestCli;
 beforeEach(async () => {
   cli = createTestCli();
-  await cli.run(["init"]);
+  await cli.run(["init", "--template", "sample"]);
 });
 afterEach(() => cli.cleanup());
 

@@ -431,6 +431,8 @@ class RunExecution {
           taskId: this.#task.id,
           canRun: holdDeps.canRun,
           active: () => this.#acceptsCalls(),
+          runId: () => this.runId,
+          ...(this.#env.org !== undefined && { org: this.#env.org }),
           logger: this.#log,
           ...(this.#env.onTaskCreated !== undefined && { onTaskCreated: this.#env.onTaskCreated }),
           ...(this.#env.hostTools !== undefined && { hostTools: this.#env.hostTools }),

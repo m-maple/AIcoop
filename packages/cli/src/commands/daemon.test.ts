@@ -75,7 +75,7 @@ describe("9.1 aicoop daemon：前面で動かし、Ctrl+C で止める", () => {
   beforeEach(async () => {
     fake = fakeEntry();
     cli = createTestCli({ deps: { loadDaemonEntry: async () => fake.entry } });
-    await cli.run(["init"]);
+    await cli.run(["init", "--template", "sample"]);
   });
   afterEach(() => cli.cleanup());
 
@@ -101,7 +101,7 @@ describe("9.1 aicoop daemon：前面で動かし、Ctrl+C で止める", () => {
       deps: { loadDaemonEntry: async () => fake.entry, runImageBuild },
     });
     try {
-      await other.run(["init"]);
+      await other.run(["init", "--template", "sample"]);
       const running = other.start(["daemon"]);
       await waitFor(() => fake.calls.length > 0);
       expect(fake.calls[0]?.setup?.runImageBuild).toBe(runImageBuild);
@@ -117,7 +117,7 @@ describe("9.1 aicoop daemon：前面で動かし、Ctrl+C で止める", () => {
     const withNotifier: DaemonEntry = { ...fake.entry, desktopNotifier: () => notifier };
     const other = createTestCli({ deps: { loadDaemonEntry: async () => withNotifier } });
     try {
-      await other.run(["init"]);
+      await other.run(["init", "--template", "sample"]);
       const running = other.start(["daemon"]);
       await waitFor(() => fake.calls.length > 0);
       expect(fake.calls[0]?.desktopNotifier).toBe(notifier);
@@ -194,7 +194,7 @@ describe("9.1 aicoop daemon：前面で動かし、Ctrl+C で止める", () => {
   it("制御サーバーの本体を読み込めなければ、そう言って 1", async () => {
     const empty = createTestCli({ deps: { loadDaemonEntry: async () => null } });
     try {
-      await empty.run(["init"]);
+      await empty.run(["init", "--template", "sample"]);
       const r = await empty.run(["daemon"]);
       expect(r.code).toBe(1);
       expect(r.stderr).toContain("制御サーバーの本体を読み込めませんでした");
@@ -209,7 +209,7 @@ describe("9.1 aicoop daemon：前面で動かし、Ctrl+C で止める", () => {
       deps: { loadDaemonEntry: async () => fake.entry },
     });
     try {
-      await win.run(["init"]);
+      await win.run(["init", "--template", "sample"]);
       const running = win.start(["daemon"]);
       await waitFor(() => running.stderr.text.includes("起動しました"));
       expect(running.stderr.text).toContain("WSL2");
@@ -241,7 +241,7 @@ describe("9.1 aicoop start：裏で起動し、API が応答するまで待つ",
         },
       },
     });
-    await cli.run(["init"]);
+    await cli.run(["init", "--template", "sample"]);
   });
   afterEach(async () => {
     await spawned?.close();
@@ -295,7 +295,7 @@ describe("9.1 aicoop start：裏で起動し、API が応答するまで待つ",
       },
     });
     try {
-      await missing.run(["init"]);
+      await missing.run(["init", "--template", "sample"]);
       const r = await missing.run(["start"]);
       expect(r.code).toBe(1);
       expect(r.stderr).toContain("制御サーバーの本体を読み込めませんでした");
@@ -328,7 +328,7 @@ describe("9.1 aicoop start：裏で起動し、API が応答するまで待つ",
       },
     });
     try {
-      await crashing.run(["init"]);
+      await crashing.run(["init", "--template", "sample"]);
       const r = await crashing.run(["start"]);
       expect(r.code).toBe(1);
       expect(r.stderr).toContain("すぐに終わりました");
@@ -347,7 +347,7 @@ describe("9.1 aicoop start：裏で起動し、API が応答するまで待つ",
       },
     });
     try {
-      await silent.run(["init"]);
+      await silent.run(["init", "--template", "sample"]);
       const r = await silent.run(["start"]);
       expect(r.code).toBe(1);
       expect(r.stderr).toContain("応答しません");
@@ -363,7 +363,7 @@ describe("9.1 aicoop stop：POST /shutdown で止め、止まるまで待つ", (
   beforeEach(async () => {
     alive = true;
     cli = createTestCli({ deps: { isProcessAlive: () => alive } });
-    await cli.run(["init"]);
+    await cli.run(["init", "--template", "sample"]);
   });
   afterEach(() => cli.cleanup());
 
@@ -422,7 +422,7 @@ describe("9.1 aicoop image build：buildImage でイメージを作る（5.1.8�
         },
       },
     });
-    await cli.run(["init"]);
+    await cli.run(["init", "--template", "sample"]);
     useVm(cli.home);
   });
   afterEach(() => cli.cleanup());
@@ -474,7 +474,7 @@ describe("9.1 aicoop image build：buildImage でイメージを作る（5.1.8�
   it("Windows では作れない（WSL2 を案内。1）", async () => {
     const win = createTestCli({ platform: "win32" });
     try {
-      await win.run(["init"]);
+      await win.run(["init", "--template", "sample"]);
       const r = await win.run(["image", "build"]);
       expect(r.code).toBe(1);
       expect(r.stderr).toContain("WSL2");

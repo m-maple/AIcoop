@@ -271,4 +271,26 @@ CREATE TABLE conversation_turns (
 );
 CREATE INDEX conversation_turns_conversation ON conversation_turns (conversation_id, message_id);
 `,
+  // 版8（P4）：CEO の組織の提案（5.11 の7・7.2・D-65）と、案を出した会話・案を知らせる会話の発言（D-98）
+  `
+CREATE TABLE org_proposals (
+  id TEXT PRIMARY KEY NOT NULL,
+  task_id TEXT NOT NULL,
+  run_id TEXT,
+  thread TEXT NOT NULL,
+  conversation_id TEXT,
+  reason TEXT NOT NULL,
+  changes TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  status TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  decided_at TEXT,
+  decided_by TEXT
+);
+CREATE INDEX org_proposals_status ON org_proposals (status, created_at);
+CREATE INDEX org_proposals_task ON org_proposals (task_id);
+
+ALTER TABLE conversation_messages ADD COLUMN proposal_id TEXT;
+`,
 ];

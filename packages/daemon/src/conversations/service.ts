@@ -27,6 +27,7 @@ import {
   type CreateConversationRequest,
   type GetConversationResponse,
   type ListConversationMessagesResponse,
+  type OrgProposalView,
   type PostConversationMessageRequest,
   type PostConversationMessageResponse,
   type StopConversationResponse,
@@ -52,6 +53,7 @@ import {
   messageRecipients,
 } from "../db/conversations.ts";
 import { type StateDb, writeTransaction } from "../db/open.ts";
+import { getOrgProposal, toOrgProposalView } from "../db/org-proposals.ts";
 import {
   cancelTask,
   createTask,
@@ -137,6 +139,26 @@ export interface ConversationService {
   subscribe(id: string, listener: ConversationListener): () => void;
   /** 実行からの出来事（RunEnvironment.onChatEvent） */
   runEvent(taskId: string, event: ChatRunEvent): void;
+  /**
+   * 組織の提案を会話に知らせる（D-98）：`proposal_id` つきの system の発言を足し、`message` と `proposal` を流す。
+   * 会話がなければ undefined
+   */
+  noticeProposal(
+    conversationId: string,
+    proposal: OrgProposalView,
+    body: string,
+    memberId: string | null,
+  ): ConversationMessage | undefined;
+  /**
+   * 会話の CEO のターンを作る（決まった案の知らせ。D-98）。元の発言は `messageId`（system の発言）。
+   * 会話がない・CEO を動かせない・会話の上限・終わっていないターンの上限なら undefined（作らない）
+   */
+  systemTurn(
+    conversationId: string,
+    memberId: string,
+    purpose: string,
+    messageId: string,
+  ): Task | undefined;
   /** つないでいる SSE の数（テスト・状態の表示） */
   streams(): number;
   /** 止めるとき：つなぎをすべて閉じる */
@@ -167,6 +189,7 @@ export function toMessageView(m: ConversationMessage): ConversationMessageView {
     to: messageRecipients(m),
     reply_to: m.replyTo,
     task_id: m.taskId,
+    proposal_id: m.proposalId,
     created_at: m.createdAt,
   };
 }
@@ -571,9 +594,21 @@ export function createConversationService(
       }
       const messages = listConversationMessages(db, conversation.id, opts);
       const owners = messages.filter((m) => m.author === "owner").map((m) => m.id);
+      const proposalIds = [
+        ...new Set(messages.flatMap((m) => (m.proposalId === null ? [] : [m.proposalId]))),
+      ];
+      // 案を知らせる system の発言から作ったターン（D-98）も返す
+      const turnSources = [
+        ...owners,
+        ...messages.filter((m) => m.author === "system" && m.proposalId !== null).map((m) => m.id),
+      ];
       return {
         messages: messages.map(toMessageView),
-        turns: listConversationTurns(db, conversation.id, owners).map(toTurnView),
+        turns: listConversationTurns(db, conversation.id, turnSources).map(toTurnView),
+        proposals: proposalIds
+          .map((id) => getOrgProposal(db, id))
+          .filter((p) => p !== undefined)
+          .map(toOrgProposalView),
       };
     },
 
@@ -728,6 +763,63 @@ export function createConversationService(
       } catch (error) {
         logger.warn({ err: error, task: taskId }, "会話のターンの出来事を扱えませんでした");
       }
+    },
+
+    noticeProposal(conversationId, proposal, body, memberId) {
+      if (getConversation(db, conversationId) === undefined) return undefined;
+      const message = addConversationMessage(db, {
+        conversationId,
+        author: "system",
+        memberId,
+        body: truncateChars(cleanDisplayText(body), CONVERSATION_LIMITS.replyChars),
+        proposalId: proposal.id,
+      });
+      emit(conversationId, { event: "message", data: toMessageView(message) });
+      emit(conversationId, { event: "proposal", data: proposal });
+      return message;
+    },
+
+    systemTurn(conversationId, memberId, purpose, messageId) {
+      const conversation = getConversation(db, conversationId);
+      if (conversation === undefined) return undefined;
+      const check = options.canRun(memberId);
+      if (!check.ok) return undefined;
+      const config = options.config();
+      const created = writeTransaction(db, () => {
+        if (
+          countConversationMessages(db, conversationId) >=
+            CONVERSATION_LIMITS.messagesPerConversation ||
+          activeConversationTurns(db, conversationId).length >= CONVERSATION_LIMITS.activeTurns
+        ) {
+          return undefined;
+        }
+        const task = createTask(
+          db,
+          {
+            memberId: check.member.id,
+            groupId: check.member.group.id,
+            triggerKind: "chat",
+            thread: conversationThread(conversationId),
+            purpose,
+            context: "",
+            contextUntrusted: false,
+            doneWhen: CHAT_DONE_WHEN,
+            timeoutMinutes: timeoutMinutesFor(config),
+          },
+          { actor: "system" },
+        );
+        addConversationTurn(db, {
+          taskId: task.id,
+          conversationId,
+          messageId,
+          memberId: check.member.id,
+        });
+        return task;
+      });
+      if (created === undefined) return undefined;
+      options.taskCreated();
+      emitTurn(created.id);
+      return created;
     },
 
     streams: () => total,

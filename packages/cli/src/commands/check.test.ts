@@ -10,7 +10,7 @@ import { useVm } from "../testing/template.ts";
 let cli: TestCli;
 beforeEach(async () => {
   cli = createTestCli();
-  await cli.run(["init", "--name", "テスト商会"]);
+  await cli.run(["init", "--template", "sample", "--name", "テスト商会"]);
 });
 afterEach(() => cli.cleanup());
 
@@ -110,7 +110,7 @@ describe("aicoop check の「準備の確認」（エラーにはしない）", 
       },
     });
     try {
-      await c.run(["init", "--name", "テスト商会"]);
+      await c.run(["init", "--template", "sample", "--name", "テスト商会"]);
       const r = await c.run(["check", "--json"]);
       const items = JSON.parse(r.stdout).readiness as { id: string; ok: boolean; hint?: string }[];
       expect(items.find((x) => x.id === "secret:github")?.ok).toBe(true);
@@ -133,7 +133,7 @@ describe("aicoop check の「準備の確認」（エラーにはしない）", 
         }),
       },
     });
-    await cli.run(["init", "--name", "テスト商会"]);
+    await cli.run(["init", "--template", "sample", "--name", "テスト商会"]);
     const r = await cli.run(["check"]);
     expect(r.stdout).toMatch(/✓ 公式の Claude Code に/);
   });
@@ -199,7 +199,7 @@ describe("aicoop check の「準備の確認」（エラーにはしない）", 
     const run = async (mode: string | null) => {
       const c = createTestCli({ deps: { isWsl: () => true, wslNetworkingMode: () => mode } });
       try {
-        await c.run(["init", "--name", "テスト商会"]);
+        await c.run(["init", "--template", "sample", "--name", "テスト商会"]);
         writeFileSync(join(c.home, "host_tools.yaml"), tool);
         const r = await c.run(["check", "--json"]);
         const items = JSON.parse(r.stdout).readiness as {
@@ -243,7 +243,7 @@ describe("aicoop check の「準備の確認」（エラーにはしない）", 
   it("Windows では、WSL2 の中で動かすように言う", async () => {
     const win = createTestCli({ platform: "win32" });
     try {
-      await win.run(["init"]);
+      await win.run(["init", "--template", "sample"]);
       const r = await win.run(["check"]);
       expect(r.code).toBe(0);
       expect(r.stdout).toContain("WSL2");
@@ -259,7 +259,7 @@ describe("aicoop check の「準備の確認」（エラーにはしない）", 
     expect(r.stdout).toContain("qemu-system-x86_64");
     const ok = createTestCli({ deps: { canAccess: () => true, which: (c) => `/usr/bin/${c}` } });
     try {
-      await ok.run(["init"]);
+      await ok.run(["init", "--template", "sample"]);
       useVm(ok.home);
       const r2 = await ok.run(["check", "--json"]);
       const items = JSON.parse(r2.stdout).readiness as { id: string; ok: boolean }[];
@@ -279,7 +279,7 @@ describe("aicoop check の「準備の確認」（エラーにはしない）", 
       deps: { canAccess: () => true, which: (c) => (c === "lz4" ? null : `/usr/bin/${c}`) },
     });
     try {
-      await some.run(["init"]);
+      await some.run(["init", "--template", "sample"]);
       useVm(some.home);
       const items = JSON.parse((await some.run(["check", "--json"])).stdout).readiness as {
         id: string;
@@ -297,7 +297,7 @@ describe("aicoop check の「準備の確認」（エラーにはしない）", 
     }
     const all = createTestCli({ deps: { canAccess: () => true, which: (c) => `/usr/bin/${c}` } });
     try {
-      await all.run(["init"]);
+      await all.run(["init", "--template", "sample"]);
       useVm(all.home);
       const items = JSON.parse((await all.run(["check", "--json"])).stdout).readiness as {
         id: string;

@@ -38,7 +38,9 @@ import {
   type HostToolManager,
   HostToolNotManagedError,
 } from "../host-tools/manager.ts";
+import type { OrgService } from "../org/service.ts";
 import type { AicoopPaths } from "../paths.ts";
+import { getOrgTool, proposeOrgChangeTool } from "./org-tools.ts";
 import { hasUnsafeChar } from "./report-result.ts";
 import type { GatewayTool, GatewayToolResult } from "./server.ts";
 
@@ -58,7 +60,15 @@ const EXECUTIVES = "executives";
 /** CEO の役職に見せる道具の名前（report_result を除く。5.11 の3） */
 export function ceoToolNamesFor(roleId: string): string[] {
   return roleId === "ceo"
-    ? ["assign_task", "get_status", "read_task_result", "start_host_tool", "stop_host_tool"]
+    ? [
+        "assign_task",
+        "get_status",
+        "read_task_result",
+        "get_org",
+        "propose_org_change",
+        "start_host_tool",
+        "stop_host_tool",
+      ]
     : [];
 }
 
@@ -85,6 +95,10 @@ export interface CeoToolsContext {
    * ファイルの中身を読まない。なければ、動いているものとして扱う（拒否側）
    */
   readonly groupBusy?: (groupId: string) => boolean;
+  /** この実行の ID（実行を作ったあとに決まる。組織の提案に残す） */
+  readonly runId?: () => string | null;
+  /** 組織（get_org・propose_org_change。5.11 の7、D-99）。なければ not_allowed */
+  readonly org?: () => OrgService | undefined;
   readonly logger?: Logger;
 }
 
@@ -109,6 +123,8 @@ export function ceoTools(ctx: CeoToolsContext): GatewayTool[] {
     assignTaskTool(ctx),
     getStatusTool(ctx),
     readTaskResultTool(ctx),
+    getOrgTool(ctx),
+    proposeOrgChangeTool(ctx),
     hostToolTool(ctx, "start"),
     hostToolTool(ctx, "stop"),
   ];

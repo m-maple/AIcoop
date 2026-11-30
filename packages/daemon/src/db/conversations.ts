@@ -118,6 +118,8 @@ export interface NewMessageInput {
   readonly replyTo?: string | null;
   readonly taskId?: string | null;
   readonly actor?: string | null;
+  /** system の発言が知らせる組織の提案（D-98） */
+  readonly proposalId?: string | null;
 }
 
 /** 発言を足し、会話の last_message_at を進める */
@@ -137,6 +139,9 @@ export function addConversationMessage(db: StateDb, input: NewMessageInput): Con
   if (input.taskId != null && !isId(input.taskId, "task")) {
     throw new TypeError("task_id はタスクの ID（t_...）にしてください");
   }
+  if (input.proposalId != null && !isId(input.proposalId, "proposal")) {
+    throw new TypeError("proposal_id は組織の提案の ID（o_...）にしてください");
+  }
   const now = db.now().toISOString();
   const row: ConversationMessage = {
     id: newId("message", db.now().getTime()),
@@ -149,6 +154,7 @@ export function addConversationMessage(db: StateDb, input: NewMessageInput): Con
     taskId: input.taskId ?? null,
     actor: input.actor ?? null,
     createdAt: now,
+    proposalId: input.proposalId ?? null,
   };
   db.orm.insert(conversationMessages).values(row).run();
   db.orm

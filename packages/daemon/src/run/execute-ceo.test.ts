@@ -213,7 +213,7 @@ describe("5.11 の2：CEO（box: none）をホストで動かす", () => {
 });
 
 describe("5.11 の3・5.3.3：CEO の道具", () => {
-  it("CEO に見せるのは report_result・assign_task・get_status・read_task_result だけ", async () => {
+  it("CEO に見せるのは report_result・assign_task・get_status・read_task_result・get_org・propose_org_change だけ（D-99）", async () => {
     let tools: string[] = [];
     await runCeo(async (claude) => {
       tools = await claude.listTools();
@@ -223,7 +223,9 @@ describe("5.11 の3・5.3.3：CEO の道具", () => {
     expect(tools.sort()).toEqual(
       [
         "assign_task",
+        "get_org",
         "get_status",
+        "propose_org_change",
         "read_task_result",
         "report_result",
         "start_host_tool",
@@ -271,7 +273,13 @@ describe("5.11 の3・5.3.3：CEO の道具", () => {
     };
     const task = t.queueTask({ memberId: "dev-implementer" });
     await startRun(t.env, { taskId: task.id, config: t.config }).done;
-    for (const name of ["assign_task", "get_status", "read_task_result"]) {
+    for (const name of [
+      "assign_task",
+      "get_status",
+      "read_task_result",
+      "get_org",
+      "propose_org_change",
+    ]) {
       expect(tools).not.toContain(name);
     }
     expect(call).not.toBeNull();
@@ -643,7 +651,9 @@ describe("5.11：本物の箱なしのドライバーと、偽の claude（ホ�
       expect(mcp.list.body.result.tools.map((x) => x.name).sort()).toEqual(
         [
           "assign_task",
+          "get_org",
           "get_status",
+          "propose_org_change",
           "read_task_result",
           "report_result",
           "start_host_tool",

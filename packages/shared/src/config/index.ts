@@ -17,7 +17,9 @@ export {
 export { checkCronSchedule, nextCronRun } from "./cron.ts";
 export {
   DEFAULT_COMPANY_NAME,
+  INIT_TEMPLATE_KINDS,
   type InitTemplateFile,
+  type InitTemplateKind,
   type InitValues,
   initTemplateFiles,
   renderInitTemplate,

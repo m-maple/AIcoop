@@ -1,0 +1,22 @@
+export { checkOrgReason, type ParseOrgChangesResult, parseOrgChanges } from "./parse.ts";
+export {
+  memberPromptPath,
+  type OrgFileTexts,
+  type OrgFileWrites,
+  renderOrgChanges,
+  rolePromptPath,
+} from "./render.ts";
+export {
+  CEO_GROUP,
+  CEO_ROLE,
+  checkOrgScope,
+  EXECUTIVES_GROUP,
+  MANAGER_ROLE,
+  type OrgActor,
+  type OrgScopeContext,
+  PROTECTED_GROUPS,
+  PROTECTED_ROLES,
+} from "./scope.ts";
+export { permissionView, type SummarizeOrgInput, summarizeOrgChanges } from "./summary.ts";
+export { buildOrgView, type OrgViewOptions, orgCatalog, warningsForMember } from "./view.ts";
+export { OrgYamlError } from "./yaml-edit.ts";

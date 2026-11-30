@@ -83,7 +83,8 @@ git clone https://github.com/raporapo/AIcoop.git && cd AIcoop
 pnpm install
 alias aicoop="node $PWD/packages/cli/bin/aicoop.ts"   # または、リポジトリの中で pnpm aicoop <コマンド>
 
-aicoop init --name "サンプル商会"   # ~/.aicoop に雛形を作る。次にすることが番号つきで出ます
+aicoop init --name "サンプル商会" --template sample   # ~/.aicoop に例の会社（開発部・営業部）の雛形を作る。次にすることが番号つきで出ます
+#   （--template を書かなければ CEO だけの会社。aicoop ceo で CEO と話しながら、部署・役職・社員を一緒に作る）
 # ~/.aicoop/groups.yaml の your-org を、自分の GitHub のユーザー名か組織名に書き換える
 aicoop login                        # 公式の Claude Code で、AI 社員専用のログインをする（~/.aicoop/claude で claude auth login を動かすだけ。トークンは AIcoop に来ない）
 sudo apt install gh && gh auth login # GitHub にログインする（GitHub CLI。AIcoop はこのログインを使い、トークンは写さない）

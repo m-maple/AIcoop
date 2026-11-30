@@ -39,10 +39,11 @@ export const COMMANDS: readonly CommandDef[] = [
     name: "init",
     section: "setup",
     summary: "~/.aicoop に会社の雛形を作る",
-    usage: ["init [--name <会社名>]", "init --only-missing"],
+    usage: ["init [--name <会社名>] [--template ceo|sample]", "init --only-missing"],
     description: [
       "設定ファイル（aicoop.yaml・groups.yaml・roles.yaml・members.yaml・triggers.yaml・prompts/）と",
       ".gitignore、data/・logs/・runtime/・state/holds/ を作り、会社の ID を発行します。",
+      "既定は CEO だけの会社です。CEO と話しながら、部署・役職・社員を一緒に作っていきます（aicoop ceo）。",
       "すでに設定があるときは、何も上書きせずに止まります。",
     ],
     options: [
@@ -54,6 +55,13 @@ export const COMMANDS: readonly CommandDef[] = [
           "承認アプリに出す会社の名前（既定：わたしの会社。あとで aicoop.yaml で変えられます）",
       },
       {
+        name: "template",
+        type: "string",
+        value: "ceo|sample",
+        description:
+          "雛形の種類。ceo は CEO だけの会社（既定）、sample は例の会社（開発部・営業部）",
+      },
+      {
         name: "only-missing",
         type: "boolean",
         description: "すでにあるファイルはそのままにして、足りない雛形のファイルだけを作る",
@@ -62,7 +70,8 @@ export const COMMANDS: readonly CommandDef[] = [
     ],
     positionals: [],
     examples: [
-      { command: 'init --name "サンプル商会"', note: "会社を作る" },
+      { command: 'init --name "サンプル商会"', note: "CEO だけの会社を作る" },
+      { command: "init --template sample", note: "例の会社（開発部・営業部）を作る" },
       { command: "init --only-missing", note: "消してしまった雛形のファイルだけを作り直す" },
       { command: "--home ./my-company init", note: "~/.aicoop 以外の場所に作る" },
     ],

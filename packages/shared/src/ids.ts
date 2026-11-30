@@ -22,6 +22,8 @@ export const ID_PREFIXES = {
   conversation: "v_",
   /** 会話の発言（5.17・D-95） */
   message: "m_",
+  /** CEO の組織の提案（5.11 の7・7.2 の org_proposals） */
+  proposal: "o_",
 } as const;
 
 export type IdKind = keyof typeof ID_PREFIXES;

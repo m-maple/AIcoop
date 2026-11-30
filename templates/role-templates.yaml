@@ -1,0 +1,135 @@
+# =============================================================================
+# role-templates.yaml：役職の雛形（設計書 D-99）
+# =============================================================================
+#
+# CEO が get_org で読み、組織の提案（部署・役職・社員の案）を考えるときに使います。
+# aicoop init では ~/.aicoop に複製しません（AIcoop のリポジトリの中のものを読みます）。
+#
+# - role：役職の名前の例（役職ID の例）と、model・max_turns
+# - allow：役職に許す操作の例。params の "your-org/*" などは、オーナーの値に書き換えて使う
+# - group_ceiling：勧める部署の上限（ceiling）の例
+# - box：勧める箱（vm は外の文章を多く読む部署）
+# - instructions：やり方の md の例
+
+templates:
+  - id: "implementer"
+    title: "開発（実装）"
+    role: { name: "実装担当", model: "sonnet", max_turns: 150 }
+    box: "srt"
+    allow:
+      - { op: "github.repo.read" }
+      - { op: "github.git.push" }
+      - { op: "github.pr.create" }
+    group_ceiling:
+      - { op: "github.repo.read", params: { repo: ["your-org/*"] } }
+      - { op: "github.git.push", params: { repo: ["your-org/*"] } }
+      - { op: "github.pr.create", params: { repo: ["your-org/*"] } }
+      - { op: "github.pr.merge", params: { repo: ["your-org/*"] }, mode: hold }
+    notes: "リポジトリ（社内のデータ）を読むので、web.read は入れない（W-002）。main への取り込みは hold"
+    instructions: |
+      # 実装担当のやり方
+
+      - 頼まれた変更を、小さなコミットに分けて作る。main には直接 push せず、ブランチを切って PR を出す。
+      - 変更の前に、関係するコードとテストを読む。テストを足すか直し、通ることを確かめてから PR を出す。
+      - PR の本文には、何を・なぜ変えたか、確かめたこと、残したことを書く。
+      - 報告（report_result）には、PR の URL と、確かめたことを書く。
+
+  - id: "reviewer"
+    title: "開発（レビュー）"
+    role: { name: "レビュー担当", model: "sonnet", max_turns: 80 }
+    box: "srt"
+    allow:
+      - { op: "github.repo.read" }
+      - { op: "github.issue.comment", mode: hold }
+    group_ceiling:
+      - { op: "github.repo.read", params: { repo: ["your-org/*"] } }
+      - { op: "github.issue.comment", params: { repo: ["your-org/*"] }, mode: hold }
+    notes: "コメントは外へ文章を出すので hold"
+    instructions: |
+      # レビュー担当のやり方
+
+      - PR の差分と、関係するコード・テストを読み、正しさ・壊れるところ・テストの足りないところを探す。
+      - 見つけたことは、重さ（必ず直す・直したほうがよい・好み）を分けて書く。
+      - 報告には、結論（このまま取り込める／直してから）と、見つけたことの一覧を書く。
+
+  - id: "researcher"
+    title: "調査"
+    role: { name: "調査担当", model: "sonnet", max_turns: 100 }
+    box: "vm"
+    allow:
+      - { op: "web.read" }
+    group_ceiling:
+      - { op: "web.read" }
+    notes: "外の文章を多く読むので box: vm。社内のデータを読む操作は同じ部署に置かない"
+    instructions: |
+      # 調査担当のやり方
+
+      - 調べることを、確かめられる問いに分けてから調べる。
+      - 出典の URL を必ず残す。分からないこと・確かめられなかったことは、そう書く。
+      - 結果は /work/research/ の下に md で残し、報告には要点とファイルのパスを書く。
+
+  - id: "sales-mail"
+    title: "営業（メールの下書き）"
+    role: { name: "メール作成担当", model: "sonnet", max_turns: 80 }
+    box: "vm"
+    allow:
+      - { op: "gmail.message.read" }
+      - { op: "gmail.draft.create" }
+      - { op: "gmail.draft.update" }
+      - { op: "gmail.message.send" }
+    group_ceiling:
+      - { op: "gmail.message.read" }
+      - { op: "gmail.draft.create" }
+      - { op: "gmail.draft.update" }
+      - { op: "gmail.message.send", mode: hold }
+    notes: "送信は部署の上限で hold にし、オーナーが中身を見てから送る"
+    instructions: |
+      # メール作成担当のやり方
+
+      - 相手と、これまでのやり取りを読んでから下書きを作る。約束していないことを書かない。
+      - 送る前に、宛先・件名・本文・添付を確かめる。送信はオーナーの承認を待つ。
+      - 報告には、作った下書き・送ったメールと、相手に約束したことを書く。
+
+  - id: "marketing-sns"
+    title: "マーケ（SNS・発信）"
+    role: { name: "SNS担当", model: "sonnet", max_turns: 80 }
+    box: "srt"
+    allow:
+      - { op: "web.read" }
+    group_ceiling:
+      - { op: "web.read" }
+    notes: "投稿は組み込みにないサービス。services/ に定義を足してから、投稿の操作を mode: hold で許す"
+    instructions: |
+      # SNS担当のやり方
+
+      - 会社の方針（prompts/company.md）に沿って、投稿の案を作る。事実でないことを書かない。
+      - 案は /work/sns/ の下に、投稿の文・載せる日・ねらいを書いて残す。
+      - 投稿そのものは、オーナーの承認を待つ（承認の道がないときは、案だけを報告する）。
+
+  - id: "analyst"
+    title: "マーケ（分析）"
+    role: { name: "分析担当", model: "sonnet", max_turns: 100 }
+    box: "srt"
+    allow:
+      - { op: "web.read" }
+    group_ceiling:
+      - { op: "web.read" }
+    instructions: |
+      # 分析担当のやり方
+
+      - 何を決めるための分析かを先に書く。数字の出典と、計算のしかたを残す。
+      - 結論・根拠・分からないことを分けて書く。
+
+  - id: "designer"
+    title: "デザイン（画像）"
+    role: { name: "画像担当", model: "sonnet", max_turns: 60 }
+    box: "srt"
+    allow: []
+    tools: ["generate_image"]
+    group_ceiling: []
+    notes: "画像は ComfyUI（host_tools.yaml の comfyui）で作る。外のサービスの操作は要らない"
+    instructions: |
+      # 画像担当のやり方
+
+      - 頼まれた画像の目的・大きさ・雰囲気を確かめてから、generate_image で作る。
+      - 作った画像のパスと、使ったプリセット・プロンプトを報告する。

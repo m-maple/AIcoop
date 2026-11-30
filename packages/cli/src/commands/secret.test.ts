@@ -12,7 +12,7 @@ const PEM =
 let cli: TestCli;
 beforeEach(async () => {
   cli = createTestCli();
-  await cli.run(["init"]);
+  await cli.run(["init", "--template", "sample"]);
 });
 afterEach(() => cli.cleanup());
 
