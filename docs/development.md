@@ -808,7 +808,7 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | LW-4 | 10秒に1つ | 種類（Claude・GitHub）ごとに、最後に開いた時刻から10秒は `busy`（`409 invalid_state`）。時計が戻ったときは開ける | 二度押しで窓が重ならないように |
 | LW-5 | 画面 | `LoginWindowButton`（`SetupScreen.tsx`）。`opened` なら3秒ごとに `GET /setup`（10分まで）、済んだら `setup-github-heading`・`setup-image-heading` にフォーカス（`h2` に `tabIndex=-1`）。今までの手順の表示と「確かめる」のボタンはそのまま残す | 承認アプリの作り直し（D-100〜D-104）とぶつけない |
 | LW-6 | AppArmor の確かめ（`os:userns`） | `ReadinessHost.readText`（daemon は `readSmallText`、CLI は `CliDeps.readSystemText`。どちらも 4 KiB まで、読めなければ null）で、`/proc/sys/kernel/apparmor_restrict_unprivileged_userns`・`/sys/module/apparmor/parameters/enabled`・`/etc/apparmor.d/bwrap-userns-restrict`・`/etc/apparmor.d/disable/bwrap-userns-restrict` だけを読む。srt の部署があり Linux のときだけ。`readText` のないホストでは項目を出さない | コマンド（`bwrap` など）を動かさない。CI（ubuntu-latest）で要った2つの外し方（`ci.yml`）と同じものを案内する |
-| LW-7 | 本物での確かめ | 開発機（Windows 11・WSL2）で、WSL の一時フォルダに clone したものから `defaultLoginTerminal` で窓を開く道を1回だけ動かした（PR の本文に結果）。オーナーの `~/AIcoop`・`~/.aicoop` には触っていない。本物のログインはしていない | オーナーの環境を変えない |
+| LW-7 | 本物での確かめ | 開発機（Windows 11・WSL2 の Ubuntu、2026-12-01）で、WSL の一時フォルダに展開したこのブランチから、本物の `selectLoginTerminal`（`WSL_DISTRO_NAME`・ユーザー名・`cmd.exe` の場所）で選んだ `cmd.exe /d /c start wsl.exe -d Ubuntu -u kaede --cd ~ -e …` を `spawnLoginTerminal` で起こし（`setsid` で切り離した node から。node はすぐ終わる）、Windows ターミナルの窓が開いて、その中の WSL のプロセスが `kaede` で動くことを確かめた。窓の中のコマンドは `aicoop login --pause` でなく `sleep 20` に替えた（本物のログインをしない・オーナーの `~/AIcoop`・`~/.aicoop` に触らない）。20秒で窓は閉じた。オーナーの PC で、本物の `aicoop login --pause` の窓からログインすることは、まだ確かめていない | オーナーの環境を変えない |
 
 ### 会話（D-92〜D-95）
 
