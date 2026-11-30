@@ -70,6 +70,7 @@ import {
   MAX_CEO_MESSAGE_CHARS,
   MAX_CONFIG_CHANGE_BODY_BYTES,
   type ReloadResponse,
+  type RestartResponse,
   type RunningBoxView,
   type ShutdownInfoResponse,
   type ShutdownResponse,
@@ -115,7 +116,8 @@ export interface ApiControl {
   /** タスクを作ったあと（順番待ちを見直す） */
   taskCreated(): void;
   handleFor(taskId: string): RunHandle | undefined;
-  reload():
+  /** 読み直す（D-111。actor は監査ログ `config.load` の者） */
+  reload(actor: `owner:${string}`):
     | {
         readonly ok: true;
         readonly warnings: readonly ConfigIssue[];
@@ -133,6 +135,22 @@ export interface ApiControl {
   ): { readonly wsl_distro: string | null };
   /** 「止める」の確かめの窓に出すこと（D-74） */
   shutdownInfo(): ShutdownInfoResponse;
+  /**
+   * 起動し直す（5.16 の2、D-112・D-113）：設定を読み直せるかを確かめ、監査ログ `daemon.restart` を書き、
+   * 応答を返したあとで止め始める。止まったら新しい制御サーバーを起こす。`issueLoginToken` なら
+   * `runtime/restart-login.json` を書いてトークンを返す
+   */
+  restart(
+    actor: `owner:${string}`,
+    issueLoginToken: boolean,
+  ):
+    | { readonly ok: true; readonly login_token: string | null; readonly port: number }
+    | {
+        readonly ok: false;
+        readonly reason: "config_invalid";
+        readonly issues: readonly ConfigIssue[];
+      }
+    | { readonly ok: false; readonly reason: "invalid_state"; readonly message: string };
   /** 端末の登録・ログイン・承認の署名（5.8） */
   readonly approvals: ApprovalService;
   /** 承認アプリの静的ファイル（packages/approver/dist） */
@@ -382,6 +400,23 @@ async function readJson(c: Context): Promise<unknown> {
     return JSON.parse(raw);
   } catch {
     throw invalid("本文を JSON として読めません");
+  }
+}
+
+/**
+ * 本文は {} か空（止める・起動し直す・読み直す。D-74・D-111・D-112）。今までの CLI・テストは本文なしで送るので、
+ * 本文も Content-Type もなければ通す。ほかは 400（JSON でなければ 415）
+ */
+async function requireEmptyBody(c: Context): Promise<void> {
+  if ((c.req.header("content-length") ?? "0") === "0" && !c.req.header("content-type")) return;
+  const body = await readJson(c);
+  if (
+    typeof body !== "object" ||
+    body === null ||
+    Array.isArray(body) ||
+    Object.keys(body).length > 0
+  ) {
+    throw invalid("本文は {} にしてください");
   }
 }
 
@@ -729,8 +764,11 @@ export function createApiApp(control: ApiControl): Hono {
     }
   });
 
-  api.post("/reload", requireBearer, (c) => {
-    const result = control.reload();
+  // 5.16 の2・D-111：読み直す。CLI の Bearer と PC のブラウザのセッション（中継は 404。クッキーの POST の
+  // Origin は authenticate が確かめる）
+  api.post("/reload", requirePcOwner, async (c) => {
+    await requireEmptyBody(c);
+    const result = control.reload(actorOf(c));
     if (!result.ok) {
       throw new ApiFailure(
         422,
@@ -781,24 +819,43 @@ export function createApiApp(control: ApiControl): Hono {
     return c.json(body);
   });
   api.post("/shutdown", requirePcOwner, async (c) => {
-    // 本文は {}（空でもよい：古い CLI・テストは本文なしで送る）
-    if ((c.req.header("content-length") ?? "0") !== "0" || c.req.header("content-type")) {
-      const body = await readJson(c);
-      if (
-        typeof body !== "object" ||
-        body === null ||
-        Array.isArray(body) ||
-        Object.keys(body).length > 0
-      ) {
-        throw invalid("本文は {} にしてください");
-      }
-    }
+    await requireEmptyBody(c);
     const fromBrowser = callerOf(c)?.kind !== "bearer";
     logger.info(
       fromBrowser ? "承認アプリから止めるよう頼まれました" : "API から止めるよう頼まれました",
     );
     const result = control.shutdown(actorOf(c), fromBrowser);
     const body: ShutdownResponse = { ok: true, wsl_distro: result.wsl_distro };
+    return c.json(body);
+  });
+
+  // 5.16 の2・D-112・D-113：起動し直す。受ける者は「止める」と同じ。ログインのトークンは、パスキーなしの
+  // セッションから呼んだときだけ出す（パスキーの端末はパスキーでログインし直す）
+  api.post("/restart", requirePcOwner, async (c) => {
+    await requireEmptyBody(c);
+    const caller = callerOf(c);
+    logger.info(
+      caller?.kind === "bearer"
+        ? "API から起動し直すよう頼まれました"
+        : "承認アプリから起動し直すよう頼まれました",
+    );
+    const result = control.restart(actorOf(c), caller?.kind === "local");
+    if (!result.ok) {
+      if (result.reason === "config_invalid") {
+        throw new ApiFailure(
+          422,
+          "config_invalid",
+          `設定にエラーがあるので、起動し直しません（${result.issues.length}件。いまの制御サーバーはそのまま動いています）`,
+          result.issues,
+        );
+      }
+      throw new ApiFailure(409, "invalid_state", result.message);
+    }
+    const body: RestartResponse = {
+      ok: true,
+      login_token: result.login_token,
+      port: result.port,
+    };
     return c.json(body);
   });
 

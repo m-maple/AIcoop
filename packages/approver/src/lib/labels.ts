@@ -183,6 +183,7 @@ export const AUDIT_KIND_LABELS: Readonly<Record<string, string>> = {
   "host_tool.state": "ホストの道具",
   "device.state": "端末",
   "daemon.stop": "制御サーバーの停止",
+  "daemon.restart": "制御サーバーの起動し直し",
   "memory.reset": "社員の記憶を消した",
   "memory.restore": "社員の記憶を戻した",
   checkpoint: "古い記録の削除（つながりの印）",

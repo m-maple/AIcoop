@@ -133,6 +133,35 @@ describe("9.1 aicoop daemon：前面で動かし、Ctrl+C で止める", () => {
     await plain.done;
   });
 
+  it("5.16 の2・D-112：起動し直すときに、aicoop start と同じ形（daemon --background、出力は logs/daemon-console.log）で新しい制御サーバーを起こすものを差し込む", async () => {
+    const spawned: Array<{ home: string; logFile: string }> = [];
+    const other = createTestCli({
+      deps: {
+        loadDaemonEntry: async () => fake.entry,
+        spawnDaemon: (home, logFile) => {
+          spawned.push({ home, logFile });
+          return { pid: 9999, exited: new Promise(() => undefined) };
+        },
+      },
+    });
+    try {
+      await other.run(["init"]);
+      const running = other.start(["daemon"]);
+      await waitFor(() => fake.calls.length > 0);
+      const relauncher = fake.calls[0]?.relauncher;
+      expect(relauncher).toBeDefined();
+      expect(spawned).toEqual([]);
+      relauncher?.relaunch();
+      expect(spawned).toEqual([
+        { home: other.home, logFile: join(other.home, "logs", "daemon-console.log") },
+      ]);
+      fake.shutdown();
+      expect((await running.done).code).toBe(0);
+    } finally {
+      other.cleanup();
+    }
+  });
+
   it("--background ならログを logs/ に（logToStdout: false）", async () => {
     const running = cli.start(["daemon", "--background"]);
     await waitFor(() => fake.calls.length > 0);
