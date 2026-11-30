@@ -372,8 +372,8 @@ export const COMMANDS: readonly CommandDef[] = [
     summary: "CEO に頼む（CEO が部署に仕事を振る）",
     usage: ['ceo "<メッセージ>" [--json]'],
     description: [
-      "CEO（部署 ceo の社員。設計書 5.11）に手動のタスクを作ります。CEO は頼みごとを部署に振り、",
-      "結果をまとめて報告します。CEO は承認・資格の付与・設定の変更はできません。",
+      "CEO（部署 ceo の社員。設計書 5.11）との会話に発言します（設計書 5.17。aicoop chat ceo と同じ会話）。",
+      "CEO は頼みごとを部署に振り、返事でまとめて伝えます。CEO は承認・資格の付与・設定の変更はできません。",
       "CEO が設定にいなければ、エラーになります。",
     ],
     options: [json("作ったタスク")],
@@ -385,8 +385,57 @@ export const COMMANDS: readonly CommandDef[] = [
       },
     ],
     examples: [{ command: 'ceo "来週の発表の準備を、部署に振って進めて"', note: "CEO に頼む" }],
-    related: ["tasks", "logs", "run"],
+    related: ["chat", "tasks", "logs", "run"],
     load: () => import("./commands/ceo.ts"),
+  },
+  {
+    name: "chat",
+    section: "work",
+    summary: "CEO・社員・部署の部屋と話す（返事を流して出す）",
+    usage: [
+      "chat [--json]",
+      "chat <社員ID|#部署ID> [--json]",
+      'chat <社員ID|#部署ID> "<発言>" [--new] [--json]',
+    ],
+    description: [
+      "オーナーと AI の社員1人（CEO を含む）の会話と、部署の部屋で話します（設計書 5.17）。",
+      "発言は、その相手のいちばん新しい会話（なければ作る。--new なら新しく作る）に足され、",
+      "返事の文と、使っている道具の名前が流れてきます。返事が届いたら終わります。",
+      "同じ会話では、社員は前の話の続きから返事をします。Ctrl+C で、そのターンを止めます。",
+      "部署の部屋では、@社員ID で呼んだ社員だけが発言を受け取ります（呼ばなければ部署の受け手）。",
+      "相手だけを書けば最近の発言を、何も書かなければ会話の一覧を出します。",
+    ],
+    options: [
+      {
+        name: "new",
+        type: "boolean",
+        description: "新しい会話を作って話す（前の話を引き継がない）",
+      },
+      json("会話の一覧・発言・返事"),
+    ],
+    positionals: [
+      {
+        name: "target",
+        required: false,
+        description: "話す相手：社員 ID（例：ceo）か、# を付けた部署 ID（例：#dev。部署の部屋）",
+      },
+      {
+        name: "message",
+        required: false,
+        description: '発言（4000文字まで。空白を含むときは "" で囲む）',
+      },
+    ],
+    examples: [
+      { command: 'chat ceo "一緒に会社を作ろう"', note: "CEO と話す" },
+      {
+        command: 'chat "#dev" "@dev-reviewer この PR を見て"',
+        note: "開発部の部屋でレビューAI を呼ぶ",
+      },
+      { command: "chat ceo", note: "CEO との最近の発言" },
+      { command: "chat", note: "会話の一覧" },
+    ],
+    related: ["ceo", "tasks", "logs"],
+    load: () => import("./commands/chat.ts"),
   },
   {
     name: "host-tool",

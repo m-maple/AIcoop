@@ -20,6 +20,14 @@ export interface RecordedRequest {
 export interface FakeResponse {
   readonly status?: number;
   readonly body?: unknown;
+  /**
+   * Server-Sent Events で返す（会話の流れ。5.17 の4）。`events` を書き、`keepOpen` なら閉じずに待つ
+   * （偽の daemon を閉じるときに切る）
+   */
+  readonly sse?: {
+    readonly events: readonly { readonly event: string; readonly data: unknown }[];
+    readonly keepOpen?: boolean;
+  };
 }
 
 export type Handler = (req: RecordedRequest) => FakeResponse | Promise<FakeResponse>;
@@ -77,6 +85,15 @@ export async function startFakeDaemon(
     const result: FakeResponse = handler
       ? await handler(recorded)
       : { status: 404, body: { error: "not_found", message: "見つかりません" } };
+    if (result.sse !== undefined) {
+      res.writeHead(result.status ?? 200, { "content-type": "text/event-stream" });
+      for (const e of result.sse.events) {
+        res.write(`event: ${e.event}\ndata: ${JSON.stringify(e.data)}\n\n`);
+      }
+      res.write(": ping\n\n");
+      if (result.sse.keepOpen !== true) res.end();
+      return;
+    }
     res.writeHead(result.status ?? 200, { "content-type": "application/json" });
     res.end(JSON.stringify(result.body ?? {}));
   });

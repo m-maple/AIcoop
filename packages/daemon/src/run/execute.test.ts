@@ -30,7 +30,7 @@ import { createTestRunEnv, TEST_ANTHROPIC_TOKEN, type TestRunEnv } from "../test
 import { BOX_ENV, claudeArgv } from "./claude-command.ts";
 import { createStartRun } from "./execute.ts";
 import { GUEST_PATHS, vmMounts } from "./mounts.ts";
-import type { RunHandle } from "./types.ts";
+import type { ChatRunEvent, RunHandle } from "./types.ts";
 
 const startRun = createStartRun({ stopWaitMs: 2000 });
 
@@ -1242,5 +1242,145 @@ describe("始められないときは、直し方の分かる日本語の error 
     const outcome = await start(task.id).done;
     expect(outcome.status).toBe("failed");
     expect(getTask(t.db, task.id)?.error).toMatch(/members\.yaml/);
+  });
+});
+
+describe("5.17 の3・4・D-92・D-93：会話のターンの実行", () => {
+  const REAL = "github_pat_REALVALUE0123456789";
+  const CLAUDE_TOKEN = `sk-ant-oat01-${"A".repeat(40)}`;
+  let events: { taskId: string; event: ChatRunEvent }[];
+  beforeEach(() => {
+    events = [];
+    t.env = { ...t.env, onChatEvent: (taskId, event) => events.push({ taskId, event }) };
+  });
+  const chatTask = (purpose = "README の直すところを教えて") =>
+    t.queueTask({
+      memberId: "dev-implementer",
+      triggerKind: "chat",
+      thread: "chat-v_01J0000000000000000000000A",
+      purpose,
+      doneWhen: "オーナーの発言に、返事の文で答えた",
+    });
+
+  it("report_result を呼ばずに 0 で終われば done で、最後の result の文を返事として渡し、result_summary にも残す", async () => {
+    let prompt = "";
+    let claudeMd = "";
+    t.driver.claude = async (claude) => {
+      prompt = claude.cmd[2] ?? "";
+      claudeMd = readFileSync(claude.hostPath("/home/agent/.claude/CLAUDE.md"), "utf8");
+      claude.emit(fakeEvents.init("chat-sess-1"));
+      claude.emit(fakeEvents.result({ result: "2か所あります。\n1. 見出し" }));
+      return 0;
+    };
+    const task = chatTask();
+    const outcome = await start(task.id).done;
+    expect(outcome.status).toBe("done");
+    expect(getTask(t.db, task.id)?.resultSummary).toBe("2か所あります。\n1. 見出し");
+    expect(prompt).toContain("# オーナーからの発言\nREADME の直すところを教えて\n");
+    expect(prompt).not.toContain("# 今回のタスク");
+    expect(claudeMd).toContain("## 会話の返し方");
+    expect(claudeMd).not.toContain("仕事は必ず `mcp__aicoop__report_result` で終えてください");
+    expect(events.map((e) => e.event.kind)).toEqual(["running", "finished"]);
+    expect(events.at(-1)?.event).toEqual({
+      kind: "finished",
+      status: "done",
+      reply: "2か所あります。\n1. 見出し",
+      error: null,
+    });
+  });
+
+  it("5.4.5：同じ会話のスレッドの2回目は、1回目のセッションの続き（--resume）", async () => {
+    t.driver.claude = (claude) => {
+      claude.emit(fakeEvents.init("chat-sess-2"));
+      claude.emit(fakeEvents.result({ result: "はい" }));
+      return 0;
+    };
+    await start(chatTask("1回目").id).done;
+    await start(chatTask("2回目").id).done;
+    const second = t.driver.lastBox.execCalls[0]?.cmd ?? [];
+    expect(second[second.indexOf("--resume") + 1]).toBe("chat-sess-2");
+  });
+
+  it("D-93 拒否：返事の文・道具の要約・返事に、本物の資格・仮の札・Claude のトークン・ゲートのトークンを出さず、道具の結果は流さない", async () => {
+    t.setSecret("github", "static_token", { token: REAL });
+    let gatewayToken = "";
+    t.driver.claude = async (claude) => {
+      const mcp = JSON.parse(readFileSync(claude.hostPath("/etc/aicoop/mcp.json"), "utf8"));
+      gatewayToken = String(mcp.mcpServers.aicoop.headers.Authorization).slice("Bearer ".length);
+      const placeholder = "GONDOLIN_SECRET_0123456789abcdef";
+      const leak = `${REAL} ${placeholder} ${CLAUDE_TOKEN} ${gatewayToken}`;
+      claude.emit(fakeEvents.init("chat-sess-3"));
+      claude.emit({
+        type: "assistant",
+        message: {
+          content: [
+            { type: "text", text: `見つけました：${leak}\u001b[2J` },
+            {
+              type: "tool_use",
+              name: "Bash",
+              input: { command: `curl -H "Authorization: ${REAL}" https://api.github.com` },
+            },
+          ],
+        },
+      });
+      claude.emit({
+        type: "user",
+        message: { content: [{ type: "tool_result", content: "道具の結果の中身" }] },
+      });
+      claude.emit(fakeEvents.result({ result: `終わりました ${leak}` }));
+      return 0;
+    };
+    const task = chatTask();
+    expect((await start(task.id).done).status).toBe("done");
+    expect(gatewayToken).toMatch(/^[A-Za-z0-9_-]{20,}$/);
+    const shown = JSON.stringify(events);
+    for (const secret of [
+      REAL,
+      CLAUDE_TOKEN,
+      gatewayToken,
+      "0123456789abcdef",
+      "道具の結果の中身",
+    ]) {
+      expect(shown).not.toContain(secret);
+    }
+    expect(shown).not.toContain("\u001b");
+    const text = events.find((e) => e.event.kind === "text")?.event;
+    expect(text).toMatchObject({ kind: "text", text: expect.stringContaining("見つけました") });
+    expect(text && "text" in text ? text.text : "").toContain("****");
+    expect(events.find((e) => e.event.kind === "tool")?.event).toMatchObject({
+      kind: "tool",
+      name: "Bash",
+      summary: expect.stringContaining("curl"),
+    });
+    expect(getTask(t.db, task.id)?.resultSummary).not.toContain(REAL);
+  });
+
+  it("失敗したターンは failed で、理由つきの finished を渡す（返事はない）", async () => {
+    t.driver.claude = (claude) => {
+      claude.emit(fakeEvents.init("chat-sess-4"));
+      claude.emit(
+        fakeEvents.result({ is_error: true, subtype: "error_during_execution", result: "" }),
+      );
+      return 1;
+    };
+    const task = chatTask();
+    expect((await start(task.id).done).status).toBe("failed");
+    expect(events.at(-1)?.event).toMatchObject({
+      kind: "finished",
+      status: "failed",
+      reply: null,
+      error: expect.stringContaining("終了コード 1"),
+    });
+  });
+
+  it("拒否：会話のターンでないタスクには、会話の出来事を渡さない（report_result がなければ報告なし）", async () => {
+    const { outcome } = await runOnce((claude) => {
+      claude.emit(fakeEvents.init("s-x"));
+      claude.emit(fakeEvents.text("ひとりごと"));
+      claude.emit(fakeEvents.result());
+      return 0;
+    });
+    expect(outcome.status).toBe("done_without_report");
+    expect(events).toEqual([]);
   });
 });

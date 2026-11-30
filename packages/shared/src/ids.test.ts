@@ -12,6 +12,9 @@ const KINDS: readonly [IdKind, string][] = [
   ["device", "d_"],
   // 5.14：設定・資格の画面の、署名を待つ変更（メモリだけ。state.db には入れない）
   ["change", "x_"],
+  // 5.17・D-95：会話と会話の発言
+  ["conversation", "v_"],
+  ["message", "m_"],
 ];
 
 // ID：種類を表す接頭辞 + ULID（7.1）

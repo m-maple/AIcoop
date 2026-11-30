@@ -120,6 +120,71 @@ export function usageLimitInResult(text: string | null): { resetsAt: string | nu
   return { resetsAt: epoch ? toIsoTime(Number(epoch[1])) : null };
 }
 
+// ---- 会話で見せてよいもの（5.17 の4、D-93） ----
+
+/**
+ * 会話の画面に流してよいもの。伏せ字（11.5）と長さの切り詰めは、呼ぶ側（実行）が、
+ * 伏せ字をしてから切る（切ってから伏せると、途中で切れた資格が伏せ字にならない）
+ */
+export type DisplayItem =
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "tool"; readonly name: string; readonly summary: string | null };
+
+/** 道具の要約に使う入力の欄（この順に、最初にある文字列の1行目だけ） */
+const SUMMARY_KEYS = [
+  "description",
+  "command",
+  "file_path",
+  "path",
+  "pattern",
+  "url",
+  "query",
+] as const;
+const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,128}$/;
+/** 名前の形が変な道具に出す名前 */
+export const UNKNOWN_TOOL_NAME = "（道具）";
+
+/**
+ * 5.17 の4：stream-json の1行から、`assistant` の返事の文（`text`）と道具（`tool_use` の名前と短い要約）だけを取り出す。
+ * 道具の結果（`user`）・考えの過程（`thinking`）・`system`・`result`・入力のほかの欄は出さない（拒否側に倒す）
+ */
+export function parseDisplayItems(line: string): DisplayItem[] {
+  let value: unknown;
+  try {
+    value = JSON.parse(line);
+  } catch {
+    return [];
+  }
+  if (!isRecord(value) || value.type !== "assistant" || !isRecord(value.message)) return [];
+  const content = value.message.content;
+  if (!Array.isArray(content)) return [];
+  const items: DisplayItem[] = [];
+  for (const block of content) {
+    if (!isRecord(block)) continue;
+    if (block.type === "text" && typeof block.text === "string") {
+      if (block.text.trim() !== "") items.push({ kind: "text", text: block.text });
+    } else if (block.type === "tool_use") {
+      const name =
+        typeof block.name === "string" && TOOL_NAME.test(block.name)
+          ? block.name
+          : UNKNOWN_TOOL_NAME;
+      items.push({ kind: "tool", name, summary: toolSummary(block.input) });
+    }
+  }
+  return items;
+}
+
+function toolSummary(input: unknown): string | null {
+  if (!isRecord(input)) return null;
+  for (const key of SUMMARY_KEYS) {
+    const v = input[key];
+    if (typeof v !== "string") continue;
+    const first = (v.split(/\r?\n/)[0] ?? "").trim();
+    if (first !== "") return first;
+  }
+  return null;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }

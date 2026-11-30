@@ -18,6 +18,10 @@ export const ID_PREFIXES = {
   device: "d_",
   /** 設定・資格の画面の、署名を待つ変更（5.14 の4・5。daemon のメモリの中だけ） */
   change: "x_",
+  /** 会話（5.17・D-95） */
+  conversation: "v_",
+  /** 会話の発言（5.17・D-95） */
+  message: "m_",
 } as const;
 
 export type IdKind = keyof typeof ID_PREFIXES;
