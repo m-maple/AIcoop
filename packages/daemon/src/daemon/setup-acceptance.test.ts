@@ -18,6 +18,7 @@ import { aicoopPaths } from "../paths.ts";
 import type { GhStatus } from "../secrets/gh-cli.ts";
 import { listSecrets, readSecret } from "../secrets/store.ts";
 import type { ImageBuildRunner } from "../setup/image-build.ts";
+import { createLoginTerminal, selectLoginTerminal } from "../setup/login-terminal.ts";
 import { type Browser, browser } from "../testing/browser.ts";
 import { fakeClaudeLoginNear } from "../testing/claude-login.ts";
 import { TEST_COMPANY, writeCompanyFiles } from "../testing/company-config.ts";
@@ -45,6 +46,10 @@ let loginItem: SetupItem = {
 let buildLines: ((line: string) => void) | undefined;
 let finishBuild: ((code: number) => void) | undefined;
 const builds: string[] = [];
+/** 偽の「ログインの窓」（D-105。本物の cmd.exe は起こさない）が起こしたコマンド */
+const windows: Array<{ command: string; args: readonly string[] }> = [];
+let ghOnPath = true;
+let clock = 0;
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 const read = (relative: string) => readFileSync(join(home, relative), "utf8");
@@ -111,6 +116,24 @@ beforeAll(async () => {
     startRun: fakeStartRun({ auto: true }).startRun,
     drivers: { vm: unusedVmDriver },
     port: 0,
+    loginTerminal: createLoginTerminal({
+      choice: selectLoginTerminal({
+        platform: "linux",
+        isWsl: () => true,
+        env: { WSL_DISTRO_NAME: "Ubuntu" },
+        which: (c) => (c === "cmd.exe" ? "/mnt/c/WINDOWS/system32/cmd.exe" : null),
+        exists: () => false,
+        userName: () => "kaede",
+        userHome: "/home/kaede",
+        home: "/home/kaede/.aicoop",
+      }),
+      spawn: (command, args) => {
+        windows.push({ command, args });
+      },
+      which: (c) => (c === "gh" && ghOnPath ? "/usr/bin/gh" : null),
+      exists: () => false,
+      now: () => new Date(1_000_000 + clock),
+    }),
     setup: {
       host: {
         platform: "linux",
@@ -143,6 +166,8 @@ describe("5.14 の6：準備・イメージの道は、PC のブラウザのセ�
     { method: "POST", path: "/setup/github/repositories", body: { repositories: ["a/b"] } },
     { method: "POST", path: "/images/build", body: {} },
     { path: "/images/build" },
+    { method: "POST", path: "/setup/claude/login-terminal", body: {} },
+    { method: "POST", path: "/setup/github/login-terminal", body: {} },
   ];
 
   it("Bearer トークンで呼ぶと 401（何も起こさない）", async () => {
@@ -154,6 +179,7 @@ describe("5.14 の6：準備・イメージの道は、PC のブラウザのセ�
     }
     expect(read("aicoop.yaml")).toBe(before);
     expect(builds).toHaveLength(0);
+    expect(windows).toHaveLength(0);
   });
 
   it("Origin が違う POST・Origin のない POST・クッキーのない呼び出しは拒否される", async () => {
@@ -171,6 +197,7 @@ describe("5.14 の6：準備・イメージの道は、PC のブラウザのセ�
       expect(res.status, req.path).toBe(401);
     }
     expect(builds).toHaveLength(0);
+    expect(windows).toHaveLength(0);
   });
 });
 
@@ -375,6 +402,66 @@ describe("5.14 の3の2・D-77・D-89：Claude へのログイン（オーナー
     expect(res.text).toContain("aicoop login");
     expect(res.text).not.toContain("SETUP_SCREEN_REAL_TOKEN");
     expect(everything()).not.toContain("SETUP_SCREEN_REAL_TOKEN");
+  });
+});
+
+describe("5.14 の3の2・3、D-105・D-106：ログインの窓を開く", () => {
+  it("D-105：WSL2 なら cmd.exe /d /c start wsl.exe … aicoop login --pause だけを起こし、窓の中身は受け取らない", async () => {
+    const res = await owner.post("/setup/claude/login-terminal", {});
+    expect(res.status, res.text).toBe(200);
+    expect(res.json).toMatchObject({ opened: true, command: "aicoop login" });
+    expect(Object.keys(res.json).sort()).toEqual(["command", "message", "opened"]);
+    expect(windows).toEqual([
+      {
+        command: "/mnt/c/WINDOWS/system32/cmd.exe",
+        args: [
+          "/d",
+          "/c",
+          "start",
+          "wsl.exe",
+          "-d",
+          "Ubuntu",
+          "-u",
+          "kaede",
+          "--cd",
+          "~",
+          "-e",
+          "aicoop",
+          "login",
+          "--pause",
+        ],
+      },
+    ]);
+  });
+
+  it("D-105 拒否：10秒のうちに同じ窓をもう一度開こうとすると 409（起こさない）", async () => {
+    const before = windows.length;
+    const res = await owner.post("/setup/claude/login-terminal", {});
+    expect(res.status, res.text).toBe(409);
+    expect(windows).toHaveLength(before);
+    clock += 10_000;
+  });
+
+  it("D-105 拒否：本文に何かを書くと 400（オーナーの入力を窓の引数に入れない）", async () => {
+    const before = windows.length;
+    for (const body of [{ distro: "Debian" }, { args: ["&calc"] }, [], "x"]) {
+      const res = await owner.post("/setup/claude/login-terminal", body);
+      expect(res.status, JSON.stringify(body)).toBe(400);
+    }
+    expect(windows).toHaveLength(before);
+  });
+
+  it("D-106：GitHub の窓は aicoop login --github --pause。gh がなければ開かずに入れ方を返す", async () => {
+    ghOnPath = false;
+    const before = windows.length;
+    const none = await owner.post("/setup/github/login-terminal", {});
+    expect(none.status, none.text).toBe(200);
+    expect(none.json).toMatchObject({ opened: false, command: "sudo apt install gh" });
+    expect(windows).toHaveLength(before);
+    ghOnPath = true;
+    const res = await owner.post("/setup/github/login-terminal", {});
+    expect(res.json.opened).toBe(true);
+    expect(windows.at(-1)?.args.slice(-4)).toEqual(["aicoop", "login", "--github", "--pause"]);
   });
 });
 

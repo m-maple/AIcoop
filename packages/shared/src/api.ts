@@ -1252,6 +1252,19 @@ export interface SetupRepositoriesRequest {
   readonly repositories: readonly string[];
 }
 
+/**
+ * `POST /setup/claude/login-terminal`・`POST /setup/github/login-terminal`（D-105・D-106）。
+ * 窓を開いたか・オーナーへの案内。トークン・ログインの URL・コードは含まない
+ */
+export interface LoginTerminalResponse {
+  /** Windows の側にターミナルの窓を開いた */
+  readonly opened: boolean;
+  /** 次にすること（開けなかったときは、ターミナルで実行する手順） */
+  readonly message: string;
+  /** 窓の中で動かす・ターミナルで実行するコマンド（`aicoop login`・`gh auth login`・`sudo apt install gh`） */
+  readonly command: string;
+}
+
 /** 会社の名前の長さの上限 */
 export const MAX_COMPANY_NAME_CHARS = 100;
 /** 準備の画面で一度に入れられるリポジトリの数 */

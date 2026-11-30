@@ -52,6 +52,10 @@ export interface CliDeps {
   /** ファイルが読み書きできるか（/dev/kvm の確認） */
   readonly canAccess: (path: string) => boolean;
   /**
+   * システムの小さなファイルを読む（D-109：AppArmor の制限。`/proc/sys/...` など）。なければ・読めなければ null
+   */
+  readonly readSystemText: (path: string) => string | null;
+  /**
    * ブラウザなどを開くコマンド（`xdg-open <url>` など）を、待たずに裏で起こす（aicoop open）。
    * 起こせたら true。シェルは通さない
    */

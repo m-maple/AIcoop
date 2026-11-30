@@ -9,12 +9,15 @@
  * - Claude へのログイン：オーナーが `aicoop login` で、公式の Claude Code に AI 社員専用の場所でログインする（D-89）。ここでは
  *   ログインしたかを準備の確認（`claude:login`）で確かめるだけで、ログインの URL・コード・トークンを扱わない（D-77）
  * - 箱のイメージ（`image-build.ts`）
+ * - ログインの窓（`login-terminal.ts`。D-105・D-106）：WSL2 なら Windows の側に窓を開いて `aicoop login` を動かす。
+ *   窓の中のログインが終わったかは、画面が `status` を読み直して確かめる（D-107）
  */
 import type { CompanyConfig } from "@aicoop/shared";
 import {
   type CreateConfigChangeResponse,
   type GhLoginView,
   isRepositoryPattern,
+  type LoginTerminalResponse,
   MAX_COMPANY_NAME_CHARS,
   MAX_SETUP_REPOSITORIES,
   PLACEHOLDER_GITHUB_OWNER,
@@ -30,6 +33,7 @@ import { GH_HOSTNAME } from "../secrets/issue.ts";
 import { listSecrets } from "../secrets/store.ts";
 import type { Settings } from "../settings/service.ts";
 import type { ImageBuilds } from "./image-build.ts";
+import type { LoginTarget, LoginTerminal } from "./login-terminal.ts";
 import {
   checkHostReadiness,
   companyNameItem,
@@ -49,6 +53,8 @@ export interface SetupDeps {
   readonly settings: Settings;
   config(): CompanyConfig;
   readonly images: ImageBuilds;
+  /** ログインの窓（D-105・D-106）。既定は開かない（NO_LOGIN_TERMINAL） */
+  readonly loginTerminal: LoginTerminal;
 }
 
 export interface Setup {
@@ -57,6 +63,11 @@ export interface Setup {
   proposeCompanyName(body: unknown): CreateConfigChangeResponse;
   /** `POST /setup/github/repositories`：groups.yaml の your-org を書き換える変更 */
   proposeRepositories(body: unknown): CreateConfigChangeResponse;
+  /**
+   * `POST /setup/{claude,github}/login-terminal`：ログインの窓を開く（D-105・D-106）。
+   * 同じ種類の窓をさっき開いたなら 409
+   */
+  openLoginTerminal(target: LoginTarget): LoginTerminalResponse;
   readonly images: ImageBuilds;
 }
 
@@ -127,6 +138,18 @@ export function createSetup(deps: SetupDeps): Setup {
 
   return {
     images: deps.images,
+
+    openLoginTerminal(target) {
+      const result = deps.loginTerminal.open(target);
+      if (result.kind === "busy") {
+        throw new ApprovalFailure(
+          409,
+          "invalid_state",
+          "さっきログインの窓を開きました。ほかの窓の後ろに隠れていないか見てください（10秒たてば、もう一度開けます）",
+        );
+      }
+      return result.response;
+    },
 
     async status() {
       const config = deps.config();

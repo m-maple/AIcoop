@@ -2,7 +2,7 @@
  * 準備の画面（5.14 の3）が見る、この PC のこと。daemon の既定（自分のプロセスの OS・PATH）。
  * `aicoop daemon` から起こしたときも同じものを使う（CLI の `which` と同じ探し方）。
  */
-import { accessSync, constants, statSync } from "node:fs";
+import { accessSync, constants, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { claudeLoginItem, defaultClaudeLoginHost, findClaudeCommand } from "../claude/login.ts";
@@ -38,6 +38,15 @@ export function canAccess(path: string): boolean {
   }
 }
 
+/** システムの小さなファイルを読む（D-109。なければ・読めなければ null。4 KiB まで） */
+export function readSmallText(path: string): string | null {
+  try {
+    return readFileSync(path, "utf8").slice(0, 4096);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * 準備の確認の Claude へのログインの項目（D-77）を、このプロセスの OS・環境変数で確かめる。
  * 見るのは AI 社員専用のログインの場所（`aicoopHome` の `claude/`。D-89）
@@ -61,6 +70,7 @@ export function defaultReadinessHost(now: () => Date, aicoopHome: string): Readi
     arch: process.arch,
     which: (command) => which(command),
     canAccess,
+    readText: readSmallText,
     now,
     windowsHost: defaultWindowsHost(),
     claudeLogin: defaultClaudeLoginCheck(aicoopHome),

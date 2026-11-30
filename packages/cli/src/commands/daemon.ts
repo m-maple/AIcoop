@@ -71,6 +71,8 @@ export async function run(input: CommandInput): Promise<number> {
       ...(entry.distroTerminator !== undefined && {
         distroTerminator: entry.distroTerminator(),
       }),
+      // 準備の画面の「ログインの窓を開く」：WSL2 なら Windows の側に窓を開く（D-105・D-106）
+      ...(entry.loginTerminal !== undefined && { loginTerminal: entry.loginTerminal(home) }),
     });
   } catch (e) {
     const issues = configIssuesOf(e);

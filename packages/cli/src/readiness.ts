@@ -94,6 +94,8 @@ export async function checkReadiness(
       arch: ctx.arch,
       which: (command) => ctx.deps.which(command),
       canAccess: (path) => ctx.deps.canAccess(path),
+      // D-109：Ubuntu の AppArmor の制限（srt の部署があるときだけ使う）
+      readText: (path) => ctx.deps.readSystemText(path),
       now: () => ctx.deps.now(),
       // D-57：runs_on: windows の ComfyUI があるときだけ使う
       windowsHost: {

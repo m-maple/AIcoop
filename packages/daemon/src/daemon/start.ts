@@ -71,6 +71,7 @@ import { readSecret } from "../secrets/store.ts";
 import { createSettings } from "../settings/service.ts";
 import { defaultReadinessHost } from "../setup/host.ts";
 import { createImageBuilds, type ImageBuildRunner } from "../setup/image-build.ts";
+import { type LoginTerminal, NO_LOGIN_TERMINAL } from "../setup/login-terminal.ts";
 import type { ReadinessHost } from "../setup/readiness.ts";
 import { createSetup } from "../setup/service.ts";
 import { settleOpenTickets, settleTicketForTask } from "../tickets/finish.ts";
@@ -183,6 +184,11 @@ export interface StartDaemonOptions {
    * （テストで本物のディストリを止めない）。`aicoop daemon` が、この PC の本物（`defaultDistroTerminator`）を差し込む
    */
   readonly distroTerminator?: DistroTerminator;
+  /**
+   * 準備の画面の「ログインの窓を開く」（D-105・D-106）。既定は開かない（テストで本物の窓を開かない）。
+   * `aicoop daemon` が、この PC の本物（`defaultLoginTerminal`）を差し込む
+   */
+  readonly loginTerminal?: LoginTerminal;
 }
 
 /** 準備の画面（5.14 の3）が使う、この PC の部品。どれも、なければ daemon のプロセスのもの */
@@ -706,6 +712,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       host,
       settings,
       config: () => config,
+      loginTerminal: options.loginTerminal ?? NO_LOGIN_TERMINAL,
       images: createImageBuilds({
         home,
         platform: host.platform,

@@ -48,6 +48,7 @@ import type {
   LocalLoginModeResponse,
   LocalLoginRequest,
   LoginOptionsResponse,
+  LoginTerminalResponse,
   LoginVerifyRequest,
   LoginVerifyResponse,
   LogoutResponse,
@@ -277,6 +278,9 @@ export function createApiClient(options: ApiClientOptions = {}) {
       post<CreateConfigChangeResponse>("/setup/company", req),
     setupRepositories: (req: SetupRepositoriesRequest) =>
       post<CreateConfigChangeResponse>("/setup/github/repositories", req),
+    /** D-105・D-106：WSL2 なら Windows の側にログインの窓を開く（窓の中身は受け取らない） */
+    openLoginTerminal: (target: "claude" | "github") =>
+      post<LoginTerminalResponse>(`/setup/${target}/login-terminal`, {}),
     startImageBuild: () => post<ImageBuildView>("/images/build"),
     imageBuild: () => get<GetImageBuildResponse>("/images/build"),
 

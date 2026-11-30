@@ -166,6 +166,8 @@ export function createTestCli(options: TestCliOptions = {}): TestCli {
     isProcessAlive: () => false,
     which: () => null,
     canAccess: () => false,
+    // 本物の /proc・/etc は読まない（D-109）
+    readSystemText: () => null,
     launchDetached: async () => false,
     isWsl: () => false,
     wslNetworkingMode: () => null,
