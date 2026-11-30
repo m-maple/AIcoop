@@ -165,7 +165,10 @@ export function mockFetch(): typeof fetch {
             ended_at: null,
             result_summary: null,
             result_files: null,
+            trigger_kind: "chat",
           }),
+          conversation_id: "v_01JQ0000000000000000000001",
+          message_id: "m_01JQ0000000000000000000001",
         });
       }
       case "GET /tasks": {

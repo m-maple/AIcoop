@@ -1,0 +1,273 @@
+/**
+ * 会話（5.17、7.2 の conversations・conversation_messages・conversation_turns、D-95）。
+ *
+ * - 会話ごとにスレッド `chat-<会話ID>` を対応させる（5.4.5 の2）
+ * - ターンは、会話の発言から作ったタスク（トリガー chat）。タスクの状態は tasks の表にあり、ここでは
+ *   タスクと、会話・発言・社員の対応だけを持つ
+ * - 書く前に形を確かめる（拒否側に倒す）。上限（会話の数・発言の数・終わっていないターン）は、呼ぶ側
+ *   （`conversations/service.ts`）が同じトランザクションの中で確かめる
+ */
+import { isId, isTerminalTaskStatus, newId, type TaskStatus } from "@aicoop/shared";
+import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
+import type { StateDb } from "./open.ts";
+import { conversationMessages, conversations, conversationTurns, tasks } from "./schema.ts";
+import { assertGroupId, assertMemberId } from "./validate.ts";
+
+export type Conversation = typeof conversations.$inferSelect;
+export type ConversationMessage = typeof conversationMessages.$inferSelect;
+export type ConversationTurnRow = typeof conversationTurns.$inferSelect;
+
+/** ターンと、そのタスクの状態 */
+export interface ConversationTurn extends ConversationTurnRow {
+  readonly status: TaskStatus;
+  readonly error: string | null;
+  readonly startedAt: string | null;
+  readonly endedAt: string | null;
+}
+
+/** 会話のスレッド名（5.4.5 の2） */
+export function conversationThread(conversationId: string): string {
+  if (!isId(conversationId, "conversation")) throw new TypeError("会話の ID の形が違います");
+  return `chat-${conversationId}`;
+}
+
+/** スレッド名から会話の ID（会話のスレッドでなければ null） */
+export function conversationIdOfThread(thread: string): string | null {
+  if (!thread.startsWith("chat-")) return null;
+  const id = thread.slice("chat-".length);
+  return isId(id, "conversation") ? id : null;
+}
+
+export type NewConversationInput =
+  | { readonly kind: "direct"; readonly memberId: string; readonly title: string }
+  | { readonly kind: "room"; readonly groupId: string; readonly title: string };
+
+function assertTitle(title: unknown): asserts title is string {
+  if (typeof title !== "string" || title.trim() === "" || [...title].length > 60) {
+    throw new TypeError("会話の題は1〜60文字にしてください");
+  }
+}
+
+export function createConversation(db: StateDb, input: NewConversationInput): Conversation {
+  assertTitle(input.title);
+  if (input.kind === "direct") assertMemberId(input.memberId);
+  else if (input.kind === "room") assertGroupId(input.groupId);
+  else throw new TypeError("会話の種類は direct か room です");
+  const now = db.now().toISOString();
+  const row: Conversation = {
+    id: newId("conversation", db.now().getTime()),
+    kind: input.kind,
+    memberId: input.kind === "direct" ? input.memberId : null,
+    groupId: input.kind === "room" ? input.groupId : null,
+    title: input.title,
+    createdAt: now,
+    lastMessageAt: now,
+  };
+  db.orm.insert(conversations).values(row).run();
+  return row;
+}
+
+export function getConversation(db: StateDb, id: string): Conversation | undefined {
+  if (!isId(id, "conversation")) return undefined;
+  return db.orm.select().from(conversations).where(eq(conversations.id, id)).get();
+}
+
+/** 最後に発言が足された順（新しいものが先） */
+export function listConversations(db: StateDb, limit: number): Conversation[] {
+  return db.orm
+    .select()
+    .from(conversations)
+    .orderBy(desc(conversations.lastMessageAt), desc(conversations.id))
+    .limit(limit)
+    .all();
+}
+
+export function countConversations(db: StateDb): number {
+  const row = db.orm.select({ n: sql<number>`count(*)` }).from(conversations).get();
+  return row?.n ?? 0;
+}
+
+/** その社員との direct の会話のうち、いちばん新しく話したもの */
+export function latestDirectConversation(db: StateDb, memberId: string): Conversation | undefined {
+  return db.orm
+    .select()
+    .from(conversations)
+    .where(and(eq(conversations.kind, "direct"), eq(conversations.memberId, memberId)))
+    .orderBy(desc(conversations.lastMessageAt), desc(conversations.id))
+    .limit(1)
+    .get();
+}
+
+/** その部署の部屋のうち、いちばん新しく話したもの */
+export function latestRoomConversation(db: StateDb, groupId: string): Conversation | undefined {
+  return db.orm
+    .select()
+    .from(conversations)
+    .where(and(eq(conversations.kind, "room"), eq(conversations.groupId, groupId)))
+    .orderBy(desc(conversations.lastMessageAt), desc(conversations.id))
+    .limit(1)
+    .get();
+}
+
+export interface NewMessageInput {
+  readonly conversationId: string;
+  readonly author: "owner" | "member" | "system";
+  readonly memberId?: string | null;
+  readonly body: string;
+  readonly to?: readonly string[] | null;
+  readonly replyTo?: string | null;
+  readonly taskId?: string | null;
+  readonly actor?: string | null;
+}
+
+/** 発言を足し、会話の last_message_at を進める */
+export function addConversationMessage(db: StateDb, input: NewMessageInput): ConversationMessage {
+  if (!isId(input.conversationId, "conversation")) {
+    throw new TypeError("会話の ID の形が違います");
+  }
+  if (!["owner", "member", "system"].includes(input.author)) {
+    throw new TypeError("発言した者は owner・member・system のどれかです");
+  }
+  if (typeof input.body !== "string") throw new TypeError("本文は文字列にしてください");
+  if (input.memberId != null) assertMemberId(input.memberId);
+  for (const m of input.to ?? []) assertMemberId(m);
+  if (input.replyTo != null && !isId(input.replyTo, "message")) {
+    throw new TypeError("reply_to は発言の ID（m_...）にしてください");
+  }
+  if (input.taskId != null && !isId(input.taskId, "task")) {
+    throw new TypeError("task_id はタスクの ID（t_...）にしてください");
+  }
+  const now = db.now().toISOString();
+  const row: ConversationMessage = {
+    id: newId("message", db.now().getTime()),
+    conversationId: input.conversationId,
+    author: input.author,
+    memberId: input.memberId ?? null,
+    body: input.body,
+    toMembers: input.to == null ? null : JSON.stringify(input.to),
+    replyTo: input.replyTo ?? null,
+    taskId: input.taskId ?? null,
+    actor: input.actor ?? null,
+    createdAt: now,
+  };
+  db.orm.insert(conversationMessages).values(row).run();
+  db.orm
+    .update(conversations)
+    .set({ lastMessageAt: now })
+    .where(eq(conversations.id, input.conversationId))
+    .run();
+  return row;
+}
+
+/** 発言（古い順）。`after` があれば、その発言より後ろだけ */
+export function listConversationMessages(
+  db: StateDb,
+  conversationId: string,
+  opts: { readonly after?: string; readonly limit: number },
+): ConversationMessage[] {
+  const where =
+    opts.after === undefined
+      ? eq(conversationMessages.conversationId, conversationId)
+      : and(
+          eq(conversationMessages.conversationId, conversationId),
+          gt(conversationMessages.id, opts.after),
+        );
+  return db.orm
+    .select()
+    .from(conversationMessages)
+    .where(where)
+    .orderBy(asc(conversationMessages.id))
+    .limit(opts.limit)
+    .all();
+}
+
+export function getConversationMessage(db: StateDb, id: string): ConversationMessage | undefined {
+  if (!isId(id, "message")) return undefined;
+  return db.orm.select().from(conversationMessages).where(eq(conversationMessages.id, id)).get();
+}
+
+export function countConversationMessages(db: StateDb, conversationId: string): number {
+  const row = db.orm
+    .select({ n: sql<number>`count(*)` })
+    .from(conversationMessages)
+    .where(eq(conversationMessages.conversationId, conversationId))
+    .get();
+  return row?.n ?? 0;
+}
+
+/** 発言の宛先（JSON の配列）を読む */
+export function messageRecipients(
+  message: Pick<ConversationMessage, "toMembers">,
+): string[] | null {
+  if (message.toMembers === null) return null;
+  try {
+    const value: unknown = JSON.parse(message.toMembers);
+    return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : null;
+  } catch {
+    return null;
+  }
+}
+
+export function addConversationTurn(
+  db: StateDb,
+  input: Omit<ConversationTurnRow, "createdAt">,
+): ConversationTurnRow {
+  if (!isId(input.taskId, "task")) throw new TypeError("ターンのタスクの ID の形が違います");
+  if (!isId(input.conversationId, "conversation")) throw new TypeError("会話の ID の形が違います");
+  if (!isId(input.messageId, "message")) throw new TypeError("発言の ID の形が違います");
+  assertMemberId(input.memberId);
+  const row: ConversationTurnRow = { ...input, createdAt: db.now().toISOString() };
+  db.orm.insert(conversationTurns).values(row).run();
+  return row;
+}
+
+const TURN_COLUMNS = {
+  taskId: conversationTurns.taskId,
+  conversationId: conversationTurns.conversationId,
+  messageId: conversationTurns.messageId,
+  memberId: conversationTurns.memberId,
+  createdAt: conversationTurns.createdAt,
+  status: tasks.status,
+  error: tasks.error,
+  startedAt: tasks.startedAt,
+  endedAt: tasks.endedAt,
+} as const;
+
+/** ターン（タスクの状態つき）。タスクがなければ undefined */
+export function getConversationTurn(db: StateDb, taskId: string): ConversationTurn | undefined {
+  if (!isId(taskId, "task")) return undefined;
+  return db.orm
+    .select(TURN_COLUMNS)
+    .from(conversationTurns)
+    .innerJoin(tasks, eq(tasks.id, conversationTurns.taskId))
+    .where(eq(conversationTurns.taskId, taskId))
+    .get();
+}
+
+/** 会話のターン（作った順）。`messageIds` があれば、その発言のターンだけ */
+export function listConversationTurns(
+  db: StateDb,
+  conversationId: string,
+  messageIds?: readonly string[],
+): ConversationTurn[] {
+  if (messageIds !== undefined && messageIds.length === 0) return [];
+  const where =
+    messageIds === undefined
+      ? eq(conversationTurns.conversationId, conversationId)
+      : and(
+          eq(conversationTurns.conversationId, conversationId),
+          inArray(conversationTurns.messageId, [...messageIds]),
+        );
+  return db.orm
+    .select(TURN_COLUMNS)
+    .from(conversationTurns)
+    .innerJoin(tasks, eq(tasks.id, conversationTurns.taskId))
+    .where(where)
+    .orderBy(asc(conversationTurns.createdAt), asc(conversationTurns.taskId))
+    .all();
+}
+
+/** 終わっていないターン（queued・starting・running・waiting_limit・blocked_host_tool） */
+export function activeConversationTurns(db: StateDb, conversationId: string): ConversationTurn[] {
+  return listConversationTurns(db, conversationId).filter((t) => !isTerminalTaskStatus(t.status));
+}

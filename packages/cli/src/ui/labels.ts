@@ -39,6 +39,7 @@ export function taskStatusLabel(status: string, style: Style): string {
 
 export const TRIGGER_LABELS: Readonly<Record<string, string>> = {
   manual: "手動",
+  chat: "会話",
   ceo: "CEO",
   review: "レビュー",
   ticket: "依頼票",

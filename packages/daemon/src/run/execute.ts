@@ -26,6 +26,7 @@ import {
   type BoxKind,
   type BoxSpec,
   buildCeoToolsAndRules,
+  buildChatPrompt,
   buildClaudeMd,
   buildTaskPrompt,
   buildToolsAndRules,
@@ -41,6 +42,7 @@ import {
 } from "@aicoop/shared";
 import type { Logger } from "pino";
 import { checkClaudeLogin, linkClaudeLogin, removeClaudeLoginLink } from "../claude/login.ts";
+import { cleanDisplayText } from "../conversations/text.ts";
 import { appendAudit } from "../db/audit.ts";
 import { activeGrantsFor } from "../db/grants.ts";
 import { createRun, finishRun, setRunSessionId } from "../db/runs.ts";
@@ -87,8 +89,15 @@ import {
   writeHomeClaudeFiles,
 } from "./runtime-files.ts";
 import { srtClaudeArgv, srtExecEnv } from "./srt-command.ts";
-import { parseStreamLine, usageLimitInResult } from "./stream-json.ts";
-import type { CancelReason, RunEnvironment, RunHandle, RunOutcome, StartRun } from "./types.ts";
+import { parseDisplayItems, parseStreamLine, usageLimitInResult } from "./stream-json.ts";
+import type {
+  CancelReason,
+  ChatRunEvent,
+  RunEnvironment,
+  RunHandle,
+  RunOutcome,
+  StartRun,
+} from "./types.ts";
 
 export interface StartRunOptions {
   /** 時間制限（ミリ秒）。既定はタスクの timeout_minutes（5.5.5）。テストで短くする */
@@ -103,6 +112,8 @@ const HOUR_MS = 60 * 60 * 1000;
 const MAX_USAGE_WAIT_MS = 7 * DAY_MS;
 /** 失敗の理由に入れる、Claude Code の結果の文の長さの上限 */
 const MAX_REASON_CHARS = 200;
+/** 会話のターンで、報告がないときに result_summary に残す返事の長さ（5.17 の3の1） */
+const CHAT_SUMMARY_CHARS = 4000;
 
 /**
  * 順番が来た queued のタスクを1つ実行し始める。すぐに返る（箱の起動などは裏で進む）。
@@ -492,7 +503,11 @@ class RunExecution {
     const hostHome = this.#env.paths.memberHome(member.id);
     const toolsAndRules =
       kind === "none"
-        ? buildCeoToolsAndRules({ tools: ceoToolNamesFor(member.role.id), workDir: hostWork })
+        ? buildCeoToolsAndRules({
+            tools: ceoToolNamesFor(member.role.id),
+            workDir: hostWork,
+            chat: this.#isChat(),
+          })
         : buildToolsAndRules({
             catalog: this.#config.catalog,
             effective,
@@ -504,6 +519,7 @@ class RunExecution {
             ],
             // B-16：srt の箱はホストのパスで動く（5.1.7 の4）
             workDir: kind === "srt" ? hostWork : GUEST_PATHS.work,
+            chat: this.#isChat(),
           }) + missingSecretsNote(prepared.missing);
     writeHomeClaudeFiles(hostHome, buildClaudeMd({ ...prompts, toolsAndRules }));
     // D-78：オーナーのログインのファイルを、社員のホームの .claude にハードリンクで見せる（写さない）。
@@ -659,22 +675,27 @@ class RunExecution {
       throw new Stopped();
     }
     this.#phase = "running";
+    this.#chatEvent({ kind: "running" });
     // 取り消しが transition のあいだに来ていたら、すぐ止める
     this.#checkStop();
 
     // 5.4.2：claude -p を起動する。5.2.6 の4：前回の実行以降に結果が出た保留を入れる
-    const prompt = buildTaskPrompt({
-      purpose: this.#task.purpose,
-      doneWhen: this.#task.doneWhen,
-      replyAs: this.#task.replyAs,
-      context: this.#task.context,
-      contextUntrusted: this.#task.contextUntrusted,
-      holdResults: holdResultsForRun(holdDeps, {
-        memberId: member.id,
-        runId: run.id,
-        taskHoldId: this.#task.holdId,
-      }),
+    const holdResults = holdResultsForRun(holdDeps, {
+      memberId: member.id,
+      runId: run.id,
+      taskHoldId: this.#task.holdId,
     });
+    // 5.17 の3：会話のターンは「# オーナーからの発言」の形
+    const prompt = this.#isChat()
+      ? buildChatPrompt({ message: this.#task.purpose, holdResults })
+      : buildTaskPrompt({
+          purpose: this.#task.purpose,
+          doneWhen: this.#task.doneWhen,
+          replyAs: this.#task.replyAs,
+          context: this.#task.context,
+          contextUntrusted: this.#task.contextUntrusted,
+          holdResults,
+        });
     const argv = (session: string | null) =>
       ceoFiles !== null
         ? ceoClaudeArgv({
@@ -814,12 +835,61 @@ class RunExecution {
       return this.#usageLimit() ?? { status: "blocked_host_tool" };
     }
     if (this.#timedOut) return { status: "timeout" };
+    if (this.#isChat()) return this.#decideChat();
     if (this.#reported) return { status: "done" };
 
     const limited = this.#usageLimit();
     if (limited !== null) return limited;
     if (this.#exitCode === 0) return { status: "done_without_report" };
     return { status: "failed", error: this.#failureReason() + this.#resumeHint() };
+  }
+
+  /**
+   * 5.17 の3の1：会話のターンは report_result を必須にしない。終了コード 0 で、結果がエラーでなければ done。
+   * 報告がなければ、返事の先頭を result_summary に残す
+   */
+  #decideChat(): Outcome {
+    const result = this.#lastResult;
+    if (this.#exitCode === 0 && result?.isError !== true) {
+      const reply = this.#chatReply();
+      if (!this.#reported && reply !== null) {
+        try {
+          recordTaskResult(this.#env.db, this.#task.id, {
+            summary: [...reply].slice(0, CHAT_SUMMARY_CHARS).join(""),
+            files: [],
+          });
+        } catch (error) {
+          this.#log.warn({ err: this.#safeError(error) }, "返事を結果に残せませんでした");
+        }
+      }
+      return { status: "done" };
+    }
+    if (this.#reported) return { status: "done" };
+    const limited = this.#usageLimit();
+    if (limited !== null) return limited;
+    return { status: "failed", error: this.#failureReason() + this.#resumeHint() };
+  }
+
+  /** 会話の返事：最後の result の文（伏せ字・取り除きをしたもの。空なら null） */
+  #chatReply(): string | null {
+    const text = this.#lastResult?.text;
+    if (text === null || text === undefined) return null;
+    const cleaned = cleanDisplayText(this.#redact(text)).trim();
+    return cleaned === "" ? null : cleaned;
+  }
+
+  #isChat(): boolean {
+    return this.#task.triggerKind === "chat";
+  }
+
+  /** 会話のターンの出来事を daemon に渡す（ターンのときだけ。失敗しても実行は続ける） */
+  #chatEvent(event: ChatRunEvent): void {
+    if (!this.#isChat() || this.#env.onChatEvent === undefined) return;
+    try {
+      this.#env.onChatEvent(this.#task.id, event);
+    } catch (error) {
+      this.#log.warn({ err: this.#safeError(error) }, "会話の出来事を渡せませんでした");
+    }
   }
 
   /** 5.4.6 の2：利用枠のために止まったなら waiting_limit */
@@ -900,6 +970,24 @@ class RunExecution {
     }
     if (this.#logPath !== null) appendFileSync(this.#logPath, `${record}\n`, { mode: 0o600 });
     if (stream !== "stdout") return;
+    // 5.17 の4・D-93：会話のターンなら、見せてよいもの（返事の文・道具の名前と短い要約）だけを、
+    // 伏せ字（11.5）と取り除きをしてから渡す（長さは daemon の側で切る）
+    if (this.#isChat()) {
+      for (const item of parseDisplayItems(raw)) {
+        if (item.kind === "text") {
+          const text = cleanDisplayText(this.#redact(item.text));
+          if (text.trim() !== "") this.#chatEvent({ kind: "text", text });
+        } else {
+          const summary =
+            item.summary === null ? null : cleanDisplayText(this.#redact(item.summary));
+          this.#chatEvent({
+            kind: "tool",
+            name: item.name,
+            summary: summary === null || summary.trim() === "" ? null : summary,
+          });
+        }
+      }
+    }
 
     const event = parseStreamLine(raw);
     try {
@@ -1096,6 +1184,7 @@ class RunExecution {
       return { taskId: this.#task.id, status: outcome.status, runId: this.runId };
     }
     if (isTerminalTaskStatus(current.status) || current.status === outcome.status) {
+      this.#chatFinished(current.status, current.error);
       return { taskId: this.#task.id, status: current.status, runId: this.runId };
     }
     try {
@@ -1105,6 +1194,7 @@ class RunExecution {
       });
       this.#log.info({ status: after.status }, "実行が終わりました");
       this.#notifyFinished();
+      this.#chatFinished(after.status, after.error);
       return { taskId: this.#task.id, status: after.status, runId: this.runId };
     } catch (error) {
       this.#log.error(
@@ -1118,6 +1208,12 @@ class RunExecution {
         runId: this.runId,
       };
     }
+  }
+
+  /** 5.17 の3の4：会話のターンが終わった（順番待ちに戻したときは知らせない） */
+  #chatFinished(status: TaskStatus, error: string | null): void {
+    if (status === "queued") return;
+    this.#chatEvent({ kind: "finished", status, reply: this.#chatReply(), error });
   }
 
   /** タスクが終わりの状態になったことを daemon に知らせる（依頼票を終える。5.6 の5） */

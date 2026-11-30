@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseStreamLine, usageLimitInResult } from "./stream-json.ts";
+import { parseDisplayItems, parseStreamLine, usageLimitInResult } from "./stream-json.ts";
 
 describe("Claude Code の stream-json を1行ずつ読む（5.4.5・5.4.6・5.5.6）", () => {
   it("5.4.5 の3：最初の system（subtype: init）の session_id を読む", () => {
@@ -117,5 +117,72 @@ describe("5.4.6 の2：結果のエラーの文言から、利用枠の上限を
   it("上限と関係のないエラーは null", () => {
     expect(usageLimitInResult("Error: tool failed")).toBeNull();
     expect(usageLimitInResult("")).toBeNull();
+  });
+});
+
+describe("5.17 の4・D-93：会話で見せてよいものだけを取り出す", () => {
+  const assistant = (content: unknown[]) =>
+    JSON.stringify({ type: "assistant", message: { role: "assistant", content } });
+
+  it("assistant の text と、tool_use の名前・短い要約を取り出す", () => {
+    const items = parseDisplayItems(
+      assistant([
+        { type: "text", text: "調べます" },
+        {
+          type: "tool_use",
+          id: "tu_1",
+          name: "Bash",
+          input: { command: "git status\nrm -rf x", description: "状態を見る" },
+        },
+        { type: "tool_use", id: "tu_2", name: "Read", input: { file_path: "/work/a.md" } },
+        { type: "tool_use", id: "tu_3", name: "mcp__aicoop__get_status", input: {} },
+      ]),
+    );
+    expect(items).toEqual([
+      { kind: "text", text: "調べます" },
+      { kind: "tool", name: "Bash", summary: "状態を見る" },
+      { kind: "tool", name: "Read", summary: "/work/a.md" },
+      { kind: "tool", name: "mcp__aicoop__get_status", summary: null },
+    ]);
+  });
+
+  it("要約は決まった欄の最初の文字列の1行目だけ（ほかの欄・2行目は出さない）", () => {
+    const items = parseDisplayItems(
+      assistant([
+        {
+          type: "tool_use",
+          name: "Write",
+          input: { content: "書く中身（出さない）", file_path: "/work/b.md" },
+        },
+        { type: "tool_use", name: "Bash", input: { command: "echo 1\necho 2" } },
+      ]),
+    );
+    expect(items).toEqual([
+      { kind: "tool", name: "Write", summary: "/work/b.md" },
+      { kind: "tool", name: "Bash", summary: "echo 1" },
+    ]);
+  });
+
+  it("拒否：道具の結果（user）・考えの過程（thinking）・system・result・壊れた行は出さない", () => {
+    const lines = [
+      JSON.stringify({
+        type: "user",
+        message: { content: [{ type: "tool_result", content: "秘密の中身" }] },
+      }),
+      assistant([{ type: "thinking", thinking: "考え中" }]),
+      JSON.stringify({ type: "system", subtype: "init", session_id: "s" }),
+      JSON.stringify({ type: "result", result: "終わり" }),
+      "壊れた行",
+      assistant([{ type: "text", text: "   " }]),
+      JSON.stringify({ type: "assistant", message: { content: "文字列" } }),
+    ];
+    for (const line of lines) expect(parseDisplayItems(line)).toEqual([]);
+  });
+
+  it("拒否：名前の形が変な道具は、名前を出さない", () => {
+    const items = parseDisplayItems(
+      assistant([{ type: "tool_use", name: "<script>alert(1)</script>", input: {} }]),
+    );
+    expect(items).toEqual([{ kind: "tool", name: "（道具）", summary: null }]);
   });
 });

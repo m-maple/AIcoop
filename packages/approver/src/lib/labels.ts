@@ -65,6 +65,7 @@ export function isTerminalTask(status: TaskStatus): boolean {
 
 export const TRIGGER_LABELS: Readonly<Record<TriggerKind, string>> = {
   manual: "手動",
+  chat: "会話",
   ceo: "CEO",
   review: "レビュー",
   ticket: "依頼票",
