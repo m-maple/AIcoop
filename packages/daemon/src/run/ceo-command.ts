@@ -143,7 +143,7 @@ export function ceoMcpConfig(gatewayPort: number, gatewayToken: string): Record<
  * CEO の `claude` に渡す環境変数（CE-4）。daemon の環境変数は引き継がない（ホストの箱なしのドライバーが
  * PATH などの最小限だけを足す）。`HOME` と Claude Code の設定の場所は、CEO のホーム（5.11 の2）。
  * `IS_SANDBOX` は付けない（CEO は箱の中ではない）。Claude のログインは環境変数では渡さない
- * （`CLAUDE_CONFIG_DIR` の `.credentials.json` が、オーナーのログインのハードリンク。D-78）
+ * （`CLAUDE_CONFIG_DIR` の `.credentials.json` が、AI 社員専用のログインのハードリンク。D-78・D-89）
  */
 export function ceoExecEnv(home: string): Record<string, string> {
   return {

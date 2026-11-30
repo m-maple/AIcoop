@@ -20,7 +20,7 @@ import { isBlockedAddress } from "./address.ts";
  * ただし Gondolin はリダイレクトを箱の外で追いかけ、置き換えたあとのヘッダーのまま次の
  * リクエストでも `onRequest` を呼ぶ。判定に本物を見せないよう、判定の前に本物を仮の札へ戻す。
  *
- * 素通しでない Anthropic のホスト（ログインのトークンの更新先など）は、判定に渡さず、本文を読まずに断る（D-79）。
+ * 素通しでない Anthropic のホスト（claude.ai など。更新先の platform.claude.com は D-90 で素通しに足す）は、判定に渡さず、本文を読まずに断る（D-79）。
  * Gondolin は素通しでない宛先の TLS を箱の外で終わらせる作りなので、暗号を解く前には断れない。
  */
 export interface ProxyHooks {

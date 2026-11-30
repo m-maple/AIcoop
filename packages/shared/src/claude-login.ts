@@ -1,11 +1,12 @@
 /**
- * Claude のログイン（5.4.1、D-77〜D-79）の、OS に依存しない判定。
+ * Claude のログイン（5.4.1、D-77〜D-79・D-89〜D-91）の、OS に依存しない判定。
  *
- * - オーナーは公式の Claude Code に自分でログインし、Claude Code がログインのファイル
- *   （`CLAUDE_CONFIG_DIR`、なければ `~/.claude` の `.credentials.json`）を保存する。AIcoop は中身を開かない（D-77）
+ * - オーナーは `aicoop login` で、公式の Claude Code に AI 社員専用の場所（`daemon.home` の `claude/`）へ
+ *   ログインし、Claude Code がその場所の `.credentials.json` を保存する。AIcoop は中身を開かない（D-77・D-89）
  * - ログインしたかは `claude auth status --json` の `loggedIn`・`authMethod` だけで見る（`parseClaudeAuthStatus`）
- * - 箱の中の Claude Code にはトークンを更新させない。素通しでない Anthropic のホストへのつなぎは、
- *   資格プロキシが暗号を解く前に断る（`isUnpassedAnthropicHost`。D-79）
+ * - 箱の中の Claude Code にはトークンの更新を許し、更新先（`CLAUDE_LOGIN_REFRESH_HOSTS`）を素通しに足す
+ *   （`boxPassthroughHosts`。D-90）。ほかの素通しでない Anthropic のホストへのつなぎは、資格プロキシが暗号を解く
+ *   前に断る（`isUnpassedAnthropicHost`。D-79）
  * - AIcoop はトークンの値を知らないので、ログでは形で伏せる（`maskClaudeTokens`）
  */
 

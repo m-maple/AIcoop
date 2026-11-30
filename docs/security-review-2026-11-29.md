@@ -38,6 +38,8 @@
 
 > 追記（2026-11-30、D-77〜D-80）：Claude のログインを、オーナーが公式の Claude Code に自分でログインしたもの（`~/.claude/.credentials.json`）を箱から読めるだけにして見せる形に変えた。箱の中から読めるのは、1年の setup-token ではなく、アクセストークンと**更新のトークン（refresh token）**になり、下の 3 の「持ち出せるもの」が重くなった。素通しでない Anthropic のホスト（トークンの更新先 `platform.claude.com` など）へのつなぎは、資格プロキシが中を見ずに断る（D-79）が、`api.anthropic.com` の素通しは残るので、この項目そのものは直っていない。疑わしいときの手順は設計書 10.2。
 
+> 追記（2026-12-01、D-89〜D-91）：箱に見せるログインを、オーナー個人のものから AI 社員専用のもの（`~/.aicoop/claude/.credentials.json`）に替え、箱の中の Claude Code にトークンの更新を許した（更新先の `platform.claude.com` も素通しにした）。オーナー個人のログイン・MCP のログインは箱から見えなくなったが、箱は AI 社員専用のログインを書き換え・差し替えできるようになり、素通しの出口は `platform.claude.com` の分だけ増えた。この項目そのものは直っていない。
+
 - 確度：確かめた（コード）。Anthropic の API の挙動は、外へ送って確かめてはいない（推測を含む）
 - 場所：`packages/box-gondolin/src/vm-options.ts:114-121`（`tcp.hosts` で `api.anthropic.com:443` を生の TCP のまま流す）、`packages/box-srt/src/settings.ts:88-90`（srt の許可リスト）、`packages/daemon/src/run/managed-settings.ts:32`・`srt-command.ts:54`・`claude-command.ts:70`（Claude Code の `WebSearch` だけを止めている）
 - 攻撃の筋道：
