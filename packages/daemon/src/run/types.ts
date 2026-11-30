@@ -10,6 +10,7 @@ import type { BoxDriver, BoxKind, CompanyConfig, TaskStatus } from "@aicoop/shar
 import type { Logger } from "pino";
 import type { ClaudeLoginHost } from "../claude/login.ts";
 import type { StateDb } from "../db/open.ts";
+import type { Task } from "../db/tasks.ts";
 import type { HostToolManager } from "../host-tools/manager.ts";
 import type { MemoryHistory } from "../memory/history.ts";
 import type { OrgService } from "../org/service.ts";
@@ -69,6 +70,11 @@ export interface RunEnvironment {
   readonly onChatEvent?: (taskId: string, event: ChatRunEvent) => void;
   /** 組織（CEO の propose_org_change・get_org。5.11 の7、D-99）。なければ、その道具は not_allowed */
   readonly org?: () => OrgService | undefined;
+  /**
+   * CEO が assign_task でタスクを作ったとき（D-121）。daemon は、CEO のタスクが会話のターンなら、
+   * その会話に「頼みました」を出す
+   */
+  readonly onTaskAssigned?: (sourceTaskId: string, task: Task) => void;
 }
 
 /** 会話のターンの実行の出来事（5.17 の3・4、D-92・D-93） */

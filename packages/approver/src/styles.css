@@ -1178,6 +1178,18 @@ pre.diff {
   font-weight: 400;
 }
 
+.sb-unread {
+  color: var(--accent);
+  font-size: 0.7rem;
+}
+
+.assignment-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.25rem;
+}
+
 .sb-busy {
   color: var(--ok);
   font-size: 0.75rem;

@@ -275,6 +275,10 @@ export const conversations = sqliteTable(
     title: text("title").notNull(),
     createdAt: text("created_at").notNull(),
     lastMessageAt: text("last_message_at").notNull(),
+    /** オーナーが見た最後の発言（D-124） */
+    seenMessageId: text("seen_message_id"),
+    /** 自動で CEO を起こすのを止めた時刻（stop で入れ、オーナーの発言で消す。D-123） */
+    wakePausedAt: text("wake_paused_at"),
   },
   (t) => [index("conversations_recent").on(t.lastMessageAt)],
 );
@@ -297,6 +301,8 @@ export const conversationMessages = sqliteTable(
     createdAt: text("created_at").notNull(),
     /** system の発言が知らせる組織の提案（D-98） */
     proposalId: text("proposal_id"),
+    /** system の発言が知らせる、CEO が会話から振った仕事のタスク（D-121） */
+    assignedTaskId: text("assigned_task_id"),
   },
   (t) => [index("conversation_messages_conversation").on(t.conversationId, t.id)],
 );
@@ -312,6 +318,28 @@ export const conversationTurns = sqliteTable(
     createdAt: text("created_at").notNull(),
   },
   (t) => [index("conversation_turns_conversation").on(t.conversationId, t.messageId)],
+);
+
+/** CEO が会話のターンから振った仕事（5.17 の11・D-121〜D-123） */
+export const conversationAssignments = sqliteTable(
+  "conversation_assignments",
+  {
+    /** assign_task で作った仕事のタスク */
+    taskId: text("task_id").primaryKey(),
+    conversationId: text("conversation_id").notNull(),
+    /** 振った CEO のターンのタスク */
+    sourceTaskId: text("source_task_id").notNull(),
+    /** 「頼みました」の system の発言 */
+    messageId: text("message_id").notNull(),
+    /** 結果の system の発言（出したら入れる） */
+    resultMessageId: text("result_message_id"),
+    /** 結果を CEO に知らせた（起こした・起こさないと決めた）時刻 */
+    settledAt: text("settled_at"),
+    /** 結果を受けて起こした CEO のターンのタスク */
+    wakeTaskId: text("wake_task_id"),
+    createdAt: text("created_at").notNull(),
+  },
+  (t) => [index("conversation_assignments_conversation").on(t.conversationId, t.createdAt)],
 );
 
 /** CEO の組織の提案（5.11 の7・D-65・D-98） */

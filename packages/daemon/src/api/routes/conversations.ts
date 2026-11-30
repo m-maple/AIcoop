@@ -10,7 +10,8 @@
  * | `GET /conversations/{id}/messages?after=&limit=` | 発言（古い順）とターン |
  * | `POST /conversations/{id}/messages` | 発言する（宛先ごとにターンを作る） |
  * | `POST /conversations/{id}/stop` | 終わっていないターンを止める |
- * | `GET /conversations/{id}/events?after=` | Server-Sent Events（message・turn・text・tool） |
+ * | `POST /conversations/{id}/seen` | オーナーが見た最後の発言を進める（D-124） |
+ * | `GET /conversations/{id}/events?after=` | Server-Sent Events（message・turn・text・tool・proposal・assignment） |
  *
  * どれも CLI の Bearer と PC のブラウザのセッションだけ（`requirePcOwner`）。中継（スマホ）から来たものは、
  * 道がないもの（404）とする（D-93）。
@@ -23,6 +24,7 @@ import type {
   ListConversationMessagesResponse,
   ListConversationsResponse,
   PostConversationMessageResponse,
+  SeenConversationResponse,
   StopConversationResponse,
 } from "@aicoop/shared/api";
 import type { Context, Hono } from "hono";
@@ -146,6 +148,13 @@ export function registerConversationRoutes(api: Hono, options: ConversationRoute
       taskId,
       actorOf(c),
     );
+    return c.json(body);
+  });
+
+  // 5.17 の12・D-124：オーナーが見た最後の発言
+  api.post("/conversations/:id/seen", async (c) => {
+    const req = await readJson(c);
+    const body: SeenConversationResponse = conversations.seen(c.req.param("id"), req as never);
     return c.json(body);
   });
 

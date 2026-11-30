@@ -447,6 +447,8 @@ export function conversation(overrides: Partial<ConversationView> = {}): Convers
     created_at: iso(NOW - HOUR),
     last_message_at: iso(NOW - 10 * MIN),
     active_turns: 0,
+    last_message_id: null,
+    unread: false,
     ...overrides,
   };
 }

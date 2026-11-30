@@ -13,6 +13,7 @@ import {
   type CompanyConfig,
   effectivePermissionsFor,
   isId,
+  isTerminalTaskStatus,
   type ResolvedMember,
   resolveMember,
   type TaskStatus,
@@ -20,6 +21,7 @@ import {
 } from "@aicoop/shared";
 import {
   CONVERSATION_LIMITS,
+  type ConversationAssignmentView,
   type ConversationDirectoryResponse,
   type ConversationEvent,
   type ConversationMessageView,
@@ -32,27 +34,43 @@ import {
   type OrgProposalView,
   type PostConversationMessageRequest,
   type PostConversationMessageResponse,
+  type SeenConversationRequest,
+  type SeenConversationResponse,
   type StopConversationResponse,
 } from "@aicoop/shared/api";
 import type { Logger } from "pino";
 import {
   activeConversationTurns,
+  addConversationAssignment,
   addConversationMessage,
   addConversationTurn,
+  advanceSeenMessage,
   type Conversation,
+  type ConversationAssignment,
   type ConversationMessage,
   type ConversationTurn,
+  conversationsWithUnsettledResults,
   conversationThread,
   countConversationMessages,
   countConversations,
+  countWakesAfter,
   createConversation,
   getConversation,
+  getConversationAssignment,
+  getConversationMessage,
   getConversationTurn,
+  lastConversationMessage,
+  lastOwnerMessage,
   latestDirectConversation,
+  listConversationAssignments,
   listConversationMessages,
   listConversations,
   listConversationTurns,
+  listOpenAssignments,
   messageRecipients,
+  setAssignmentResult,
+  settleAssignments,
+  setWakePaused,
 } from "../db/conversations.ts";
 import { type StateDb, writeTransaction } from "../db/open.ts";
 import { getOrgProposal, toOrgProposalView } from "../db/org-proposals.ts";
@@ -65,7 +83,7 @@ import {
 } from "../db/tasks.ts";
 import type { ChatRunEvent, RunHandle } from "../run/types.ts";
 import type { RunnableCheck } from "../triggers/runnable.ts";
-import { cleanDisplayText, oneLine, truncateChars } from "./text.ts";
+import { cleanDisplayText, oneLine, plainText, truncateChars } from "./text.ts";
 
 /** 会話のターンの完了の条件（決まった文。5.17 の2・D-92） */
 export const CHAT_DONE_WHEN = "オーナーの発言に、返事の文で答えた";
@@ -163,6 +181,18 @@ export interface ConversationService {
     purpose: string,
     messageId: string,
   ): Task | undefined;
+  /**
+   * CEO が assign_task で仕事を作った（D-121）。`sourceTaskId` が会話のターンなら、その会話に
+   * 「頼みました」の system の発言を足して結びつける。ターンでなければ何もしない（undefined）
+   */
+  noticeAssignment(sourceTaskId: string, task: Task): ConversationAssignmentView | undefined;
+  /**
+   * 結びついた仕事の状態を見る（D-121〜D-123）：変わったら `assignment` を流し、終わったものの結果を
+   * 会話に出し、すべて終わった会話で CEO を起こす。3秒ごとと、タスクが終わったときに呼ぶ
+   */
+  syncAssignments(): void;
+  /** 5.17 の12・D-124：オーナーが見た最後の発言を進める */
+  seen(id: string, req: SeenConversationRequest): SeenConversationResponse;
   /** つないでいる SSE の数（テスト・状態の表示） */
   streams(): number;
   /** 止めるとき：つなぎをすべて閉じる */
@@ -180,6 +210,36 @@ export function toConversationView(db: StateDb, c: Conversation): ConversationVi
     created_at: c.createdAt,
     last_message_at: c.lastMessageAt,
     active_turns: activeConversationTurns(db, c.id).length,
+    ...unreadOf(db, c),
+  };
+}
+
+/** D-124：最後の発言と、未読か（最後の発言がオーナーのものでなく、見た発言より後） */
+function unreadOf(
+  db: StateDb,
+  c: Conversation,
+): { last_message_id: string | null; unread: boolean } {
+  const last = lastConversationMessage(db, c.id);
+  if (last === undefined) return { last_message_id: null, unread: false };
+  return {
+    last_message_id: last.id,
+    unread: last.author !== "owner" && (c.seenMessageId === null || last.id > c.seenMessageId),
+  };
+}
+
+export function toAssignmentView(a: ConversationAssignment): ConversationAssignmentView {
+  return {
+    task_id: a.taskId,
+    conversation_id: a.conversationId,
+    source_task_id: a.sourceTaskId,
+    group_id: a.groupId,
+    member_id: a.memberId,
+    status: a.status,
+    message_id: a.messageId,
+    result_message_id: a.resultMessageId,
+    created_at: a.createdAt,
+    started_at: a.startedAt,
+    ended_at: a.endedAt,
   };
 }
 
@@ -194,6 +254,7 @@ export function toMessageView(m: ConversationMessage): ConversationMessageView {
     reply_to: m.replyTo,
     task_id: m.taskId,
     proposal_id: m.proposalId,
+    assigned_task_id: m.assignedTaskId,
     created_at: m.createdAt,
   };
 }
@@ -250,6 +311,28 @@ const STATUS_TEXT: Readonly<Partial<Record<TaskStatus, string>>> = {
   blocked_host_tool:
     "ホストの道具（ComfyUI など）が止まっているので待っています。動き出したら続きから再開します",
 };
+
+/** 振った仕事の結果の言い方（D-122） */
+const RESULT_TEXT: Readonly<Partial<Record<TaskStatus, string>>> = {
+  done: "終わりました",
+  done_without_report: "報告なしで終わりました",
+  failed: "失敗しました",
+  timeout: "時間切れで止まりました",
+  cancelled: "取り消されました",
+};
+
+/** D-123 の2・3：起こさないときに残す文 */
+export const WAKE_LIMIT_TEXT = `CEO を自動で起こすのは、あなたの発言のあと${CONVERSATION_LIMITS.wakesPerOwnerMessage}回までです。続けるときは話しかけてください`;
+export const WAKE_PAUSED_TEXT =
+  "自動で CEO を起こすのを止めています。続けるときは話しかけてください";
+export const WAKE_FAILED_TEXT =
+  "CEO を起こせませんでした（CEO を動かせないか、この会話の発言・終わっていない返事が上限です）。続けるときは話しかけてください";
+
+/** D-123 の1：起こすターンの目的（決まった文。要点は入れない） */
+export function wakePurpose(done: readonly { taskId: string; status: TaskStatus }[]): string {
+  const list = done.map((a) => `${a.taskId}（${a.status}）`).join("、");
+  return `会話から振った仕事が終わりました：${list}。read_task_result で結果を読み、次にすることを考えて、オーナーに返事をしてください。`;
+}
 
 export function createConversationService(
   options: ConversationServiceOptions,
@@ -415,6 +498,9 @@ export function createConversationService(
         to: members.map((m) => m.id),
         actor,
       });
+      // D-124：オーナーの発言は見たもの。D-123 の3：オーナーが話したら、また起こせる
+      advanceSeenMessage(db, conversation.id, message.id);
+      setWakePaused(db, conversation.id, false);
       const tasks: Task[] = [];
       for (const member of members) {
         const task = createTask(
@@ -513,6 +599,174 @@ export function createConversationService(
     }
     for (const m of added) emit(turn.conversationId, { event: "message", data: toMessageView(m) });
     emitTurn(taskId);
+    // D-123 の1：CEO のターンが終わるのを待っていた結果があれば、ここで起こす
+    checkWake(turn.conversationId);
+  };
+
+  // ---- 振った仕事（D-121〜D-123） ----
+
+  /** 最後に流した仕事の状態（変わったときだけ流す） */
+  const lastStatus = new Map<string, TaskStatus>();
+
+  const groupName = (groupId: string) => {
+    const config = options.config();
+    return (
+      (Object.hasOwn(config.groups, groupId) ? config.groups[groupId]?.name : undefined) ?? groupId
+    );
+  };
+  const memberName = (memberId: string) =>
+    resolveMember(options.config(), memberId)?.member.name ?? memberId;
+
+  const emitAssignment = (taskId: string) => {
+    const a = getConversationAssignment(db, taskId);
+    if (a === undefined) return;
+    lastStatus.set(taskId, a.status);
+    emit(a.conversationId, { event: "assignment", data: toAssignmentView(a) });
+  };
+
+  const systemNote = (conversationId: string, body: string, memberId: string | null) => {
+    const message = addConversationMessage(db, {
+      conversationId,
+      author: "system",
+      memberId,
+      body,
+    });
+    emit(conversationId, { event: "message", data: toMessageView(message) });
+  };
+
+  /** D-122：終わった仕事の結果を、会話に一度だけ出す */
+  const postResult = (a: ConversationAssignment) => {
+    const verb = RESULT_TEXT[a.status];
+    if (verb === undefined) return;
+    let point = "";
+    if ((a.status === "done" || a.status === "done_without_report") && a.resultSummary !== null) {
+      const summary = plainText(a.resultSummary).trim();
+      if (summary !== "") {
+        point = `：\n${truncateChars(summary, CONVERSATION_LIMITS.assignmentSummaryChars, "…（続きはタスクの詳細で）")}`;
+      }
+    } else if ((a.status === "failed" || a.status === "timeout") && a.error !== null) {
+      const reason = oneLine(plainText(a.error));
+      if (reason !== "") {
+        point = `：${truncateChars(reason, CONVERSATION_LIMITS.assignmentErrorChars)}`;
+      }
+    }
+    const message = writeTransaction(db, () => {
+      if (getConversationAssignment(db, a.taskId)?.resultMessageId !== null) return undefined;
+      const m = addConversationMessage(db, {
+        conversationId: a.conversationId,
+        author: "system",
+        memberId: a.memberId,
+        body: `${groupName(a.groupId)}の${memberName(a.memberId)}の仕事が${verb}${point}`,
+        assignedTaskId: a.taskId,
+      });
+      setAssignmentResult(db, a.taskId, m.id);
+      return m;
+    });
+    if (message === undefined) return;
+    lastStatus.delete(a.taskId);
+    emit(a.conversationId, { event: "message", data: toMessageView(message) });
+    const after = getConversationAssignment(db, a.taskId);
+    if (after !== undefined) {
+      emit(a.conversationId, { event: "assignment", data: toAssignmentView(after) });
+    }
+  };
+
+  /** D-123：その会話の振った仕事がすべて終わり、CEO のターンも終わっていれば、CEO を1回起こす */
+  const checkWake = (conversationId: string) => {
+    const conversation = getConversation(db, conversationId);
+    if (conversation === undefined) return;
+    const all = listConversationAssignments(db, conversationId);
+    // 終わっていない（か、結果をまだ出していない）仕事があれば待つ。1つ終わるごとには起こさない
+    if (all.some((a) => !isTerminalTaskStatus(a.status) || a.resultMessageId === null)) return;
+    const pending = all.filter((a) => a.settledAt === null);
+    const last = pending.at(-1);
+    if (last === undefined) return;
+    const ceoId = getTask(db, last.sourceTaskId)?.memberId;
+    if (ceoId === undefined) return;
+    // CEO のターンが動いているあいだは、終わってから見る（finished から呼ぶ）
+    if (activeConversationTurns(db, conversationId).some((t) => t.memberId === ceoId)) return;
+    const ids = pending.map((a) => a.taskId);
+    const sourceMessage = pending
+      .map((a) => a.resultMessageId as string)
+      .sort()
+      .at(-1) as string;
+    if (conversation.wakePausedAt !== null) {
+      settleAssignments(db, ids, null);
+      systemNote(conversationId, WAKE_PAUSED_TEXT, ceoId);
+      return;
+    }
+    const owner = lastOwnerMessage(db, conversationId)?.id ?? null;
+    if (countWakesAfter(db, conversationId, owner) >= CONVERSATION_LIMITS.wakesPerOwnerMessage) {
+      settleAssignments(db, ids, null);
+      systemNote(conversationId, WAKE_LIMIT_TEXT, ceoId);
+      logger.info({ conversation: conversationId }, "自動で CEO を起こす上限に達しました");
+      return;
+    }
+    const turn = systemTurnOf(
+      conversationId,
+      ceoId,
+      wakePurpose(pending.map((a) => ({ taskId: a.taskId, status: a.status }))),
+      sourceMessage,
+    );
+    if (turn === undefined) {
+      settleAssignments(db, ids, null);
+      systemNote(conversationId, WAKE_FAILED_TEXT, ceoId);
+      return;
+    }
+    settleAssignments(db, ids, turn.id);
+    logger.info(
+      { conversation: conversationId, task: turn.id, results: ids },
+      "振った仕事が終わったので、CEO を起こしました",
+    );
+  };
+
+  /** 会話の CEO（など）のターンを、system の発言から作る（D-98・D-123） */
+  const systemTurnOf = (
+    conversationId: string,
+    memberId: string,
+    purpose: string,
+    messageId: string,
+  ): Task | undefined => {
+    const conversation = getConversation(db, conversationId);
+    if (conversation === undefined) return undefined;
+    const check = options.canRun(memberId);
+    if (!check.ok) return undefined;
+    const config = options.config();
+    const created = writeTransaction(db, () => {
+      if (
+        countConversationMessages(db, conversationId) >=
+          CONVERSATION_LIMITS.messagesPerConversation ||
+        activeConversationTurns(db, conversationId).length >= CONVERSATION_LIMITS.activeTurns
+      ) {
+        return undefined;
+      }
+      const task = createTask(
+        db,
+        {
+          memberId: check.member.id,
+          groupId: check.member.group.id,
+          triggerKind: "chat",
+          thread: conversationThread(conversationId),
+          purpose,
+          context: "",
+          contextUntrusted: false,
+          doneWhen: CHAT_DONE_WHEN,
+          timeoutMinutes: timeoutMinutesFor(config),
+        },
+        { actor: "system" },
+      );
+      addConversationTurn(db, {
+        taskId: task.id,
+        conversationId,
+        messageId,
+        memberId: check.member.id,
+      });
+      return task;
+    });
+    if (created === undefined) return undefined;
+    options.taskCreated();
+    emitTurn(created.id);
+    return created;
   };
 
   return {
@@ -639,10 +893,17 @@ export function createConversationService(
       const proposalIds = [
         ...new Set(messages.flatMap((m) => (m.proposalId === null ? [] : [m.proposalId]))),
       ];
-      // 案を知らせる system の発言から作ったターン（D-98）も返す
+      // 案・振った仕事を知らせる system の発言から作ったターン（D-98・D-123）も返す
       const turnSources = [
         ...owners,
-        ...messages.filter((m) => m.author === "system" && m.proposalId !== null).map((m) => m.id),
+        ...messages
+          .filter(
+            (m) => m.author === "system" && (m.proposalId !== null || m.assignedTaskId !== null),
+          )
+          .map((m) => m.id),
+      ];
+      const assignedIds = [
+        ...new Set(messages.flatMap((m) => (m.assignedTaskId === null ? [] : [m.assignedTaskId]))),
       ];
       return {
         messages: messages.map(toMessageView),
@@ -651,6 +912,9 @@ export function createConversationService(
           .map((id) => getOrgProposal(db, id))
           .filter((p) => p !== undefined)
           .map(toOrgProposalView),
+        assignments: listConversationAssignments(db, conversation.id, assignedIds).map(
+          toAssignmentView,
+        ),
       };
     },
 
@@ -696,6 +960,8 @@ export function createConversationService(
       const active = activeConversationTurns(db, conversation.id).filter(
         (t) => taskId === undefined || t.taskId === taskId,
       );
+      // D-123 の3：次のオーナーの発言まで、自動で CEO を起こさない（振った仕事は取り消さない）
+      if (taskId === undefined || active.length > 0) setWakePaused(db, conversation.id, true);
       if (taskId !== undefined && active.length === 0) {
         const turn = getConversationTurn(db, taskId);
         if (turn === undefined || turn.conversationId !== conversation.id) {
@@ -822,46 +1088,78 @@ export function createConversationService(
     },
 
     systemTurn(conversationId, memberId, purpose, messageId) {
-      const conversation = getConversation(db, conversationId);
-      if (conversation === undefined) return undefined;
-      const check = options.canRun(memberId);
-      if (!check.ok) return undefined;
-      const config = options.config();
-      const created = writeTransaction(db, () => {
-        if (
-          countConversationMessages(db, conversationId) >=
-            CONVERSATION_LIMITS.messagesPerConversation ||
-          activeConversationTurns(db, conversationId).length >= CONVERSATION_LIMITS.activeTurns
-        ) {
-          return undefined;
-        }
-        const task = createTask(
-          db,
-          {
-            memberId: check.member.id,
-            groupId: check.member.group.id,
-            triggerKind: "chat",
-            thread: conversationThread(conversationId),
-            purpose,
-            context: "",
-            contextUntrusted: false,
-            doneWhen: CHAT_DONE_WHEN,
-            timeoutMinutes: timeoutMinutesFor(config),
-          },
-          { actor: "system" },
-        );
-        addConversationTurn(db, {
-          taskId: task.id,
-          conversationId,
-          messageId,
-          memberId: check.member.id,
+      return systemTurnOf(conversationId, memberId, purpose, messageId);
+    },
+
+    noticeAssignment(sourceTaskId, task) {
+      const turn = getConversationTurn(db, sourceTaskId);
+      if (turn === undefined || getConversation(db, turn.conversationId) === undefined) {
+        return undefined;
+      }
+      const line = oneLine(plainText(task.purpose).split("\n")[0] ?? "");
+      const purpose = truncateChars(line, CONVERSATION_LIMITS.assignmentPurposeChars);
+      const message = writeTransaction(db, () => {
+        const m = addConversationMessage(db, {
+          conversationId: turn.conversationId,
+          author: "system",
+          memberId: task.memberId,
+          body: `${groupName(task.groupId)}の${memberName(task.memberId)}に「${purpose}」を頼みました`,
+          assignedTaskId: task.id,
         });
-        return task;
+        addConversationAssignment(db, {
+          taskId: task.id,
+          conversationId: turn.conversationId,
+          sourceTaskId,
+          messageId: m.id,
+        });
+        return m;
       });
-      if (created === undefined) return undefined;
-      options.taskCreated();
-      emitTurn(created.id);
-      return created;
+      logger.info(
+        { conversation: turn.conversationId, task: task.id },
+        "CEO が会話から振った仕事を、会話に出しました",
+      );
+      emit(turn.conversationId, { event: "message", data: toMessageView(message) });
+      const a = getConversationAssignment(db, task.id);
+      if (a === undefined) return undefined;
+      lastStatus.set(task.id, a.status);
+      const view = toAssignmentView(a);
+      emit(turn.conversationId, { event: "assignment", data: view });
+      return view;
+    },
+
+    syncAssignments() {
+      try {
+        for (const a of listOpenAssignments(db)) {
+          if (isTerminalTaskStatus(a.status)) {
+            postResult(a);
+          } else if (lastStatus.get(a.taskId) !== a.status) {
+            emitAssignment(a.taskId);
+          }
+        }
+        for (const id of conversationsWithUnsettledResults(db)) checkWake(id);
+      } catch (error) {
+        logger.warn({ err: error }, "振った仕事の状態を会話に出せませんでした");
+      }
+    },
+
+    seen(id, req) {
+      const conversation = requireConversation(id);
+      if (typeof req !== "object" || req === null || Array.isArray(req)) {
+        throw invalid("本文は { message_id } にしてください");
+      }
+      const r = req as unknown as Record<string, unknown>;
+      if (Object.keys(r).some((k) => k !== "message_id")) {
+        throw invalid("書けるのは message_id だけです");
+      }
+      if (typeof r.message_id !== "string" || !isId(r.message_id, "message")) {
+        throw invalid("message_id は発言の ID（m_...）にしてください");
+      }
+      const message = getConversationMessage(db, r.message_id);
+      if (message === undefined || message.conversationId !== conversation.id) {
+        throw invalid("その会話の発言ではありません");
+      }
+      advanceSeenMessage(db, conversation.id, message.id);
+      return { conversation: toConversationView(db, requireConversation(id)) };
     },
 
     streams: () => total,

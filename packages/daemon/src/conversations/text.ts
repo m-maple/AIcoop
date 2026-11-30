@@ -34,3 +34,11 @@ export function truncateChars(text: string, max: number, mark = "…"): string {
 export function oneLine(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
+
+/**
+ * 外から来た文章を会話にただの文字として出すとき（D-121・D-122）：`cleanDisplayText` に加えて、
+ * 見えない文字（書式の文字 Cf。ゼロ幅の文字など）も取り除く
+ */
+export function plainText(text: string): string {
+  return cleanDisplayText(text).replace(/\p{Cf}/gu, "");
+}

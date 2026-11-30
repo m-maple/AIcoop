@@ -8,14 +8,33 @@
  *   （`conversations/service.ts`）が同じトランザクションの中で確かめる
  */
 import { isId, isTerminalTaskStatus, newId, type TaskStatus } from "@aicoop/shared";
-import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { StateDb } from "./open.ts";
-import { conversationMessages, conversations, conversationTurns, tasks } from "./schema.ts";
+import {
+  conversationAssignments,
+  conversationMessages,
+  conversations,
+  conversationTurns,
+  tasks,
+} from "./schema.ts";
 import { assertGroupId, assertMemberId } from "./validate.ts";
 
 export type Conversation = typeof conversations.$inferSelect;
 export type ConversationMessage = typeof conversationMessages.$inferSelect;
 export type ConversationTurnRow = typeof conversationTurns.$inferSelect;
+export type ConversationAssignmentRow = typeof conversationAssignments.$inferSelect;
+
+/** 振った仕事と、そのタスクの状態（D-121） */
+export interface ConversationAssignment extends ConversationAssignmentRow {
+  readonly status: TaskStatus;
+  readonly groupId: string;
+  readonly memberId: string;
+  readonly purpose: string;
+  readonly resultSummary: string | null;
+  readonly error: string | null;
+  readonly startedAt: string | null;
+  readonly endedAt: string | null;
+}
 
 /** ターンと、そのタスクの状態 */
 export interface ConversationTurn extends ConversationTurnRow {
@@ -62,6 +81,8 @@ export function createConversation(db: StateDb, input: NewConversationInput): Co
     title: input.title,
     createdAt: now,
     lastMessageAt: now,
+    seenMessageId: null,
+    wakePausedAt: null,
   };
   db.orm.insert(conversations).values(row).run();
   return row;
@@ -120,6 +141,8 @@ export interface NewMessageInput {
   readonly actor?: string | null;
   /** system の発言が知らせる組織の提案（D-98） */
   readonly proposalId?: string | null;
+  /** system の発言が知らせる、CEO が会話から振った仕事（D-121） */
+  readonly assignedTaskId?: string | null;
 }
 
 /** 発言を足し、会話の last_message_at を進める */
@@ -142,6 +165,9 @@ export function addConversationMessage(db: StateDb, input: NewMessageInput): Con
   if (input.proposalId != null && !isId(input.proposalId, "proposal")) {
     throw new TypeError("proposal_id は組織の提案の ID（o_...）にしてください");
   }
+  if (input.assignedTaskId != null && !isId(input.assignedTaskId, "task")) {
+    throw new TypeError("assigned_task_id はタスクの ID（t_...）にしてください");
+  }
   const now = db.now().toISOString();
   const row: ConversationMessage = {
     id: newId("message", db.now().getTime()),
@@ -155,6 +181,7 @@ export function addConversationMessage(db: StateDb, input: NewMessageInput): Con
     actor: input.actor ?? null,
     createdAt: now,
     proposalId: input.proposalId ?? null,
+    assignedTaskId: input.assignedTaskId ?? null,
   };
   db.orm.insert(conversationMessages).values(row).run();
   db.orm
@@ -276,4 +303,214 @@ export function listConversationTurns(
 /** 終わっていないターン（queued・starting・running・waiting_limit・blocked_host_tool） */
 export function activeConversationTurns(db: StateDb, conversationId: string): ConversationTurn[] {
   return listConversationTurns(db, conversationId).filter((t) => !isTerminalTaskStatus(t.status));
+}
+
+// ---- 未読（D-124） ----
+
+/** 会話の最後の発言（なければ undefined） */
+export function lastConversationMessage(
+  db: StateDb,
+  conversationId: string,
+): ConversationMessage | undefined {
+  return db.orm
+    .select()
+    .from(conversationMessages)
+    .where(eq(conversationMessages.conversationId, conversationId))
+    .orderBy(desc(conversationMessages.id))
+    .limit(1)
+    .get();
+}
+
+/** 会話のオーナーの最後の発言（なければ undefined） */
+export function lastOwnerMessage(
+  db: StateDb,
+  conversationId: string,
+): ConversationMessage | undefined {
+  return db.orm
+    .select()
+    .from(conversationMessages)
+    .where(
+      and(
+        eq(conversationMessages.conversationId, conversationId),
+        eq(conversationMessages.author, "owner"),
+      ),
+    )
+    .orderBy(desc(conversationMessages.id))
+    .limit(1)
+    .get();
+}
+
+/** オーナーが見た最後の発言を進める（いまより後のときだけ。戻さない）。進めたら true */
+export function advanceSeenMessage(
+  db: StateDb,
+  conversationId: string,
+  messageId: string,
+): boolean {
+  if (!isId(messageId, "message")) throw new TypeError("発言の ID の形が違います");
+  const current = getConversation(db, conversationId);
+  if (current === undefined) return false;
+  if (current.seenMessageId !== null && current.seenMessageId >= messageId) return false;
+  db.orm
+    .update(conversations)
+    .set({ seenMessageId: messageId })
+    .where(eq(conversations.id, conversationId))
+    .run();
+  return true;
+}
+
+/** 自動で CEO を起こすのを止める・戻す（D-123 の3） */
+export function setWakePaused(db: StateDb, conversationId: string, paused: boolean): void {
+  db.orm
+    .update(conversations)
+    .set({ wakePausedAt: paused ? db.now().toISOString() : null })
+    .where(eq(conversations.id, conversationId))
+    .run();
+}
+
+// ---- 振った仕事（D-121〜D-123） ----
+
+export function addConversationAssignment(
+  db: StateDb,
+  input: Pick<
+    ConversationAssignmentRow,
+    "taskId" | "conversationId" | "sourceTaskId" | "messageId"
+  >,
+): ConversationAssignmentRow {
+  if (!isId(input.taskId, "task")) throw new TypeError("仕事のタスクの ID の形が違います");
+  if (!isId(input.sourceTaskId, "task")) throw new TypeError("CEO のターンの ID の形が違います");
+  if (!isId(input.conversationId, "conversation")) throw new TypeError("会話の ID の形が違います");
+  if (!isId(input.messageId, "message")) throw new TypeError("発言の ID の形が違います");
+  const row: ConversationAssignmentRow = {
+    ...input,
+    resultMessageId: null,
+    settledAt: null,
+    wakeTaskId: null,
+    createdAt: db.now().toISOString(),
+  };
+  db.orm.insert(conversationAssignments).values(row).run();
+  return row;
+}
+
+const ASSIGNMENT_COLUMNS = {
+  taskId: conversationAssignments.taskId,
+  conversationId: conversationAssignments.conversationId,
+  sourceTaskId: conversationAssignments.sourceTaskId,
+  messageId: conversationAssignments.messageId,
+  resultMessageId: conversationAssignments.resultMessageId,
+  settledAt: conversationAssignments.settledAt,
+  wakeTaskId: conversationAssignments.wakeTaskId,
+  createdAt: conversationAssignments.createdAt,
+  status: tasks.status,
+  groupId: tasks.groupId,
+  memberId: tasks.memberId,
+  purpose: tasks.purpose,
+  resultSummary: tasks.resultSummary,
+  error: tasks.error,
+  startedAt: tasks.startedAt,
+  endedAt: tasks.endedAt,
+} as const;
+
+function selectAssignments(db: StateDb) {
+  return db.orm
+    .select(ASSIGNMENT_COLUMNS)
+    .from(conversationAssignments)
+    .innerJoin(tasks, eq(tasks.id, conversationAssignments.taskId));
+}
+
+export function getConversationAssignment(
+  db: StateDb,
+  taskId: string,
+): ConversationAssignment | undefined {
+  if (!isId(taskId, "task")) return undefined;
+  return selectAssignments(db).where(eq(conversationAssignments.taskId, taskId)).get();
+}
+
+/** 会話の振った仕事（作った順）。`taskIds` があれば、その仕事だけ */
+export function listConversationAssignments(
+  db: StateDb,
+  conversationId: string,
+  taskIds?: readonly string[],
+): ConversationAssignment[] {
+  if (taskIds !== undefined && taskIds.length === 0) return [];
+  const where =
+    taskIds === undefined
+      ? eq(conversationAssignments.conversationId, conversationId)
+      : and(
+          eq(conversationAssignments.conversationId, conversationId),
+          inArray(conversationAssignments.taskId, [...taskIds]),
+        );
+  return selectAssignments(db)
+    .where(where)
+    .orderBy(asc(conversationAssignments.createdAt), asc(conversationAssignments.taskId))
+    .all();
+}
+
+/** まだ結果を出していない仕事（会社のすべての会話。状態の変わり目を見るもの） */
+export function listOpenAssignments(db: StateDb): ConversationAssignment[] {
+  return selectAssignments(db)
+    .where(isNull(conversationAssignments.resultMessageId))
+    .orderBy(asc(conversationAssignments.createdAt), asc(conversationAssignments.taskId))
+    .all();
+}
+
+/** 結果を出したが、まだ CEO に知らせていない仕事がある会話 */
+export function conversationsWithUnsettledResults(db: StateDb): string[] {
+  return db.orm
+    .selectDistinct({ id: conversationAssignments.conversationId })
+    .from(conversationAssignments)
+    .where(
+      and(
+        isNotNull(conversationAssignments.resultMessageId),
+        isNull(conversationAssignments.settledAt),
+      ),
+    )
+    .all()
+    .map((r) => r.id);
+}
+
+export function setAssignmentResult(db: StateDb, taskId: string, messageId: string): void {
+  db.orm
+    .update(conversationAssignments)
+    .set({ resultMessageId: messageId })
+    .where(eq(conversationAssignments.taskId, taskId))
+    .run();
+}
+
+/** 結果を CEO に知らせたものにする（起こしたターン、起こさなければ null） */
+export function settleAssignments(
+  db: StateDb,
+  taskIds: readonly string[],
+  wakeTaskId: string | null,
+): void {
+  if (taskIds.length === 0) return;
+  db.orm
+    .update(conversationAssignments)
+    .set({ settledAt: db.now().toISOString(), wakeTaskId })
+    .where(inArray(conversationAssignments.taskId, [...taskIds]))
+    .run();
+}
+
+/** 会話で、`afterMessageId` より後の発言から起こした CEO のターンの数（D-123 の2） */
+export function countWakesAfter(
+  db: StateDb,
+  conversationId: string,
+  afterMessageId: string | null,
+): number {
+  const wakeIds = new Set(
+    db.orm
+      .select({ id: conversationAssignments.wakeTaskId })
+      .from(conversationAssignments)
+      .where(
+        and(
+          eq(conversationAssignments.conversationId, conversationId),
+          isNotNull(conversationAssignments.wakeTaskId),
+        ),
+      )
+      .all()
+      .map((r) => r.id as string),
+  );
+  if (wakeIds.size === 0) return 0;
+  return listConversationTurns(db, conversationId).filter(
+    (t) => wakeIds.has(t.taskId) && (afterMessageId === null || t.messageId > afterMessageId),
+  ).length;
 }

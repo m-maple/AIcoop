@@ -6,8 +6,12 @@
  * - 「止める」で、動いているターンを取り消す
  * - CEO との会話に、組織の提案（5.11 の7・D-116）を知らせる発言を入れておく。決めると SSE の proposal と
  *   結果の発言を流す（組織の画面の `/org`・`/org/proposals` も、ここの案を返す）
+ * - 社長室で CEO に話すと、CEO が開発部・営業部に仕事を振り（「頼みました」の行）、仕事の状態が SSE で変わり、
+ *   結果の要点が出て、すべて終わると CEO が起きて返事をする（5.17 の11、D-121〜D-123）
+ * - 開発部の部屋は、はじめから未読にしておく（サイドバーの印。D-124）
  */
 import type {
+  ConversationAssignmentView,
   ConversationEvent,
   ConversationMessageView,
   ConversationTurnView,
@@ -32,6 +36,7 @@ interface Store {
   conversations: ConversationView[];
   messages: Map<string, ConversationMessageView[]>;
   turns: Map<string, ConversationTurnView[]>;
+  assignments: Map<string, ConversationAssignmentView>;
   sources: Map<string, Set<MockEventSource>>;
   proposals: OrgProposalView[];
 }
@@ -40,12 +45,24 @@ const store: Store = {
   conversations: [],
   messages: new Map(),
   turns: new Map(),
+  assignments: new Map(),
   sources: new Map(),
   proposals: [],
 };
 
-function addConversation(c: Omit<ConversationView, "thread" | "active_turns">): ConversationView {
-  const view: ConversationView = { ...c, thread: `chat-${c.id}`, active_turns: 0 };
+/** 振った仕事の結果を受けて起こした CEO のターン（もう振らない） */
+const wakeTurns = new Set<string>();
+
+function addConversation(
+  c: Omit<ConversationView, "thread" | "active_turns" | "last_message_id" | "unread">,
+): ConversationView {
+  const view: ConversationView = {
+    ...c,
+    thread: `chat-${c.id}`,
+    active_turns: 0,
+    last_message_id: null,
+    unread: false,
+  };
   store.conversations.push(view);
   store.messages.set(c.id, []);
   store.turns.set(c.id, []);
@@ -58,7 +75,13 @@ function addMessage(
   const view: ConversationMessageView = { ...m, id: nextId("m"), created_at: now() };
   store.messages.get(m.conversation_id)?.push(view);
   const c = store.conversations.find((x) => x.id === m.conversation_id);
-  if (c !== undefined) Object.assign(c, { last_message_at: view.created_at });
+  if (c !== undefined) {
+    Object.assign(c, {
+      last_message_at: view.created_at,
+      last_message_id: view.id,
+      unread: view.author !== "owner",
+    });
+  }
   emit(m.conversation_id, { event: "message", data: view });
   return view;
 }
@@ -127,6 +150,7 @@ function seed() {
     reply_to: null,
     task_id: nextId("t"),
   });
+  // D-124：開発部の部屋と実装AI との会話は、最後が社員・知らせの発言なので未読（サイドバーに印）
   const direct = addConversation({
     id: nextId("v"),
     kind: "direct",
@@ -326,10 +350,113 @@ function play(turn: ConversationTurnView, text: string) {
     ],
     [5300, () => setTurn(turn, { status: "done", ended_at: now() })],
   ];
+  // CEO がオーナーの発言のターンで、部署に仕事を振る（D-121）
+  if (turn.member_id === DIRECTORY.ceo_member_id && !wakeTurns.has(turn.task_id)) {
+    steps.push([5600, () => assignFlow(turn)]);
+  }
   timers.set(
     turn.task_id,
     steps.map(([ms, f]) => setTimeout(f, ms)),
   );
+}
+
+function setAssignment(
+  a: ConversationAssignmentView,
+  over: Partial<ConversationAssignmentView>,
+): ConversationAssignmentView {
+  const next = { ...a, ...over };
+  store.assignments.set(a.task_id, next);
+  emit(a.conversation_id, { event: "assignment", data: next });
+  return next;
+}
+
+/** CEO が開発部・営業部に振り、終わったら結果を出し、すべて終わったら CEO を起こす（D-121〜D-123） */
+function assignFlow(ceoTurn: ConversationTurnView) {
+  const cid = ceoTurn.conversation_id;
+  const jobs = [
+    { member: "dev-implementer", group: "dev", groupName: "開発部", purpose: "試作品の画面を作る" },
+    {
+      member: "sales-researcher",
+      group: "sales",
+      groupName: "営業部",
+      purpose: "競合の値段を調べる",
+    },
+  ].map((j) => {
+    const taskId = nextId("t");
+    const notice = addMessage({
+      conversation_id: cid,
+      author: "system",
+      member_id: j.member,
+      body: `${j.groupName}の${participant(j.member).name}に「${j.purpose}」を頼みました`,
+      to: null,
+      reply_to: null,
+      task_id: null,
+      assigned_task_id: taskId,
+    });
+    const a: ConversationAssignmentView = {
+      task_id: taskId,
+      conversation_id: cid,
+      source_task_id: ceoTurn.task_id,
+      group_id: j.group,
+      member_id: j.member,
+      status: "queued",
+      message_id: notice.id,
+      result_message_id: null,
+      created_at: now(),
+      started_at: null,
+      ended_at: null,
+    };
+    store.assignments.set(taskId, a);
+    emit(cid, { event: "assignment", data: a });
+    return { ...j, taskId };
+  });
+  const [dev, sales] = jobs;
+  if (dev === undefined || sales === undefined) return;
+  const get = (taskId: string) => store.assignments.get(taskId) as ConversationAssignmentView;
+  const finish = (j: typeof dev, point: string) => {
+    const result = addMessage({
+      conversation_id: cid,
+      author: "system",
+      member_id: j.member,
+      body: `${j.groupName}の${participant(j.member).name}の仕事が終わりました：
+${point}`,
+      to: null,
+      reply_to: null,
+      task_id: null,
+      assigned_task_id: j.taskId,
+    });
+    setAssignment(get(j.taskId), { status: "done", ended_at: now(), result_message_id: result.id });
+    return result;
+  };
+  setTimeout(() => setAssignment(get(dev.taskId), { status: "running", started_at: now() }), 1200);
+  setTimeout(
+    () => setAssignment(get(sales.taskId), { status: "running", started_at: now() }),
+    2200,
+  );
+  setTimeout(() => finish(dev, "試作品の画面を3枚作りました。work/prototype/ にあります。"), 5000);
+  setTimeout(() => setAssignment(get(sales.taskId), { status: "waiting_limit" }), 6000);
+  setTimeout(() => {
+    const result = finish(
+      sales,
+      "競合は3社。月額は 980円・1,480円・2,000円でした（**太字** やリンクはただの文字で出ます）。",
+    );
+    // すべて終わったので、CEO を1回起こす（目的は決まった文。要点は入れない）
+    const wake: ConversationTurnView = {
+      task_id: nextId("t"),
+      conversation_id: cid,
+      message_id: result.id,
+      member_id: ceoTurn.member_id,
+      status: "queued",
+      error: null,
+      created_at: now(),
+      started_at: null,
+      ended_at: null,
+    };
+    wakeTurns.add(wake.task_id);
+    store.turns.get(cid)?.push(wake);
+    setTurn(wake, {});
+    play(wake, "振った仕事の結果を読んで、次を考えます");
+  }, 9000);
 }
 
 function json(status: number, body: unknown): Response {
@@ -385,7 +512,7 @@ export function mockChatFetch(
     }
     return json(422, { error: "unknown_member", message: "その相手とは話せません" });
   }
-  const m = /^\/conversations\/(v_[0-9A-Z]+)(\/messages|\/stop)?$/.exec(path);
+  const m = /^\/conversations\/(v_[0-9A-Z]+)(\/messages|\/stop|\/seen)?$/.exec(path);
   const c = m === null ? undefined : store.conversations.find((x) => x.id === m[1]);
   if (m === null || c === undefined)
     return json(404, { error: "not_found", message: "その会話はありません" });
@@ -403,11 +530,19 @@ export function mockChatFetch(
     const messages = (store.messages.get(c.id) ?? []).filter((x) => after === null || x.id > after);
     const ids = new Set(messages.map((x) => x.id));
     const pids = new Set(messages.map((x) => x.proposal_id).filter((x) => x !== undefined));
+    const assigned = new Set(messages.flatMap((x) => x.assigned_task_id ?? []));
     return json(200, {
       messages,
       turns: (store.turns.get(c.id) ?? []).filter((t) => ids.has(t.message_id)),
       proposals: store.proposals.filter((p) => pids.has(p.id)),
+      assignments: [...store.assignments.values()].filter((a) => assigned.has(a.task_id)),
     });
+  }
+  if (m[2] === "/seen") {
+    // 見たところを進める（D-124。モックでは最後の発言まで見たら既読）
+    const messageId = String((body as { message_id?: unknown }).message_id ?? "");
+    if (messageId >= (c.last_message_id ?? "")) Object.assign(c, { unread: false });
+    return json(200, { conversation: c });
   }
   if (m[2] === "/messages") {
     const text = String((body as { text?: unknown }).text ?? "");

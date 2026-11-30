@@ -1,7 +1,16 @@
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import { memoryStorage } from "../testing/fake-api.ts";
-import { holdView, id, MAIL_HOLD, MERGE_HOLD, NOW, PUSH_GRANT, task } from "../testing/fixtures.ts";
+import {
+  conversation,
+  holdView,
+  id,
+  MAIL_HOLD,
+  MERGE_HOLD,
+  NOW,
+  PUSH_GRANT,
+  task,
+} from "../testing/fixtures.ts";
 import { type Board, type BoardInput, classifyBoard } from "./board.ts";
 import {
   type AttentionKeys,
@@ -13,6 +22,7 @@ import {
   noticeLines,
   readNotifyOff,
   useAttentionNotifications,
+  useConversationNotifications,
   writeNotifyOff,
 } from "./notify.ts";
 
@@ -292,5 +302,95 @@ describe("5.8 の8の1：ブラウザの Notification を包む", () => {
     made[0]?.self.onclick?.();
     expect(clicked).toBe(1);
     expect(made[0]?.self.closed).toBe(true);
+  });
+});
+
+describe("5.8 の8の1・D-125：会話の通知（useConversationNotifications）", () => {
+  const A = id("v", 1);
+  const B = id("v", 2);
+  const unread = (cid: string, last: number) =>
+    conversation({
+      id: cid,
+      title: "秘密の題",
+      member_id: "dev-implementer",
+      unread: true,
+      last_message_id: id("m", last),
+    });
+  const readOne = (cid: string, last: number) =>
+    conversation({ id: cid, unread: false, last_message_id: id("m", last) });
+
+  function setup(opts: { looking?: boolean; permission?: "granted" | "denied" } = {}) {
+    const { notifier, shown } = fakeNotifier(opts.permission);
+    const storage = memoryStorage();
+    let looking = opts.looking ?? false;
+    const opened: (string | null)[] = [];
+    const hook = renderHook(
+      ({ list }: { list: ReturnType<typeof conversation>[] | undefined }) =>
+        useConversationNotifications({
+          conversations: list,
+          notifier,
+          storage,
+          now: () => NOW,
+          isLooking: () => looking,
+          onOpen: (cid) => {
+            opened.push(cid);
+          },
+        }),
+      { initialProps: { list: undefined as ReturnType<typeof conversation>[] | undefined } },
+    );
+    return {
+      shown,
+      storage,
+      opened,
+      update: (list: ReturnType<typeof conversation>[]) => act(() => hook.rerender({ list })),
+      look: (v: boolean) => {
+        looking = v;
+      },
+    };
+  }
+
+  test("開いてはじめの未読では知らせず、新しい発言の未読が増えたら件数だけ。題・名前・中身は出さない", () => {
+    const t = setup();
+    t.update([unread(A, 1), readOne(B, 2)]);
+    expect(t.shown).toEqual([]);
+    t.update([unread(A, 1), unread(B, 3)]);
+    expect(t.shown.map((s) => [s.title, s.body])).toEqual([
+      ["AIcoop 承認", "会話に新しい発言が 2 件あります"],
+    ]);
+    const text = JSON.stringify(t.shown);
+    expect(text).not.toContain("秘密");
+    expect(text).not.toContain("dev-implementer");
+    expect(text).not.toContain(B);
+    // 同じものを読み直しても、二度は知らせない
+    t.update([unread(A, 1), unread(B, 3)]);
+    expect(t.shown).toHaveLength(1);
+  });
+
+  test("押すと、未読の会話が1つならその会話、2つ以上なら null（社長室）を開く", () => {
+    const t = setup();
+    t.update([readOne(A, 1)]);
+    t.update([unread(A, 2)]);
+    t.shown[0]?.onClick();
+    t.update([unread(A, 2), unread(B, 3)]);
+    t.shown[1]?.onClick();
+    expect(t.opened).toEqual([A, null]);
+  });
+
+  test("拒否：見ているとき・許可がないとき・ほかのタブが知らせたものでは出さない", () => {
+    const looking = setup({ looking: true });
+    looking.update([readOne(A, 1)]);
+    looking.update([unread(A, 2)]);
+    expect(looking.shown).toEqual([]);
+
+    const denied = setup({ permission: "denied" });
+    denied.update([readOne(A, 1)]);
+    denied.update([unread(A, 2)]);
+    expect(denied.shown).toEqual([]);
+
+    const other = setup();
+    other.update([readOne(A, 1)]);
+    createNotifiedStore(other.storage, () => NOW).add([id("m", 2)]);
+    other.update([unread(A, 2)]);
+    expect(other.shown).toEqual([]);
   });
 });

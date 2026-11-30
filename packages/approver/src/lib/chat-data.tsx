@@ -24,8 +24,10 @@ const ChatDataContext = createContext<ChatDataValue | null>(null);
 export function ChatDataProvider({ children }: { readonly children: ReactNode }) {
   const app = useApp();
   const directory = useResource(() => app.api.conversationDirectory(), { key: "chat:directory" });
+  // 未読と通知のため、見えていないあいだも長い間隔で読み直す（5.8 の8の1・D-124・D-125）
   const conversations = useResource(() => app.api.listConversations(), {
     key: "chat:conversations",
+    pollWhenHidden: true,
   });
   return (
     <ChatDataContext.Provider value={{ directory, conversations }}>

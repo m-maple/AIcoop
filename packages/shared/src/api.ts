@@ -308,6 +308,7 @@ export interface CeoMessageResponse {
 // | `GET /conversations/directory` | — | `ConversationDirectoryResponse`（会話の相手の一覧。5.8 の10、D-103） |
 // | `POST /conversations/{id}/stop` | `StopConversationRequest` | `StopConversationResponse` |
 // | `GET /conversations/{id}/events?after=<m_>` | — | `text/event-stream`（`ConversationEvent`。下の説明） |
+// | `POST /conversations/{id}/seen` | `SeenConversationRequest` | `SeenConversationResponse`（オーナーが見た最後の発言。D-124） |
 //
 // SSE（`GET /conversations/{id}/events`）：
 // - 1つのイベントは `event: <名前>` と `data: <JSON>` の2行（と空行）。名前と data の形は `ConversationEvent`
@@ -346,6 +347,14 @@ export const CONVERSATION_LIMITS = {
   streamsPerConversation: 4,
   /** SSE のつなぎ：全体 */
   streams: 16,
+  /** 振った仕事の「頼みました」に出す目的の1行目（文字。D-121） */
+  assignmentPurposeChars: 80,
+  /** 振った仕事の結果の要点（要約。文字。D-122） */
+  assignmentSummaryChars: 600,
+  /** 振った仕事の失敗の理由（1行。文字。D-122） */
+  assignmentErrorChars: 300,
+  /** 自動で CEO を起こすのは、オーナーの最後の発言のあと何回までか（D-123） */
+  wakesPerOwnerMessage: 3,
 } as const;
 
 export interface ConversationView {
@@ -363,6 +372,10 @@ export interface ConversationView {
   readonly last_message_at: string;
   /** 終わっていないターンの数（queued・starting・running・waiting_limit・blocked_host_tool） */
   readonly active_turns: number;
+  /** 最後の発言（まだなければ null。D-124） */
+  readonly last_message_id: string | null;
+  /** 最後の発言がオーナーのものでなく、オーナーが見た発言より後（未読。D-124） */
+  readonly unread: boolean;
 }
 
 /** 会話に参加する AI の社員（direct は相手1人、room はその部署の AI の社員。@ の候補） */
@@ -476,7 +489,30 @@ export interface ConversationMessageView {
    * （null か ID）。書かないのはモックなど
    */
   readonly proposal_id?: string | null;
+  /**
+   * system の発言が知らせる、CEO が会話から振った仕事のタスク（D-121）。画面は、
+   * `ListConversationMessagesResponse.assignments` と SSE の `assignment` で状態を出す。daemon はいつも付ける
+   */
+  readonly assigned_task_id?: string | null;
   readonly created_at: string;
+}
+
+/** CEO が会話のターンから振った仕事（`assign_task`）のいまの姿（5.17 の11、D-121） */
+export interface ConversationAssignmentView {
+  readonly task_id: string;
+  readonly conversation_id: string;
+  /** 振った CEO のターンのタスク */
+  readonly source_task_id: string;
+  readonly group_id: string;
+  readonly member_id: string;
+  readonly status: TaskStatus;
+  /** 「頼みました」の system の発言 */
+  readonly message_id: string;
+  /** 結果の system の発言（まだなければ null） */
+  readonly result_message_id: string | null;
+  readonly created_at: string;
+  readonly started_at: string | null;
+  readonly ended_at: string | null;
 }
 
 /** ターン：オーナーの1つの発言に対する、1人の社員の返事までの1つのタスク（トリガー chat） */
@@ -501,6 +537,8 @@ export interface ListConversationMessagesResponse {
   readonly turns: readonly ConversationTurnView[];
   /** 返した発言が指す組織の提案（`proposal_id`）の、いまの姿（D-98） */
   readonly proposals: readonly OrgProposalView[];
+  /** 返した発言が指す振った仕事（`assigned_task_id`）の、いまの姿（D-121） */
+  readonly assignments: readonly ConversationAssignmentView[];
 }
 
 /**
@@ -519,9 +557,21 @@ export interface PostConversationMessageResponse {
   readonly turns: readonly ConversationTurnView[];
 }
 
-/** `POST /conversations/{id}/stop`。`{}` なら終わっていないターンをすべて、`task_id` ならそれだけ止める */
+/**
+ * `POST /conversations/{id}/stop`。`{}` なら終わっていないターンをすべて、`task_id` ならそれだけ止める。
+ * どちらでも、その会話で自動で CEO を起こすのを、次のオーナーの発言まで止める（振った仕事は取り消さない。D-123）
+ */
 export interface StopConversationRequest {
   readonly task_id?: string;
+}
+
+/** `POST /conversations/{id}/seen`。その会話の発言の ID。前に進めるだけ（古い ID なら何もしない。D-124） */
+export interface SeenConversationRequest {
+  readonly message_id: string;
+}
+
+export interface SeenConversationResponse {
+  readonly conversation: ConversationView;
 }
 
 export interface StopConversationResponse {
@@ -553,7 +603,9 @@ export type ConversationEvent =
   | { readonly event: "text"; readonly data: ConversationTextEvent }
   | { readonly event: "tool"; readonly data: ConversationToolEvent }
   /** この会話で出た組織の提案の、いまの姿（出したとき・決まったとき。D-98） */
-  | { readonly event: "proposal"; readonly data: OrgProposalView };
+  | { readonly event: "proposal"; readonly data: OrgProposalView }
+  /** この会話から振った仕事の、いまの姿（振ったとき・状態が変わったとき。D-121） */
+  | { readonly event: "assignment"; readonly data: ConversationAssignmentView };
 
 /**
  * `POST /tasks/{id}/ask-ceo`（「CEOに聞いて自動で進める」。5.8 の7、D-34）。本文は `{}`。

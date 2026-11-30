@@ -95,6 +95,8 @@ export interface CeoToolsContext {
   readonly active: () => boolean;
   /** タスクを作ったら順番待ちを見直す */
   readonly onTaskCreated?: () => void;
+  /** assign_task でタスクを作ったとき（会話のターンなら、会話に出す。D-121） */
+  readonly onTaskAssigned?: (sourceTaskId: string, task: Task) => void;
   /** ホストの道具（5.12）。なければ start_host_tool・stop_host_tool は not_allowed */
   readonly hostTools?: HostToolManager;
   /**
@@ -390,6 +392,12 @@ function assignTaskTool(ctx: CeoToolsContext): GatewayTool {
       );
       assigned += 1;
       ctx.logger?.info({ task_id: task.id, member: memberId }, "CEO がタスクを作りました");
+      try {
+        ctx.onTaskAssigned?.(ctx.taskId, task);
+      } catch (error) {
+        // 会話に出せなくても、タスクは作った（会話は表示のため）
+        ctx.logger?.warn({ err: error, task_id: task.id }, "振った仕事を会話に出せませんでした");
+      }
       ctx.onTaskCreated?.();
       return {
         ok: true,

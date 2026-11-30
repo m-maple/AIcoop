@@ -23,6 +23,8 @@ function conversation(over: Partial<ConversationView> = {}): ConversationView {
     created_at: "2026-12-01T00:00:00.000Z",
     last_message_at: "2026-12-01T00:00:00.000Z",
     active_turns: 0,
+    last_message_id: null,
+    unread: false,
     ...over,
   };
 }

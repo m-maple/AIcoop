@@ -439,6 +439,9 @@ class RunExecution {
           ...(this.#env.org !== undefined && { org: this.#env.org }),
           logger: this.#log,
           ...(this.#env.onTaskCreated !== undefined && { onTaskCreated: this.#env.onTaskCreated }),
+          ...(this.#env.onTaskAssigned !== undefined && {
+            onTaskAssigned: this.#env.onTaskAssigned,
+          }),
           ...(this.#env.hostTools !== undefined && { hostTools: this.#env.hostTools }),
           ...(this.#env.groupBusy !== undefined && { groupBusy: this.#env.groupBusy }),
         }),

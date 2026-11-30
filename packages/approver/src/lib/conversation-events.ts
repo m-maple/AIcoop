@@ -33,7 +33,8 @@ export interface ConnectOptions {
   readonly onState?: (state: EventsState) => void;
 }
 
-const NAMES = ["message", "turn", "text", "tool", "proposal"] as const;
+/** 聞くイベント（D-98・D-116 で組織の提案の proposal、D-125 で振った仕事の assignment を足す） */
+const NAMES = ["message", "turn", "text", "tool", "proposal", "assignment"] as const;
 
 /** つなぐ。返り値で止める */
 export function connectConversationEvents(options: ConnectOptions): () => void {

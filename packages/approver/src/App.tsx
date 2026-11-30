@@ -19,7 +19,7 @@ import { type ServerStopped, ServerStoppedScreen } from "./components/StopServer
 import { ErrorBox } from "./components/ui.tsx";
 import { BoardProvider, useBoard } from "./lib/board-data.tsx";
 import { createSnapshotCache } from "./lib/cache.ts";
-import { ChatDataProvider } from "./lib/chat-data.tsx";
+import { ChatDataProvider, useChatData } from "./lib/chat-data.tsx";
 import {
   AppContext,
   type AppContextValue,
@@ -28,7 +28,12 @@ import {
   useApp,
 } from "./lib/context.tsx";
 import { useWide } from "./lib/layout.ts";
-import { isLookingAtTab, UNSUPPORTED_NOTIFIER, useAttentionNotifications } from "./lib/notify.ts";
+import {
+  isLookingAtTab,
+  UNSUPPORTED_NOTIFIER,
+  useAttentionNotifications,
+  useConversationNotifications,
+} from "./lib/notify.ts";
 import { PendingProvider, usePending } from "./lib/pending.tsx";
 import { toFailure } from "./lib/resource.ts";
 import { navigate, parseRoute, type Route, useRoute } from "./lib/router.ts";
@@ -386,7 +391,14 @@ function Shell({
   return (
     <PendingProvider>
       <BoardProvider>
-        {relay === null ? <ChatDataProvider>{inner}</ChatDataProvider> : inner}
+        {relay === null ? (
+          <ChatDataProvider>
+            <ConversationNotifications />
+            {inner}
+          </ChatDataProvider>
+        ) : (
+          inner
+        )}
       </BoardProvider>
     </PendingProvider>
   );
@@ -448,6 +460,24 @@ function AttentionNotifications() {
     onOpen: () => {
       window.focus();
       navigate({ name: "home" });
+    },
+  });
+  return null;
+}
+
+/** 5.8 の8の1・D-125：会話に新しい発言が来たら、タブが裏にあるときにブラウザの通知を出す（PC だけ） */
+function ConversationNotifications() {
+  const app = useApp();
+  const chat = useChatData();
+  useConversationNotifications({
+    conversations: chat?.conversations.data?.conversations,
+    notifier: app.notifier,
+    storage: app.storage,
+    now: app.now,
+    isLooking: isLookingAtTab,
+    onOpen: (conversationId) => {
+      window.focus();
+      navigate(conversationId === null ? { name: "office" } : { name: "chat", id: conversationId });
     },
   });
   return null;

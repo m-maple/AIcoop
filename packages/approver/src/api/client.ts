@@ -74,6 +74,7 @@ import type {
   ReloadResponse,
   RestartResponse,
   RevokeDeviceResponse,
+  SeenConversationResponse,
   SetupCompanyRequest,
   SetupRepositoriesRequest,
   SetupResponse,
@@ -260,6 +261,9 @@ export function createApiClient(options: ApiClientOptions = {}) {
       post<PostConversationMessageResponse>(`/conversations/${seg(id)}/messages`, req),
     stopConversation: (id: string, req: StopConversationRequest = {}) =>
       post<StopConversationResponse>(`/conversations/${seg(id)}/stop`, req),
+    /** 5.17 の12・D-124：オーナーが見た最後の発言を進める */
+    seenConversation: (id: string, messageId: string) =>
+      post<SeenConversationResponse>(`/conversations/${seg(id)}/seen`, { message_id: messageId }),
 
     // ---- 組織（5.15・5.11 の7、D-97。PC のブラウザだけ。中継からは 404） ----
     org: () => get<OrgResponse>("/org"),
