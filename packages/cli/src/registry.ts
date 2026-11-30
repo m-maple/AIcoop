@@ -405,6 +405,75 @@ export const COMMANDS: readonly CommandDef[] = [
     load: () => import("./commands/host-tool.ts"),
   },
   {
+    name: "memory show",
+    section: "work",
+    summary: "社員の記憶（ファイル・MEMORY.md・履歴）を見る",
+    usage: ["memory show <member> [--commit <記録>] [--json]"],
+    description: [
+      "社員の記憶（設計書 D-86。~/.aicoop/data/members/<member>/memory/）の、ファイルの一覧・",
+      "索引の MEMORY.md（次の実行の「あなたの記憶」に入る）・履歴（実行の前と後の記録。D-87）を出します。",
+      "--commit を付けると、その記録の差分を出します。",
+    ],
+    options: [
+      {
+        name: "commit",
+        type: "string",
+        value: "<記録>",
+        description: "その記録（履歴に出る16進数）の差分を出す",
+      },
+      json("記憶"),
+    ],
+    positionals: [
+      { name: "member", required: true, description: "社員の ID（members.yaml のキー）" },
+    ],
+    examples: [
+      { command: "memory show dev-implementer", note: "実装AIの記憶と履歴を見る" },
+      {
+        command: "memory show dev-implementer --commit 1a2b3c4d5e6f",
+        note: "その記録の差分を見る",
+      },
+    ],
+    related: ["memory reset", "memory restore"],
+    load: () => import("./commands/memory.ts").then((m) => ({ run: m.runShow })),
+  },
+  {
+    name: "memory reset",
+    section: "work",
+    summary: "社員の記憶を消す（履歴に残り、戻せる）",
+    usage: ["memory reset <member> [--json]"],
+    description: [
+      "社員の記憶のフォルダを空にします。消す前の中身を記録してから消すので、aicoop memory restore で戻せます。",
+      "その社員が動いているあいだは消せません。",
+    ],
+    options: [json("結果")],
+    positionals: [
+      { name: "member", required: true, description: "社員の ID（members.yaml のキー）" },
+    ],
+    examples: [{ command: "memory reset dev-implementer", note: "実装AIの記憶を消す" }],
+    related: ["memory show", "memory restore"],
+    load: () => import("./commands/memory.ts").then((m) => ({ run: m.runReset })),
+  },
+  {
+    name: "memory restore",
+    section: "work",
+    summary: "社員の記憶を、その記録の中身に戻す",
+    usage: ["memory restore <member> <記録> [--json]"],
+    description: [
+      "社員の記憶のフォルダを、履歴の記録（aicoop memory show に出る16進数）の中身に戻します。",
+      "戻す前の中身も記録するので、また戻せます。その社員が動いているあいだは戻せません。",
+    ],
+    options: [json("結果")],
+    positionals: [
+      { name: "member", required: true, description: "社員の ID（members.yaml のキー）" },
+      { name: "commit", required: true, description: "記録（16進数の7〜64文字）" },
+    ],
+    examples: [
+      { command: "memory restore dev-implementer 1a2b3c4d5e6f", note: "その記録の中身に戻す" },
+    ],
+    related: ["memory show", "memory reset"],
+    load: () => import("./commands/memory.ts").then((m) => ({ run: m.runRestore })),
+  },
+  {
     name: "tasks",
     section: "work",
     summary: "タスクの一覧（新しい順）",
@@ -710,6 +779,7 @@ export const GROUPS: Readonly<Record<string, string>> = {
   secret: "資格を登録する・一覧を見る・消す",
   image: "vm の箱のイメージを作る",
   audit: "監査ログを確かめる",
+  memory: "社員の記憶を見る・消す・戻す",
 };
 
 /** よく打たれる別の言い方と、正しいコマンド（実行はせず、案内だけする） */

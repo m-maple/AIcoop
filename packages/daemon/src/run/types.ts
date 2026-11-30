@@ -11,6 +11,7 @@ import type { Logger } from "pino";
 import type { ClaudeLoginHost } from "../claude/login.ts";
 import type { StateDb } from "../db/open.ts";
 import type { HostToolManager } from "../host-tools/manager.ts";
+import type { MemoryHistory } from "../memory/history.ts";
 import type { AicoopPaths } from "../paths.ts";
 import type { GhCli } from "../secrets/gh-cli.ts";
 
@@ -55,6 +56,11 @@ export interface RunEnvironment {
    * なければ gh を使わない（`aicoop daemon` が本物を差し込む。テストでは本物の gh を動かさない）
    */
   readonly ghCli?: GhCli;
+  /**
+   * 社員の記憶の履歴（D-87）。実行の前と後に、記憶のフォルダを git で記録する。
+   * なければ記録しない（記憶のフォルダは、なくても用意して箱に見せる）
+   */
+  readonly memoryHistory?: MemoryHistory;
 }
 
 export interface RunRequest {

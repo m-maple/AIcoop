@@ -306,6 +306,16 @@ describe("5.8 の2（P3：スマホ）・D-37：中継を通した端末の登�
     expect((await mobile.post("/relay/register", {})).status).toBe(401);
   });
 
+  it("D-88 拒否：スマホ（中継）からは、社員の記憶を読む・消す・戻す道は、道がないもの（404）", async () => {
+    for (const path of ["/memory", "/memory/ceo", "/memory/ceo/commits/0123456789abcdef"]) {
+      expect((await mobile.get(path)).status, path).toBe(404);
+    }
+    expect((await mobile.post("/memory/ceo/reset", {})).status).toBe(404);
+    expect((await mobile.post("/memory/ceo/restore", { commit: "0123456789abcdef" })).status).toBe(
+      404,
+    );
+  });
+
   it("5.16 の2・D-67・D-74 拒否：スマホ（中継）からは「止める」の道は道がないもの（404）で、制御サーバーは止まらない", async () => {
     expect((await mobile.get("/shutdown")).status).toBe(404);
     const res = await mobile.post("/shutdown", {});

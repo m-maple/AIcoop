@@ -49,6 +49,12 @@ export interface AicoopPaths {
   /** その部署に届ける前のもの（`state/inbox/<部署>/`。SEC-2） */
   inboxStage(groupId: string): string;
   memberHome(memberId: string): string;
+  /** 社員の記憶のフォルダ（`data/members/<member>/memory/`。D-86） */
+  memberMemory(memberId: string): string;
+  /** 社員の記憶の履歴を置くフォルダ（`state/memory/`。箱から見えない。D-87） */
+  readonly memoryHistoryDir: string;
+  /** 社員の記憶の履歴の git のリポジトリ（`state/memory/<member>.git`。D-87） */
+  memoryHistory(memberId: string): string;
   runDir(runId: string): string;
   runEtc(runId: string): string;
   runSkills(runId: string): string;
@@ -102,6 +108,9 @@ export function aicoopPaths(home: string): AicoopPaths {
     groupWork: (g) => join(home, "data", "groups", requireName(g, "部署ID"), "work"),
     inboxStage: (g) => join(inboxStageDir, requireName(g, "部署ID")),
     memberHome: (m) => join(home, "data", "members", requireName(m, "社員ID"), "home"),
+    memberMemory: (m) => join(home, "data", "members", requireName(m, "社員ID"), "memory"),
+    memoryHistoryDir: join(home, "state", "memory"),
+    memoryHistory: (m) => join(home, "state", "memory", `${requireName(m, "社員ID")}.git`),
     runDir,
     runEtc: (r) => join(runDir(r), "etc"),
     runSkills: (r) => join(runDir(r), "skills"),

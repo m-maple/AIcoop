@@ -180,7 +180,7 @@ describe("5.11 の2：CEO（box: none）をホストで動かす", () => {
 });
 
 describe("5.11 の3・5.3.3：CEO の道具", () => {
-  it("CEO に見せるのは report_result・assign_task・get_status・read_task_result だけ", async () => {
+  it("CEO に見せるのは report_result・assign_task・get_status・read_task_result・save_memory（D-86）とホストの道具だけ", async () => {
     let tools: string[] = [];
     await runCeo(async (claude) => {
       tools = await claude.listTools();
@@ -193,6 +193,7 @@ describe("5.11 の3・5.3.3：CEO の道具", () => {
         "get_status",
         "read_task_result",
         "report_result",
+        "save_memory",
         "start_host_tool",
         "stop_host_tool",
       ].sort(),
@@ -613,6 +614,7 @@ describe("5.11：本物の箱なしのドライバーと、偽の claude（ホ�
           "get_status",
           "read_task_result",
           "report_result",
+          "save_memory",
           "start_host_tool",
           "stop_host_tool",
         ].sort(),

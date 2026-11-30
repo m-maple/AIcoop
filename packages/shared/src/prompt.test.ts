@@ -52,6 +52,14 @@ function expectCannotEscape(inner: string): void {
   expect(inner).not.toContain(EXTERNAL_TEXT_BEGIN);
 }
 
+function sectionOf(text: string, heading: string): string {
+  const start = text.indexOf(heading);
+  expect(start, `${heading} がない`).toBeGreaterThanOrEqual(0);
+  const rest = text.slice(start + heading.length);
+  const next = rest.search(/\n#{1,6} /);
+  return next < 0 ? rest : rest.slice(0, next);
+}
+
 describe("5.4.3 の4：外から来た文章の囲み", () => {
   it("設計書の印で囲む", () => {
     expect(EXTERNAL_TEXT_BEGIN).toBe(
@@ -157,10 +165,11 @@ describe("5.4.3 の1：CLAUDE.md の組み立て", () => {
     group: "部署の方針の本文",
     role: "役職のやり方の本文",
     member: "個人への調整の本文",
+    memory: "記憶の本文",
     toolsAndRules: "道具とルールの本文",
   };
 
-  it("5つの見出しを、決まった順に付けて連結する", () => {
+  it("6つの見出しを、決まった順に付けて連結する（D-86：記憶は個人への調整と道具とルールのあいだ）", () => {
     expect(buildClaudeMd(full)).toBe(
       [
         "# 会社の方針",
@@ -179,6 +188,10 @@ describe("5.4.3 の1：CLAUDE.md の組み立て", () => {
         "",
         "個人への調整の本文",
         "",
+        "# あなたの記憶",
+        "",
+        "記憶の本文",
+        "",
         "# 使える道具とルール",
         "",
         "道具とルールの本文",
@@ -187,10 +200,11 @@ describe("5.4.3 の1：CLAUDE.md の組み立て", () => {
     );
   });
 
-  it("任意の部分（部署の方針・個人への調整）が無ければ、見出しごと省く", () => {
-    const md = buildClaudeMd({ ...full, group: null, member: undefined });
+  it("任意の部分（部署の方針・個人への調整・記憶）が無ければ、見出しごと省く", () => {
+    const md = buildClaudeMd({ ...full, group: null, member: undefined, memory: null });
     expect(md).not.toContain("# 部署の方針");
     expect(md).not.toContain("# あなた個人への調整");
+    expect(md).not.toContain("# あなたの記憶");
     expect(md.indexOf("# 会社の方針")).toBeLessThan(md.indexOf("# 役職のやり方"));
     expect(md.indexOf("# 役職のやり方")).toBeLessThan(md.indexOf("# 使える道具とルール"));
   });
@@ -234,14 +248,6 @@ describe("5.4.3 の2：使える道具とルール", () => {
     ],
     now: NOW,
   });
-
-  function sectionOf(text: string, heading: string): string {
-    const start = text.indexOf(heading);
-    expect(start, `${heading} がない`).toBeGreaterThanOrEqual(0);
-    const rest = text.slice(start + heading.length);
-    const next = rest.search(/\n#{1,6} /);
-    return next < 0 ? rest : rest.slice(0, next);
-  }
 
   it("有効な許可 E(m) を、allow と hold に分けて一覧にする", () => {
     const text = buildToolsAndRules({ catalog, effective: salesMailer, tools: [] });
@@ -432,11 +438,30 @@ describe("5.4.3 の2：使える道具とルール", () => {
     ).toThrow(TypeError);
   });
 
-  it("長く残したい知識は /work/notes/ に書くこと、会話の記録は薄れることを書く", () => {
+  it("D-86 の6：仕事のやり方・学んだことは記憶へ、部署で共有する資料は /work/notes/ へ、と書く", () => {
     const text = buildToolsAndRules({ catalog, effective: [], tools: [] });
-    const notes = sectionOf(text, "## 長く残したい知識");
+    const notes = sectionOf(text, "## 記憶と共有の資料");
+    expect(notes).toContain("`/memory/`");
+    expect(notes).toContain("`/memory/MEMORY.md`");
+    expect(notes).toMatch(/仕事のやり方.*学んだこと/);
+    expect(notes).toContain("ほかの社員には見えません");
     expect(notes).toContain("`/work/notes/`");
+    expect(notes).toContain("部署の社員と共有");
     expect(notes).toContain("古い部分から要約されて薄れ");
+    expect(notes).toMatch(/資格・トークン.*書かないで/);
+    expect(text).not.toContain("## 長く残したい知識");
+  });
+
+  it("D-86 の2：srt の箱では、記憶のフォルダもホスト側のパスで書く", () => {
+    const text = buildToolsAndRules({
+      catalog,
+      effective: [],
+      tools: [],
+      workDir: "/home/owner/.aicoop/data/groups/design/work",
+      memoryDir: "/home/owner/.aicoop/data/members/alice/memory/",
+    });
+    expect(text).toContain("`/home/owner/.aicoop/data/members/alice/memory/MEMORY.md`");
+    expect(text).not.toContain("`/memory/`");
   });
 
   it("srt の箱では、作業フォルダのホスト側のパスで書く（5.1.7 の4）", () => {
@@ -673,6 +698,19 @@ describe("5.11・5.4.3 の2：CEO の使える道具とルール（D-33）", () 
     }
     expect(text).not.toContain("資格プロキシ");
     expect(text).not.toContain("そのまま使える操作");
+  });
+
+  it("D-86 の3：save_memory を渡したときは、記憶は save_memory で MEMORY.md を書き換えると書く", () => {
+    const withMemory = buildCeoToolsAndRules({
+      tools: ["assign_task", "get_status", "read_task_result", "save_memory"],
+      workDir: "/w",
+    });
+    const section = sectionOf(withMemory, "## 記憶");
+    expect(section).toContain("`mcp__aicoop__save_memory`");
+    expect(section).toContain("16384 バイト");
+    expect(section).toContain("丸ごと書き換え");
+    expect(withMemory).toContain("`mcp__aicoop__save_memory`：");
+    expect(text).not.toContain("## 記憶");
   });
 
   it("5.11 の5：タスクの結果は外から来た文章として囲んで返すと書き、囲みの印を説明する", () => {

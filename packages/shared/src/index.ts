@@ -51,6 +51,15 @@ export {
 } from "./decision-response.ts";
 export { matchesGlob } from "./glob.ts";
 export { ID_PREFIXES, type IdKind, idKind, isId, newId } from "./ids.ts";
+// 社員の記憶（D-86）
+export {
+  excerptMemoryIndex,
+  MEMORY_INDEX_FILE,
+  MEMORY_INDEX_MAX_BYTES,
+  MEMORY_INDEX_MAX_LINES,
+  type MemoryExcerpt,
+  validateMemoryContent,
+} from "./memory.ts";
 export {
   identifyOperations,
   normalizeHost,

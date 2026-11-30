@@ -28,6 +28,8 @@ import type {
   GetConfigFileResponse,
   GetHoldResponse,
   GetImageBuildResponse,
+  GetMemoryCommitResponse,
+  GetMemoryResponse,
   GetTaskResponse,
   GrantStatusView,
   HoldStatus,
@@ -38,6 +40,7 @@ import type {
   ListDevicesResponse,
   ListGrantsResponse,
   ListHoldsResponse,
+  ListMemoryResponse,
   ListSecretsResponse,
   ListTasksResponse,
   ListTicketsResponse,
@@ -235,6 +238,11 @@ export function createApiClient(options: ApiClientOptions = {}) {
     // 5.12 の2・9.2：ホストの道具の起動・停止
     startHostTool: (id: string) => post<HostToolActionResponse>(`/host-tools/${seg(id)}/start`, {}),
     stopHostTool: (id: string) => post<HostToolActionResponse>(`/host-tools/${seg(id)}/stop`, {}),
+    // D-88：社員の記憶（読むだけ。PC のブラウザだけ）
+    listMemory: () => get<ListMemoryResponse>("/memory"),
+    getMemory: (member: string) => get<GetMemoryResponse>(`/memory/${seg(member)}`),
+    getMemoryCommit: (member: string, commit: string) =>
+      get<GetMemoryCommitResponse>(`/memory/${seg(member)}/commits/${seg(commit)}`),
     // 9.2・5.6：依頼票の一覧
     listTickets: () => get<ListTicketsResponse>("/tickets?limit=50"),
     approvalIntent: (req: ApprovalIntentRequest) =>

@@ -33,6 +33,17 @@ describe("5.1.7・6.1：ホスト側のパス", () => {
     );
   });
 
+  it("D-86・D-87：社員の記憶のフォルダと、その履歴（箱から見えない state/ の中）", () => {
+    expect(p.memberMemory("dev-implementer")).toBe(
+      join("/h", "data", "members", "dev-implementer", "memory"),
+    );
+    expect(p.memoryHistory("dev-implementer")).toBe(
+      join("/h", "state", "memory", "dev-implementer.git"),
+    );
+    expect(() => p.memberMemory("../x")).toThrow(TypeError);
+    expect(() => p.memoryHistory("../x")).toThrow(TypeError);
+  });
+
   it("実行ごとのフォルダ（etc・skills・managed）", () => {
     const run = "r_01JD6V8X3S0Q5W7KQ9M2T4R6YB";
     expect(p.runDir(run)).toBe(join("/h", "runtime", run));

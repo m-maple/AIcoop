@@ -68,6 +68,10 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
   - [ ] オーナーの PC（WSL2 と Windows の既定のブラウザ）で、ランチャーから開いて承認・設定の保存まで確かめる
 - [x] 承認アプリの「止める」（設計書 5.16 の2 の一部、D-67・D-74〜D-76）：設定の画面の「制御サーバー」の「止める」、`GET /shutdown`・PC のブラウザのセッションからの `POST /shutdown`、監査ログ `daemon.stop`、WSL2 ならそのディストリだけを `wsl.exe --terminate` で止める（`power/wsl-terminate.ts`）、最後の画面。「起動し直す」「読み直す」は、まだ
   - [ ] オーナーの PC で、設定の画面の「止める」で Ubuntu が止まり（`wsl -l -v` で Stopped）、スタートメニューの「AIcoop」から開き直せることを確かめる（QT-5）
+- [x] 社員の記憶（設計書 D-86〜D-88。2026-12-01 にオーナーが決定）：社員ごとの記憶のフォルダ（`data/members/<member>/memory/`、vm は `/memory`、srt はホストのパス）、`# あなたの記憶`（`MEMORY.md` の先頭の200行・16KB）、CEO の `save_memory`、実行の前と後の git の記録（`state/memory/<member>.git`）、`aicoop memory show|reset|restore`、`/memory` の API、承認アプリの「記憶」の画面（読むだけ）
+  - [ ] 承認アプリの記憶の画面に「消す」「この記録に戻す」のボタン（確かめの窓つき。PC のブラウザだけ。API の `POST /memory/{member}/reset`・`restore` はある。D-88 の4）
+  - [ ] 本物の Gondolin（vm の箱）で `/memory` に読み書きできることを、vm の結合テスト（`AICOOP_VM_IT=1`）で確かめる（MM-9）
+  - [ ] 本物のログインの Claude Code が、記憶のフォルダに書き、次の実行で「# あなたの記憶」を読んで使うことを確かめる（MM-9）
 
 ### この先（設計書 14章）
 
@@ -762,3 +766,18 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | GH-6 | 準備の確認の項目 | `secret:github`（gh のログイン）・`github:scopes`・`github:repos`（GitHub の段）・`github:self-trigger`（D-84。ほかの項目） | 段の「済み」を、つながるかと強いスコープで決める |
 | GH-7 | 実機で確かめたこと（2026-11-30） | オーナーの WSL（Ubuntu）には gh がまだない（`command -v gh` が空）。Windows の gh 2.102.0 で、空の `GH_CONFIG_DIR` の `gh auth status --json hosts` が `{"hosts":{}}`、偽の `GH_TOKEN` で `state: "error"`・`login: ""`・`tokenSource` の形になることを確かめた（パースの形はこれに合わせた）。成功のときの形（`scopes` の欄）は gh のソースからで、本物のログインでは確かめていない。Windows の gh では、空の `GH_CONFIG_DIR` でも `gh auth token` が OS の資格情報マネージャーからトークンを返した（status は「ログインしていない」と言う）ので、トークンの有無と status が食い違いうる | オーナーの GitHub のログインを使わずに確かめられる範囲 |
 
+### 社員の記憶（D-86〜D-88）
+
+オーナーの決定（2026-12-01）：AI が1つの役割を深く掘れるよう、社員ごとの記憶を実行をまたいで残す（D-85 の「役割は積み上げる」）。細部（下の表）は実装で決めたので、オーナーに確かめる。
+
+| # | 内容 | いまの実装 | 理由 |
+|---|---|---|---|
+| MM-1 | 記憶のフォルダの場所 | `~/.aicoop/data/members/<member>/memory/`（ホームの隣。依頼の例は `~/.aicoop/memory/<member>/`）。箱の中は vm が `/memory`、srt はホストのパスのまま | `data/` は「git に入れない」「解雇しても消さない」（6.1）の決まりがすでにある。ホームの中に置くと、掃除（5.4.4 のホームの直下は `.claude` 以外消す）の例外が要る |
+| MM-2 | `# あなたの記憶` の中身 | 空・空白だけなら見出しごと省く。リンク・フォルダ・確かめて開けないものは「（MEMORY.md はリンクなので読みませんでした。…）」、UTF-8 でない・NUL を含むものは「（…ので、中身を入れていません）」と書く。改行・タブのほかの制御文字は取り除く。切ったら、残した行・バイトと全体のバイト数を書く | 何が起きたかを社員自身が分かり、直せる |
+| MM-3 | CEO の `save_memory` | `content` だけ。16384 バイトまで、改行・タブのほかの制御文字・書式文字（文字の向きなど）は `invalid_input`。同じフォルダに一時ファイルを作ってから名前を付け替える（`MEMORY.md` がリンクでもリンクの先は書かない）。結果は `{ saved, bytes }` | CEO はファイルの道具を持たない（5.11）。索引だけで足りる |
+| MM-4 | git の動かし方 | `--git-dir=state/memory/<member>.git --work-tree=<記憶>`、`-c core.hooksPath=state/memory/.no-hooks`（空）・`core.fsmonitor=false`・`core.attributesFile`・`core.excludesFile`（空のファイル `state/memory/.empty`）・`core.autocrlf=false`・`core.symlinks=true`・`commit.gpgSign=false`・`gc.autoDetach=false`・`user.name=aicoop`。環境変数は `PATH`・`SystemRoot`・`TMPDIR` などだけと、`HOME=state/memory`・`GIT_CONFIG_NOSYSTEM=1`・`GIT_CONFIG_GLOBAL=<空のファイル>`・`GIT_TERMINAL_PROMPT=0`・`LC_ALL=C`。`init --template=<空>`。コミットは `--no-verify` | 箱の書いた `.git/config`・フック、オーナーのグローバルの設定（フィルター）、制御サーバーの `GIT_DIR` などが効かないことをテストで確かめた |
+| MM-5 | 記録の文 | 「実行の前（タスク <id>・実行 <id>）」「実行のあと（…）」「オーナーが消す前の記憶」「オーナーが記憶を消しました」「オーナーが戻す前の記憶」「オーナーが記憶を <12桁> に戻しました」 | 履歴で、だれの変更かが分かる |
+| MM-6 | 戻し方 | 戻す前の中身を記録 → 記憶のフォルダを空にする → `read-tree <記録>` と `checkout-index --all --force` → 記録。消す・戻す前の記録ができない（git がない・大きすぎる）なら、消さずに断る（422 `unavailable`・500） | 取り返しのつかない消し方をしない |
+| MM-7 | API の細部 | `GET /memory` は、設定の AI の社員と、記憶のフォルダが残っている設定にいない社員（`in_config: false`）。知らない社員・形の違う ID は 404。記録の ID は16進数の7〜64文字だけ（`HEAD`・`--…` などは 404・400）。動いているかは、いま動いている箱の社員で見る。修理モードでは受けない（503） | 解雇しても記憶は残る（6.1）ので、見て消せるようにする。git にオプション・参照の名前を渡さない |
+| MM-8 | CLI | `aicoop memory show <member> [--commit <記録>] [--json]`・`memory reset <member>`・`memory restore <member> <記録>`。確かめの `[y/N]` は付けない（戻せるので）。端末に出すときは制御文字を取り除く | ほかの CLI と同じ形 |
+| MM-9 | まだ確かめていないこと | 本物の Gondolin の `/memory` のマウント（vm の結合テストは KVM の CI か実機）、本物のログインの Claude Code が記憶を書いて次の実行で使うこと。srt の箱で記憶のフォルダに書けて、ほかの社員の記憶が読めないことは WSL2 の結合テスト（`AICOOP_SRT_IT=1`）で確かめた | 本物のログインで claude を動かさない（オーナーの利用枠） |
