@@ -339,6 +339,10 @@ describe.skipIf(!ENABLED)(
         qemuAfter[run.id] = await qemuLeftAfterRun();
       }
       manualBox = boxReport(paths.groupWork("dev"), manual.runs[0]?.session_id ?? "（なし）");
+      // D-86：箱の中で /memory に書いたものが、ホストの dev-implementer の記憶のフォルダに残る
+      expect(
+        readFileSync(join(paths.memberMemory("dev-implementer"), "e2e-runs"), "utf8"),
+      ).toContain(manual.runs[0]?.session_id ?? "（なし）");
 
       // cron
       statusBeforeCron = (await api({ path: "/status" })).json as StatusResponse;
@@ -567,6 +571,8 @@ describe.skipIf(!ENABLED)(
         // 5.3.1 の5・5.1.7：MCP の設定と管理設定は、箱の中で読み取り専用
         expect(box.json("mcp.json")).toEqual(mcpConfig(gatewayToken(box)));
         expect(box.read("etc-aicoop-write").trim()).toBe("readonly");
+        // D-86：社員の記憶のフォルダ（/memory）に書け、ホストのその社員の記憶に残る
+        expect(box.read("memory-write").trim()).toBe("ok");
         expect(box.read("files").split("\n")).toEqual(
           expect.arrayContaining([
             "ok /etc/aicoop/mcp.json",

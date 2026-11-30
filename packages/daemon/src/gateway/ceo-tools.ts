@@ -3,6 +3,7 @@
  *
  * - 見せるのは役職 `ceo` の社員だけ（5.3.1：見せない道具は一覧に出ず、呼べない）。CEO には
  *   `request_access`・`list_my_holds`・`review_decision` を見せない（hold-tools.ts）
+ * - `save_memory`（D-86 の3）：CEO はファイルの道具を持たないので、自分の記憶の `MEMORY.md` をこれで丸ごと書き換える
  * - `start_host_tool`・`stop_host_tool`（5.12）：host_tools.yaml に登録したホストの道具を起動・停止する。
  *   起動は、running・refused・stopped のどれかになるまで待って結果を返す
  * - CEO にできるのは、仕事を振る・状態を見る・結果を読む・報告することだけ。承認・資格・設定の変更・
@@ -20,11 +21,14 @@ import {
   ID_PATTERN,
   isId,
   isTaskStatus,
+  MEMORY_INDEX_FILE,
+  MEMORY_INDEX_MAX_BYTES,
   type ResolvedMember,
   resolveMember,
   TASK_STATUSES,
   type TaskStatus,
   timeoutMinutesFor,
+  validateMemoryContent,
 } from "@aicoop/shared";
 import { desc } from "drizzle-orm";
 import type { Logger } from "pino";
@@ -38,6 +42,7 @@ import {
   type HostToolManager,
   HostToolNotManagedError,
 } from "../host-tools/manager.ts";
+import { writeMemoryIndex } from "../memory/store.ts";
 import type { AicoopPaths } from "../paths.ts";
 import { hasUnsafeChar } from "./report-result.ts";
 import type { GatewayTool, GatewayToolResult } from "./server.ts";
@@ -58,7 +63,14 @@ const EXECUTIVES = "executives";
 /** CEO の役職に見せる道具の名前（report_result を除く。5.11 の3） */
 export function ceoToolNamesFor(roleId: string): string[] {
   return roleId === "ceo"
-    ? ["assign_task", "get_status", "read_task_result", "start_host_tool", "stop_host_tool"]
+    ? [
+        "assign_task",
+        "get_status",
+        "read_task_result",
+        "save_memory",
+        "start_host_tool",
+        "stop_host_tool",
+      ]
     : [];
 }
 
@@ -109,9 +121,40 @@ export function ceoTools(ctx: CeoToolsContext): GatewayTool[] {
     assignTaskTool(ctx),
     getStatusTool(ctx),
     readTaskResultTool(ctx),
+    saveMemoryTool(ctx),
     hostToolTool(ctx, "start"),
     hostToolTool(ctx, "stop"),
   ];
+}
+
+// ---- save_memory（D-86 の3） ----
+
+function saveMemoryTool(ctx: CeoToolsContext): GatewayTool {
+  return {
+    name: "save_memory",
+    description: `あなたの記憶の ${MEMORY_INDEX_FILE} を丸ごと書き換えます（${MEMORY_INDEX_MAX_BYTES} バイトまで）。次の実行から「# あなたの記憶」に入ります。いまの記憶に足したり直したりした全体を渡してください。`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        content: { type: "string", description: `${MEMORY_INDEX_FILE} の中身の全体` },
+      },
+      required: ["content"],
+      additionalProperties: false,
+    },
+    async call(args) {
+      if (!ctx.active()) return notActive;
+      const a = objectArgs(args, ["content"]);
+      if (typeof a === "string") return invalid(a);
+      const problem = validateMemoryContent(a.content);
+      if (problem !== null) return invalid(problem);
+      // 書けなければ例外（道具ゲートが not_allowed にしてログに書く）
+      writeMemoryIndex(ctx.paths.memberMemory(ctx.memberId), a.content as string);
+      return {
+        ok: true,
+        value: { saved: true, bytes: new TextEncoder().encode(a.content as string).byteLength },
+      };
+    },
+  };
 }
 
 // ---- start_host_tool・stop_host_tool（5.12 の2） ----

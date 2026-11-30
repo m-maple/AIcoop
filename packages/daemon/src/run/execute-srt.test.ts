@@ -65,7 +65,7 @@ describe("5.1.2・R-6 を外す：srt の部署の社員を srt の箱で動か�
     ]);
   });
 
-  it("5.1.7 の4：ホストのパスのまま、作業フォルダ・ホームは書けて、実行の etc は読めるだけ。スキル・管理設定はマウントしない", async () => {
+  it("5.1.7 の4・D-86：ホストのパスのまま、作業フォルダ・ホーム・その社員の記憶は書けて、実行の etc は読めるだけ。スキル・管理設定・ほかの社員の記憶はマウントしない", async () => {
     const { outcome } = await runSrt(reporting);
     const spec = srt.lastBox.spec;
     const runId = outcome.runId as string;
@@ -79,6 +79,11 @@ describe("5.1.2・R-6 を外す：srt の部署の社員を srt の箱で動か�
       {
         hostPath: t.paths.memberHome("design-image"),
         guestPath: t.paths.memberHome("design-image"),
+        readOnly: false,
+      },
+      {
+        hostPath: t.paths.memberMemory("design-image"),
+        guestPath: t.paths.memberMemory("design-image"),
         readOnly: false,
       },
       { hostPath: t.paths.runEtc(runId), guestPath: t.paths.runEtc(runId), readOnly: true },

@@ -188,6 +188,84 @@ export interface HostToolActionResponse {
   readonly tool: HostToolView;
 }
 
+// ---- 社員の記憶（D-88） ----
+
+/** `GET /memory` の1行 */
+export interface MemorySummaryView {
+  readonly member_id: string;
+  /** 設定にいる AI の社員か（解雇しても記憶は残る。6.1） */
+  readonly in_config: boolean;
+  /** 記憶のフォルダがあるか */
+  readonly exists: boolean;
+  /** 一覧で数えたファイルの数と合計のバイト数（500個まで） */
+  readonly files: number;
+  readonly bytes: number;
+  /** いまその社員が動いているか（消す・戻すは 409） */
+  readonly running: boolean;
+}
+
+export interface ListMemoryResponse {
+  readonly members: readonly MemorySummaryView[];
+}
+
+export interface MemoryEntryView {
+  readonly path: string;
+  readonly kind: "file" | "dir" | "link" | "other";
+  readonly bytes: number;
+}
+
+export interface MemoryCommitView {
+  readonly commit: string;
+  readonly time: string;
+  readonly message: string;
+  readonly files: readonly {
+    readonly path: string;
+    readonly added: number | null;
+    readonly deleted: number | null;
+  }[];
+}
+
+/** `GET /memory/{member}` */
+export interface GetMemoryResponse {
+  readonly member_id: string;
+  /** 記憶のフォルダのホストのパス */
+  readonly dir: string;
+  readonly exists: boolean;
+  readonly running: boolean;
+  readonly entries: readonly MemoryEntryView[];
+  /** 一覧を500個で切ったか */
+  readonly entries_truncated: boolean;
+  /** `MEMORY.md`（64 KiB まで。なければ null） */
+  readonly index: {
+    readonly text: string | null;
+    /** 読まなかった・切ったときの理由 */
+    readonly note: string | null;
+    readonly bytes: number;
+    readonly truncated: boolean;
+  } | null;
+  /** 履歴（新しい30件）。git がなければ null */
+  readonly history: readonly MemoryCommitView[] | null;
+}
+
+/** `GET /memory/{member}/commits/{commit}` */
+export interface GetMemoryCommitResponse {
+  readonly member_id: string;
+  readonly commit: string;
+  readonly patch: string;
+  readonly truncated: boolean;
+}
+
+/** `POST /memory/{member}/reset`・`POST /memory/{member}/restore` */
+export interface MemoryChangeResponse {
+  readonly member_id: string;
+  /** 消す・戻す前の中身の記録（変わっていなければ null） */
+  readonly before: string | null;
+  /** 消した・戻したあとの記録（変わっていなければ null） */
+  readonly after: string | null;
+  /** 戻した記録（restore だけ） */
+  readonly restored?: string;
+}
+
 export interface CeoView {
   readonly member_id: string;
   readonly name: string;
