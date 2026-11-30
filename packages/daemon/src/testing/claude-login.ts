@@ -1,9 +1,9 @@
 /**
- * テスト用：オーナーの Claude のログイン（公式の Claude Code が保存するファイル。D-77・D-78）の偽物。
- * 本物のログイン（オーナーの `~/.claude`）は決して使わない。
+ * テスト用：AI 社員専用の Claude のログイン（公式の Claude Code が保存するファイル。D-77・D-78・D-89）の偽物。
+ * 本物のログイン（オーナーの `~/.claude`・`~/.aicoop/claude`）は決して使わない。
  */
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import type { ClaudeLoginHost } from "../claude/login.ts";
 
 /** 偽のログインのファイルに入れるアクセストークン（本物ではない。ログで伏せ字になる形） */
@@ -17,8 +17,15 @@ export function fakeClaudeLogin(
   dir: string,
   options: { readonly login?: boolean } = {},
 ): ClaudeLoginHost {
-  const configDir = join(dir, "owner-claude");
-  mkdirSync(configDir, { recursive: true });
+  return fakeClaudeLoginAt(join(dir, "owner-claude"), options);
+}
+
+/** `configDir` に偽のログインを置き（すでにあれば上書きしない）、その場所の ClaudeLoginHost を返す */
+export function fakeClaudeLoginAt(
+  configDir: string,
+  options: { readonly login?: boolean } = {},
+): ClaudeLoginHost {
+  mkdirSync(configDir, { recursive: true, mode: 0o700 });
   const file = join(configDir, ".credentials.json");
   // すでに置いたもの（registerE2eSecrets など）は上書きしない
   if (options.login !== false && !existsSync(file)) {
@@ -38,14 +45,15 @@ export function fakeClaudeLogin(
   return {
     platform: "linux",
     configDir,
+    legacyConfigDir: null,
     uid: typeof process.getuid === "function" ? process.getuid() : null,
   };
 }
 
-/** `~/.aicoop`（テストの一時フォルダの中）の隣に、偽のログインを置く */
+/** `~/.aicoop`（テストの一時フォルダの中）の AI 社員専用のログインの場所（`claude/`。D-89）に、偽のログインを置く */
 export function fakeClaudeLoginNear(
   aicoopHome: string,
   options: { readonly login?: boolean } = {},
 ): ClaudeLoginHost {
-  return fakeClaudeLogin(dirname(aicoopHome), options);
+  return fakeClaudeLoginAt(join(aicoopHome, "claude"), options);
 }

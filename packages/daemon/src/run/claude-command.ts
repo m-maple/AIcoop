@@ -75,7 +75,7 @@ export function claudeArgv(input: ClaudeCommandInput): string[] {
 
 /**
  * `claude` の実行に渡す環境変数。Claude のログインは環境変数では渡さない：箱の中の Claude Code は、
- * ホームの `.claude/.credentials.json`（オーナーのログインのハードリンク。読めるだけ）を自分で読む（5.4.1 の2、D-78）
+ * ホームの `.claude/.credentials.json`（AI 社員専用のログインのハードリンク。中身は書けるが名前を付け替えられない。D-90）を自分で読む（5.4.1 の2、D-78）
  */
 export function claudeExecEnv(): Record<string, string> {
   return { ...BOX_ENV };

@@ -337,7 +337,7 @@ describe("5.14 の3の3：GitHub（資格とリポジトリ）", () => {
   });
 });
 
-describe("5.14 の3の2・D-77：Claude へのログイン（オーナーが公式の Claude Code に自分でログインする）", () => {
+describe("5.14 の3の2・D-77・D-89：Claude へのログイン（オーナーが aicoop login で AI 社員専用の場所にログインする）", () => {
   it("ログインしたかは準備の確認で見るだけ。ログインすると Claude の段階が済みになる", async () => {
     loginItem = { id: "claude:login", ok: false, message: "Claude にログインしていません" };
     let setup = await owner.get("/setup");
@@ -345,7 +345,7 @@ describe("5.14 の3の2・D-77：Claude へのログイン（オーナーが公�
     expect(setup.json.claude).toEqual({
       supported: true,
       where: "host",
-      login_command: "claude auth login",
+      login_command: "aicoop login",
       legacy_secret: false,
     });
     loginItem = { id: "claude:login", ok: true, message: "ログインしています" };

@@ -9,13 +9,16 @@ export { appOrigin, RP_ID } from "./approvals/webauthn.ts";
 export { createHostDriver, type HostDriverOptions } from "./box/host.ts";
 // srt の箱のドライバー（D-50・D-51）
 export { createDaemonSrtDriver } from "./box/srt.ts";
-// Claude へのログイン（オーナーが公式の Claude Code に自分でログインする。5.4.1、D-77。aicoop login・check が使う）
+// Claude へのログイン（オーナーが公式の Claude Code で AI 社員専用の場所にログインする。5.4.1、D-77・D-89。
+// aicoop login・check が使う）
 export {
+  aicoopClaudeConfigDir,
   CLAUDE_LOGIN_HINT,
   type ClaudeLoginHost,
   checkClaudeLogin,
   claudeLoginItem,
   defaultClaudeLoginHost,
+  ensureClaudeConfigDir,
   findClaudeCommand,
   readClaudeAuthStatus,
 } from "./claude/login.ts";

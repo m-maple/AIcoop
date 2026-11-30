@@ -11,7 +11,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { type Dirent, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { isTerminalTaskStatus, type TaskStatus } from "@aicoop/shared";
 import type { DaemonInfo, GetTaskResponse, TaskView } from "../api/contract.ts";
 import { listAuditLog } from "../db/audit.ts";
@@ -58,23 +58,23 @@ export function createE2eCompany(home: string): TestCompany {
 }
 
 export interface E2eSecrets {
-  /** 偽のオーナーの Claude のログインのファイル（D-78）の中のトークン */
+  /** 偽の AI 社員専用の Claude のログインのファイル（D-78・D-89）の中のトークン */
   readonly anthropic: string;
   /** 資格 `github`（static_token）の偽の値 */
   readonly github: string;
 }
 
 /**
- * 偽の資格を、本物の資格保管庫（secrets.json）に登録し、偽のオーナーの Claude のログイン（公式の Claude Code が
- * 保存するファイルの形。D-78）を `~/.aicoop` の隣（`fakeClaudeLoginNear` と同じ場所）に置く
+ * 偽の資格を、本物の資格保管庫（secrets.json）に登録し、偽の AI 社員専用の Claude のログイン（公式の Claude Code
+ * が保存するファイルの形。D-78）を `~/.aicoop/claude/`（`fakeClaudeLoginNear` と同じ場所。D-89）に置く
  */
 export function registerE2eSecrets(paths: AicoopPaths): E2eSecrets {
   const secrets: E2eSecrets = {
     anthropic: `sk-ant-oat01-e2e${randomBytes(20).toString("hex")}`,
     github: `e2e-github-${randomBytes(20).toString("hex")}`,
   };
-  const loginDir = join(dirname(paths.home), "owner-claude");
-  mkdirSync(loginDir, { recursive: true });
+  const loginDir = join(paths.home, "claude");
+  mkdirSync(loginDir, { recursive: true, mode: 0o700 });
   writeFileSync(
     join(loginDir, ".credentials.json"),
     JSON.stringify({

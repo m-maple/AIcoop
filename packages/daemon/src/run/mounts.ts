@@ -18,7 +18,7 @@ export const GUEST_PATHS = {
   /** 社員の記憶のフォルダ（D-86。実行をまたいで残る） */
   memory: "/memory",
   mcpConfig: "/etc/aicoop/mcp.json",
-  /** オーナーの Claude のログインのハードリンク（D-78。箱の中では読めるだけ） */
+  /** AI 社員専用の Claude のログインのハードリンク（D-78・D-89。箱の中では書けるが名前を付け替えられない。D-90） */
   credentials: "/home/agent/.claude/.credentials.json",
 } as const;
 

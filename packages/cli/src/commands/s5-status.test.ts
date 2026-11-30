@@ -58,8 +58,8 @@ beforeAll(async () => {
   cli = createTestCli();
   expect((await cli.run(["init"])).code).toBe(0);
   useVm(cli.home);
-  // D-78：偽のオーナーの Claude のログイン（本物の ~/.claude は使わない）
-  const configDir = join(cli.userHome, "owner-claude");
+  // D-78・D-89：偽の AI 社員専用の Claude のログイン（本物の ~/.claude・~/.aicoop は使わない）
+  const configDir = join(cli.home, "claude");
   mkdirSync(configDir, { recursive: true });
   writeFileSync(join(configDir, ".credentials.json"), '{"claudeAiOauth":{}}');
   daemon = await startDaemon({

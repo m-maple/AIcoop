@@ -1,3 +1,4 @@
+import { existsSync, mkdirSync, statSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { type ReadinessItem, readSecret, setSecret } from "@aicoop/daemon";
 import { afterEach, describe, expect, it } from "vitest";
@@ -7,13 +8,18 @@ import { createTestCli, FakeInput, type TestCli } from "../testing/harness.ts";
 const LOGGED_OUT: ReadinessItem = {
   id: "claude:login",
   ok: false,
-  message: "Claude にログインしていません",
-  hint: "claude auth login を実行してください",
+  message: "AI 社員専用の Claude のログインがありません",
+  hint: "aicoop login を実行してください",
 };
 const LOGGED_IN: ReadinessItem = { id: "claude:login", ok: true, message: "ログインしています" };
 
 let cli: TestCli;
 afterEach(() => cli.cleanup());
+
+interface Call {
+  readonly argv: readonly string[];
+  readonly env: Readonly<Record<string, string>> | undefined;
+}
 
 /** 公式の claude auth login の偽物：動かしたら（終了コードが 0 なら）ログインした状態にする */
 async function setup(
@@ -23,38 +29,76 @@ async function setup(
     readonly loggedIn?: boolean;
     readonly exitCode?: number | null;
   } = {},
-): Promise<{ calls: (readonly string[])[] }> {
-  const calls: (readonly string[])[] = [];
+): Promise<{ calls: Call[]; homes: string[] }> {
+  const calls: Call[] = [];
+  const homes: string[] = [];
   let loggedIn = options.loggedIn === true;
   cli = createTestCli({
     platform: options.platform ?? "linux",
     deps: {
       which: (c) => (c === "claude" ? "/usr/bin/claude" : null),
-      runInteractive: async (argv) => {
-        calls.push(argv);
+      runInteractive: async (argv, env) => {
+        calls.push({ argv, env });
         const code = options.exitCode === undefined ? 0 : options.exitCode;
+        if (argv.includes("logout")) {
+          loggedIn = false;
+          return 0;
+        }
         if (code === 0) loggedIn = true;
         return code;
       },
-      claudeLogin: async () => (loggedIn ? LOGGED_IN : LOGGED_OUT),
+      claudeLogin: async (home) => {
+        homes.push(home);
+        return loggedIn ? LOGGED_IN : LOGGED_OUT;
+      },
       ...options.deps,
     },
   });
   await cli.run(["init"]);
-  return { calls };
+  return { calls, homes };
 }
 
 const tty = () => ({ tty: true, stdin: new FakeInput({ tty: true }) });
 
-describe("aicoop login：公式の claude auth login を動かすだけ（5.4.1、D-77）", () => {
-  it("端末から：公式の claude auth login を、端末にそのままつないで動かし、ログインしたかを確かめる", async () => {
-    const { calls } = await setup();
+describe("aicoop login：AI 社員専用の場所で、公式の claude auth login を動かすだけ（5.4.1、D-77・D-89）", () => {
+  it("端末から：CLAUDE_CONFIG_DIR を <home>/claude にして、公式の claude auth login を端末にそのままつないで動かし、その場所のログインを確かめる", async () => {
+    const { calls, homes } = await setup();
     const r = await cli.run(["login"], tty());
     expect(r.code, r.stderr).toBe(0);
-    expect(calls).toEqual([["/usr/bin/claude", "auth", "login"]]);
+    const dir = join(cli.home, "claude");
+    expect(calls).toEqual([
+      { argv: ["/usr/bin/claude", "auth", "login"], env: { CLAUDE_CONFIG_DIR: dir } },
+    ]);
+    expect(homes.every((h) => h === cli.home)).toBe(true);
     expect(r.stdout).toContain("Claude にログインしました");
     expect(r.stderr).toContain("AIcoop はトークンを受け取りません");
+    expect(r.stderr).toContain("オーナー個人の");
   });
+
+  it.skipIf(process.platform === "win32")(
+    "D-89：ログインの場所のフォルダを 0700 で作ってから動かす",
+    async () => {
+      await setup();
+      await cli.run(["login"], tty());
+      const dir = join(cli.home, "claude");
+      expect(statSync(dir).isDirectory()).toBe(true);
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "拒否：ログインの場所がシンボリックリンク（オーナー個人の ~/.claude を指すなど）なら、動かさずに 1",
+    async () => {
+      const { calls } = await setup();
+      const personal = join(cli.userHome, ".claude");
+      mkdirSync(personal, { recursive: true });
+      symlinkSync(personal, join(cli.home, "claude"));
+      const r = await cli.run(["login"], tty());
+      expect(r.code).toBe(1);
+      expect(r.stderr).toContain("シンボリックリンク");
+      expect(calls).toEqual([]);
+    },
+  );
 
   it("拒否：AIcoop はトークンを保存しない（資格 anthropic を作らない）", async () => {
     await setup();
@@ -62,12 +106,24 @@ describe("aicoop login：公式の claude auth login を動かすだけ（5.4.1�
     expect(readSecret(join(cli.home, "secrets.json"), "anthropic")).toBeUndefined();
   });
 
-  it("もうログインしていれば、claude auth login を動かさずに 0", async () => {
+  it("もうログインしていれば、claude auth login を動かさずに 0（ログインし直す方法を出す）", async () => {
     const { calls } = await setup({ loggedIn: true });
     const r = await cli.run(["login"]);
     expect(r.code, r.stderr).toBe(0);
-    expect(r.stdout).toContain("もう公式の Claude Code にログインしています");
+    expect(r.stdout).toContain("もう AI 社員専用の Claude のログインがあります");
+    expect(r.stdout).toContain("aicoop login --relogin");
     expect(calls).toEqual([]);
+  });
+
+  it("--relogin：その場所で claude auth logout を動かしてから、claude auth login を動かす", async () => {
+    const { calls } = await setup({ loggedIn: true });
+    const r = await cli.run(["login", "--relogin"], tty());
+    expect(r.code, r.stderr).toBe(0);
+    const env = { CLAUDE_CONFIG_DIR: join(cli.home, "claude") };
+    expect(calls).toEqual([
+      { argv: ["/usr/bin/claude", "auth", "logout"], env },
+      { argv: ["/usr/bin/claude", "auth", "login"], env },
+    ]);
   });
 
   it("前の版の資格 anthropic が残っていれば、消して取り消すように知らせる", async () => {
@@ -85,7 +141,7 @@ describe("aicoop login：公式の claude auth login を動かすだけ（5.4.1�
     await setup({ deps: { claudeLogin: async () => LOGGED_OUT } });
     const r = await cli.run(["login"], tty());
     expect(r.code).toBe(1);
-    expect(r.stderr).toContain("claude auth login");
+    expect(r.stderr).toContain("aicoop login");
   });
 
   it("claude auth login が途中で終わった（Ctrl+C・失敗）なら 1", async () => {
@@ -95,12 +151,13 @@ describe("aicoop login：公式の claude auth login を動かすだけ（5.4.1�
     expect(r.stderr).toContain("途中で終わりました");
   });
 
-  it("端末でなければ動かさずに 2（ブラウザでのログインが要る）", async () => {
+  it("端末でなければ動かさずに 2（ブラウザでのログインが要る）。ログインの場所も作らない", async () => {
     const { calls } = await setup();
     const r = await cli.run(["login"]);
     expect(r.code).toBe(2);
-    expect(r.stderr).toContain("claude auth login");
+    expect(r.stderr).toContain("端末");
     expect(calls).toEqual([]);
+    expect(existsSync(join(cli.home, "claude"))).toBe(false);
   });
 
   it("claude が見つからなければ、入れ方を言う", async () => {

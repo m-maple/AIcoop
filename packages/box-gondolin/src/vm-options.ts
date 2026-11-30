@@ -67,7 +67,7 @@ export function toVmOptions(input: VmOptionsInput): VMOptions {
     tcp: { hosts: toTcpHosts(spec) },
     // WebSocket に切り替えたあとの中身は判定できないので、使わせない（P-3）
     allowWebSockets: false,
-    vfs: { mounts: toMounts(spec.mounts, spec.readOnlyFiles ?? []) },
+    vfs: { mounts: toMounts(spec.mounts, spec.pinnedFiles ?? []) },
     // GONDOLIN_DEBUG があっても、通信の中身をログに出さない（11.5）
     sandbox: { debug: false, ...(image === undefined ? {} : { imagePath: image }) },
     debugLog: null,
@@ -137,18 +137,20 @@ function assertPassthroughHost(host: string): void {
 
 function toMounts(
   mounts: readonly Mount[],
-  readOnlyFiles: readonly string[],
+  pinnedFiles: readonly string[],
 ): Record<string, VirtualProvider> {
   const out: Record<string, VirtualProvider> = {};
-  for (const file of readOnlyFiles) assertGuestPath(file);
-  // D-78：書けなくするファイルは、書き込めるマウントの中（そのものではない）だけ
+  for (const file of pinnedFiles) assertGuestPath(file);
+  // D-90：名前を付け替えさせないファイルは、書き込めるマウントの中（そのものではない）だけ
   const pinned = new Map<string, string[]>();
-  for (const file of readOnlyFiles) {
+  for (const file of pinnedFiles) {
     const owner = mounts
       .filter((m) => !m.readOnly && file.startsWith(`${m.guestPath}/`))
       .sort((a, b) => b.guestPath.length - a.guestPath.length)[0];
     if (owner === undefined) {
-      throw new Error(`書けなくするファイルが、書き込めるマウントの中にありません：${file}`);
+      throw new Error(
+        `名前を付け替えさせないファイルが、書き込めるマウントの中にありません：${file}`,
+      );
     }
     const list = pinned.get(owner.guestPath) ?? [];
     list.push(file.slice(owner.guestPath.length));
@@ -166,34 +168,28 @@ function toMounts(
       ? new ReadonlyProvider(provider)
       : files === undefined
         ? provider
-        : readOnlyFilesIn(provider, files);
+        : pinnedFilesIn(provider, files);
   }
   return out;
 }
 
-/** パスを変える操作（open は書き込みのときだけ） */
-const MUTATING_OPS: ReadonlySet<string> = new Set([
-  "mkdir",
-  "rmdir",
-  "unlink",
-  "rename",
-  "chmod",
-  "symlink",
-]);
+/** 名前を変える操作（中身を書く open・chmod は入れない） */
+const NAME_OPS: ReadonlySet<string> = new Set(["mkdir", "rmdir", "unlink", "rename", "symlink"]);
+
+/** srt（bubblewrap のファイルのマウント）と同じく、削除などは EBUSY で断る */
+const EBUSY = 16;
 
 /**
- * D-78：マウントの中の決まったファイルだけ、読めるが書き換え・削除・置き換え・権限の変更をさせない
- * （Gondolin の ShadowProvider で、そのパスへの書き込みの操作だけを断る。読む操作はそのまま通す）
+ * D-90：マウントの中の決まったファイルだけ、中身は読み書きできるが、名前の付け替え（元・先とも。Gondolin は
+ * `EXDEV` を返す）・削除・同じ名前のフォルダ・シンボリックリンクの作成をさせない（Gondolin の ShadowProvider で
+ * 名前の操作だけを断る）。Claude Code は名前を付け替えられないとその場で書くので、ホストの同じファイルに入る
  */
-function readOnlyFilesIn(provider: VirtualProvider, files: readonly string[]): VirtualProvider {
+function pinnedFilesIn(provider: VirtualProvider, files: readonly string[]): VirtualProvider {
   const set = new Set(files.map((f) => posix.normalize(f)));
   return new ShadowProvider(provider, {
-    shouldShadow: (ctx: ShadowContext) => {
-      if (!set.has(ctx.path)) return false;
-      if (ctx.op === "open") return /[wa+]/.test(ctx.flags ?? "");
-      return MUTATING_OPS.has(ctx.op);
-    },
+    shouldShadow: (ctx: ShadowContext) => set.has(ctx.path) && NAME_OPS.has(ctx.op),
     writeMode: "deny",
+    denyWriteErrno: EBUSY,
   });
 }
 

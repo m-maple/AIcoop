@@ -5,37 +5,48 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type TempDir, tempDir } from "../testing/state-db.ts";
 import {
+  aicoopClaudeConfigDir,
   type ClaudeLoginHost,
   checkClaudeLogin,
   claudeLoginItem,
+  defaultClaudeLoginHost,
+  ensureClaudeConfigDir,
   findClaudeCommand,
   linkClaudeLogin,
   ownerClaudeConfigDir,
   type RunAuthStatus,
   readClaudeAuthStatus,
   removeClaudeLoginLink,
+  syncClaudeLoginBack,
+  watchClaudeLogin,
 } from "./login.ts";
 
 const FAKE = '{"claudeAiOauth":{"accessToken":"sk-ant-oat01-FAKEFAKEFAKEFAKE"}}';
 const uid = typeof process.getuid === "function" ? process.getuid() : null;
 
 let tmp: TempDir;
+/** AI 社員専用のログインの場所（D-89。テストでは一時フォルダの aicoop/claude） */
 let ownerDir: string;
+/** 前の形のログインの場所（オーナー個人の ~/.claude に見立てる。D-91） */
+let legacyDir: string;
 let host: ClaudeLoginHost;
 
 beforeEach(() => {
   tmp = tempDir();
-  ownerDir = join(tmp.path, "owner", ".claude");
-  mkdirSync(ownerDir, { recursive: true });
-  host = { platform: "linux", configDir: ownerDir, uid };
+  ownerDir = join(tmp.path, "aicoop", "claude");
+  mkdirSync(ownerDir, { recursive: true, mode: 0o700 });
+  legacyDir = join(tmp.path, "owner", ".claude");
+  host = { platform: "linux", configDir: ownerDir, legacyConfigDir: legacyDir, uid };
 });
 afterEach(() => tmp.cleanup());
 
@@ -44,16 +55,84 @@ const writeOwner = () => {
   if (process.platform !== "win32") chmodSync(join(ownerDir, ".credentials.json"), 0o600);
 };
 
-describe("D-77：オーナーのログインの場所", () => {
-  it("CLAUDE_CONFIG_DIR（絶対パス）があればそこ、なければホームの .claude", () => {
-    expect(ownerClaudeConfigDir({ CLAUDE_CONFIG_DIR: "/x/cfg" }, "/home/o")).toBe("/x/cfg");
-    expect(ownerClaudeConfigDir({}, "/home/o")).toBe(join("/home/o", ".claude"));
+describe("D-89：AI 社員専用のログインの場所", () => {
+  it("daemon.home の claude/ を使う", () => {
+    expect(aicoopClaudeConfigDir("/home/o/.aicoop")).toBe(join("/home/o/.aicoop", "claude"));
   });
 
-  it("相対パスの CLAUDE_CONFIG_DIR は使わない（どこを指すか決まらない。拒否側）", () => {
+  it("制御サーバーの CLAUDE_CONFIG_DIR・オーナー個人の ~/.claude は、ログインの場所にしない（前の形の案内にだけ使う。D-91）", () => {
+    const h = defaultClaudeLoginHost("/home/o/.aicoop", "/home/o", { CLAUDE_CONFIG_DIR: "/x/cfg" });
+    expect(h.configDir).toBe(join("/home/o/.aicoop", "claude"));
+    expect(h.legacyConfigDir).toBe("/x/cfg");
+    expect(defaultClaudeLoginHost("/home/o/.aicoop", "/home/o", {}).legacyConfigDir).toBe(
+      join("/home/o", ".claude"),
+    );
+  });
+
+  it("前の形の場所：CLAUDE_CONFIG_DIR（絶対パス）があればそこ、なければホームの .claude。相対パスは使わない（拒否側）", () => {
+    expect(ownerClaudeConfigDir({ CLAUDE_CONFIG_DIR: "/x/cfg" }, "/home/o")).toBe("/x/cfg");
+    expect(ownerClaudeConfigDir({}, "/home/o")).toBe(join("/home/o", ".claude"));
     expect(ownerClaudeConfigDir({ CLAUDE_CONFIG_DIR: "cfg" }, "/home/o")).toBe(
       join("/home/o", ".claude"),
     );
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "aicoop login の前に、場所のフォルダを 0700 で作る（あればそのまま、広い権限は 0700 に絞る）",
+    () => {
+      const dir = join(tmp.path, "aicoop2", "claude");
+      expect(ensureClaudeConfigDir({ ...host, configDir: dir })).toEqual({ ok: true });
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+      chmodSync(dir, 0o755);
+      expect(ensureClaudeConfigDir({ ...host, configDir: dir })).toEqual({ ok: true });
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "拒否：場所のフォルダがシンボリックリンク（オーナー個人の ~/.claude を指すなど）なら、作らず・使わない",
+    () => {
+      mkdirSync(legacyDir, { recursive: true });
+      writeFileSync(join(legacyDir, ".credentials.json"), FAKE);
+      const dir = join(tmp.path, "aicoop3", "claude");
+      mkdirSync(join(tmp.path, "aicoop3"));
+      symlinkSync(legacyDir, dir);
+      const linked = { ...host, configDir: dir };
+      const r = ensureClaudeConfigDir(linked);
+      expect(r.ok).toBe(false);
+      expect(!r.ok && r.message).toMatch(/シンボリックリンク/);
+      const check = checkClaudeLogin(linked);
+      expect(check.ok).toBe(false);
+      expect(!check.ok && check.message).toMatch(/シンボリックリンク/);
+    },
+  );
+
+  it.skipIf(uid === null)("拒否：場所のフォルダがほかのユーザーのものなら使わない", () => {
+    writeOwner();
+    const r = ensureClaudeConfigDir({ ...host, uid: (uid ?? 0) + 1 });
+    expect(r.ok).toBe(false);
+    expect(checkClaudeLogin({ ...host, uid: (uid ?? 0) + 1 }).ok).toBe(false);
+  });
+});
+
+describe("D-91：前の形（オーナー個人のログイン）からの切り替え", () => {
+  it("新しい場所にログインがなく、前の形のログインがあれば、その旨を添えて aicoop login を案内する。写して移さない", () => {
+    mkdirSync(legacyDir, { recursive: true });
+    writeFileSync(join(legacyDir, ".credentials.json"), FAKE);
+    const r = checkClaudeLogin(host);
+    expect(r.ok).toBe(false);
+    expect(!r.ok && r.message).toMatch(/AI 社員専用/);
+    expect(!r.ok && r.message).toMatch(/前の版/);
+    expect(!r.ok && r.hint).toContain("aicoop login");
+    // トークンを写さない・オーナー個人のログインはそのまま
+    expect(existsSync(join(ownerDir, ".credentials.json"))).toBe(false);
+    expect(readFileSync(join(legacyDir, ".credentials.json"), "utf8")).toBe(FAKE);
+    expect(JSON.stringify(r)).not.toContain("FAKEFAKE");
+  });
+
+  it("前の形のログインもなければ、前の版のことは言わない", () => {
+    const r = checkClaudeLogin(host);
+    expect(!r.ok && r.message).not.toMatch(/前の版/);
   });
 });
 
@@ -63,11 +142,11 @@ describe("D-77：ログインのファイルを、中身を開かずに確かめ
     expect(checkClaudeLogin(host)).toMatchObject({ ok: true });
   });
 
-  it("ファイルがなければ、ログインの手順を出す", () => {
+  it("ファイルがなければ、ログインの手順（aicoop login）を出す", () => {
     const r = checkClaudeLogin(host);
     expect(r.ok).toBe(false);
-    expect(!r.ok && r.message).toMatch(/ログインしていません/);
-    expect(!r.ok && r.hint).toContain("claude auth login");
+    expect(!r.ok && r.message).toMatch(/ログインがありません/);
+    expect(!r.ok && r.hint).toContain("aicoop login");
   });
 
   it.skipIf(process.platform === "win32")("シンボリックリンクは受け付けない（拒否側）", () => {
@@ -179,6 +258,114 @@ describe("D-78：社員のホームの .claude に、ログインのハードリ
   });
 });
 
+describe("D-90：CEO（箱なし）が名前を付け替えて書いたログインを、共有の場所へ戻す", () => {
+  let claudeDir: string;
+  let target: string;
+  let shared: string;
+  beforeEach(() => {
+    claudeDir = join(tmp.path, "ceo", "home", ".claude");
+    mkdirSync(claudeDir, { recursive: true });
+    target = join(claudeDir, ".credentials.json");
+    shared = join(ownerDir, ".credentials.json");
+  });
+
+  /** Claude Code が一時ファイルから名前を付け替えて保存したときと同じ形 */
+  const claudeRenames = (text: string, mtime?: Date) => {
+    writeFileSync(`${target}.tmp.0123abcd`, text);
+    if (mtime) utimesSync(`${target}.tmp.0123abcd`, mtime, mtime);
+    renameSync(`${target}.tmp.0123abcd`, target);
+  };
+
+  const linkNow = () => {
+    const r = linkClaudeLogin(host, claudeDir);
+    if (!r.ok) throw new Error(r.message);
+    return r;
+  };
+
+  it("ハードリンクのままなら（その場で書いた・書いていない）何もしない", () => {
+    writeOwner();
+    const link = linkNow();
+    writeFileSync(target, "in-place");
+    expect(syncClaudeLoginBack(host, claudeDir, link)).toMatchObject({ state: "unchanged" });
+    expect(readFileSync(shared, "utf8")).toBe("in-place");
+  });
+
+  it("別の inode になっていれば、中身を開かずに名前の付け替えで共有の場所へ戻し、ハードリンクを作り直す", () => {
+    writeOwner();
+    const link = linkNow();
+    claudeRenames("REFRESHED");
+    const renamedIno = statSync(target).ino;
+    const r = syncClaudeLoginBack(host, claudeDir, link);
+    expect(r).toMatchObject({ state: "returned" });
+    expect(readFileSync(shared, "utf8")).toBe("REFRESHED");
+    // 戻したファイルそのもの（写していない）
+    expect(statSync(shared).ino).toBe(renamedIno);
+    expect(statSync(target).ino).toBe(renamedIno);
+    expect(r.state === "returned" && r.link.ino).toBe(renamedIno);
+  });
+
+  it("共有の場所のほうが新しければ（箱がその場で書いた）、戻さずに共有の場所のハードリンクに戻す", () => {
+    writeOwner();
+    const link = linkNow();
+    claudeRenames("CEO-OLD", new Date(Date.now() - 60_000));
+    writeFileSync(shared, "BOX-NEWER");
+    const r = syncClaudeLoginBack(host, claudeDir, link);
+    expect(r).toMatchObject({ state: "discarded" });
+    expect(readFileSync(shared, "utf8")).toBe("BOX-NEWER");
+    expect(statSync(target).ino).toBe(statSync(shared).ino);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "拒否：CEO のホームのものがシンボリックリンク・フォルダなら戻さない（共有の場所はそのまま）",
+    () => {
+      writeOwner();
+      const link = linkNow();
+      const outside = join(tmp.path, "outside.json");
+      writeFileSync(outside, "planted");
+      rmSync(target);
+      symlinkSync(outside, target);
+      expect(syncClaudeLoginBack(host, claudeDir, link)).toMatchObject({ state: "skipped" });
+      rmSync(target);
+      mkdirSync(target);
+      expect(syncClaudeLoginBack(host, claudeDir, link)).toMatchObject({ state: "skipped" });
+      expect(readFileSync(shared, "utf8")).toBe(FAKE);
+    },
+  );
+
+  it("消えていれば何もしない", () => {
+    writeOwner();
+    const link = linkNow();
+    rmSync(target);
+    expect(syncClaudeLoginBack(host, claudeDir, link)).toMatchObject({ state: "skipped" });
+    expect(readFileSync(shared, "utf8")).toBe(FAKE);
+  });
+
+  it.skipIf(process.platform !== "linux")(
+    "実行のあいだ見張り、名前を付け替えて書かれたらすぐ戻す。止めたら見張らない",
+    async () => {
+      writeOwner();
+      const watcher = watchClaudeLogin(host, claudeDir, linkNow());
+      try {
+        claudeRenames("REFRESHED-1");
+        await vi.waitFor(() => expect(readFileSync(shared, "utf8")).toBe("REFRESHED-1"), {
+          timeout: 3000,
+        });
+        await vi.waitFor(() => expect(statSync(target).ino).toBe(statSync(shared).ino));
+        // 戻したあとの2回目も
+        claudeRenames("REFRESHED-2");
+        await vi.waitFor(() => expect(readFileSync(shared, "utf8")).toBe("REFRESHED-2"), {
+          timeout: 3000,
+        });
+      } finally {
+        watcher.close();
+      }
+      claudeRenames("AFTER-CLOSE");
+      await new Promise((r) => setTimeout(r, 300));
+      expect(readFileSync(shared, "utf8")).toBe("REFRESHED-2");
+    },
+  );
+});
+
 describe("D-77：claude auth status --json を動かす", () => {
   it("トークンの環境変数を渡さずに動かし、loggedIn と authMethod だけを読む", async () => {
     let seenEnv: Record<string, string | undefined> = {};
@@ -252,8 +439,23 @@ describe("5.14 の3の2・D-77：準備の確認の Claude へのログインの
       },
     });
     expect(item.ok).toBe(false);
-    expect(item.hint).toContain("claude auth login");
+    expect(item.hint).toContain("aicoop login");
     expect(ran).toBe(false);
+  });
+
+  it("D-89：auth status は、AI 社員専用の場所（CLAUDE_CONFIG_DIR）を見させる。制御サーバーの CLAUDE_CONFIG_DIR は使わない", async () => {
+    writeOwner();
+    let seen: string | undefined;
+    await claudeLoginItem({
+      host,
+      claude: "/bin/claude",
+      env: { CLAUDE_CONFIG_DIR: legacyDir },
+      run: async (_f, _a, env) => {
+        seen = env.CLAUDE_CONFIG_DIR;
+        return { code: 0, stdout: '{"loggedIn":true,"authMethod":"claude.ai"}' };
+      },
+    });
+    expect(seen).toBe(ownerDir);
   });
 
   it("Claude Code が見つからなければ、入れ方を出す", async () => {

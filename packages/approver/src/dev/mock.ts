@@ -338,7 +338,7 @@ export function mockFetch(): typeof fetch {
           claude: {
             supported: true,
             where: "wsl",
-            login_command: "claude auth login",
+            login_command: "aicoop login",
             legacy_secret: true,
           },
           image_build: null,

@@ -1,9 +1,9 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BoxSpec, ExecLine, ProxyDecision } from "@aicoop/shared";
 import { ReadonlyProvider, RealFSProvider } from "@earendil-works/gondolin";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createGondolinDriver } from "./driver.ts";
 import { FakeVm } from "./testing/fake-vm.ts";
 
@@ -216,17 +216,18 @@ describe("5.1.7：マウント", () => {
     ).rejects.toThrow();
   });
 
-  describe("D-78：書けなくするファイル（オーナーの Claude のログインのハードリンク）", () => {
+  describe("D-90：中身は書けるが名前を付け替えられないファイル（AI 社員専用の Claude のログインのハードリンク）", () => {
     const CRED = "/home/agent/.claude/.credentials.json";
     const inHome = "/.claude/.credentials.json";
-    beforeAll(() => {
+    const hostFile = () => join(home, ".claude", ".credentials.json");
+    beforeEach(() => {
       mkdirSync(join(home, ".claude"), { recursive: true });
-      writeFileSync(join(home, ".claude", ".credentials.json"), "LOGIN");
+      writeFileSync(hostFile(), "LOGIN");
     });
 
     async function homeProvider() {
       const { driver, vms } = setup();
-      await driver.create(spec({ readOnlyFiles: [CRED] }));
+      await driver.create(spec({ pinnedFiles: [CRED] }));
       const provider = vms[0]?.options.vfs?.mounts?.["/home/agent"];
       if (provider === undefined) throw new Error("ホームのマウントがない");
       return provider;
@@ -241,19 +242,35 @@ describe("5.1.7：マウント", () => {
       expect((await provider.stat(inHome)).isFile()).toBe(true);
     });
 
-    it("拒否：書き込み・追記・削除・置き換え・名前の付け替え・権限の変更はできない", async () => {
+    it("Claude Code の書き方：一時ファイルからの名前の付け替えは EXDEV で失敗し、その場で書いたものがホストの同じファイル（同じ inode）に入る", async () => {
       const provider = await homeProvider();
-      for (const flags of ["w", "a", "r+", "w+", "wx"]) {
-        await expect(provider.open(inHome, flags), flags).rejects.toThrow();
-      }
-      await expect(provider.unlink(inHome)).rejects.toThrow();
+      const ino = statSync(hostFile()).ino;
+      const tmp = "/.claude/.credentials.json.tmp.0123abcd";
+      const staged = await provider.open(tmp, "wx");
+      await staged.writeFile("REFRESHED");
+      await staged.close();
+      // 箱の中には errno（Linux の EXDEV は 18）で届く
+      await expect(provider.rename(tmp, inHome)).rejects.toMatchObject({ errno: 18 });
+      const handle = await provider.open(inHome, "r+");
+      await handle.truncate?.(0);
+      await handle.writeFile("REFRESHED");
+      await handle.close();
+      await provider.unlink(tmp);
+      expect(readFileSync(hostFile(), "utf8")).toBe("REFRESHED");
+      expect(statSync(hostFile()).ino).toBe(ino);
+    });
+
+    it("拒否：削除・名前の付け替え（どちら向きも）・同じ名前のシンボリックリンク・フォルダは作れない", async () => {
+      const provider = await homeProvider();
+      // srt（bubblewrap のファイルのマウント）と同じく EBUSY（16）
+      await expect(provider.unlink(inHome)).rejects.toMatchObject({ errno: 16 });
       writeFileSync(join(home, ".claude", ".tmp-new"), "planted");
       await expect(provider.rename("/.claude/.tmp-new", inHome)).rejects.toThrow();
       await expect(provider.rename(inHome, "/.claude/moved")).rejects.toThrow();
-      await expect(provider.chmod?.(inHome, 0o644)).rejects.toThrow();
       await expect(provider.symlink?.("/etc/passwd", inHome)).rejects.toThrow();
+      await expect(provider.rmdir(inHome)).rejects.toThrow();
       // ホストのファイルはそのまま
-      expect(readFileSync(join(home, ".claude", ".credentials.json"), "utf8")).toBe("LOGIN");
+      expect(readFileSync(hostFile(), "utf8")).toBe("LOGIN");
     });
 
     it("ホームのほかのファイルは今までどおり書ける", async () => {
@@ -267,7 +284,7 @@ describe("5.1.7：マウント", () => {
     it("拒否：書き込めるマウントの中でないパスは受け付けない", async () => {
       const { driver } = setup();
       for (const path of ["/etc/aicoop/mcp.json", "/home/agent", "/home/agent/../x", "relative"]) {
-        await expect(driver.create(spec({ readOnlyFiles: [path] })), path).rejects.toThrow();
+        await expect(driver.create(spec({ pinnedFiles: [path] })), path).rejects.toThrow();
       }
     });
   });
