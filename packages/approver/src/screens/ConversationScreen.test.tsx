@@ -1,0 +1,400 @@
+import type { ConversationMessageView } from "@aicoop/shared/api";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, test } from "vitest";
+import type { RelayClient } from "../lib/relay.ts";
+import { FakeEventSources } from "../testing/event-source.ts";
+import { createFakeApi, type FakeApi, type FakeHandler, ok } from "../testing/fake-api.ts";
+import {
+  chatMessage,
+  chatTurn,
+  conversation,
+  DIRECTORY,
+  id,
+  participant,
+  status,
+  task,
+} from "../testing/fixtures.ts";
+import { renderApp } from "../testing/render.tsx";
+
+const V = id("v", 1);
+const ROOM = id("v", 2);
+
+function base(extra: Record<string, FakeHandler> = {}): FakeApi {
+  return createFakeApi({
+    "GET /holds": ok({ holds: [] }),
+    "GET /grants": ok({ grants: [] }),
+    "GET /tool-pins": ok({ tool_pins: [] }),
+    "GET /tasks": ok({
+      tasks: [
+        task({ id: id("t", 50), status: "running", purpose: "README を直す", ended_at: null }),
+      ],
+    }),
+    "GET /status": ok(status({ ceo: { member_id: "ceo", name: "CEO AI" } })),
+    "GET /conversations/directory": ok(DIRECTORY),
+    "GET /conversations": ok({ conversations: [] }),
+    ...extra,
+  });
+}
+
+/** 会話 V（CEO との1対1）に発言を入れておく */
+function withConversation(
+  api: FakeApi,
+  messages: ConversationMessageView[],
+  turns = [chatTurn(1)],
+) {
+  api.on("GET /conversations", ok({ conversations: [conversation()] }));
+  api.on(
+    `GET /conversations/${V}`,
+    ok({ conversation: conversation(), participants: [participant("ceo")] }),
+  );
+  api.on(`GET /conversations/${V}/messages`, ok({ messages, turns }));
+}
+
+const textarea = () => screen.getByRole("textbox", { name: "メッセージ" }) as HTMLTextAreaElement;
+
+function type(value: string) {
+  fireEvent.change(textarea(), { target: { value, selectionStart: value.length } });
+}
+
+describe("5.8 の10・D-100：PC の形（3列）", () => {
+  test("幅の広い画面では、サイドバー（社長室・部署・判断待ち・仕事・そのほか）・真ん中・右の詳細", async () => {
+    const api = base();
+    renderApp({ api, wide: true, hash: "#/talk/member/dev-implementer" });
+    const side = await screen.findByRole("complementary", { name: "サイドバー" });
+    const nav = within(side).getByRole("navigation", { name: "会話と画面" });
+    await within(nav).findByRole("link", { name: /社長室/ });
+    expect(within(nav).getByRole("heading", { name: "開発部" })).toBeTruthy();
+    expect(within(nav).getByRole("heading", { name: "役員室" })).toBeTruthy();
+    // CEO の部署は並べない（社長室で話す）
+    expect(within(nav).queryByRole("heading", { name: "CEO" })).toBeNull();
+    const dev = within(nav).getByRole("link", { name: /実装AI/ });
+    expect(dev.getAttribute("href")).toBe("#/talk/member/dev-implementer");
+    expect(dev.getAttribute("aria-current")).toBe("page");
+    expect(
+      within(nav)
+        .getAllByRole("link", { name: /部署の部屋/ })[0]
+        ?.getAttribute("href"),
+    ).toBe("#/talk/group/dev");
+    expect(
+      within(nav)
+        .getByRole("link", { name: /あなたの判断待ち/ })
+        .getAttribute("href"),
+    ).toBe("#/home");
+    expect(within(nav).getByRole("link", { name: "仕事" }).getAttribute("href")).toBe("#/status");
+    expect(within(nav).getByText("そのほか")).toBeTruthy();
+    expect(within(nav).getByRole("link", { name: "設定" }).getAttribute("href")).toBe("#/settings");
+    // 今までの上のナビゲーションは出さない
+    expect(screen.queryByRole("navigation", { name: "画面" })).toBeNull();
+
+    const details = screen.getByRole("complementary", { name: "詳細" });
+    expect(within(details).getByRole("heading", { name: "実装AI" })).toBeTruthy();
+    expect(within(details).getByText("実装")).toBeTruthy();
+    expect(within(details).getByText("開発部")).toBeTruthy();
+    expect(within(details).getByText("github.pr.merge").parentElement?.textContent).toContain(
+      "承認が要る",
+    );
+    expect(within(details).getByText(/うち1件はあなたの承認が要ります/)).toBeTruthy();
+    expect(await within(details).findByRole("link", { name: "README を直す" })).toBeTruthy();
+    expect(within(details).getByRole("heading", { name: "記憶" })).toBeTruthy();
+  });
+
+  test("部署の部屋の詳細：箱・受け手・社員", async () => {
+    renderApp({ api: base(), wide: true, hash: "#/talk/group/dev" });
+    const details = await screen.findByRole("complementary", { name: "詳細" });
+    expect(within(details).getByRole("heading", { name: "開発部" })).toBeTruthy();
+    expect(within(details).getByText("srt")).toBeTruthy();
+    expect(within(details).getByRole("link", { name: "レビューAI" })).toBeTruthy();
+  });
+
+  test("道を付けずに開いたら社長室。会話でない画面では右の詳細を出さない", async () => {
+    const api = base({ "GET /usage": ok({ usage: null }) });
+    renderApp({ api, wide: true, hash: "" });
+    await waitFor(() => expect(window.location.hash).toBe("#/office"));
+    expect(await screen.findByRole("heading", { level: 1, name: "社長室" })).toBeTruthy();
+    window.location.hash = "#/usage";
+    await screen.findByRole("heading", { level: 1, name: /利用枠/ });
+    expect(screen.queryByRole("complementary", { name: "詳細" })).toBeNull();
+  });
+
+  test("狭い画面（既定）は今までのナビゲーションのまま。会話へのリンクを足す", async () => {
+    renderApp({ api: base(), hash: "#/pending" });
+    const nav = await screen.findByRole("navigation", { name: "画面" });
+    expect(within(nav).getByRole("link", { name: "会話" }).getAttribute("href")).toBe("#/chat");
+    expect(screen.queryByRole("complementary", { name: "サイドバー" })).toBeNull();
+  });
+
+  test("拒否：スマホ（中継）は幅が広くても今までの形で、会話を出さず、会話の道を読まない", async () => {
+    const api = base();
+    const relay: RelayClient = {
+      fetch: api.fetch,
+      paired: () => true,
+      beginPairing: () => {},
+      onPaired: () => () => {},
+      subscribePush: async () => {},
+      forget: () => {},
+    };
+    renderApp({ api, relay, wide: true, hash: "#/pending" });
+    const nav = await screen.findByRole("navigation", { name: "画面" });
+    expect(within(nav).queryByRole("link", { name: "会話" })).toBeNull();
+    expect(screen.queryByRole("complementary", { name: "サイドバー" })).toBeNull();
+    expect(api.routes().some((r) => r.includes("/conversations"))).toBe(false);
+  });
+});
+
+describe("5.8 の10の6・D-102：社長室", () => {
+  test("発言がなければ始め方と例の文。開いただけでは会話もターンも作らない", async () => {
+    const api = base();
+    renderApp({ api, wide: true, hash: "#/office" });
+    expect(await screen.findByRole("heading", { level: 1, name: "社長室" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "社長室の始め方" })).toBeTruthy();
+    expect(screen.getByText(/CEO は、あなたが送るまで動きません/)).toBeTruthy();
+    const examples = screen.getByRole("group", { name: "例の文" });
+    fireEvent.click(within(examples).getAllByRole("button")[0] as HTMLElement);
+    expect(textarea().value).toContain("いまの会社の形");
+    expect(api.count("POST /conversations")).toBe(0);
+    expect(api.routes().some((r) => r.endsWith("/messages") && r.startsWith("POST"))).toBe(false);
+  });
+
+  test("最初の発言で CEO との会話を作り、発言する（Enter で送る）", async () => {
+    const api = base({
+      "POST /conversations": { status: 201, body: { conversation: conversation() } },
+      [`POST /conversations/${V}/messages`]: {
+        status: 201,
+        body: {
+          message: chatMessage(1, { body: "会社を作りたい" }),
+          turns: [chatTurn(1, { status: "queued" })],
+        },
+      },
+      [`GET /conversations/${V}`]: ok({
+        conversation: conversation(),
+        participants: [participant("ceo")],
+      }),
+      [`GET /conversations/${V}/messages`]: ok({ messages: [], turns: [] }),
+    });
+    renderApp({ api, wide: true, hash: "#/office" });
+    await screen.findByRole("heading", { level: 1, name: "社長室" });
+    type("会社を作りたい");
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    await waitFor(() => expect(api.count(`POST /conversations/${V}/messages`)).toBe(1));
+    const created = api.calls.find((c) => c.method === "POST" && c.path === "/conversations");
+    expect(created?.body).toEqual({ kind: "direct", member: "ceo" });
+    const posted = api.calls.find(
+      (c) => c.path === `/conversations/${V}/messages` && c.method === "POST",
+    );
+    expect(posted?.body).toEqual({ text: "会社を作りたい" });
+    const log = await screen.findByRole("list", { name: "発言" });
+    expect(within(log).getByText("会社を作りたい")).toBeTruthy();
+    expect(within(log).getByText("あなた")).toBeTruthy();
+    expect(textarea().value).toBe("");
+    expect(await screen.findByText(/1件のターンが動いています/)).toBeTruthy();
+  });
+
+  test("Shift+Enter・かなの変換中の Enter では送らない。空・4000文字を超えたものは送らない", async () => {
+    const api = base();
+    renderApp({ api, wide: true, hash: "#/office" });
+    await screen.findByRole("heading", { level: 1, name: "社長室" });
+    type("あいう");
+    fireEvent.keyDown(textarea(), { key: "Enter", shiftKey: true });
+    fireEvent.keyDown(textarea(), { key: "Enter", isComposing: true });
+    fireEvent.keyDown(textarea(), { key: "Enter", keyCode: 229 });
+    type("   ");
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    expect(await screen.findByText("書いてから送ってください")).toBeTruthy();
+    type("あ".repeat(4001));
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    expect(await screen.findByText("4000文字までにしてください")).toBeTruthy();
+    expect(api.count("POST /conversations")).toBe(0);
+  });
+});
+
+describe("5.8 の11・D-101：会話の画面", () => {
+  test("オーナー・社員・system を見分け、社員の返事は Markdown の一部で出す", async () => {
+    const api = base();
+    withConversation(
+      api,
+      [
+        chatMessage(1, { body: "**これは太字にしない**" }),
+        chatMessage(2, {
+          author: "member",
+          member_id: "ceo",
+          body: "## 案\n- 開発部\n- 営業部\n\n詳しくは [設計書](https://example.com/d)",
+          reply_to: id("m", 1),
+          task_id: chatTurn(1).task_id,
+        }),
+        chatMessage(3, {
+          author: "system",
+          member_id: "ceo",
+          body: "返事がないまま終わりました（取り消し）",
+          to: null,
+        }),
+      ],
+      [chatTurn(1, { status: "done" })],
+    );
+    renderApp({ api, wide: true, hash: `#/chat/${V}` });
+    const log = await screen.findByRole("list", { name: "発言" });
+    const items = [...log.querySelectorAll(":scope > li")] as HTMLElement[];
+    expect(items[0]?.className).toContain("msg-owner");
+    expect(items[0]?.querySelector("strong")?.textContent).toBe("あなた");
+    // オーナーの発言はただの文字
+    expect(within(items[0] as HTMLElement).getByText("**これは太字にしない**")).toBeTruthy();
+    expect(items[1]?.className).toContain("msg-member");
+    expect(items[1]?.textContent).toContain("CEO AI");
+    expect(
+      within(items[1] as HTMLElement)
+        .getByRole("link", { name: "設計書" })
+        .getAttribute("rel"),
+    ).toBe("noopener noreferrer");
+    expect(items[1]?.querySelectorAll("li")).toHaveLength(2);
+    expect(items[2]?.className).toContain("msg-system");
+    expect(items[2]?.textContent).toContain("知らせ");
+  });
+
+  test("拒否：社員の返事の HTML・画像・javascript: のリンクは要素にならない", async () => {
+    const api = base();
+    withConversation(
+      api,
+      [
+        chatMessage(2, {
+          author: "member",
+          member_id: "ceo",
+          body: '<img src=x onerror="alert(1)"> ![x](https://evil.example/a.png) [押す](javascript:alert(1))',
+          task_id: chatTurn(1).task_id,
+        }),
+      ],
+      [],
+    );
+    renderApp({ api, wide: true, hash: `#/chat/${V}` });
+    const log = await screen.findByRole("list", { name: "発言" });
+    expect(log.querySelector("img")).toBeNull();
+    expect(within(log).queryByRole("link")).toBeNull();
+    expect(log.textContent).toContain('<img src=x onerror="alert(1)">');
+  });
+
+  test("読んでから after を付けて SSE につなぎ、text・tool を出し、返事が来たら置き換える", async () => {
+    const api = base();
+    withConversation(api, [chatMessage(1)], [chatTurn(1)]);
+    const events = new FakeEventSources();
+    renderApp({ api, wide: true, hash: `#/chat/${V}`, events });
+    await waitFor(() =>
+      expect(events.urls).toEqual([`/api/v1/conversations/${V}/events?after=${id("m", 1)}`]),
+    );
+    const turns = await screen.findByRole("region", { name: "動いているターン" });
+    expect(within(turns).getByText("CEO AI")).toBeTruthy();
+    const ev = { conversation_id: V, task_id: chatTurn(1).task_id, member_id: "ceo" };
+    act(() => {
+      events.last().emitOpen();
+      events.last().emit("tool", { ...ev, name: "Read", summary: "README.md" });
+      events.last().emit("text", { ...ev, text: "README を **読みました**" });
+    });
+    expect(turns.querySelector(".turn-tool")?.textContent).toBe("▸ Readを使っています：README.md");
+    expect(turns.querySelector(".turn-text strong")?.textContent).toBe("読みました");
+    act(() => {
+      events.last().emit(
+        "message",
+        chatMessage(2, {
+          author: "member",
+          member_id: "ceo",
+          body: "直しました",
+          task_id: ev.task_id,
+        }),
+      );
+      events.last().emit("turn", chatTurn(1, { status: "done" }));
+    });
+    expect(within(screen.getByRole("list", { name: "発言" })).getByText("直しました")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "動いているターン" })).toBeNull();
+  });
+
+  test("SSE が切れたら、そう出し、発言を読み直してから after を付けてつなぎ直す", async () => {
+    const api = base();
+    withConversation(api, [chatMessage(1)], []);
+    const events = new FakeEventSources();
+    renderApp({ api, wide: true, hash: `#/chat/${V}`, events });
+    await waitFor(() => expect(events.urls).toHaveLength(1));
+    api.on(
+      `GET /conversations/${V}/messages`,
+      ok({ messages: [chatMessage(1), chatMessage(2)], turns: [] }),
+    );
+    act(() => events.last().emitError());
+    expect(await screen.findByText(/つながっていません/)).toBeTruthy();
+    await waitFor(() => expect(events.urls).toHaveLength(2), { timeout: 3000 });
+    expect(events.urls[1]).toBe(`/api/v1/conversations/${V}/events?after=${id("m", 2)}`);
+    expect(api.count(`GET /conversations/${V}/messages`)).toBe(2);
+    expect(await screen.findByText("発言2")).toBeTruthy();
+  });
+
+  test("止める：ターンごとの「止める」は task_id を、下の「止める」は全部を止める", async () => {
+    const api = base({ [`POST /conversations/${V}/stop`]: ok({ cancelled: [] }) });
+    withConversation(api, [chatMessage(1)], [chatTurn(1)]);
+    renderApp({ api, wide: true, hash: `#/chat/${V}` });
+    const turns = await screen.findByRole("region", { name: "動いているターン" });
+    fireEvent.click(within(turns).getByRole("button", { name: "止める" }));
+    await waitFor(() => expect(api.count(`POST /conversations/${V}/stop`)).toBe(1));
+    expect(api.calls.at(-1)?.body).toEqual({ task_id: chatTurn(1).task_id });
+    const bar = screen.getByText(/1件のターンが動いています/).closest("div") as HTMLElement;
+    fireEvent.click(within(bar).getByRole("button", { name: "止める" }));
+    await waitFor(() => expect(api.count(`POST /conversations/${V}/stop`)).toBe(2));
+    expect(api.calls.at(-1)?.body).toEqual({});
+  });
+
+  test("部屋では @ のあとに社員の候補を出し、矢印と Enter で選ぶ（送らない）", async () => {
+    const api = base();
+    const room = conversation({
+      id: ROOM,
+      kind: "room",
+      member_id: null,
+      group_id: "dev",
+      title: "開発部の部屋",
+    });
+    api.on("GET /conversations", ok({ conversations: [room] }));
+    api.on(
+      `GET /conversations/${ROOM}`,
+      ok({
+        conversation: room,
+        participants: [participant("dev-implementer"), participant("dev-reviewer")],
+      }),
+    );
+    api.on(`GET /conversations/${ROOM}/messages`, ok({ messages: [], turns: [] }));
+    renderApp({ api, wide: true, hash: "#/talk/group/dev" });
+    await screen.findByRole("heading", { level: 1, name: "開発部の部屋" });
+    await waitFor(() => expect(api.count(`GET /conversations/${ROOM}`)).toBe(1));
+    type("これを @dev");
+    const list = await screen.findByRole("listbox", { name: "呼ぶ社員の候補" });
+    expect(within(list).getAllByRole("option")).toHaveLength(2);
+    fireEvent.keyDown(textarea(), { key: "ArrowDown" });
+    expect(within(list).getAllByRole("option")[1]?.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    expect(textarea().value).toBe("これを @dev-reviewer ");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(api.routes().some((r) => r === `POST /conversations/${ROOM}/messages`)).toBe(false);
+  });
+
+  test("会話の一覧と新しい会話：相手を選んで作り、その会話を開く（作るだけでは動かない）", async () => {
+    const created = conversation({
+      id: ROOM,
+      kind: "room",
+      member_id: null,
+      group_id: "sales",
+      title: "営業部の部屋",
+    });
+    const api = base({ "POST /conversations": { status: 201, body: { conversation: created } } });
+    api.on("GET /conversations", ok({ conversations: [conversation({ active_turns: 1 })] }));
+    renderApp({ api, wide: true, hash: "#/chat" });
+    expect(await screen.findByRole("heading", { level: 1, name: "会話" })).toBeTruthy();
+    const main = screen.getByRole("main");
+    expect(await within(main).findByRole("link", { name: "CEO AIとの会話" })).toBeTruthy();
+    expect(within(main).getByText(/動いているターン 1/)).toBeTruthy();
+    const select = within(main).getByRole("combobox", { name: "話す相手" });
+    await waitFor(() =>
+      expect(within(select).getByRole("option", { name: "営業部の部屋" })).toBeTruthy(),
+    );
+    fireEvent.change(select, { target: { value: "group:sales" } });
+    fireEvent.click(within(main).getByRole("button", { name: "会話を作る" }));
+    await waitFor(() => expect(window.location.hash).toBe(`#/chat/${ROOM}`));
+    expect(api.calls.find((c) => c.method === "POST" && c.path === "/conversations")?.body).toEqual(
+      {
+        kind: "room",
+        group: "sales",
+      },
+    );
+  });
+});

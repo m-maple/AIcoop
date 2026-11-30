@@ -7,6 +7,7 @@ import { createContext, useContext } from "react";
 import type { ApiClient } from "../api/client.ts";
 import type { ServerStopped } from "../components/StopServer.tsx";
 import type { SnapshotCache } from "./cache.ts";
+import type { OpenEvents } from "./conversation-events.ts";
 import type { BrowserNotifier } from "./notify.ts";
 import type { Passkeys } from "./passkeys.ts";
 import type { RelayClient } from "./relay.ts";
@@ -26,6 +27,17 @@ export interface AppDeps {
   readonly notifier?: BrowserNotifier;
   /** 中継から開いたスマホの承認アプリ（D-37・D-38）。PC のブラウザでは null */
   readonly relay?: RelayClient | null;
+  /** 会話の SSE を開く（5.8 の11の5）。既定はつながない（テスト） */
+  readonly openEvents?: OpenEvents | null;
+  /** 幅の広い画面か（5.8 の10、D-100。`matchMedia("(min-width: 1024px)")`）。既定は狭い画面 */
+  readonly wideMedia?: (() => WideMedia | null) | null;
+}
+
+/** `MediaQueryList` のうち使うところ */
+export interface WideMedia {
+  readonly matches: boolean;
+  addEventListener(type: "change", listener: () => void): void;
+  removeEventListener(type: "change", listener: () => void): void;
 }
 
 /** ログインしているもの。PC のパスキーなしのセッション（5.8 の9）なら device は null */
@@ -41,6 +53,10 @@ export interface AppContextValue {
   readonly notifier: BrowserNotifier;
   /** 中継から開いたスマホの承認アプリなら、そのつなぎ方（PC のブラウザでは null） */
   readonly relay: RelayClient | null;
+  /** 会話の SSE を開く（スマホ・テストでは null） */
+  readonly openEvents: OpenEvents | null;
+  /** PC の形（3列。5.8 の10）で出しているか */
+  readonly wide: boolean;
   readonly cache: SnapshotCache;
   /** この端末のストレージ（読み書きできなければ null） */
   readonly storage: Storage | null;

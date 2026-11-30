@@ -115,6 +115,10 @@ export function SetupScreen() {
         AI 社員が動けるように、上から順に用意します。済んだものには「✓
         済み」が付きます。あとから何度でも、この画面を開き直せます。
       </p>
+      <p className="notice notice-ok">
+        CEO と話すのに要るのは Claude へのログインだけです。GitHub
+        と箱のイメージは、社員に開発などの仕事を頼むときまでに済ませれば大丈夫です。
+      </p>
       {data === undefined ? (
         setup.error !== undefined ? (
           <LoadFailed error={setup.error} what="準備の確認" />

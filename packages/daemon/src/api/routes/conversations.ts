@@ -5,6 +5,7 @@
  * |---|---|
  * | `GET /conversations?limit=` | 会話の一覧（最後に発言が足された順） |
  * | `POST /conversations` | 会話を作る（direct：社員1人、room：部署の部屋） |
+ * | `GET /conversations/directory` | 会話の相手の一覧（部署と AI の社員。5.8 の10、D-103） |
  * | `GET /conversations/{id}` | 会話と、参加する社員 |
  * | `GET /conversations/{id}/messages?after=&limit=` | 発言（古い順）とターン |
  * | `POST /conversations/{id}/messages` | 発言する（宛先ごとにターンを作る） |
@@ -15,6 +16,7 @@
  * 道がないもの（404）とする（D-93）。
  */
 import type {
+  ConversationDirectoryResponse,
   ConversationEvent,
   CreateConversationResponse,
   GetConversationResponse,
@@ -79,6 +81,12 @@ export function registerConversationRoutes(api: Hono, options: ConversationRoute
       conversation: conversations.create(req as never),
     };
     return c.json(body, 201);
+  });
+
+  // `/conversations/:id` より先に置く（directory を会話の ID として読まない）
+  api.get("/conversations/directory", (c) => {
+    const body: ConversationDirectoryResponse = conversations.directory(new Date());
+    return c.json(body);
   });
 
   api.get("/conversations/:id", (c) => {
