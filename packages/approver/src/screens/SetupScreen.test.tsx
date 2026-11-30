@@ -6,12 +6,13 @@ import type {
   SetupStepId,
 } from "@aicoop/shared/api";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { createFakeApi, type FakeApi, fail, ok } from "../testing/fake-api.ts";
 import { iso, NOW } from "../testing/fixtures.ts";
 import { assertOk, fakeIntent } from "../testing/intent.ts";
 import { renderApp } from "../testing/render.tsx";
 import { installFakeWebAuthn } from "../testing/webauthn.ts";
+import { LOGIN_POLL_LIMIT_MS, LOGIN_POLL_MS } from "./SetupScreen.tsx";
 
 const GITHUB_TOKEN = "github_pat_APPROVER_SETUP_SCREEN_TOKEN_0123456789";
 const CONFIG_CHANGE = "x_01JQ0000000000000000000011";
@@ -253,6 +254,124 @@ describe("5.14 の3の2・D-77・D-89：Claude へのログイン（公式の Cl
     setup({ setup: setupResponse({ claude: { ...CLAUDE, supported: false, where: "host" } }) });
     expect(await screen.findByText(/まだ AI 社員に Claude のログインを渡せません/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "ログインしたので確かめる" })).toBeNull();
+  });
+});
+
+describe("5.14 の3の2・D-105・D-107：ログインの窓を開く", () => {
+  const OPENED = {
+    opened: true,
+    message: "ターミナルの窓を開きました。窓の中の案内に沿って、ログインしてください",
+    command: "aicoop login",
+  };
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test("押すと本文 {} で窓を開くよう頼み、3秒ごとに確かめ直し、済んだら CEO と話せることを知らせて社長室へ案内する（D-104）", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { api } = setup();
+    api.on("POST /setup/claude/login-terminal", ok(OPENED));
+    fireEvent.click(await screen.findByRole("button", { name: "ログインの窓を開く" }));
+    expect(await screen.findByText(/ターミナルの窓を開きました/)).toBeTruthy();
+    expect(lastBody(api, "/setup/claude/login-terminal")).toEqual({});
+    expect(
+      (screen.getByRole("button", { name: "ログインの窓を開く" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    const before = api.count("GET /setup");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(LOGIN_POLL_MS);
+    });
+    await waitFor(() => expect(api.count("GET /setup")).toBe(before + 1));
+
+    api.on("GET /setup", ok(setupResponse({}, ["claude"])));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(LOGIN_POLL_MS);
+    });
+    await waitFor(() => expect(document.activeElement?.id).toBe("setup-claude-done"));
+    const done = screen.getByText(/Claude にログインしました。これで CEO と話せます/);
+    expect(
+      within(done).getByRole("link", { name: "社長室で CEO と話す" }).getAttribute("href"),
+    ).toBe("#/office");
+    expect(screen.queryByRole("button", { name: "ログインの窓を開く" })).toBeNull();
+    const after = api.count("GET /setup");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(LOGIN_POLL_MS * 3);
+    });
+    expect(api.count("GET /setup")).toBe(after);
+  });
+
+  test("10分たっても済まなければ、読み直しをやめて確かめるボタンへ案内する", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { api } = setup();
+    api.on("POST /setup/claude/login-terminal", ok(OPENED));
+    fireEvent.click(await screen.findByRole("button", { name: "ログインの窓を開く" }));
+    await screen.findByText(/ターミナルの窓を開きました/);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(LOGIN_POLL_LIMIT_MS + LOGIN_POLL_MS);
+    });
+    expect(await screen.findByText(/10分たっても/)).toBeTruthy();
+    const after = api.count("GET /setup");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(LOGIN_POLL_MS * 3);
+    });
+    expect(api.count("GET /setup")).toBe(after);
+  });
+
+  test("開けなかったとき（WSL2 でない）は、手順（ターミナルで aicoop login）を出し、読み直さない", async () => {
+    const { api } = setup();
+    api.on(
+      "POST /setup/claude/login-terminal",
+      ok({
+        opened: false,
+        message: "ターミナルで aicoop login を実行してください",
+        command: "aicoop login",
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "ログインの窓を開く" }));
+    expect(await screen.findByText("ターミナルで aicoop login を実行してください")).toBeTruthy();
+    expect(
+      (screen.getByRole("button", { name: "ログインの窓を開く" }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+  });
+
+  test("さっき開いたとき（409）は、理由を出す", async () => {
+    const { api } = setup();
+    api.on(
+      "POST /setup/claude/login-terminal",
+      fail(409, "invalid_state", "さっきログインの窓を開きました"),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "ログインの窓を開く" }));
+    expect(await screen.findByText(/さっきログインの窓を開きました/)).toBeTruthy();
+  });
+
+  test("D-106：gh のログインにも窓を開くボタン。gh がなければ入れ方が返る", async () => {
+    const { api } = setup({
+      setup: setupResponse({
+        github: {
+          secret_id: "github",
+          secret_kind: null,
+          repositories: [],
+          placeholder: true,
+          uses_gh: true,
+          gh: { installed: false, logged_in: false, login: null, scopes: null },
+        },
+      }),
+    });
+    api.on(
+      "POST /setup/github/login-terminal",
+      ok({
+        opened: false,
+        message:
+          "GitHub CLI（gh）が入っていません。sudo apt install gh を実行してから、もう一度押してください",
+        command: "sudo apt install gh",
+      }),
+    );
+    const buttons = await screen.findAllByRole("button", { name: "ログインの窓を開く" });
+    expect(buttons).toHaveLength(2);
+    fireEvent.click(buttons[1] as HTMLElement);
+    expect(await screen.findByText(/GitHub CLI（gh）が入っていません/)).toBeTruthy();
+    expect(lastBody(api, "/setup/github/login-terminal")).toEqual({});
   });
 });
 

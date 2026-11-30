@@ -9,6 +9,7 @@ import type {
   DesktopNotifier,
   DistroTerminator,
   GhCli,
+  LoginTerminal,
   StartDaemonOptions,
   StartRun,
 } from "@aicoop/daemon";
@@ -28,6 +29,8 @@ export interface DaemonEntry {
   readonly ghCli?: () => GhCli;
   /** 承認アプリの「止める」のあとで WSL のディストリを止める（D-75）。なければ止めない（テストの偽の本体） */
   readonly distroTerminator?: () => DistroTerminator;
+  /** 準備の画面の「ログインの窓を開く」（D-105）。なければ開かない（テストの偽の本体） */
+  readonly loginTerminal?: (home: string) => LoginTerminal;
 }
 
 /** 本体を読み込めなかったときの知らせ（aicoop daemon・aicoop start） */
@@ -38,14 +41,21 @@ export const DAEMON_MISSING_HINTS: readonly string[] = [
 
 export async function loadDaemonEntry(): Promise<DaemonEntry | null> {
   try {
-    const { startDaemon, startRun, defaultDesktopNotifier, defaultDistroTerminator, createGhCli } =
-      await import("@aicoop/daemon");
+    const {
+      startDaemon,
+      startRun,
+      defaultDesktopNotifier,
+      defaultDistroTerminator,
+      defaultLoginTerminal,
+      createGhCli,
+    } = await import("@aicoop/daemon");
     return {
       startDaemon,
       startRun,
       desktopNotifier: defaultDesktopNotifier,
       ghCli: () => createGhCli(),
       distroTerminator: defaultDistroTerminator,
+      loginTerminal: defaultLoginTerminal,
     };
   } catch {
     return null;

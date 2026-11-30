@@ -8,7 +8,8 @@
  * - 雛形の `your-org` を書き換えたか
  * - vm のイメージ（5.1.8）：ベースと、packages を書いた vm の部署のもの
  * - この OS で箱が動くか（4.3 の4、11.1）：Windows は WSL2。vm の部署があれば Linux の KVM・QEMU・
- *   イメージを作る道具、srt の部署があれば srt の使うコマンド（SR-6）。使わない箱の前提は確かめない（D-55）
+ *   イメージを作る道具、srt の部署があれば srt の使うコマンド（SR-6）と、Ubuntu の AppArmor の制限（D-109）。
+ *   使わない箱の前提は確かめない（D-55）
  * - `host_tools.yaml` の ComfyUI が `runs_on: windows` なら、WSL2 の中で、WSL の網が mirrored か（D-57）
  * - 資格の種類が `gh_cli` のサービス（組み込みの github）で資格が登録されていなければ、GitHub CLI（gh）の
  *   ログイン（D-81）。gh があるか・ログインしているか・スコープ（D-83）・owner つきの repo の許可か（D-82）・
@@ -51,6 +52,11 @@ export interface ReadinessHost {
    * なければ確かめられないので、済んでいないとする
    */
   readonly windowsHost?: Pick<WindowsHost, "isWsl" | "networkingMode">;
+  /**
+   * システムの小さなファイルを読む（D-109 の AppArmor の制限。`/proc/sys/...`・`/sys/module/...`・`/etc/apparmor.d/...`）。
+   * なければ・読めなければ null。なければ AppArmor の項目を出さない
+   */
+  readText?(path: string): string | null;
   /** GitHub CLI（D-81・D-83）。なければ gh のログインを確かめられないので、済んでいないとする */
   readonly gh?: Pick<GhCli, "status">;
   /**
@@ -492,6 +498,52 @@ function srtItem(host: ReadinessHost): ReadinessItem {
   };
 }
 
+/** D-109：Ubuntu の AppArmor が、bubblewrap の使うユーザー名前空間を絞っているか */
+export const USERNS_SYSCTL = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
+export const APPARMOR_ENABLED = "/sys/module/apparmor/parameters/enabled";
+export const BWRAP_USERNS_PROFILE = "/etc/apparmor.d/bwrap-userns-restrict";
+export const BWRAP_USERNS_DISABLED = "/etc/apparmor.d/disable/bwrap-userns-restrict";
+
+function usernsItem(readText: (path: string) => string | null): ReadinessItem {
+  const id = "os:userns";
+  const restricted = readText(USERNS_SYSCTL)?.trim() === "1";
+  const profile =
+    readText(APPARMOR_ENABLED)?.trim() === "Y" &&
+    readText(BWRAP_USERNS_PROFILE) !== null &&
+    readText(BWRAP_USERNS_DISABLED) === null;
+  if (!restricted && !profile) {
+    return {
+      id,
+      ok: true,
+      message: "AppArmor は、srt の箱（bubblewrap）のユーザー名前空間を絞っていません",
+    };
+  }
+  const reasons: string[] = [];
+  const hints: string[] = [];
+  if (restricted) {
+    reasons.push(
+      "AppArmor が、権限のないユーザー名前空間を絞っています（kernel.apparmor_restrict_unprivileged_userns が 1）",
+    );
+    hints.push(
+      "echo kernel.apparmor_restrict_unprivileged_userns=0 | sudo tee /etc/sysctl.d/60-aicoop-userns.conf のあと sudo sysctl --system",
+    );
+  }
+  if (profile) {
+    reasons.push(
+      "AppArmor のプロファイル bwrap-userns-restrict が、bubblewrap の中の名前空間から権限を外しています",
+    );
+    hints.push(
+      `sudo ln -s ${BWRAP_USERNS_PROFILE} /etc/apparmor.d/disable/ のあと sudo apparmor_parser -R ${BWRAP_USERNS_PROFILE}`,
+    );
+  }
+  return {
+    id,
+    ok: false,
+    message: `${reasons.join("。")}。このままでは srt の箱が動きません`,
+    hint: `Ubuntu のターミナルで：${hints.join("。続けて ")}`,
+  };
+}
+
 function osItems(host: ReadinessHost, use: BoxUse): ReadinessItem[] {
   const { platform } = host;
   if (platform === "win32") {
@@ -511,6 +563,10 @@ function osItems(host: ReadinessHost, use: BoxUse): ReadinessItem[] {
   }
   const items: ReadinessItem[] = [];
   if (use.srt) items.push(srtItem(host));
+  if (use.srt && platform === "linux" && host.readText !== undefined) {
+    const read = host.readText.bind(host);
+    items.push(usernsItem(read));
+  }
   if (!use.vm) return items;
   if (platform === "linux") {
     items.push(

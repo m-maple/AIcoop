@@ -127,6 +127,7 @@ Write-Step "ログオン時の自動起動のタスク「$TaskName」を登録�
 
 Write-Host ""
 Write-Host "できました。スタートメニューの「AIcoop」から開けます。"
-Write-Host "  はじめて開くと、設定の雛形を作り、制御サーバーを起動して、この PC のブラウザを承認アプリの端末として登録します。"
+Write-Host "  はじめて開くと、何も聞かずに設定の雛形を作り、制御サーバーを起動して、承認アプリの「準備」の画面を開きます。"
+Write-Host "  そこで「ログインの窓を開く」を押し、開いた窓でブラウザから Claude にログインすれば、使い始められます。"
 Write-Host "  自動起動の記録：$where の ~/.aicoop/logs/autostart.log"
 Write-Host "  消すとき：powershell -ExecutionPolicy Bypass -File `"$(Join-Path $PSScriptRoot 'uninstall.ps1')`""
