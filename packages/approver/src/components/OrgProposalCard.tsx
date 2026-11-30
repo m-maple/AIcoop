@@ -129,7 +129,7 @@ function PermissionLine({ p }: { readonly p: OrgEffectivePermissionView }) {
   const risky = isRiskyPermission(p);
   return (
     <>
-      {risky && <span aria-hidden="true">⚠ </span>}
+      {risky && !p.unrestricted && <span aria-hidden="true">⚠ </span>}
       <code>{p.op}</code>
       {p.mode === "hold" && <span className="badge tone-attention">承認が要る</span>}{" "}
       <span className="small">
@@ -268,7 +268,7 @@ export function OrgProposalCard({ proposal: p, onSettled, linkToDetail }: OrgPro
   const app = useApp();
   const now = useNow(app.now);
   const status = proposalStatusAt(p, now);
-  // このカードで決めたら、決めた知らせ（ApprovalPanel の中）を残す
+  // このカードで決め始めたら、決まって状態が変わっても（SSE が先に届いても）決めた知らせを残す
   const [decidedHere, setDecidedHere] = useState(false);
   const pending = status === "pending_owner";
   return (
@@ -328,6 +328,7 @@ export function OrgProposalCard({ proposal: p, onSettled, linkToDetail }: OrgPro
           rejectTitle="この組織の提案を却下しますか？"
           rejectBody={<p>設定は変えません。CEO には、却下したことを知らせます。</p>}
           rejectLabel="却下する"
+          onStart={() => setDecidedHere(true)}
           onSettled={(response) => {
             setDecidedHere(true);
             onSettled?.(response);

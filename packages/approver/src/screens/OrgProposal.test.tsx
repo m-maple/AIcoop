@@ -49,6 +49,13 @@ function base(extra: Record<string, FakeHandler> = {}): FakeApi {
           body: `組織の提案 ${P.id} を出しました。オーナーの承認を待っています：SNS で発信するために`,
           proposal_id: P.id,
         }),
+        chatMessage(3, {
+          author: "system",
+          member_id: "ceo",
+          to: null,
+          body: `組織の提案 ${P.id} の知らせ（2つ目）`,
+          proposal_id: P.id,
+        }),
       ],
       turns: [],
       proposals: [P],
@@ -84,6 +91,9 @@ describe("5.8 の11の6・D-116：会話の中の組織の提案のカード", (
     const details = c.querySelector("details.org-instructions") as HTMLDetailsElement;
     expect(details.open).toBe(false);
     expect(details.textContent).toContain("投稿の案を作る");
+    // 同じ案を指す2つ目の発言には、カードを重ねない（状態とリンクだけ）
+    expect(screen.getAllByRole("article", { name: `組織の提案 ${P.id}` })).toHaveLength(1);
+    expect(screen.getByRole("link", { name: `組織の提案 ${P.id}` })).toBeTruthy();
     expect(within(c).getByRole("link", { name: "組織の画面で開く" }).getAttribute("href")).toBe(
       `#/org/proposals/${P.id}`,
     );
@@ -92,9 +102,15 @@ describe("5.8 の11の6・D-116：会話の中の組織の提案のカード", (
   test("パスキーなし：カードの「承認する」から確かめの窓で確定し、org_change と表示した要約のハッシュで送る", async () => {
     const api = base();
     fakeIntent(api, { summaryOf: () => proposalApprovalSummary(P), local: true });
-    api.on("POST /approvals/confirm", assertOk("org_change", P.id, "approve", "applied"));
+    const events = new FakeEventSources();
+    // 決まった知らせ（SSE の proposal）が、確定の応答より先に届いても、決めた知らせを残す
+    api.on("POST /approvals/confirm", async () => {
+      act(() => events.last().emit("proposal", orgProposal({ status: "applied" })));
+      await new Promise((r) => setTimeout(r, 20));
+      return assertOk("org_change", P.id, "approve", "applied");
+    });
     api.on(`GET /org/proposals/${P.id}`, ok(orgProposal({ status: "applied" })));
-    renderApp({ api, me: LOCAL_ME, hash: `#/chat/${V}` });
+    renderApp({ api, me: LOCAL_ME, hash: `#/chat/${V}`, events });
     const c = await card();
     fireEvent.click(within(c).getByRole("button", { name: /承認する/ }));
     const dialog = await screen.findByRole("alertdialog");

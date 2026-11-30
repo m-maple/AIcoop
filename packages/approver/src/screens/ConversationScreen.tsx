@@ -48,6 +48,8 @@ import { useApp } from "../lib/context.tsx";
 import { connectConversationEvents, type EventsState } from "../lib/conversation-events.ts";
 import { statusLabel, TASK_STATUS_LABELS } from "../lib/labels.ts";
 import { Markdown, PlainText } from "../lib/markdown.tsx";
+import { PROPOSAL_STATUS_LABELS, proposalStatusAt } from "../lib/org.ts";
+import { usePending } from "../lib/pending.tsx";
 import { toFailure } from "../lib/resource.ts";
 import { hrefOf, navigate, type TalkTarget } from "../lib/router.ts";
 
@@ -402,7 +404,7 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
         )}
         {state.messages.length > 0 && (
           <ol className="messages" aria-label="発言">
-            {state.messages.map((m) => (
+            {state.messages.map((m, i) => (
               <MessageItem
                 key={m.id}
                 message={m}
@@ -411,6 +413,12 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
                   m.proposal_id !== undefined && m.proposal_id !== null
                     ? (state.proposals[m.proposal_id] ?? null)
                     : undefined
+                }
+                // 同じ案を指す2つ目からの発言（結果の知らせ）には、カードを重ねずに状態だけ出す
+                repeat={
+                  m.proposal_id !== undefined &&
+                  m.proposal_id !== null &&
+                  state.messages.slice(0, i).some((x) => x.proposal_id === m.proposal_id)
                 }
                 onProposal={(p) =>
                   dispatch({ type: "event", event: { event: "proposal", data: p } })
@@ -478,6 +486,7 @@ function ProposalSlot({
   onProposal: (p: OrgProposalView) => void;
 }) {
   const app = useApp();
+  const pending = usePending();
   const [error, setError] = useState<ApiFailure | null>(null);
   const fetchIt = useCallback(async () => {
     try {
@@ -499,21 +508,33 @@ function ProposalSlot({
       <Loading what="組織の提案" />
     );
   }
-  return <OrgProposalCard proposal={proposal} linkToDetail onSettled={() => void fetchIt()} />;
+  return (
+    <OrgProposalCard
+      proposal={proposal}
+      linkToDetail
+      onSettled={() => {
+        void fetchIt();
+        void pending.orgProposals.reload();
+      }}
+    />
+  );
 }
 
 function MessageItem({
   message: m,
   names,
   proposal,
+  repeat = false,
   onProposal,
 }: {
   message: ConversationMessageView;
   names: ReadonlyMap<string, ConversationParticipantView>;
   /** 発言が指す組織の提案（指さなければ undefined、まだ姿がなければ null） */
   proposal?: OrgProposalView | null;
+  repeat?: boolean;
   onProposal: (p: OrgProposalView) => void;
 }) {
+  const app = useApp();
   const who = m.member_id !== null ? names.get(m.member_id) : undefined;
   const name = who?.name ?? m.member_id ?? "";
   if (m.author === "owner") {
@@ -548,9 +569,29 @@ function MessageItem({
           </span>
         </p>
         <PlainText text={m.body} />
-        {proposal !== undefined && m.proposal_id !== undefined && m.proposal_id !== null && (
-          <ProposalSlot id={m.proposal_id} proposal={proposal} onProposal={onProposal} />
-        )}
+        {proposal !== undefined &&
+          m.proposal_id !== undefined &&
+          m.proposal_id !== null &&
+          (repeat ? (
+            <p className="small">
+              <a href={hrefOf({ name: "org-proposal", id: m.proposal_id })}>
+                組織の提案 {m.proposal_id}
+              </a>
+              {proposal !== null && (
+                <>
+                  {" "}
+                  <Badge
+                    status={statusLabel(
+                      PROPOSAL_STATUS_LABELS,
+                      proposalStatusAt(proposal, app.now()),
+                    )}
+                  />
+                </>
+              )}
+            </p>
+          ) : (
+            <ProposalSlot id={m.proposal_id} proposal={proposal} onProposal={onProposal} />
+          ))}
       </li>
     );
   }

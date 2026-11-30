@@ -101,7 +101,7 @@ function MemberRow({
                 {m.permissions.map((p, i) => (
                   // biome-ignore lint/suspicious/noArrayIndexKey: 同じ操作が複数ありうる
                   <li key={i}>
-                    {isRiskyPermission(p) && <span aria-hidden="true">⚠ </span>}
+                    {isRiskyPermission(p) && !p.unrestricted && <span aria-hidden="true">⚠ </span>}
                     <code>{p.op}</code>
                     {p.mode === "hold" && <span className="badge tone-attention">承認が要る</span>}{" "}
                     <span className="small">

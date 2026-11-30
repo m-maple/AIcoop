@@ -1,18 +1,21 @@
 /**
  * 開発用（`?mock`）：会話（5.17、5.8 の10・11）の偽の API と SSE。本番のビルドには入らない。
  *
- * - 開発部の部屋と、実装AI との会話に、はじめから発言を入れておく（社長室は空：始め方の案内が出る）
+ * - 開発部の部屋と、実装AI との会話に、はじめから発言を入れておく
  * - 発言すると、宛先ごとにターンを作り、道具の行 → 返事の文 → 返事の発言 → 終わり、の順に SSE で流す
  * - 「止める」で、動いているターンを取り消す
+ * - CEO との会話に、組織の提案（5.11 の7・D-116）を知らせる発言を入れておく。決めると SSE の proposal と
+ *   結果の発言を流す（組織の画面の `/org`・`/org/proposals` も、ここの案を返す）
  */
 import type {
   ConversationEvent,
   ConversationMessageView,
   ConversationTurnView,
   ConversationView,
+  OrgProposalView,
 } from "@aicoop/shared/api";
 import type { EventSourceLike } from "../lib/conversation-events.ts";
-import { DIRECTORY, participant } from "../testing/fixtures.ts";
+import { DIRECTORY, ORG, orgProposal, participant } from "../testing/fixtures.ts";
 
 type Listener = (e: { readonly data: string }) => void;
 
@@ -30,6 +33,7 @@ interface Store {
   messages: Map<string, ConversationMessageView[]>;
   turns: Map<string, ConversationTurnView[]>;
   sources: Map<string, Set<MockEventSource>>;
+  proposals: OrgProposalView[];
 }
 
 const store: Store = {
@@ -37,6 +41,7 @@ const store: Store = {
   messages: new Map(),
   turns: new Map(),
   sources: new Map(),
+  proposals: [],
 };
 
 function addConversation(c: Omit<ConversationView, "thread" | "active_turns">): ConversationView {
@@ -149,6 +154,113 @@ function seed() {
     reply_to: null,
     task_id: nextId("t"),
   });
+  seedOffice();
+}
+
+/** CEO との会話と、その中で CEO が出した組織の提案（D-98・D-116） */
+function seedOffice() {
+  const ceo = addConversation({
+    id: nextId("v"),
+    kind: "direct",
+    member_id: "ceo",
+    group_id: null,
+    title: "会社の形を決める",
+    created_at: now(),
+    last_message_at: now(),
+  });
+  addMessage({
+    conversation_id: ceo.id,
+    author: "owner",
+    member_id: null,
+    body: "SNS で発信したいです。どんな部署と社員が要りますか？",
+    to: ["ceo"],
+    reply_to: null,
+    task_id: null,
+  });
+  addMessage({
+    conversation_id: ceo.id,
+    author: "member",
+    member_id: "ceo",
+    body: "グロース部を作り、SNS 担当を1人雇う案を出しました。**web.read** を使えるようになるので、内容を確かめてから承認してください。",
+    to: null,
+    reply_to: null,
+    task_id: nextId("t"),
+  });
+  const base = orgProposal();
+  const proposal: OrgProposalView = {
+    ...base,
+    id: nextId("o"),
+    conversation_id: ceo.id,
+    created_at: now(),
+    expires_at: new Date(Date.now() + 72 * 3600_000).toISOString(),
+  };
+  store.proposals.push(proposal);
+  addMessage({
+    conversation_id: ceo.id,
+    author: "system",
+    member_id: "ceo",
+    body: `組織の提案 ${proposal.id} を出しました。オーナーの承認を待っています：SNS で発信するために、グロース部を作って SNS 担当を雇いたいです。`,
+    to: null,
+    reply_to: null,
+    task_id: null,
+    proposal_id: proposal.id,
+  });
+}
+
+/** 開発用：組織の提案を決める（承認・却下の偽物から呼ぶ） */
+export function decideMockProposal(id: string, decision: "approve" | "reject"): string {
+  seed();
+  const p = store.proposals.find((x) => x.id === id);
+  if (p === undefined) return "not_found";
+  const status = decision === "approve" ? "applied" : "rejected";
+  Object.assign(p, { status, decided_at: now(), decided_by: "owner" });
+  if (p.conversation_id !== null) {
+    emit(p.conversation_id, { event: "proposal", data: { ...p } });
+    addMessage({
+      conversation_id: p.conversation_id,
+      author: "system",
+      member_id: "ceo",
+      body: `組織の提案 ${p.id} が${status === "applied" ? "承認されて効きました" : "却下されました"}。`,
+      to: null,
+      reply_to: null,
+      task_id: null,
+      proposal_id: p.id,
+    });
+  }
+  return status;
+}
+
+/** 開発用：組織の提案の要約（承認の summary_sha256 のもと） */
+export function mockProposalSummary(id: string): unknown {
+  seed();
+  const p = store.proposals.find((x) => x.id === id);
+  return p === undefined ? null : { proposal_id: p.id, reason: p.reason, summary: p.summary };
+}
+
+/** 組織（5.15）の偽の道 */
+export function mockOrgFetch(method: string, path: string, url: URL): Response | null {
+  if (!path.startsWith("/org")) return null;
+  seed();
+  if (method === "GET" && path === "/org") {
+    return json(200, {
+      ...ORG,
+      pending_proposals: store.proposals.filter((p) => p.status === "pending_owner").length,
+    });
+  }
+  if (method === "GET" && path === "/org/proposals") {
+    const wanted = url.searchParams.get("status")?.split(",");
+    return json(200, {
+      proposals: store.proposals.filter((p) => wanted === undefined || wanted.includes(p.status)),
+    });
+  }
+  const one = /^\/org\/proposals\/(o_[0-9A-Z]+)$/.exec(path);
+  if (method === "GET" && one !== null) {
+    const p = store.proposals.find((x) => x.id === one[1]);
+    return p === undefined
+      ? json(404, { error: "not_found", message: "その提案はありません" })
+      : json(200, p);
+  }
+  return null;
 }
 
 /** 宛先：direct は相手、room は本文の @、なければ受け手 */
@@ -290,9 +402,11 @@ export function mockChatFetch(
     const after = url.searchParams.get("after");
     const messages = (store.messages.get(c.id) ?? []).filter((x) => after === null || x.id > after);
     const ids = new Set(messages.map((x) => x.id));
+    const pids = new Set(messages.map((x) => x.proposal_id).filter((x) => x !== undefined));
     return json(200, {
       messages,
       turns: (store.turns.get(c.id) ?? []).filter((t) => ids.has(t.message_id)),
+      proposals: store.proposals.filter((p) => pids.has(p.id)),
     });
   }
   if (m[2] === "/messages") {

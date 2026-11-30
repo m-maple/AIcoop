@@ -46,6 +46,8 @@ export interface ApprovalPanelProps {
   readonly rejectLabel: string;
   /** 決まったあと・決まったか分からないとき（親が読み直す） */
   readonly onSettled: (response: ApprovalAssertResponse | null) => void;
+  /** 確かめの窓で決めるボタンを押し、署名・確定を始めたとき（親が、決まるまでこの欄を残すため） */
+  readonly onStart?: () => void;
   /** 決まったあとの状態の呼び名 */
   readonly statusText: (status: string) => string;
   /** 見出し（既定「あなたの決定」） */
@@ -112,6 +114,7 @@ export function ApprovalPanel(props: ApprovalPanelProps) {
   }, [phase.kind]);
 
   const start = async (decision: ApprovalDecision) => {
+    props.onStart?.();
     setPhase({ kind: "signing", decision, step: "intent" });
     const result = await signDecision({
       api: app.api,
