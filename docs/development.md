@@ -68,10 +68,12 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
   - [ ] オーナーの PC（WSL2 と Windows の既定のブラウザ）で、ランチャーから開いて承認・設定の保存まで確かめる
 - [x] 承認アプリの「止める」（設計書 5.16 の2 の一部、D-67・D-74〜D-76）：設定の画面の「制御サーバー」の「止める」、`GET /shutdown`・PC のブラウザのセッションからの `POST /shutdown`、監査ログ `daemon.stop`、WSL2 ならそのディストリだけを `wsl.exe --terminate` で止める（`power/wsl-terminate.ts`）、最後の画面。「起動し直す」「読み直す」は、まだ
   - [ ] オーナーの PC で、設定の画面の「止める」で Ubuntu が止まり（`wsl -l -v` で Stopped）、スタートメニューの「AIcoop」から開き直せることを確かめる（QT-5）
-- [x] 社員の記憶（設計書 D-86〜D-88。2026-12-01 にオーナーが決定）：社員ごとの記憶のフォルダ（`data/members/<member>/memory/`、vm は `/memory`、srt はホストのパス）、`# あなたの記憶`（`MEMORY.md` の先頭の200行・16KB）、CEO の `save_memory`、実行の前と後の git の記録（`state/memory/<member>.git`）、`aicoop memory show|reset|restore`、`/memory` の API、承認アプリの「記憶」の画面（読むだけ）
-  - [ ] 承認アプリの記憶の画面に「消す」「この記録に戻す」のボタン（確かめの窓つき。PC のブラウザだけ。API の `POST /memory/{member}/reset`・`restore` はある。D-88 の4）
-  - [ ] 本物の Gondolin（vm の箱）で `/memory` に読み書きできることを、vm の結合テスト（`AICOOP_VM_IT=1`）で確かめる（MM-9）
-  - [ ] 本物のログインの Claude Code が、記憶のフォルダに書き、次の実行で「# あなたの記憶」を読んで使うことを確かめる（MM-9）
+- [ ] 役割を中心にした設計原則（設計書 第2章、D-85。2026-12-01 にオーナーが決定）で作るもの
+  - [x] 社員の記憶（RP-3、D-86〜D-88）：社員ごとの記憶のフォルダ（`data/members/<member>/memory/`、vm は `/memory`、srt はホストのパス）、`# あなたの記憶`（`MEMORY.md` の先頭の200行・16KB）、CEO の `save_memory`、実行の前と後の git の記録（`state/memory/<member>.git`）、`aicoop memory show|reset|restore`、`/memory` の API、承認アプリの「記憶」の画面（読むだけ）
+    - [ ] 承認アプリの記憶の画面に「消す」「この記録に戻す」のボタン（確かめの窓つき。PC のブラウザだけ。API の `POST /memory/{member}/reset`・`restore` はある。D-88 の4）
+    - [ ] 本物の Gondolin（vm の箱）で `/memory` に読み書きできることを、vm の結合テスト（`AICOOP_VM_IT=1`）で確かめる（MM-9）
+    - [ ] 本物のログインの Claude Code が、記憶のフォルダに書き、次の実行で「# あなたの記憶」を読んで使うことを確かめる（MM-9）
+  - [ ] AI社員専用の Claude のログイン（D-89〜D-91）
 
 ### この先（設計書 14章）
 
