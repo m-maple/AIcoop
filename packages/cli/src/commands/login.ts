@@ -1,14 +1,22 @@
 /**
- * `aicoop login`：オーナーが、公式の Claude Code に自分でログインする（5.4.1、D-77）。
+ * `aicoop login`：オーナーが、公式の Claude Code で、AI 社員専用の Claude のログインをする（5.4.1、D-77・D-89）。
  *
- * 公式の `claude auth login` を、端末にそのままつないで動かすだけ。ブラウザでのログインは Claude Code が行い、
- * ログインは Claude Code が自分の場所（`~/.claude/.credentials.json`）に保存する。
+ * AI 社員専用のログインの場所（`<home>/claude`。既定 `~/.aicoop/claude`）を `0700` で作り、そこを
+ * `CLAUDE_CONFIG_DIR` にして、公式の `claude auth login` を端末にそのままつないで動かすだけ。ブラウザでのログインは
+ * Claude Code が行い、ログインは Claude Code がその場所の `.credentials.json` に保存する。オーナー個人の
+ * `~/.claude` のログインとは別のログインになる。`--relogin` は、その場所で `claude auth logout` を動かしてから
+ * ログインし直す。
  *
  * 守ること：
  * - AIcoop はトークンを受け取らない・保存しない・中継しない（15.1 の3）。画面も入力も記録しない
  * - ログインしたかは、準備の確認と同じ `claude:login` の項目で確かめる（ファイルの中身は開かない）
  */
-import { findClaudeCommand } from "@aicoop/daemon";
+import {
+  aicoopClaudeConfigDir,
+  defaultClaudeLoginHost,
+  ensureClaudeConfigDir,
+  findClaudeCommand,
+} from "@aicoop/daemon";
 import type { CommandInput } from "../command.ts";
 import { CliError, UsageError } from "../errors.ts";
 import { EXIT } from "../exit-codes.ts";
@@ -18,7 +26,7 @@ import { registeredKind } from "./secret.ts";
 const LEGACY_SECRET_ID = "anthropic";
 
 export async function run(input: CommandInput): Promise<number> {
-  const { out, err, ctx } = input;
+  const { out, err, ctx, home, values } = input;
   if (ctx.platform === "win32") {
     throw new CliError(EXIT.failure, "Windows では aicoop login を使えません", [
       "WSL2 の Ubuntu の中で実行してください（AIcoop は WSL2 の中で動かします。設計書 4.3）",
@@ -31,23 +39,26 @@ export async function run(input: CommandInput): Promise<number> {
       ["いまは Linux か、Windows の WSL2 で aicoop を動かしてください"],
     );
   }
+  const relogin = values.relogin === true;
+  const configDir = aicoopClaudeConfigDir(home);
 
-  const before = await ctx.deps.claudeLogin();
-  if (before.ok) {
-    out.line(`${out.style.green("✓")} もう公式の Claude Code にログインしています`);
-    noteLegacySecret(input);
-    out.line(
-      out.style.dim(
-        "    ログインし直すときは、claude auth logout のあと、もう一度 aicoop login を実行してください",
-      ),
-    );
-    return EXIT.ok;
+  if (!relogin) {
+    const before = await ctx.deps.claudeLogin(home);
+    if (before.ok) {
+      out.line(`${out.style.green("✓")} もう AI 社員専用の Claude のログインがあります`);
+      noteLegacySecret(input);
+      out.line(
+        out.style.dim(
+          "    ログインし直すとき（取り消したとき・ほかのアカウントにするとき）は、aicoop login --relogin を実行してください",
+        ),
+      );
+      return EXIT.ok;
+    }
   }
 
   if (!ctx.stdin.isTTY || !ctx.stdout.isTTY) {
     throw new UsageError(
       "aicoop login は端末から実行してください（ブラウザでのログインが要ります）",
-      ["端末で claude auth login を実行しても、同じことができます"],
     );
   }
   const claude = findClaudeCommand((command) => ctx.deps.which(command), ctx.userHome);
@@ -57,8 +68,23 @@ export async function run(input: CommandInput): Promise<number> {
       "入れたあと、~/.local/bin が PATH に入っているかを確かめてください",
     ]);
   }
+  const ensured = ensureClaudeConfigDir(defaultClaudeLoginHost(home, ctx.userHome, ctx.env));
+  if (!ensured.ok) {
+    throw new CliError(EXIT.failure, ensured.message, [
+      "そのフォルダを消してから、もう一度 aicoop login を実行してください",
+    ]);
+  }
+  // D-89：オーナー個人のログイン（~/.claude）でなく、AI 社員専用の場所を Claude Code に使わせる
+  const env = { CLAUDE_CONFIG_DIR: configDir };
 
-  err.line("公式の Claude Code で、Claude にログインします（claude auth login）。");
+  if (relogin) {
+    err.line(`AI 社員専用の Claude のログインを消します（claude auth logout。${configDir}）。`);
+    await ctx.deps.runInteractive([claude, "auth", "logout"], env);
+  }
+
+  err.line(
+    `公式の Claude Code で、AI 社員専用の Claude のログインをします（claude auth login。${configDir}）。`,
+  );
   err.line(
     err.style.dim(
       "  ブラウザが開くので、Claude のアカウントでログインしてください。開かなければ、画面に出る URL を開いてください。",
@@ -66,13 +92,18 @@ export async function run(input: CommandInput): Promise<number> {
   );
   err.line(
     err.style.dim(
-      "  ログインは Claude Code が保存します。AIcoop はトークンを受け取りません（AI 社員は、その Claude Code のログインを使います）。",
+      "  ログインは Claude Code が保存します。AIcoop はトークンを受け取りません（AI 社員は、このログインを使い、更新もします）。",
+    ),
+  );
+  err.line(
+    err.style.dim(
+      "  オーナー個人の Claude Code のログイン（~/.claude）とは別のログインです。個人のログインはそのまま使えます。",
     ),
   );
   err.line("");
 
-  const code = await ctx.deps.runInteractive([claude, "auth", "login"]);
-  const after = await ctx.deps.claudeLogin();
+  const code = await ctx.deps.runInteractive([claude, "auth", "login"], env);
+  const after = await ctx.deps.claudeLogin(home);
   if (!after.ok) {
     throw new CliError(
       EXIT.failure,
@@ -82,7 +113,9 @@ export async function run(input: CommandInput): Promise<number> {
       [after.hint ?? "もう一度 aicoop login を実行してください"],
     );
   }
-  out.line(`${out.style.green("✓")} Claude にログインしました（公式の Claude Code のログイン）`);
+  out.line(
+    `${out.style.green("✓")} Claude にログインしました（公式の Claude Code の、AI 社員専用のログイン）`,
+  );
   noteLegacySecret(input);
   out.line(out.style.dim("    次は aicoop check で準備を確かめられます"));
   return EXIT.ok;

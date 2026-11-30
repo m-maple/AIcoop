@@ -130,9 +130,9 @@ export interface StartDaemonOptions {
   /** 箱の種類ごとのドライバー。既定は `{ vm: createGondolinDriver(), none: createHostDriver() }` */
   readonly drivers?: BoxDrivers;
   /**
-   * オーナーの Claude のログイン（5.4.1、D-77・D-78）を見る場所。`aicoop daemon` は、このプロセスの OS のホームと
-   * `CLAUDE_CONFIG_DIR`（`defaultClaudeLoginHost`）を渡す。テストでは、偽のログインのファイルを置いた一時フォルダ
-   * （オーナーの本物のログインを使わないよう、既定は持たない）
+   * AI 社員専用の Claude のログイン（5.4.1、D-77・D-78・D-89）を見る場所。`aicoop daemon` は、`daemon.home` の
+   * `claude/`（`defaultClaudeLoginHost`）を渡す。テストでは、偽のログインのファイルを置いた一時フォルダ
+   * （本物のログインを使わないよう、既定は持たない）
    */
   readonly claudeLogin: ClaudeLoginHost;
   /** 待ち受けるポート。なければ aicoop.yaml の daemon.port（0 なら空いているポート。テスト用） */
@@ -675,11 +675,11 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
     approvalTargets = { ...approvalTargets, ...settings.targets(), ...options.approvalTargets };
 
     // 準備の画面（5.14 の3）。ログインの状態・イメージの進み具合は、このプロセスのメモリの中だけ
-    const baseHost = defaultReadinessHost(now);
+    const baseHost = defaultReadinessHost(now, home);
     const host: ReadinessHost = {
       ...baseHost,
       ...(options.ghCli !== undefined && { gh: options.ghCli }),
-      // D-77：準備の確認の Claude へのログインは、実行と同じログインの場所を見る
+      // D-77・D-89：準備の確認の Claude へのログインは、実行と同じログインの場所を見る
       claudeLogin: () =>
         claudeLoginItem({
           host: options.claudeLogin,

@@ -47,6 +47,7 @@ interface Probe {
   list: Record<string, number | string>;
   spawn: Record<string, { status: number | null; error: string | null; line: string }>;
   fileOps: Record<string, Record<string, string>>;
+  claudeWrites: Record<string, { rename: string; inPlace: string }>;
   user: string;
 }
 
@@ -428,48 +429,55 @@ describe.skipIf(!ENABLED)("srt の箱（本物の srt）", () => {
   );
 
   it(
-    "D-78：ホームの .credentials.json（オーナーのログインのハードリンク）は読めるが、書き換え・置き換え・削除・権限の変更はできない。オーナーの ~/.claude のほかのものは読めない",
+    "D-90：ホームの .credentials.json（AI 社員専用のログインのハードリンク）は読み書きでき、Claude Code の書き方（rename が EBUSY ならその場で書く）で書いたものが共有の場所に戻る。名前の付け替え・削除はできない。オーナーの ~/.claude と共有の場所そのものは読めない",
     async () => {
       const ownerDir = join(root, "owner-home", ".claude");
-      const ownerLogin = join(ownerDir, ".credentials.json");
-      writeFileSync(ownerLogin, '{"claudeAiOauth":{"accessToken":"sk-ant-oat01-SRTIT0123456789"}}');
       writeFileSync(join(ownerDir, "history.jsonl"), "owner-history");
+      // D-89：AI 社員専用のログインの場所（daemon.home の claude/。箱からは読めない）
+      const sharedDir = join(aicoop, "claude");
+      mkdirSync(sharedDir, { recursive: true, mode: 0o700 });
+      const shared = join(sharedDir, ".credentials.json");
+      writeFileSync(shared, '{"claudeAiOauth":{"accessToken":"sk-ant-oat01-SRTIT0123456789"}}');
       mkdirSync(join(home, ".claude"), { recursive: true });
       const linked = join(home, ".claude", ".credentials.json");
       rmSync(linked, { force: true });
-      linkSync(ownerLogin, linked);
-      const before = { text: readFileSync(ownerLogin, "utf8"), ino: statSync(ownerLogin).ino };
+      linkSync(shared, linked);
+      const ino = statSync(shared).ino;
+      const refreshed = '{"claudeAiOauth":{"accessToken":"sk-ant-oat01-SRTITREFRESHED0123"}}';
       decided.length = 0;
-      const result = await probe(await createBox({ readOnlyFiles: [linked] }), [], {
+      const result = await probe(await createBox({ pinnedFiles: [linked] }), [], {
         read: {
           login: linked,
-          ownerLogin,
+          shared,
           ownerHistory: join(ownerDir, "history.jsonl"),
         },
-        fileOps: { login: linked },
-        fetch: {
-          refresh: "https://platform.claude.com/v1/oauth/token",
-          claudeAi: "https://claude.ai/",
-        },
+        claudeWrite: { login: { file: linked, text: refreshed } },
+        fetch: { claudeAi: "https://claude.ai/" },
       });
       console.log(
-        `[D-78] read=${JSON.stringify(result.read)} fileOps=${JSON.stringify(result.fileOps)} [D-79] fetch=${JSON.stringify(result.fetch)}`,
+        `[D-90] read=${JSON.stringify(result.read)} claudeWrites=${JSON.stringify(result.claudeWrites)} fetch=${JSON.stringify(result.fetch)}`,
       );
       expect(result.read.login).toContain("sk-ant-oat01-SRTIT");
-      for (const name of ["ownerLogin", "ownerHistory"]) {
+      for (const name of ["shared", "ownerHistory"]) {
         expect(result.read[name], name).toMatch(/^E[A-Z]+$/);
       }
-      for (const [op, code] of Object.entries(result.fileOps.login ?? {})) {
-        expect(code, op).not.toBe("ok");
-      }
-      // オーナーのファイルは変わらない（同じ inode・同じ中身）。ハードリンクも残る
-      expect(readFileSync(ownerLogin, "utf8")).toBe(before.text);
-      expect(statSync(ownerLogin).ino).toBe(before.ino);
-      expect(statSync(linked).ino).toBe(before.ino);
-      // D-79：トークンの更新先には届かず、判定にも渡らない
-      for (const name of ["refresh", "claudeAi"]) {
-        expect(result.fetch[name]?.status ?? 0, name).not.toBe(200);
-      }
+      // 名前の付け替えは EBUSY で失敗し、その場で書ける
+      expect(result.claudeWrites.login).toEqual({ rename: "EBUSY", inPlace: "ok" });
+      // 書いたものが共有の場所に入る（同じ inode のまま）。一時ファイルは残らない
+      expect(readFileSync(shared, "utf8")).toBe(refreshed);
+      expect(statSync(shared).ino).toBe(ino);
+      expect(statSync(linked).ino).toBe(ino);
+      expect(readdirSync(join(home, ".claude")).filter((n) => n.includes(".tmp."))).toEqual([]);
+      // 拒否：名前の付け替え・削除はできない（共有のログインを消せない・ほかのファイルに替えられない）
+      const ops = await probe(await createBox({ pinnedFiles: [linked] }), [], {
+        fileOps: { login: linked },
+      });
+      console.log(`[D-90] fileOps=${JSON.stringify(ops.fileOps)}`);
+      expect(ops.fileOps.login?.replace).toBe("EBUSY");
+      expect(ops.fileOps.login?.unlink).toBe("EBUSY");
+      expect(statSync(linked).ino).toBe(ino);
+      // D-79：素通しでない Anthropic のホストには届かず、判定にも渡らない
+      expect(result.fetch.claudeAi?.status ?? 0).not.toBe(200);
       expect(decided.some((d) => d.includes("claude.com") || d.includes("claude.ai"))).toBe(false);
     },
     T,

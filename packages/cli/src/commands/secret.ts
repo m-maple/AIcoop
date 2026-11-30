@@ -52,7 +52,7 @@ function checkKind(value: string): SecretKind {
   if (parsed.success && parsed.data === "anthropic_oauth") {
     // D-77：Claude へのログインは公式の Claude Code が持つ。AIcoop はトークンを預からない
     throw new UsageError("anthropic_oauth（Claude のトークン）の資格は、もう登録できません", [
-      "Claude へのログインは aicoop login（公式の claude auth login）で行います（設計書 D-77）",
+      "Claude へのログインは aicoop login（AI 社員専用の場所で公式の claude auth login を動かす）で行います（設計書 D-77）",
     ]);
   }
   if (parsed.success) return parsed.data;

@@ -1,4 +1,12 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { buildTaskPrompt, EXTERNAL_TEXT_BEGIN, type TaskStatus } from "@aicoop/shared";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -261,12 +269,14 @@ describe("5.4.2：claude -p の引数と環境変数、5.4.3：タスク本文",
       memoryMiB: 3072,
       cpus: 2,
       env: BOX_ENV,
-      readOnlyFiles: [GUEST_PATHS.credentials],
+      // D-90：ログインのハードリンクは、中身は書けるが名前を付け替えられない
+      pinnedFiles: [GUEST_PATHS.credentials],
     });
     // Claude のトークンは箱全体の環境変数・資格には入れない
     expect(JSON.stringify(spec.env)).not.toContain(TEST_ANTHROPIC_TOKEN);
     expect(spec.secrets).toEqual([]);
-    expect(spec.network.passthroughHosts).toEqual(["api.anthropic.com"]);
+    // D-90：ログインのトークンの更新先を、素通しの宛先にいつも足す
+    expect(spec.network.passthroughHosts).toEqual(["api.anthropic.com", "platform.claude.com"]);
     expect(spec.network.gatewayPort).toBe(getRun(t.db, outcome.runId as string)?.gatewayPort);
     expect(task?.status).toBe("done");
   });
@@ -932,6 +942,67 @@ describe("5.4.5 の5 の考え方：--resume のセッションが読めない�
   });
 });
 
+describe("D-90：ほぼ同時の更新で負けた（ログインの失敗で終わった）実行は、ログインのハードリンクを作り直して1回だけやり直す", () => {
+  const loginFailed = (claude: Parameters<FakeClaude>[0]) => {
+    claude.emit(
+      fakeEvents.result({
+        subtype: "success",
+        is_error: true,
+        result:
+          "Failed to authenticate. API Error: 401 OAuth token has expired · Please run /login",
+      }),
+    );
+    return 1;
+  };
+
+  it("ログインの失敗なら、同じ箱で1回だけやり直す。やり直す前に、共有の場所のいまのファイルにハードリンクを作り直す", async () => {
+    let attempt = 0;
+    let inoAtRetry: number | null = null;
+    const shared = join(t.env.claudeLogin.configDir, ".credentials.json");
+    const { outcome, task } = await runOnce(async (claude) => {
+      attempt += 1;
+      if (attempt === 1) {
+        // ほかの箱が、その間にログインを置き換えた（aicoop login し直し・CEO の戻し）
+        writeFileSync(`${shared}.new`, "RELOGGED");
+        renameSync(`${shared}.new`, shared);
+        return loginFailed(claude);
+      }
+      inoAtRetry = statSync(
+        join(t.env.paths.memberHome("dev-implementer"), ".claude", ".credentials.json"),
+      ).ino;
+      await claude.reportResult("やり直して終えました");
+      return 0;
+    });
+    expect(t.driver.boxes).toHaveLength(1);
+    expect(t.driver.lastBox.execCalls).toHaveLength(2);
+    expect(outcome.status).toBe("done");
+    expect(task?.resultSummary).toBe("やり直して終えました");
+    expect(inoAtRetry).toBe(statSync(shared).ino);
+  });
+
+  it("やり直しも1回だけ。2回ともログインの失敗なら failed（理由にログインの失敗が出る）", async () => {
+    const { outcome, task } = await runOnce(loginFailed);
+    expect(t.driver.lastBox.execCalls).toHaveLength(2);
+    expect(outcome.status).toBe("failed");
+    expect(task?.error).toContain("Please run /login");
+  });
+
+  it("拒否：ログインの失敗でない失敗・報告したあとの失敗では、やり直さない", async () => {
+    await runOnce((claude) => {
+      claude.emit(
+        fakeEvents.result({ subtype: "error", is_error: true, result: "API Error: 529" }),
+      );
+      return 1;
+    });
+    expect(t.driver.lastBox.execCalls).toHaveLength(1);
+    await runOnce(async (claude) => {
+      await claude.reportResult("報告はした");
+      return loginFailed(claude);
+    });
+    expect(t.driver.lastBox.execCalls).toHaveLength(1);
+  });
+});
+
 describe("5.4.6：利用枠", () => {
   const resetsAt = Date.parse("2026-11-28T05:00:00.000Z") / 1000;
 
@@ -1115,10 +1186,10 @@ describe("始められないときは、直し方の分かる日本語の error 
     await failsWith(/srt の箱を動かせません.*WSL2/, { memberId: "design-image" });
   });
 
-  it("D-77：オーナーが公式の Claude Code にログインしていない（ログインのファイルがない）", async () => {
+  it("D-77・D-89：AI 社員専用の場所にログインがない（ログインのファイルがない）", async () => {
     t.cleanup();
     t = createTestRunEnv({ claudeLogin: false });
-    await failsWith(/Claude にログインしていません.*claude auth login/);
+    await failsWith(/AI 社員専用の Claude のログインがありません.*aicoop login/);
     expect(t.driver.boxes).toHaveLength(0);
   });
 
@@ -1126,7 +1197,7 @@ describe("始められないときは、直し方の分かる日本語の error 
     t.cleanup();
     t = createTestRunEnv({ claudeLogin: false });
     t.setSecret("anthropic", "anthropic_oauth", { token: "sk-ant-oat01-LEGACYTOKEN0123456789" });
-    await failsWith(/Claude にログインしていません/);
+    await failsWith(/AI 社員専用の Claude のログインがありません/);
     expect(t.driver.boxes).toHaveLength(0);
   });
 

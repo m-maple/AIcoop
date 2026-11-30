@@ -206,11 +206,14 @@ export const realDeps: CliDeps = {
     const { createGhCli } = await import("@aicoop/daemon");
     return createGhCli().status(hostname);
   },
-  runInteractive: (argv) =>
+  runInteractive: (argv, env) =>
     new Promise((resolve) => {
       const [command, ...args] = argv;
       // D-77：公式の Claude Code の画面を、端末にそのままつなぐ（入力も出力も記録しない）
-      const child = spawn(command as string, args, { stdio: "inherit", env: process.env });
+      const child = spawn(command as string, args, {
+        stdio: "inherit",
+        env: { ...process.env, ...env },
+      });
       let settled = false;
       const finish = (exitCode: number | null) => {
         if (settled) return;
@@ -220,7 +223,7 @@ export const realDeps: CliDeps = {
       child.once("error", () => finish(null));
       child.once("close", (code) => finish(code));
     }),
-  claudeLogin: async () => (await import("@aicoop/daemon")).defaultClaudeLoginCheck()(),
+  claudeLogin: async (home) => (await import("@aicoop/daemon")).defaultClaudeLoginCheck(home)(),
   canAccess: (path) => {
     try {
       accessSync(path, constants.R_OK | constants.W_OK);

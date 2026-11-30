@@ -269,10 +269,10 @@ describe("P1 の完了条件（14章）：雛形の会社・本物の daemon と
       expect(spec.env).not.toHaveProperty("CLAUDE_CODE_OAUTH_TOKEN");
       expect(JSON.stringify(call?.env)).not.toContain(secrets.github);
       expect(call?.env).not.toHaveProperty("GITHUB_TOKEN");
-      // 5.4.1 の2・D-78：環境変数ではなく、ホームの .credentials.json を書けない形で見せる
+      // 5.4.1 の2・D-78・D-90：環境変数ではなく、ホームの .credentials.json を名前を付け替えられない形で見せる
       expect(call?.env).not.toHaveProperty("CLAUDE_CODE_OAUTH_TOKEN");
       expect(JSON.stringify(call?.env)).not.toContain(secrets.anthropic);
-      expect(spec.readOnlyFiles).toEqual(["/home/agent/.claude/.credentials.json"]);
+      expect(spec.pinnedFiles).toEqual(["/home/agent/.claude/.credentials.json"]);
       expect(call?.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBe("1");
       // 箱の中の claude は root で動くので、--dangerously-skip-permissions を通すために要る
       expect(call?.env.IS_SANDBOX).toBe("1");

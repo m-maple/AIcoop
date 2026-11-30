@@ -58,8 +58,8 @@ export async function run(input: CommandInput): Promise<number> {
       home,
       startRun: entry.startRun,
       drivers,
-      // D-77・D-78：オーナーが公式の Claude Code にログインした場所（~/.claude か CLAUDE_CONFIG_DIR）
-      claudeLogin: defaultClaudeLoginHost(ctx.userHome, ctx.env),
+      // D-89：AI 社員専用のログインの場所（daemon.home の claude/）。オーナー個人の ~/.claude は使わない
+      claudeLogin: defaultClaudeLoginHost(home, ctx.userHome, ctx.env),
       logToStdout: !background,
       // 準備の画面（5.14 の3の4）のイメージ作り。Gondolin は daemon から直接呼ばない（4.4）
       setup: { runImageBuild: ctx.deps.runImageBuild },

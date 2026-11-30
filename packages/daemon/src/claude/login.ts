@@ -1,18 +1,34 @@
 /**
- * Claude のログイン（5.4.1、D-77・D-78）。ホストの側。
+ * Claude のログイン（5.4.1、D-77・D-78・D-89〜D-91）。ホストの側。
  *
- * - オーナーは公式の Claude Code に自分でログインする（`claude auth login`）。Claude Code がログインの
- *   ファイル（`CLAUDE_CONFIG_DIR`、なければ `~/.claude` の `.credentials.json`）を保存する
+ * - オーナーは `aicoop login` で、公式の Claude Code に、AI 社員専用の場所（`daemon.home` の `claude/`。
+ *   D-89）へログインする。Claude Code がその場所の `.credentials.json` を保存する。オーナー個人の
+ *   `~/.claude` はログインに使わない（D-91 の案内で、あるかだけを見る）
  * - AIcoop はファイルの中身を開かない。確かめるのは `lstat`（ふつうのファイルか・持ち主）と、
  *   `claude auth status --json` の `loggedIn`・`authMethod` だけ（D-77）
  * - 実行のたびに、社員のホームの `.claude/.credentials.json` にハードリンクを作り、終わったら消す（D-78）。
  *   Claude Code はこのファイルをシンボリックリンクとして開かない（`O_NOFOLLOW`）ので、ハードリンクにする。
- *   箱の中で書けなくするのはドライバー（`BoxSpec.readOnlyFiles`）
+ *   箱の中で名前を付け替えさせないのはドライバー（`BoxSpec.pinnedFiles`。D-90）。Claude Code はそのとき
+ *   その場で書くので、更新したトークンが共有の場所に戻る
+ * - CEO（箱なし）は名前の付け替えに成功してハードリンクが切れるので、名前の付け替えで共有の場所へ戻す（D-90）
  *
  * エラーの文には、ファイルの中身もトークンも入れない（11.5）。
  */
 import { execFile } from "node:child_process";
-import { accessSync, constants, linkSync, lstatSync, rmSync, type Stats, statSync } from "node:fs";
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  type FSWatcher,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  renameSync,
+  rmSync,
+  type Stats,
+  statSync,
+  watch,
+} from "node:fs";
 import { isAbsolute, join } from "node:path";
 import {
   CLAUDE_CREDENTIALS_FILE,
@@ -21,20 +37,30 @@ import {
 } from "@aicoop/shared";
 import type { SetupItem } from "@aicoop/shared/api";
 
-/** オーナーのログインを見る、この PC のこと */
+/** AI 社員専用のログインを見る、この PC のこと */
 export interface ClaudeLoginHost {
   readonly platform: NodeJS.Platform;
-  /** オーナーの Claude Code の設定の場所（`ownerClaudeConfigDir`） */
+  /** AI 社員専用のログインの場所（`aicoopClaudeConfigDir`。D-89） */
   readonly configDir: string;
+  /** 前の形のログインの場所（オーナー個人の場所。あるかだけを見て案内する。D-91） */
+  readonly legacyConfigDir?: string | null;
   /** 制御サーバーの OS のユーザー（`process.getuid()`。Windows では null） */
   readonly uid: number | null;
 }
 
 /** ログインの手順（利用者に見せる） */
 export const CLAUDE_LOGIN_HINT =
-  "ホスト（Windows なら WSL2 の Ubuntu の中）のターミナルで claude auth login を実行し、ブラウザで Claude にログインしてください（aicoop login でも同じことができます）";
+  "ホスト（Windows なら WSL2 の Ubuntu の中）のターミナルで aicoop login を実行し、ブラウザで Claude にログインしてください（AI 社員専用のログインです。オーナー個人の Claude Code のログインとは別です）";
 
-/** オーナーの Claude Code の設定の場所：`CLAUDE_CONFIG_DIR`（絶対パスのときだけ）、なければ `~/.claude` */
+/** D-89：AI 社員専用のログインの場所（`daemon.home` の `claude/`） */
+export function aicoopClaudeConfigDir(aicoopHome: string): string {
+  return join(aicoopHome, "claude");
+}
+
+/**
+ * 前の形（D-77）のログインの場所：オーナー個人の Claude Code の設定の場所。
+ * `CLAUDE_CONFIG_DIR`（絶対パスのときだけ）、なければ `~/.claude`。D-91 の案内にだけ使う
+ */
 export function ownerClaudeConfigDir(
   env: Readonly<Record<string, string | undefined>>,
   userHome: string,
@@ -43,14 +69,16 @@ export function ownerClaudeConfigDir(
   return typeof dir === "string" && dir !== "" && isAbsolute(dir) ? dir : join(userHome, ".claude");
 }
 
-/** この daemon のプロセスの既定 */
+/** この daemon・CLI のプロセスの既定 */
 export function defaultClaudeLoginHost(
+  aicoopHome: string,
   userHome: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): ClaudeLoginHost {
   return {
     platform: process.platform,
-    configDir: ownerClaudeConfigDir(env, userHome),
+    configDir: aicoopClaudeConfigDir(aicoopHome),
+    legacyConfigDir: ownerClaudeConfigDir(env, userHome),
     uid: typeof process.getuid === "function" ? process.getuid() : null,
   };
 }
@@ -67,9 +95,60 @@ function lstatOrNull(path: string): Stats | null {
   }
 }
 
+/** ログインの場所のフォルダが使えるか（ないなら null。シンボリックリンク・ほかのユーザーのものは断る） */
+function configDirProblem(host: ClaudeLoginHost): string | null {
+  const st = lstatOrNull(host.configDir);
+  if (st === null) return null;
+  if (st.isSymbolicLink()) {
+    return `AI 社員専用のログインの場所（${host.configDir}）がシンボリックリンクです。使えません（オーナー個人のログインとは分けてください。設計書 D-89）`;
+  }
+  if (!st.isDirectory()) {
+    return `AI 社員専用のログインの場所（${host.configDir}）が、フォルダではありません`;
+  }
+  if (host.uid !== null && st.uid !== host.uid) {
+    return `AI 社員専用のログインの場所（${host.configDir}）が、ほかのユーザーのものです`;
+  }
+  return null;
+}
+
+export type EnsureConfigDirResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly message: string };
+
+/** `aicoop login` の前に、AI 社員専用のログインの場所を `0700` で作る（D-89） */
+export function ensureClaudeConfigDir(host: ClaudeLoginHost): EnsureConfigDirResult {
+  const problem = configDirProblem(host);
+  if (problem !== null) return { ok: false, message: problem };
+  try {
+    mkdirSync(host.configDir, { recursive: true, mode: 0o700 });
+    // 作り直しの間に差し替えられていないかを、もう一度確かめる
+    const again = configDirProblem(host);
+    if (again !== null) return { ok: false, message: again };
+    if (host.platform !== "win32" && (statSync(host.configDir).mode & 0o077) !== 0) {
+      chmodSync(host.configDir, 0o700);
+    }
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code ?? "不明";
+    return {
+      ok: false,
+      message: `AI 社員専用のログインの場所（${host.configDir}）を作れませんでした（${code}）`,
+    };
+  }
+  return { ok: true };
+}
+
+/** D-91：前の形（オーナー個人のログイン）があれば、その旨（中身は開かない） */
+function legacyNote(host: ClaudeLoginHost): string {
+  const dir = host.legacyConfigDir;
+  if (dir === undefined || dir === null || dir === host.configDir) return "";
+  const st = lstatOrNull(join(dir, CLAUDE_CREDENTIALS_FILE));
+  if (st === null) return "";
+  return `。前の版は、オーナー個人の Claude Code のログイン（${dir}）を使っていましたが、いまは使いません（設計書 D-91）`;
+}
+
 /**
- * オーナーのログインのファイルがあるか（中身は開かない）。ふつうのファイルで、シンボリックリンクでなく、
- * 制御サーバーと同じ OS のユーザーのものだけを受け付ける（拒否側）
+ * AI 社員専用のログインのファイルがあるか（中身は開かない）。ふつうのファイルで、シンボリックリンクでなく、
+ * 制御サーバーと同じ OS のユーザーのものだけを受け付ける。場所のフォルダも同じく確かめる（拒否側）
  */
 export function checkClaudeLogin(host: ClaudeLoginHost): ClaudeLoginCheck {
   if (host.platform === "darwin") {
@@ -80,12 +159,20 @@ export function checkClaudeLogin(host: ClaudeLoginHost): ClaudeLoginCheck {
       hint: "いまは Linux か、Windows の WSL2 で aicoop を動かしてください",
     };
   }
+  const dirProblem = configDirProblem(host);
+  if (dirProblem !== null) {
+    return {
+      ok: false,
+      message: dirProblem,
+      hint: `そのフォルダを消してから、${CLAUDE_LOGIN_HINT}`,
+    };
+  }
   const path = join(host.configDir, CLAUDE_CREDENTIALS_FILE);
   const st = lstatOrNull(path);
   if (st === null) {
     return {
       ok: false,
-      message: "Claude にログインしていません（公式の Claude Code のログインが見つかりません）",
+      message: `AI 社員専用の Claude のログインがありません（${host.configDir}）${legacyNote(host)}`,
       hint: CLAUDE_LOGIN_HINT,
     };
   }
@@ -113,12 +200,19 @@ export function checkClaudeLogin(host: ClaudeLoginHost): ClaudeLoginCheck {
   return { ok: true, path, dev: st.dev, ino: st.ino };
 }
 
+/** 作ったハードリンク（どのファイルの名前か） */
+export interface LinkedLogin {
+  readonly path: string;
+  readonly dev: number;
+  readonly ino: number;
+}
+
 export type ClaudeLoginLink =
-  | { readonly ok: true; readonly path: string }
+  | ({ readonly ok: true } & LinkedLogin)
   | { readonly ok: false; readonly message: string };
 
 /**
- * 社員のホームの `.claude`（`claudeDir`）に、オーナーのログインのハードリンクを作る（D-78）。
+ * 社員のホームの `.claude`（`claudeDir`）に、AI 社員専用のログインのハードリンクを作る（D-78・D-89）。
  * `claudeDir` は掃除（5.4.4）で作り直した本物のフォルダであること（リンクなら作らない）
  */
 export function linkClaudeLogin(host: ClaudeLoginHost, claudeDir: string): ClaudeLoginLink {
@@ -154,16 +248,130 @@ export function linkClaudeLogin(host: ClaudeLoginHost, claudeDir: string): Claud
       message: "Claude のログインを、社員のホームに渡せませんでした（確かめに失敗）",
     };
   }
-  return { ok: true, path: target };
+  return { ok: true, path: target, dev: linked.dev, ino: linked.ino };
 }
 
-/** 実行の終わりに、社員のホームのログインの名前を消す（オーナーのファイルは消えない。辿らない） */
+/** 実行の終わりに、社員のホームのログインの名前を消す（共有のファイルは消えない。辿らない） */
 export function removeClaudeLoginLink(claudeDir: string): void {
   try {
     rmSync(join(claudeDir, CLAUDE_CREDENTIALS_FILE), { recursive: true, force: true });
   } catch {
     // 次の実行の掃除（5.4.4）でも消える
   }
+}
+
+export type SyncBackResult =
+  /** ハードリンクのまま（その場で書いた・書いていない） */
+  | { readonly state: "unchanged" }
+  /** 名前の付け替えで共有の場所へ戻し、ハードリンクを作り直した */
+  | { readonly state: "returned"; readonly link: LinkedLogin }
+  /** 共有の場所のほうが新しいので戻さず、共有の場所のハードリンクに戻した */
+  | { readonly state: "discarded"; readonly link: LinkedLogin }
+  /** 戻せない・戻さない（消えた・シンボリックリンク・ほかのユーザーのもの・別のファイルシステム） */
+  | { readonly state: "skipped" };
+
+/** ふつうのファイルで、同じユーザーのものか（シンボリックリンクは辿らない） */
+function isOwnRegularFile(st: Stats | null, uid: number | null): st is Stats {
+  return st !== null && !st.isSymbolicLink() && st.isFile() && (uid === null || st.uid === uid);
+}
+
+/**
+ * D-90：CEO（箱なし）の Claude Code が、一時ファイルからの名前の付け替えでログインを保存すると、ハードリンクが
+ * 切れて、更新したトークンが CEO のホームにだけ残る。そうなっていれば、中身を開かずに、名前の付け替えで
+ * 共有の場所へ戻し、ハードリンクを作り直す。共有の場所のほうが新しい（ほかの箱がその場で書いた）ときは戻さない
+ */
+export function syncClaudeLoginBack(
+  host: ClaudeLoginHost,
+  claudeDir: string,
+  linked: Pick<LinkedLogin, "dev" | "ino">,
+): SyncBackResult {
+  const target = join(claudeDir, CLAUDE_CREDENTIALS_FILE);
+  const st = lstatOrNull(target);
+  if (!isOwnRegularFile(st, host.uid)) return { state: "skipped" };
+  if (st.dev === linked.dev && st.ino === linked.ino) return { state: "unchanged" };
+  if (configDirProblem(host) !== null) return { state: "skipped" };
+  const shared = join(host.configDir, CLAUDE_CREDENTIALS_FILE);
+  const sharedSt = lstatOrNull(shared);
+  if (sharedSt !== null && !isOwnRegularFile(sharedSt, host.uid)) return { state: "skipped" };
+  // 共有の場所が同じファイル（ほかの道ですでに戻った）なら、何もしない
+  if (sharedSt !== null && sharedSt.dev === st.dev && sharedSt.ino === st.ino) {
+    return { state: "unchanged" };
+  }
+  try {
+    if (sharedSt !== null && sharedSt.mtimeMs > st.mtimeMs) {
+      // 共有の場所のほうが新しい：CEO のものは捨て、共有の場所のハードリンクに替える
+      rmSync(target, { force: true });
+      linkSync(shared, target);
+      const again = lstatOrNull(target);
+      if (again === null) return { state: "skipped" };
+      return { state: "discarded", link: { path: target, dev: again.dev, ino: again.ino } };
+    }
+    renameSync(target, shared);
+    linkSync(shared, target);
+  } catch {
+    // 別のファイルシステム（EXDEV）など。CEO のものは実行の終わりに消える
+    return { state: "skipped" };
+  }
+  const now = lstatOrNull(target);
+  if (now === null) return { state: "skipped" };
+  return { state: "returned", link: { path: target, dev: now.dev, ino: now.ino } };
+}
+
+/** 見張りの、変化を待ってから戻すまでの間（名前の付け替えの直後の書きかけを避ける） */
+const WATCH_SETTLE_MS = 100;
+
+export interface ClaudeLoginWatcher {
+  /** いまの状態を確かめて、要れば戻す */
+  sync(): SyncBackResult;
+  /** いまのハードリンク */
+  current(): Pick<LinkedLogin, "dev" | "ino">;
+  close(): void;
+}
+
+/**
+ * D-90：CEO の実行のあいだ、CEO のホームの `.claude` を見張り、ログインが名前の付け替えで保存されたら、
+ * すぐ共有の場所へ戻す（ほかの箱が古いトークンで更新して失敗しないように）。見張れなければ、
+ * 実行の終わりの `sync()` だけになる
+ */
+export function watchClaudeLogin(
+  host: ClaudeLoginHost,
+  claudeDir: string,
+  linked: Pick<LinkedLogin, "dev" | "ino">,
+): ClaudeLoginWatcher {
+  let link: Pick<LinkedLogin, "dev" | "ino"> = { dev: linked.dev, ino: linked.ino };
+  let timer: NodeJS.Timeout | null = null;
+  let closed = false;
+  const sync = (): SyncBackResult => {
+    const r = syncClaudeLoginBack(host, claudeDir, link);
+    if (r.state === "returned" || r.state === "discarded") link = r.link;
+    return r;
+  };
+  let watcher: FSWatcher | null = null;
+  try {
+    watcher = watch(claudeDir, { persistent: false }, (_event, name) => {
+      if (closed || (name !== null && String(name) !== CLAUDE_CREDENTIALS_FILE)) return;
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        if (!closed) sync();
+      }, WATCH_SETTLE_MS);
+    });
+    watcher.on("error", () => {
+      watcher?.close();
+      watcher = null;
+    });
+  } catch {
+    watcher = null;
+  }
+  return {
+    sync,
+    current: () => link,
+    close: () => {
+      closed = true;
+      if (timer !== null) clearTimeout(timer);
+      watcher?.close();
+    },
+  };
 }
 
 /** `claude auth status --json` に渡さない環境変数（ファイルのログインを確かめたいので） */
@@ -254,21 +462,22 @@ export async function claudeLoginItem(options: {
       return {
         id,
         ok: true,
-        message: "公式の Claude Code に、Claude のサブスクでログインしています",
+        message: "AI 社員専用の場所で、公式の Claude Code に Claude のサブスクでログインしています",
       };
     case "logged_out":
       return {
         id,
         ok: false,
-        message: "Claude にログインしていません（Claude Code がログインなしと答えました）",
-        hint: CLAUDE_LOGIN_HINT,
+        message:
+          "AI 社員専用の Claude のログインがありません（Claude Code がログインなしと答えました）",
+        hint: `${CLAUDE_LOGIN_HINT}。ログインし直すときは aicoop login --relogin`,
       };
     case "other_method":
       return {
         id,
         ok: false,
-        message: `Claude Code のログインが、Claude のサブスクのものではありません（${status.method ?? "不明"}）`,
-        hint: `claude auth logout のあと、${CLAUDE_LOGIN_HINT}`,
+        message: `AI 社員専用の Claude Code のログインが、Claude のサブスクのものではありません（${status.method ?? "不明"}）`,
+        hint: "ホストのターミナルで aicoop login --relogin を実行し、Claude のアカウントでログインし直してください",
       };
     case "unreadable":
     case "failed":

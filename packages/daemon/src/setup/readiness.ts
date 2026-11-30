@@ -90,7 +90,7 @@ function setHint(id: string, kind: ServiceSecretKind): string {
       return `aicoop secret set ${id} --kind google_oauth < google.json（client_id・client_secret・refresh_token の JSON）`;
     case "anthropic_oauth":
       // D-77：新しくは登録できない。Claude へのログインは公式の Claude Code で行う
-      return "Claude へのログインは aicoop login（公式の claude auth login）で行います";
+      return "Claude へのログインは aicoop login（AI 社員専用の場所で公式の claude auth login を動かす）で行います";
     case "static_token":
       return `aicoop secret set ${id} --kind static_token でトークンを貼り付ける`;
   }
