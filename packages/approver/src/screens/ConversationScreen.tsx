@@ -9,6 +9,7 @@ import {
   type ConversationTurnView,
   type ConversationView,
   type DirectoryMemberView,
+  type OrgProposalView,
 } from "@aicoop/shared/api";
 import {
   type FormEvent,
@@ -22,6 +23,7 @@ import {
   useState,
 } from "react";
 import type { ApiFailure } from "../api/client.ts";
+import { OrgProposalCard } from "../components/OrgProposalCard.tsx";
 import { SafeText } from "../components/text.tsx";
 import { Badge, ErrorBox, Loading, TimeText } from "../components/ui.tsx";
 import {
@@ -160,18 +162,24 @@ function participantFromMember(
 async function loadAll(
   api: ReturnType<typeof useApp>["api"],
   id: string,
-): Promise<{ messages: ConversationMessageView[]; turns: ConversationTurnView[] }> {
+): Promise<{
+  messages: ConversationMessageView[];
+  turns: ConversationTurnView[];
+  proposals: OrgProposalView[];
+}> {
   const messages: ConversationMessageView[] = [];
   const turns: ConversationTurnView[] = [];
+  const proposals: OrgProposalView[] = [];
   let after: string | undefined;
   for (let i = 0; i < 10; i++) {
     const res = await api.conversationMessages(id, { limit: 500, ...(after && { after }) });
     messages.push(...res.messages);
     turns.push(...res.turns);
+    proposals.push(...(res.proposals ?? []));
     if (res.messages.length < 500) break;
     after = res.messages.at(-1)?.id;
   }
-  return { messages, turns };
+  return { messages, turns, proposals };
 }
 
 export function ConversationPane({ conversationId, target, office }: PaneProps) {
@@ -211,7 +219,12 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
         if (!alive) return null;
         setConversation(detail.conversation);
         setParticipants(detail.participants);
-        dispatch({ type: "loaded", messages: all.messages, turns: all.turns });
+        dispatch({
+          type: "loaded",
+          messages: all.messages,
+          turns: all.turns,
+          proposals: all.proposals,
+        });
         setLoadError(null);
         setLoaded(true);
         return all.messages.at(-1)?.id ?? null;
@@ -390,7 +403,19 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
         {state.messages.length > 0 && (
           <ol className="messages" aria-label="発言">
             {state.messages.map((m) => (
-              <MessageItem key={m.id} message={m} names={names} />
+              <MessageItem
+                key={m.id}
+                message={m}
+                names={names}
+                proposal={
+                  m.proposal_id !== undefined && m.proposal_id !== null
+                    ? (state.proposals[m.proposal_id] ?? null)
+                    : undefined
+                }
+                onProposal={(p) =>
+                  dispatch({ type: "event", event: { event: "proposal", data: p } })
+                }
+              />
             ))}
           </ol>
         )}
@@ -439,12 +464,55 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
   );
 }
 
+/**
+ * 5.8 の11の6・D-116：発言が指す組織の提案のカード。案の姿が発言の一覧・SSE になければ読む。
+ * 決めたあとは読み直す（SSE の proposal が来れば、それでも置き換わる）
+ */
+function ProposalSlot({
+  id,
+  proposal,
+  onProposal,
+}: {
+  id: string;
+  proposal: OrgProposalView | null;
+  onProposal: (p: OrgProposalView) => void;
+}) {
+  const app = useApp();
+  const [error, setError] = useState<ApiFailure | null>(null);
+  const fetchIt = useCallback(async () => {
+    try {
+      onProposal(await app.api.getOrgProposal(id));
+      setError(null);
+    } catch (e) {
+      setError(toFailure(e));
+    }
+  }, [app.api, id, onProposal]);
+  const missing = proposal === null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 無いときに1回だけ読む
+  useEffect(() => {
+    if (missing) void fetchIt();
+  }, [missing]);
+  if (proposal === null) {
+    return error !== null ? (
+      <ErrorBox error={error} title="組織の提案を読めませんでした" />
+    ) : (
+      <Loading what="組織の提案" />
+    );
+  }
+  return <OrgProposalCard proposal={proposal} linkToDetail onSettled={() => void fetchIt()} />;
+}
+
 function MessageItem({
   message: m,
   names,
+  proposal,
+  onProposal,
 }: {
   message: ConversationMessageView;
   names: ReadonlyMap<string, ConversationParticipantView>;
+  /** 発言が指す組織の提案（指さなければ undefined、まだ姿がなければ null） */
+  proposal?: OrgProposalView | null;
+  onProposal: (p: OrgProposalView) => void;
 }) {
   const who = m.member_id !== null ? names.get(m.member_id) : undefined;
   const name = who?.name ?? m.member_id ?? "";
@@ -480,6 +548,9 @@ function MessageItem({
           </span>
         </p>
         <PlainText text={m.body} />
+        {proposal !== undefined && m.proposal_id !== undefined && m.proposal_id !== null && (
+          <ProposalSlot id={m.proposal_id} proposal={proposal} onProposal={onProposal} />
+        )}
       </li>
     );
   }

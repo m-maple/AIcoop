@@ -1,0 +1,862 @@
+/**
+ * 組織の画面のオーナーのフォーム（5.15 の5・7、D-118）。1回の送信で1つの変更（`OrgChange`）を作り、
+ * 親が `POST /org/changes` に送る。入力の確かめは承認アプリでもするが、最後の判定は daemon（422 の issues）。
+ *
+ * - 部長（役職 manager）とトリガーのフォームは出さない（daemon がまだ断る。5.15 の7の8）
+ * - 消せない部署・役職（protected）は、名前だけを変える（D-118 の3）
+ */
+import type {
+  OrgCatalogView,
+  OrgChange,
+  OrgGroupView,
+  OrgMemberView,
+  OrgPermissionItem,
+  OrgResponse,
+  OrgRoleView,
+} from "@aicoop/shared/api";
+import { type FormEvent, type ReactNode, useState } from "react";
+import { SafeText } from "../components/text.tsx";
+import {
+  draftOf,
+  draftUnrestricted,
+  holdAllowed,
+  idProblem,
+  instructionsProblem,
+  nameProblem,
+  type PermissionDraft,
+  permissionItems,
+  TAG_LABELS,
+} from "../lib/org.ts";
+
+export type OrgForm =
+  | { readonly kind: "hire" }
+  | { readonly kind: "update"; readonly member: string }
+  | { readonly kind: "fire"; readonly member: string }
+  | { readonly kind: "group"; readonly group: string | null }
+  | { readonly kind: "group_delete"; readonly group: string }
+  | { readonly kind: "role"; readonly role: string | null }
+  | { readonly kind: "role_delete"; readonly role: string };
+
+export interface OrgFormProps {
+  readonly org: OrgResponse;
+  readonly busy: boolean;
+  readonly onSubmit: (change: OrgChange) => void;
+  readonly onCancel: () => void;
+}
+
+/** 部長・CEO の部署と役職（雇う先・異動の先に選べないもの） */
+const SPECIAL_GROUPS = new Set(["ceo", "executives"]);
+const SPECIAL_ROLES = new Set(["ceo", "manager"]);
+
+function Problems({ problems }: { readonly problems: readonly string[] }) {
+  if (problems.length === 0) return null;
+  return (
+    <div className="notice notice-error" role="alert">
+      <p>
+        <span aria-hidden="true">✕ </span>入力を直してください：
+      </p>
+      <ul>
+        {problems.map((p) => (
+          <li key={p}>{p}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function FormShell({
+  title,
+  busy,
+  submitLabel,
+  problems,
+  onSubmit,
+  onCancel,
+  children,
+}: {
+  readonly title: string;
+  readonly busy: boolean;
+  readonly submitLabel: string;
+  readonly problems: readonly string[];
+  readonly onSubmit: () => void;
+  readonly onCancel: () => void;
+  readonly children: ReactNode;
+}) {
+  return (
+    <section className="card org-form" aria-label={title}>
+      <h2>{title}</h2>
+      <form
+        className="form form-wide"
+        noValidate
+        onSubmit={(e: FormEvent) => {
+          e.preventDefault();
+          onSubmit();
+        }}
+      >
+        {children}
+        <p className="muted small">
+          送ると、変更の要約とファイルの差分を出します。承認するまで、設定は変わりません。
+        </p>
+        <div className="decide-actions">
+          <button type="submit" className="button-primary" disabled={busy}>
+            {submitLabel}
+          </button>
+          <button type="button" onClick={onCancel} disabled={busy}>
+            やめる
+          </button>
+        </div>
+      </form>
+      <Problems problems={problems} />
+    </section>
+  );
+}
+
+// ---- 許可の欄（5.15 の7の4） ----
+
+export function PermissionEditor({
+  label,
+  drafts,
+  catalog,
+  onChange,
+}: {
+  readonly label: string;
+  readonly drafts: readonly PermissionDraft[];
+  readonly catalog: OrgCatalogView;
+  readonly onChange: (next: PermissionDraft[]) => void;
+}) {
+  const set = (i: number, d: PermissionDraft) => onChange(drafts.map((x, n) => (n === i ? d : x)));
+  return (
+    <fieldset className="perm-editor">
+      <legend>{label}</legend>
+      {drafts.length === 0 && <p className="muted small">許可はありません。</p>}
+      {drafts.map((d, i) => {
+        const op = catalog.operations.find((o) => o.op === d.op);
+        return (
+          // biome-ignore lint/suspicious/noArrayIndexKey: 行は足す・消すだけ
+          <div key={i} className="perm-row">
+            <label>
+              操作
+              <select
+                value={d.op}
+                onChange={(e) => set(i, { op: e.target.value, mode: "allow", params: {} })}
+              >
+                {catalog.operations.map((o) => (
+                  <option key={o.op} value={o.op}>
+                    {o.op}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              承認
+              <select
+                value={d.mode}
+                onChange={(e) =>
+                  set(i, { ...d, mode: e.target.value === "hold" ? "hold" : "allow" })
+                }
+              >
+                <option value="allow">要らない（allow）</option>
+                <option value="hold" disabled={!holdAllowed(d.op)}>
+                  あなたの承認が要る（hold）{holdAllowed(d.op) ? "" : "：この操作では選べません"}
+                </option>
+              </select>
+            </label>
+            {(op?.path_params ?? []).map((p) => (
+              <label key={p}>
+                {p}（glob。改行かカンマで区切る）
+                <textarea
+                  rows={1}
+                  value={d.params[p] ?? ""}
+                  spellCheck={false}
+                  onChange={(e) => set(i, { ...d, params: { ...d.params, [p]: e.target.value } })}
+                />
+              </label>
+            ))}
+            <p className="small">
+              {op !== undefined && op.tags.length > 0 && (
+                <span className="muted">
+                  {op.tags.map((t) => TAG_LABELS[t] ?? t).join("・")}
+                  {"　"}
+                </span>
+              )}
+              {draftUnrestricted(d) && (
+                <strong>
+                  <span aria-hidden="true">⚠ </span>制限なし（この操作のすべてに効く）
+                </strong>
+              )}
+            </p>
+            <button
+              type="button"
+              className="button-small"
+              onClick={() => onChange(drafts.filter((_, n) => n !== i))}
+            >
+              この許可を消す
+            </button>
+          </div>
+        );
+      })}
+      {catalog.operations.length > 0 && (
+        <button
+          type="button"
+          className="button-small"
+          onClick={() =>
+            onChange([
+              ...drafts,
+              { op: catalog.operations[0]?.op ?? "", mode: "allow", params: {} },
+            ])
+          }
+        >
+          ＋ 許可を足す
+        </button>
+      )}
+    </fieldset>
+  );
+}
+
+function sameItems(a: readonly OrgPermissionItem[], b: readonly OrgPermissionItem[]): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+// ---- 社員 ----
+
+function memberChoices(org: OrgResponse) {
+  return {
+    groups: org.groups.filter((g) => !SPECIAL_GROUPS.has(g.id) && !g.protected),
+    roles: org.roles.filter((r) => !SPECIAL_ROLES.has(r.id) && !r.protected),
+  };
+}
+
+export function HireForm({ org, busy, onSubmit, onCancel }: OrgFormProps) {
+  const { groups, roles } = memberChoices(org);
+  const [member, setMember] = useState("");
+  const [name, setName] = useState("");
+  const [group, setGroup] = useState(groups[0]?.id ?? "");
+  const [role, setRole] = useState(roles[0]?.id ?? "");
+  const [instructions, setInstructions] = useState("");
+  const [intake, setIntake] = useState(false);
+  const [problems, setProblems] = useState<string[]>([]);
+  const submit = () => {
+    const p = [
+      idProblem(member, "member"),
+      org.members.some((m) => m.id === member) ? "その ID の社員はもういます" : null,
+      nameProblem(name),
+      group === "" ? "部署を選んでください（先に部署を作ってください）" : null,
+      role === "" ? "役職を選んでください（先に役職を作ってください）" : null,
+      instructions === "" ? null : instructionsProblem(instructions),
+    ].filter((x): x is string => x !== null);
+    setProblems(p);
+    if (p.length > 0) return;
+    onSubmit({
+      type: "hire",
+      member,
+      name: name.trim(),
+      group,
+      role,
+      ...(instructions.trim() !== "" ? { instructions } : {}),
+      ...(intake ? { intake: true as const } : {}),
+    });
+  };
+  return (
+    <FormShell
+      title="社員を雇う"
+      busy={busy}
+      submitLabel="採用の変更を作る"
+      problems={problems}
+      onSubmit={submit}
+      onCancel={onCancel}
+    >
+      <label>
+        社員の ID（英小文字・数字・ハイフン。前にいた社員の ID は使えません）
+        <input value={member} onChange={(e) => setMember(e.target.value)} spellCheck={false} />
+      </label>
+      <label>
+        名前（60文字まで）
+        <input value={name} onChange={(e) => setName(e.target.value)} />
+      </label>
+      <label>
+        部署
+        <select value={group} onChange={(e) => setGroup(e.target.value)}>
+          {groups.map((g) => (
+            <option key={g.id} value={g.id}>
+              {g.name}（{g.id}）
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        役職
+        <select value={role} onChange={(e) => setRole(e.target.value)}>
+          {roles.map((r) => (
+            <option key={r.id} value={r.id}>
+              {r.name}（{r.id}）
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        指示書（任意。8000文字まで。prompts/members/&lt;ID&gt;.md に書きます）
+        <textarea rows={6} value={instructions} onChange={(e) => setInstructions(e.target.value)} />
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={intake} onChange={(e) => setIntake(e.target.checked)} />
+        この部署の受け手にする（部署の部屋で宛先のない発言・依頼票を受ける）
+      </label>
+      <p className="muted small">
+        部長は、このフォームでは雇えません。<a href="#/settings">設定の画面</a>で members.yaml
+        を直してください。
+      </p>
+    </FormShell>
+  );
+}
+
+export function UpdateMemberForm({
+  org,
+  member: m,
+  busy,
+  onSubmit,
+  onCancel,
+}: OrgFormProps & { readonly member: OrgMemberView }) {
+  const { groups, roles } = memberChoices(org);
+  const [name, setName] = useState(m.name);
+  const [group, setGroup] = useState(m.group ?? "");
+  const [role, setRole] = useState(m.role ?? "");
+  const [instr, setInstr] = useState<"keep" | "write" | "delete">("keep");
+  const [instructions, setInstructions] = useState("");
+  const [intake, setIntake] = useState(false);
+  const [problems, setProblems] = useState<string[]>([]);
+  const submit = () => {
+    const p = [
+      nameProblem(name),
+      instr === "write" ? instructionsProblem(instructions) : null,
+      instr === "write" && instructions.trim() === "" ? "指示書を書いてください" : null,
+    ].filter((x): x is string => x !== null);
+    const change: OrgChange = {
+      type: "update",
+      member: m.id,
+      ...(name.trim() !== m.name ? { name: name.trim() } : {}),
+      ...(group !== (m.group ?? "") ? { group } : {}),
+      ...(role !== (m.role ?? "") ? { role } : {}),
+      ...(instr === "write" ? { instructions } : instr === "delete" ? { instructions: null } : {}),
+      ...(intake ? { intake: true as const } : {}),
+    };
+    if (p.length === 0 && Object.keys(change).length <= 2) p.push("変えるところがありません");
+    setProblems(p);
+    if (p.length > 0) return;
+    onSubmit(change);
+  };
+  return (
+    <FormShell
+      title={`社員「${m.name}」を変える・異動する`}
+      busy={busy}
+      submitLabel="変更を作る"
+      problems={problems}
+      onSubmit={submit}
+      onCancel={onCancel}
+    >
+      <label>
+        名前
+        <input value={name} onChange={(e) => setName(e.target.value)} />
+      </label>
+      <label>
+        部署
+        <select value={group} onChange={(e) => setGroup(e.target.value)}>
+          {groups.map((g) => (
+            <option key={g.id} value={g.id}>
+              {g.name}（{g.id}）
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        役職
+        <select value={role} onChange={(e) => setRole(e.target.value)}>
+          {roles.map((r) => (
+            <option key={r.id} value={r.id}>
+              {r.name}（{r.id}）
+            </option>
+          ))}
+        </select>
+      </label>
+      <fieldset>
+        <legend>指示書（prompts/members/{m.id}.md）</legend>
+        <label className="check">
+          <input type="radio" checked={instr === "keep"} onChange={() => setInstr("keep")} />
+          変えない{m.has_instructions ? "（いまの指示書のまま）" : "（いまはありません）"}
+        </label>
+        <label className="check">
+          <input type="radio" checked={instr === "write"} onChange={() => setInstr("write")} />
+          書き換える（全文を書きます）
+        </label>
+        {m.has_instructions && (
+          <label className="check">
+            <input type="radio" checked={instr === "delete"} onChange={() => setInstr("delete")} />
+            消す
+          </label>
+        )}
+        {instr === "write" && (
+          <label>
+            指示書（8000文字まで）
+            <textarea
+              rows={6}
+              value={instructions}
+              onChange={(e) => setInstructions(e.target.value)}
+            />
+          </label>
+        )}
+      </fieldset>
+      <label className="check">
+        <input type="checkbox" checked={intake} onChange={(e) => setIntake(e.target.checked)} />
+        部署の受け手にする
+      </label>
+      <p className="muted small">
+        部署か役職を変えると、まだ始まっていないタスクは取り消し、承認を待つ保留・申請は却下になります（5.15
+        の4）。
+      </p>
+    </FormShell>
+  );
+}
+
+export function FireForm({
+  member: m,
+  busy,
+  onSubmit,
+  onCancel,
+}: OrgFormProps & { readonly member: OrgMemberView }) {
+  return (
+    <FormShell
+      title={`社員「${m.name}」を解雇する`}
+      busy={busy}
+      submitLabel="解雇の変更を作る"
+      problems={[]}
+      onSubmit={() => onSubmit({ type: "fire", member: m.id })}
+      onCancel={onCancel}
+    >
+      <p>
+        <SafeText text={m.name} />（{m.id}）を members.yaml から消し、指示書（あれば）も消します。
+        まだ始まっていないタスクは取り消し、承認を待つ保留・申請は却下になります。社員の記憶（data/members/
+        {m.id}/）は残ります。トリガーから使われている社員は解雇できません。
+      </p>
+    </FormShell>
+  );
+}
+
+// ---- 部署 ----
+
+export function GroupForm({
+  org,
+  group: g,
+  busy,
+  onSubmit,
+  onCancel,
+}: OrgFormProps & { readonly group: OrgGroupView | null }) {
+  const nameOnly = g?.protected === true;
+  const [id, setId] = useState("");
+  const [name, setName] = useState(g?.name ?? "");
+  const [box, setBox] = useState<"srt" | "vm">(g?.box === "vm" ? "vm" : "srt");
+  const [memory, setMemory] = useState(String(g?.memory_mib ?? 2048));
+  const [cpus, setCpus] = useState(String(g?.cpus ?? 2));
+  const [packages, setPackages] = useState((g?.packages ?? []).join("\n"));
+  const [intake, setIntake] = useState(g?.intake_member ?? "");
+  const [canRequest, setCanRequest] = useState<string[]>([...(g?.can_request ?? [])]);
+  const [ceiling, setCeiling] = useState<PermissionDraft[]>((g?.ceiling ?? []).map(draftOf));
+  const [problems, setProblems] = useState<string[]>([]);
+  const others = org.groups.filter((x) => !SPECIAL_GROUPS.has(x.id) && x.id !== g?.id);
+  const members = g === null ? [] : org.members.filter((m) => m.group === g.id && m.kind === "ai");
+
+  const submit = () => {
+    const p: string[] = [];
+    if (g === null) {
+      const idp = idProblem(id, "config");
+      if (idp !== null) p.push(idp);
+      else if (org.groups.some((x) => x.id === id)) p.push("その ID の部署はもうあります");
+    }
+    const np = nameProblem(name);
+    if (np !== null) p.push(np);
+    const ceil = permissionItems(ceiling, org.catalog.operations);
+    p.push(...ceil.problems);
+    const pkgs = packages
+      .split(/[\n,\s]+/)
+      .map((s) => s.trim())
+      .filter((s) => s !== "");
+    const mem = Number(memory);
+    const cpu = Number(cpus);
+    if (!nameOnly && box === "vm") {
+      if (!Number.isInteger(mem) || mem <= 0) p.push("メモリは正の整数（MiB）にしてください");
+      if (!Number.isInteger(cpu) || cpu <= 0) p.push("CPU の数は正の整数にしてください");
+    }
+    setProblems(p);
+    if (p.length > 0) return;
+    if (g === null) {
+      onSubmit({
+        type: "group_create",
+        group: id,
+        name: name.trim(),
+        box,
+        ...(box === "vm" ? { memory_mib: mem, cpus: cpu, packages: pkgs } : {}),
+        ...(canRequest.length > 0 ? { can_request: canRequest } : {}),
+        ceiling: ceil.items,
+      });
+      return;
+    }
+    if (nameOnly) {
+      if (name.trim() === g.name) {
+        setProblems(["変えるところがありません"]);
+        return;
+      }
+      onSubmit({ type: "group_update", group: g.id, name: name.trim() });
+      return;
+    }
+    const change = {
+      type: "group_update" as const,
+      group: g.id,
+      ...(name.trim() !== g.name ? { name: name.trim() } : {}),
+      ...(box !== g.box ? { box } : {}),
+      ...(box === "vm" && mem !== g.memory_mib ? { memory_mib: mem } : {}),
+      ...(box === "vm" && cpu !== g.cpus ? { cpus: cpu } : {}),
+      ...(box === "vm" && pkgs.join("\n") !== g.packages.join("\n") ? { packages: pkgs } : {}),
+      ...(intake !== (g.intake_member ?? "")
+        ? { intake_member: intake === "" ? null : intake }
+        : {}),
+      ...(canRequest.join(",") !== g.can_request.join(",") ? { can_request: canRequest } : {}),
+      ...(!sameItems(ceil.items, g.ceiling) ? { ceiling: ceil.items } : {}),
+    };
+    if (Object.keys(change).length <= 2) {
+      setProblems(["変えるところがありません"]);
+      return;
+    }
+    onSubmit(change);
+  };
+
+  return (
+    <FormShell
+      title={g === null ? "部署を作る" : `部署「${g.name}」を変える`}
+      busy={busy}
+      submitLabel={g === null ? "部署を作る変更を作る" : "変更を作る"}
+      problems={problems}
+      onSubmit={submit}
+      onCancel={onCancel}
+    >
+      {g === null && (
+        <label>
+          部署の ID（英小文字・数字・ハイフン）
+          <input value={id} onChange={(e) => setId(e.target.value)} spellCheck={false} />
+        </label>
+      )}
+      <label>
+        名前（60文字まで）
+        <input value={name} onChange={(e) => setName(e.target.value)} />
+      </label>
+      {nameOnly ? (
+        <p className="muted small">
+          この部署（{g?.id}）は消せず、上限の許可は空のままです。名前のほか（メモリ・CPU など）は、
+          <a href="#/settings">設定の画面</a>で groups.yaml を直してください。
+        </p>
+      ) : (
+        <>
+          <label>
+            箱
+            <select value={box} onChange={(e) => setBox(e.target.value === "vm" ? "vm" : "srt")}>
+              <option value="srt">srt（軽い。ホストのカーネルを共有）</option>
+              <option value="vm">vm（microVM。KVM が要る）</option>
+            </select>
+          </label>
+          {box === "vm" && (
+            <>
+              <label>
+                メモリ（MiB）
+                <input
+                  value={memory}
+                  onChange={(e) => setMemory(e.target.value)}
+                  inputMode="numeric"
+                />
+              </label>
+              <label>
+                CPU の数
+                <input value={cpus} onChange={(e) => setCpus(e.target.value)} inputMode="numeric" />
+              </label>
+              <label>
+                パッケージ（改行・空白で区切る。変えたら、準備の画面でイメージを作り直してください）
+                <textarea rows={2} value={packages} onChange={(e) => setPackages(e.target.value)} />
+              </label>
+            </>
+          )}
+          {g !== null && (
+            <label>
+              受け手
+              <select value={intake} onChange={(e) => setIntake(e.target.value)}>
+                <option value="">なし</option>
+                {members.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name}（{m.id}）
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <fieldset>
+            <legend>依頼できる部署（can_request）</legend>
+            {others.length === 0 && <p className="muted small">ほかの部署はありません。</p>}
+            {others.map((x) => (
+              <label key={x.id} className="check">
+                <input
+                  type="checkbox"
+                  checked={canRequest.includes(x.id)}
+                  onChange={(e) =>
+                    setCanRequest(
+                      e.target.checked
+                        ? [...canRequest, x.id]
+                        : canRequest.filter((c) => c !== x.id),
+                    )
+                  }
+                />
+                {x.name}（{x.id}）
+              </label>
+            ))}
+          </fieldset>
+          <PermissionEditor
+            label="許可の上限（ceiling）：この部署の社員が使える操作の上限"
+            drafts={ceiling}
+            catalog={org.catalog}
+            onChange={setCeiling}
+          />
+        </>
+      )}
+    </FormShell>
+  );
+}
+
+// ---- 役職 ----
+
+export function RoleForm({
+  org,
+  role: r,
+  busy,
+  onSubmit,
+  onCancel,
+}: OrgFormProps & { readonly role: OrgRoleView | null }) {
+  const nameOnly = r?.protected === true;
+  const [id, setId] = useState("");
+  const [name, setName] = useState(r?.name ?? "");
+  const [model, setModel] = useState(r?.model ?? "sonnet");
+  const [maxTurns, setMaxTurns] = useState(String(r?.max_turns ?? 100));
+  const [instructions, setInstructions] = useState("");
+  const [allow, setAllow] = useState<PermissionDraft[]>((r?.allow ?? []).map(draftOf));
+  const [tools, setTools] = useState<string[]>([...(r?.tools ?? [])]);
+  const [skills, setSkills] = useState<string[]>([...(r?.skills ?? [])]);
+  const [problems, setProblems] = useState<string[]>([]);
+  const toolChoices = [
+    "generate_image",
+    ...org.catalog.upstream.map((u) => `${u}.*`),
+    ...tools.filter(
+      (t) => t !== "generate_image" && !org.catalog.upstream.some((u) => t === `${u}.*`),
+    ),
+  ];
+  const toggle = (list: string[], v: string, on: boolean) =>
+    on ? [...list, v] : list.filter((x) => x !== v);
+
+  const submit = () => {
+    const p: string[] = [];
+    if (r === null) {
+      const idp = idProblem(id, "config");
+      if (idp !== null) p.push(idp);
+      else if (org.roles.some((x) => x.id === id)) p.push("その ID の役職はもうあります");
+      if (instructions.trim() === "") p.push("新しい役職には、やり方の md が要ります");
+    }
+    const np = nameProblem(name);
+    if (np !== null) p.push(np);
+    if (instructions !== "") {
+      const ip = instructionsProblem(instructions);
+      if (ip !== null) p.push(ip);
+    }
+    const turns = Number(maxTurns);
+    if (!nameOnly && (!Number.isInteger(turns) || turns < 1 || turns > 500)) {
+      p.push("ターン数の上限は1〜500にしてください");
+    }
+    if (!nameOnly && model.trim() === "") p.push("モデルを入れてください");
+    const al = permissionItems(allow, org.catalog.operations);
+    p.push(...al.problems);
+    setProblems(p);
+    if (p.length > 0) return;
+    if (r === null) {
+      onSubmit({
+        type: "role_create",
+        role: id,
+        name: name.trim(),
+        model: model.trim(),
+        max_turns: turns,
+        allow: al.items,
+        ...(tools.length > 0 ? { tools } : {}),
+        ...(skills.length > 0 ? { skills } : {}),
+        instructions,
+      });
+      return;
+    }
+    if (nameOnly) {
+      if (name.trim() === r.name) {
+        setProblems(["変えるところがありません"]);
+        return;
+      }
+      onSubmit({ type: "role_update", role: r.id, name: name.trim() });
+      return;
+    }
+    const change = {
+      type: "role_update" as const,
+      role: r.id,
+      ...(name.trim() !== r.name ? { name: name.trim() } : {}),
+      ...(model.trim() !== r.model ? { model: model.trim() } : {}),
+      ...(turns !== r.max_turns ? { max_turns: turns } : {}),
+      ...(!sameItems(al.items, r.allow) ? { allow: al.items } : {}),
+      ...(tools.join(",") !== r.tools.join(",") ? { tools } : {}),
+      ...(skills.join(",") !== r.skills.join(",") ? { skills } : {}),
+      ...(instructions.trim() !== "" ? { instructions } : {}),
+    };
+    if (Object.keys(change).length <= 2) {
+      setProblems(["変えるところがありません"]);
+      return;
+    }
+    onSubmit(change);
+  };
+
+  return (
+    <FormShell
+      title={r === null ? "役職を作る" : `役職「${r.name}」を変える`}
+      busy={busy}
+      submitLabel={r === null ? "役職を作る変更を作る" : "変更を作る"}
+      problems={problems}
+      onSubmit={submit}
+      onCancel={onCancel}
+    >
+      {r === null && (
+        <label>
+          役職の ID（英小文字・数字・ハイフン）
+          <input value={id} onChange={(e) => setId(e.target.value)} spellCheck={false} />
+        </label>
+      )}
+      <label>
+        名前（60文字まで）
+        <input value={name} onChange={(e) => setName(e.target.value)} />
+      </label>
+      {nameOnly ? (
+        <p className="muted small">
+          この役職（{r?.id}）は消せず、許可は空のままです。名前のほか（モデル・ターン数・やり方の
+          md）は、
+          <a href="#/settings">設定の画面</a>で直してください。
+        </p>
+      ) : (
+        <>
+          <label>
+            モデル
+            <input value={model} onChange={(e) => setModel(e.target.value)} spellCheck={false} />
+          </label>
+          <label>
+            ターン数の上限（1〜500）
+            <input
+              value={maxTurns}
+              onChange={(e) => setMaxTurns(e.target.value)}
+              inputMode="numeric"
+            />
+          </label>
+          <label>
+            やり方の md（{r === null ? "必須" : "書き換えるときだけ。全文を書きます"}。8000文字まで
+            {r !== null && `。${r.prompt}`}）
+            <textarea
+              rows={6}
+              value={instructions}
+              onChange={(e) => setInstructions(e.target.value)}
+            />
+          </label>
+          <PermissionEditor
+            label="許可（allow）：部署の上限の中で、この役職の社員が使える操作"
+            drafts={allow}
+            catalog={org.catalog}
+            onChange={setAllow}
+          />
+          <fieldset>
+            <legend>道具（tools）</legend>
+            {toolChoices.map((t) => (
+              <label key={t} className="check">
+                <input
+                  type="checkbox"
+                  checked={tools.includes(t)}
+                  onChange={(e) => setTools(toggle(tools, t, e.target.checked))}
+                />
+                <code>{t}</code>
+              </label>
+            ))}
+          </fieldset>
+          <fieldset>
+            <legend>スキル（skills/ のフォルダ）</legend>
+            {org.catalog.skills.length === 0 && <p className="muted small">スキルはありません。</p>}
+            {org.catalog.skills.map((s) => (
+              <label key={s} className="check">
+                <input
+                  type="checkbox"
+                  checked={skills.includes(s)}
+                  onChange={(e) => setSkills(toggle(skills, s, e.target.checked))}
+                />
+                <code>{s}</code>
+              </label>
+            ))}
+          </fieldset>
+        </>
+      )}
+    </FormShell>
+  );
+}
+
+// ---- 消す ----
+
+export function DeleteForm({
+  what,
+  id,
+  usedBy,
+  busy,
+  onSubmit,
+  onCancel,
+}: {
+  readonly what: "group" | "role";
+  readonly id: string;
+  /** 参照しているもの（社員・トリガーなど）。あれば消せない（5.15 の7の5） */
+  readonly usedBy: readonly string[];
+  readonly busy: boolean;
+  readonly onSubmit: (change: OrgChange) => void;
+  readonly onCancel: () => void;
+}) {
+  const label = what === "group" ? "部署" : "役職";
+  return (
+    <FormShell
+      title={`${label}「${id}」を消す`}
+      busy={busy || usedBy.length > 0}
+      submitLabel="消す変更を作る"
+      problems={[]}
+      onSubmit={() =>
+        onSubmit(
+          what === "group"
+            ? { type: "group_delete", group: id }
+            : { type: "role_delete", role: id },
+        )
+      }
+      onCancel={onCancel}
+    >
+      {usedBy.length > 0 ? (
+        <div className="notice notice-warn">
+          <p>
+            <span aria-hidden="true">⚠ </span>
+            この{label}は、次から使われているので消せません。先に、使っているほうを変えてください。
+          </p>
+          <ul>
+            {usedBy.map((u) => (
+              <li key={u}>
+                <SafeText text={u} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : (
+        <p>
+          {what === "group" ? "groups.yaml" : "roles.yaml"} から、この{label}
+          の項目だけを消します（コメントとほかの項目は残します）。
+        </p>
+      )}
+    </FormShell>
+  );
+}

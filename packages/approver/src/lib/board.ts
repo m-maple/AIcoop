@@ -4,7 +4,13 @@
  *
  * 「確認した」（失敗などを対応待ちから外す）は、この端末のストレージにだけ覚える。
  */
-import type { GrantView, HoldView, OrgProposalView, TaskView, ToolPinView } from "@aicoop/shared/api";
+import type {
+  GrantView,
+  HoldView,
+  OrgProposalView,
+  TaskView,
+  ToolPinView,
+} from "@aicoop/shared/api";
 import { proposalStatusAt } from "./org.ts";
 import { parseTime } from "./time.ts";
 

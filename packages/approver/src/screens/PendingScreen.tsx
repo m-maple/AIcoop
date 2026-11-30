@@ -100,7 +100,11 @@ export function OrgProposalLine({ proposal: p }: { readonly proposal: OrgProposa
       <span className="pending-kind">CEO の組織の提案：変更 {p.changes.length}件</span>
       <span className="pending-what">
         {alerts > 0 ? `⚠ 先に確かめること ${alerts}件・` : ""}
-        <SafeText text={Array.from(p.reason.split(/\r?\n/)[0] ?? "").slice(0, 80).join("")} />
+        <SafeText
+          text={Array.from(p.reason.split(/\r?\n/)[0] ?? "")
+            .slice(0, 80)
+            .join("")}
+        />
       </span>
       <span className="pending-who">
         出した <TimeText iso={p.created_at} />

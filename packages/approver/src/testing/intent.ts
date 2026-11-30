@@ -4,7 +4,7 @@
 import type {
   ApprovalAssertResponse,
   ApprovalPayload,
-  ApprovalSubjectType,
+  ApprovalTargetType,
 } from "@aicoop/shared/api";
 import { canonicalJson, sha256Base64Url, sha256Hex } from "../lib/canonical.ts";
 import { type FakeApi, ok } from "./fake-api.ts";
@@ -15,12 +15,14 @@ export interface IntentOptions {
   readonly summaryOf: (id: string) => unknown;
   /** summary_sha256 をこの値にする（拒否側のテスト） */
   readonly summarySha?: string;
+  /** PC のパスキーなしのセッション（options を null で返す。D-62） */
+  readonly local?: boolean;
 }
 
 export function fakeIntent(api: FakeApi, options: IntentOptions): void {
   api.on("POST /approvals/intent", async (req) => {
     const body = req.body as {
-      type: ApprovalSubjectType;
+      type: ApprovalTargetType;
       id: string;
       decision: "approve" | "reject";
     };
@@ -33,6 +35,7 @@ export function fakeIntent(api: FakeApi, options: IntentOptions): void {
       expires_at: iso(NOW + 2 * MIN),
       nonce: "bm9uY2U",
     };
+    if (options.local === true) return ok({ payload, options: null });
     return ok({
       payload,
       options: {
@@ -45,7 +48,7 @@ export function fakeIntent(api: FakeApi, options: IntentOptions): void {
 }
 
 export function assertOk(
-  type: ApprovalSubjectType,
+  type: ApprovalTargetType,
   id: string,
   decision: "approve" | "reject",
   status: string,

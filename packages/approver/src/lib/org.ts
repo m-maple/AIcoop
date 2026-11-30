@@ -94,7 +94,9 @@ export function valueText(value: unknown): string {
   if (typeof value === "string" || typeof value === "number") return String(value);
   if (Array.isArray(value)) {
     if (value.length === 0) return "なし";
-    return value.map((v) => (isPermissionItem(v) ? permissionItemText(v) : valueText(v))).join("・");
+    return value
+      .map((v) => (isPermissionItem(v) ? permissionItemText(v) : valueText(v)))
+      .join("・");
   }
   try {
     return JSON.stringify(value);

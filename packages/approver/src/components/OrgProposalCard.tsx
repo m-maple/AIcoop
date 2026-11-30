@@ -248,9 +248,10 @@ export function OrgSummaryView({
 }
 
 const RESULT_TEXT: Readonly<Record<string, string>> = {
-  applied: "承認しました。設定に書いて、読み直しました",
+  applied: "効きました（設定に書いて、読み直しました）",
   rejected: "却下しました。設定は変えていません",
-  stale: "あいだに設定が変わったので、何も書いていません（CEO に、もう一度案を出してもらってください）",
+  stale:
+    "あいだに設定が変わったので、何も書いていません（CEO に、もう一度案を出してもらってください）",
   expired: "期限が切れました。設定は変えていません",
   pending_owner: "まだ承認を待っています",
 };

@@ -1,8 +1,8 @@
 import type { Logger } from "pino";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createGrant } from "../db/grants.ts";
-import { createOrgProposal, decideOrgProposal } from "../db/org-proposals.ts";
 import { transitionHold } from "../db/holds.ts";
+import { createOrgProposal, decideOrgProposal } from "../db/org-proposals.ts";
 import { createTask, transitionTask } from "../db/tasks.ts";
 import { checkToolPin } from "../db/tool-pins.ts";
 import { createHoldTestEnv, type HoldTestEnv } from "../testing/holds.ts";
