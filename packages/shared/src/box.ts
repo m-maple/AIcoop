@@ -25,10 +25,12 @@ export interface BoxSpec {
   /** 5.1.7 */
   readonly mounts: readonly Mount[];
   /**
-   * 書き込めるマウントの中にあっても、箱の中から書き換え・削除・置き換え・権限の変更をさせないファイル
-   * （箱の中のパス。オーナーの Claude のログインのハードリンク。D-78）。読むことはできる
+   * 書き込めるマウントの中で、箱の中から中身は読み書きできるが、名前の付け替え（`rename` の元・先）・
+   * 削除・同じ名前でのフォルダ・シンボリックリンクの作成をさせないファイル（箱の中のパス。AI 社員専用の
+   * Claude のログインのハードリンク。D-78・D-90）。Claude Code は名前を付け替えられないとその場で書くので、
+   * 更新したトークンがハードリンクの元（ホストの共有のログイン）に入る
    */
-  readonly readOnlyFiles?: readonly string[];
+  readonly pinnedFiles?: readonly string[];
   /** 箱の中の環境変数（設定のパスなど）。本物の資格は入れない。資格は `secrets` で渡す */
   readonly env: Readonly<Record<string, string>>;
   /**

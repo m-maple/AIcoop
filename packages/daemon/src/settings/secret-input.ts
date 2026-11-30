@@ -14,7 +14,7 @@ const TOKEN_ONLY: ReadonlySet<SecretKind> = new Set(["static_token"]);
 
 /** D-77：新しく登録できない種類の、断りの文 */
 export const ANTHROPIC_OAUTH_RETIRED =
-  "anthropic_oauth（Claude のトークン）の資格は、もう登録できません。Claude へのログインは、ホストで公式の Claude Code に自分でログインして行います（aicoop login、または claude auth login。設計書 D-77）";
+  "anthropic_oauth（Claude のトークン）の資格は、もう登録できません。Claude へのログインは、ホストで aicoop login を実行し、公式の Claude Code で AI 社員専用の場所にログインして行います（設計書 D-77・D-89）";
 
 export function parseSecretInput(kind: SecretKind, value: unknown): SecretValue {
   if (kind === "anthropic_oauth") throw new SecretStoreError(ANTHROPIC_OAUTH_RETIRED);

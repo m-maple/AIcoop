@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  boxPassthroughHosts,
+  CLAUDE_LOGIN_REFRESH_HOSTS,
   CLAUDE_TOKEN_MASK,
+  isClaudeLoginFailure,
   isUnpassedAnthropicHost,
   maskClaudeTokens,
   parseClaudeAuthStatus,
@@ -129,5 +132,61 @@ describe("D-79：ログの中の Claude のトークンの形の文字列を伏�
   it("トークンの形でないものはそのまま", () => {
     expect(maskClaudeTokens("sk-ant- と書いた説明")).toBe("sk-ant- と書いた説明");
     expect(maskClaudeTokens("ふつうの文")).toBe("ふつうの文");
+  });
+});
+
+describe("D-90：箱の素通しの宛先に、ログインの更新先をいつも足す", () => {
+  it("設定の素通しの宛先に platform.claude.com を足す（重ねない・順はそのまま）", () => {
+    expect(boxPassthroughHosts(["api.anthropic.com"])).toEqual([
+      "api.anthropic.com",
+      "platform.claude.com",
+    ]);
+    expect(boxPassthroughHosts(["platform.claude.com", "api.anthropic.com"])).toEqual([
+      "platform.claude.com",
+      "api.anthropic.com",
+    ]);
+  });
+
+  it("更新先は、足したあとは断らない。ほかの Anthropic のホスト（claude.ai・console）は今までどおり断る（拒否側）", () => {
+    const hosts = boxPassthroughHosts(["api.anthropic.com"]);
+    expect(isUnpassedAnthropicHost("platform.claude.com", hosts)).toBe(false);
+    for (const host of [
+      "claude.ai",
+      "claude.com",
+      "console.anthropic.com",
+      "x.platform.claude.com",
+    ]) {
+      expect(isUnpassedAnthropicHost(host, hosts), host).toBe(true);
+    }
+  });
+
+  it("更新先は Claude Code 2.1.332 の TOKEN_URL のホストだけ", () => {
+    expect(CLAUDE_LOGIN_REFRESH_HOSTS).toEqual(["platform.claude.com"]);
+  });
+});
+
+describe("D-90：ログインの失敗の文言（同時の更新で負けた実行を1回だけやり直す）", () => {
+  it("Claude Code のログインの失敗の文言を見分ける", () => {
+    for (const text of [
+      "Not logged in · Please run /login",
+      'Failed to authenticate. API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired."}}',
+      "OAuth token revoked · Please run /login",
+      "Login expired · Please run /login",
+      "API Error: 401 OAuth token has expired",
+    ]) {
+      expect(isClaudeLoginFailure(text), text).toBe(true);
+    }
+  });
+
+  it("拒否：ほかの失敗（利用枠・過負荷・ふつうのエラー・空）はログインの失敗としない", () => {
+    for (const text of [
+      "Claude AI usage limit reached|1767225600",
+      "API Error: 529 Overloaded",
+      "Error: something went wrong",
+      "",
+      null,
+    ]) {
+      expect(isClaudeLoginFailure(text), String(text)).toBe(false);
+    }
   });
 });

@@ -13,7 +13,7 @@
  *   確かめたアドレスにつなぎ、TLS は本物の証明書で確かめる
  * - SOCKS・TLS でない CONNECT・`Upgrade` は切る
  * - 素通しでない Anthropic のホスト（`anthropic.com`・`claude.ai`・`claude.com` とその下。ログインのトークンの
- *   更新先を含む）は、TLS をつながず・判定にも渡さずに `403` で断る（D-79。更新のトークンを AIcoop が見ない）
+ *   更新先 `platform.claude.com` は D-90 で素通しに足す）は、TLS をつながず・判定にも渡さずに `403` で断る（D-79）
  */
 import { randomBytes } from "node:crypto";
 import { lookup } from "node:dns/promises";

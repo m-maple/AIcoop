@@ -25,6 +25,7 @@ import {
   type Box,
   type BoxKind,
   type BoxSpec,
+  boxPassthroughHosts,
   buildCeoToolsAndRules,
   buildChatPrompt,
   buildClaudeMd,
@@ -33,6 +34,7 @@ import {
   type CompanyConfig,
   type EffectivePermission,
   effectivePermissionsFor,
+  isClaudeLoginFailure,
   isTerminalTaskStatus,
   promptFilesFor,
   type ResolvedMember,
@@ -41,7 +43,13 @@ import {
   USAGE_RETRY_DELAY_MS,
 } from "@aicoop/shared";
 import type { Logger } from "pino";
-import { checkClaudeLogin, linkClaudeLogin, removeClaudeLoginLink } from "../claude/login.ts";
+import {
+  type ClaudeLoginWatcher,
+  checkClaudeLogin,
+  linkClaudeLogin,
+  removeClaudeLoginLink,
+  watchClaudeLogin,
+} from "../claude/login.ts";
 import { cleanDisplayText } from "../conversations/text.ts";
 import { appendAudit } from "../db/audit.ts";
 import { activeGrantsFor } from "../db/grants.ts";
@@ -180,6 +188,10 @@ class RunExecution {
   readonly #env: RunEnvironment;
   /** ログインのハードリンクを作った社員のホームの `.claude`（D-78。#teardown で消す） */
   #loginLinkDir: string | null = null;
+  /** CEO（箱なし）が名前を付け替えて保存したログインを、共有の場所へ戻す見張り（D-90） */
+  #loginWatcher: ClaudeLoginWatcher | null = null;
+  /** 最初の init で記録したセッションID（D-90 のやり直しで再開に使う） */
+  #savedSessionId: string | null = null;
   readonly #config: CompanyConfig;
   readonly #task: Task;
   readonly #member: ResolvedMember | null;
@@ -522,12 +534,16 @@ class RunExecution {
             chat: this.#isChat(),
           }) + missingSecretsNote(prepared.missing);
     writeHomeClaudeFiles(hostHome, buildClaudeMd({ ...prompts, toolsAndRules }));
-    // D-78：オーナーのログインのファイルを、社員のホームの .claude にハードリンクで見せる（写さない）。
-    // 箱の中では書けなくする（BoxSpec.readOnlyFiles）。実行が終わったら消す（#teardown）
+    // D-78・D-89：AI 社員専用のログインのファイルを、社員のホームの .claude にハードリンクで見せる（写さない）。
+    // 箱の中では名前を付け替えさせない（BoxSpec.pinnedFiles。D-90）。実行が終わったら消す（#teardown）
     const claudeDir = join(hostHome, ".claude");
     const linked = linkClaudeLogin(this.#env.claudeLogin, claudeDir);
     if (!linked.ok) throw new RunFailure(linked.message);
     this.#loginLinkDir = claudeDir;
+    // D-90：CEO（箱なし）は名前の付け替えで保存できてしまうので、見張って共有の場所へ戻す
+    if (kind === "none") {
+      this.#loginWatcher = watchClaudeLogin(this.#env.claudeLogin, claudeDir, linked);
+    }
     let ceoFiles: { mcpConfigPath: string; settingsPath: string } | null = null;
     let srtFiles: { mcpConfigPath: string; settingsPath: string } | null = null;
     if (kind === "none") {
@@ -566,8 +582,10 @@ class RunExecution {
 
     // 5.2：資格プロキシの判定（vm・srt の箱で同じ。D-54）
     const gatewayPort = this.#gateway.port;
+    // D-90：ログインのトークンの更新先（platform.claude.com）を、素通しの宛先にいつも足す
+    const passthroughHosts = boxPassthroughHosts(this.#config.aicoop.anthropic_passthrough_hosts);
     const proxyNetwork = () => ({
-      passthroughHosts: [...this.#config.aicoop.anthropic_passthrough_hosts],
+      passthroughHosts: [...passthroughHosts],
       gatewayPort,
       onRequest: createProxyHandler({
         db,
@@ -602,7 +620,7 @@ class RunExecution {
             env: {},
             secrets: [],
             network: {
-              passthroughHosts: [...this.#config.aicoop.anthropic_passthrough_hosts],
+              passthroughHosts: [...passthroughHosts],
               gatewayPort: this.#gateway.port,
               // 箱なしには資格プロキシがない。呼ばれても外へは通さない（拒否側）
               onRequest: async () => ({
@@ -625,8 +643,8 @@ class RunExecution {
                 groupId: this.#groupId,
                 memberId: member.id,
               }),
-              // D-78：オーナーのログインのハードリンクは、書き込めるホームの中でも書けなくする
-              readOnlyFiles: [linked.path],
+              // D-90：ログインのハードリンクは、中身は書けるが名前を付け替えられなくする（その場で書かせる）
+              pinnedFiles: [linked.path],
               env: {},
               secrets: prepared.secrets,
               network: proxyNetwork(),
@@ -644,7 +662,7 @@ class RunExecution {
                 groupId: this.#groupId,
                 memberId: member.id,
               }),
-              readOnlyFiles: [GUEST_PATHS.credentials],
+              pinnedFiles: [GUEST_PATHS.credentials],
               env: { ...BOX_ENV },
               secrets: prepared.secrets,
               network: proxyNetwork(),
@@ -738,7 +756,36 @@ class RunExecution {
       this.#resumed = null;
       await this.#runClaude(this.#box, argv(null), execEnv);
     }
+    // D-90：ほぼ同時の更新で負けた（ログインの失敗で終わった）なら、ハードリンクを作り直して1回だけやり直す
+    if (this.#loginFailed()) {
+      this.#log.warn(
+        "Claude のログインの失敗で終わったので、ログインを渡し直して1回だけやり直します",
+      );
+      this.#loginWatcher?.sync();
+      const relinked = linkClaudeLogin(this.#env.claudeLogin, claudeDir);
+      if (relinked.ok) {
+        if (this.#loginWatcher !== null) {
+          this.#loginWatcher.close();
+          this.#loginWatcher = watchClaudeLogin(this.#env.claudeLogin, claudeDir, relinked);
+        }
+        const session = this.#savedSessionId ?? this.#resumed;
+        this.#resetAttempt();
+        await this.#runClaude(this.#box, argv(session), execEnv);
+      }
+    }
     return this.#decide();
+  }
+
+  /** D-90：報告せずに、ログインの失敗（期限切れ・取り消し・ログインなし）の文言で終わったか */
+  #loginFailed(): boolean {
+    return (
+      !this.#reported &&
+      this.#cancel === null &&
+      !this.#timedOut &&
+      this.#exitCode !== 0 &&
+      this.#hostToolMissing === null &&
+      isClaudeLoginFailure(this.#lastResult?.text ?? null)
+    );
   }
 
   /** --resume のセッションが見つからずに、Claude Code が何もせずに終わったか */
@@ -1026,6 +1073,7 @@ class RunExecution {
       return;
     }
     this.#sessionSaved = true;
+    this.#savedSessionId = sessionId;
     setRunSessionId(this.#env.db, this.runId, sessionId);
     saveSession(this.#env.db, {
       memberId: this.#task.memberId,
@@ -1142,8 +1190,18 @@ class RunExecution {
         this.#log.error({ err: this.#safeError(error) }, "箱を壊せませんでした");
       }
     }
+    if (this.#loginWatcher !== null) {
+      // D-90：CEO が名前を付け替えて保存したログインを、消す前に共有の場所へ戻す
+      this.#loginWatcher.close();
+      try {
+        this.#loginWatcher.sync();
+      } catch (error) {
+        this.#log.warn({ err: this.#safeError(error) }, "Claude のログインを戻せませんでした");
+      }
+      this.#loginWatcher = null;
+    }
     if (this.#loginLinkDir !== null) {
-      // D-78：社員のホームのログインの名前だけを消す（オーナーのファイルは残る）
+      // D-78：社員のホームのログインの名前だけを消す（共有のファイルは残る）
       removeClaudeLoginLink(this.#loginLinkDir);
       this.#loginLinkDir = null;
     }

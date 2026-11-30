@@ -4,7 +4,7 @@
  *
  * - 設定・資格を変えるものは、どれも変更を作ってからパスキーで署名して保存する（ConfigChangeReview・
  *   SecretChangeReview。5.14 の4の3・5）
- * - Claude へのログイン：オーナーがホストで公式の Claude Code に自分でログインする手順（`claude auth login`）を出し、
+ * - Claude へのログイン：オーナーがホストで、AI 社員専用の場所に公式の Claude Code でログインする手順（`aicoop login`。D-89）を出し、
  *   「確かめる」で準備の確認をやり直す。ログインの URL・コード・トークンはこの画面に来ない（D-77）
  * - GitHub の資格の欄は type=password で、React の状態に入れず、送る前に空にする（資格の画面と同じ。ST-25）
  * - PC のブラウザだけ（5.14 の6）
@@ -288,7 +288,8 @@ function ClaudeLogin({
     <>
       <p>
         AI 社員は、オーナーが<strong>公式の Claude Code</strong>
-        にログインしたものを使います。AIcoop はトークンを受け取りません。
+        で、AI 社員専用の場所にログインしたものを使います（オーナー個人の Claude Code
+        のログインとは別です）。AIcoop はトークンを受け取りません。
       </p>
       {!ok && (
         <ol>
@@ -299,8 +300,7 @@ function ClaudeLogin({
           </li>
           <li>
             <code>{claude.login_command}</code> を実行し、開いたブラウザで Claude
-            のアカウントにログインします（<code>claude</code> を起動して <code>/login</code>{" "}
-            でも同じです）。
+            のアカウントにログインします（AI 社員専用のログインの場所に保存されます）。
           </li>
           <li>終わったら、下の「ログインしたので確かめる」を押します。</li>
         </ol>

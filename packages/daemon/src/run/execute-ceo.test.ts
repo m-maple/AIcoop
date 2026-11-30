@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { EXTERNAL_TEXT_BEGIN, EXTERNAL_TEXT_END, TRIGGER_PRIORITY } from "@aicoop/shared";
@@ -129,6 +137,31 @@ describe("5.11 の2：CEO（box: none）をホストで動かす", () => {
     expect(md).toContain("あなたは CEO です");
     expect(md).toContain("mcp__aicoop__assign_task");
     expect(md).not.toContain("mcp__aicoop__request_access");
+  });
+
+  it("D-90：CEO の Claude Code が一時ファイルからの名前の付け替えでログインを保存したら、実行の終わりまでに共有の場所へ名前の付け替えで戻す（CEO のホームには残さない）", async () => {
+    const shared = join(t.env.claudeLogin.configDir, ".credentials.json");
+    const ceoCred = join(t.paths.memberHome("ceo"), ".claude", ".credentials.json");
+    let renamedIno = 0;
+    const { outcome } = await runCeo(async (claude) => {
+      writeFileSync(`${ceoCred}.tmp.0123abcd`, "CEO-REFRESHED");
+      renameSync(`${ceoCred}.tmp.0123abcd`, ceoCred);
+      renamedIno = statSync(ceoCred).ino;
+      await claude.reportResult("済");
+      return 0;
+    });
+    expect(outcome.status).toBe("done");
+    expect(readFileSync(shared, "utf8")).toBe("CEO-REFRESHED");
+    expect(statSync(shared).ino).toBe(renamedIno);
+    expect(existsSync(ceoCred)).toBe(false);
+  });
+
+  it("D-90：CEO の素通しの宛先にも、ログインの更新先を足す", async () => {
+    await runCeo(async (claude) => {
+      await claude.reportResult("済");
+      return 0;
+    });
+    expect(none.lastBox.spec.network.passthroughHosts).toContain("platform.claude.com");
   });
 
   it("拒否：箱なしには資格もマウントも渡さない（CEO は外のサービスを使わない）", async () => {

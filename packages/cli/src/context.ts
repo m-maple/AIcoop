@@ -67,14 +67,18 @@ export interface CliDeps {
   readonly ghStatus: (hostname: string) => Promise<GhStatus>;
   /**
    * 端末の画面を使うコマンドを、端末にそのままつないで動かす（aicoop login の公式の `claude auth login`。D-77）。
-   * 入力も出力も記録しない。終了コード（起こせなければ null）を返す
+   * 入力も出力も記録しない。`env` はこのプロセスの環境変数に重ねる（`CLAUDE_CONFIG_DIR`。D-89）。
+   * 終了コード（起こせなければ null）を返す
    */
-  readonly runInteractive: (argv: readonly string[]) => Promise<number | null>;
+  readonly runInteractive: (
+    argv: readonly string[],
+    env?: Readonly<Record<string, string>>,
+  ) => Promise<number | null>;
   /**
-   * Claude へのログインの項目（準備の確認の `claude:login`。D-77）。公式の Claude Code にログインしたかを、
-   * ログインのファイルの中身を開かずに確かめる
+   * Claude へのログインの項目（準備の確認の `claude:login`。D-77）。AI 社員専用の場所（`home` の `claude/`。D-89）で
+   * 公式の Claude Code にログインしたかを、ログインのファイルの中身を開かずに確かめる
    */
-  readonly claudeLogin: () => Promise<ReadinessItem>;
+  readonly claudeLogin: (home: string) => Promise<ReadinessItem>;
 }
 
 export interface CliContext {

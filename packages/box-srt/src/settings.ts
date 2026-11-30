@@ -5,8 +5,9 @@
  *   `socksProxyPort` に渡す。箱の中からつなげるのはそのポートだけになる（5.1.4、D-54）。許可リスト
  *   （`anthropic_passthrough_hosts` と道具ゲート）は、srt のネットワークの制限を有効にするために書く
  * - 書き込み：作業フォルダ・ホーム（BoxSpec の書き込めるマウント）と、箱の一時フォルダだけ。
- *   `readOnlyFiles`（オーナーの Claude のログインのハードリンク。D-78）は、書き込めるマウントの中でも
- *   `denyWrite` にする（bubblewrap は読み取り専用で重ねるので、書き換え・削除・置き換えができない）
+ *   `pinnedFiles`（AI 社員専用の Claude のログインのハードリンク。D-78・D-90）は、マウントのあとに
+ *   `allowWrite` へ重ねて入れる（bubblewrap がそのファイルだけの書き込めるマウントを作るので、中身は書けるが、
+ *   名前の付け替え・削除は `EBUSY` になる。Claude Code はそのときその場で書くので、ハードリンクの元に戻る）
  * - 読み取り：`/` から禁止し（`denyRead`。`daemon.home` とオーナーのホームも重ねて禁止する）、マウント・一時
  *   フォルダ・渡されたフォルダ（OS の要るもの（readable.ts）・ホストの道具・CA）だけを許す（`allowRead`。D-56）。
  *   sandbox-runtime 0.0.83 は、Linux では `/` の直下の項目のうち `allowRead` が覆わないものをすべて隠し
@@ -83,13 +84,13 @@ export function buildSrtSettings(input: SrtSettingsInput): SrtSettings {
   assertSafePath(input.tmpDir, "一時フォルダのパス");
   for (const path of input.denyRead) assertSafePath(path, "読めなくするパス");
   for (const path of input.allowRead) assertSafePath(path, "読めるようにするパス");
-  // D-78：書けなくするファイルは、書き込めるマウントの中（そのものではない）だけ
-  const readOnlyFiles = spec.readOnlyFiles ?? [];
-  for (const path of readOnlyFiles) {
-    assertSafePath(path, "書けなくするファイルのパス");
+  // D-90：名前を付け替えさせないファイルは、書き込めるマウントの中（そのものではない）だけ
+  const pinnedFiles = spec.pinnedFiles ?? [];
+  for (const path of pinnedFiles) {
+    assertSafePath(path, "名前を付け替えさせないファイルのパス");
     if (!writable.some((dir) => path.startsWith(`${dir}/`))) {
       throw new TypeError(
-        `書けなくするファイル（${JSON.stringify(path)}）が、書き込めるマウントの中にありません`,
+        `名前を付け替えさせないファイル（${JSON.stringify(path)}）が、書き込めるマウントの中にありません`,
       );
     }
   }
@@ -118,8 +119,10 @@ export function buildSrtSettings(input: SrtSettingsInput): SrtSettings {
       // D-56：ホストのすべてを既定で禁止する。daemon.home・オーナーのホームも重ねて禁止する
       denyRead: unique(["/", ...input.denyRead]),
       allowRead: unique([...writable, ...readable, input.tmpDir, ...input.allowRead]),
-      allowWrite: unique([...writable, input.tmpDir]),
-      denyWrite: unique(readOnlyFiles),
+      // D-90：pinnedFiles はマウントのあとに重ねる。bubblewrap はそのファイルを書き込めるマウント
+      // （`--bind <file> <file>`）にするので、中身は書けるが、rename・unlink は EBUSY になる
+      allowWrite: unique([...writable, input.tmpDir, ...pinnedFiles]),
+      denyWrite: [],
     },
     allowNestedUserNamespaces: false,
     enableWeakerNestedSandbox: false,

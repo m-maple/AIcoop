@@ -213,19 +213,29 @@ export const COMMANDS: readonly CommandDef[] = [
   {
     name: "login",
     section: "secret",
-    summary: "公式の Claude Code で、Claude にログインする",
-    usage: ["login"],
+    summary: "公式の Claude Code で、AI 社員専用の Claude のログインをする",
+    usage: ["login [--relogin]"],
     description: [
+      "AI 社員専用のログインの場所（<home>/claude。既定 ~/.aicoop/claude）を作り、そこを CLAUDE_CONFIG_DIR にして、",
       "公式の claude auth login を、この端末でそのまま動かします。ブラウザで Claude のアカウントにログインすると、",
-      "ログインは Claude Code が自分の場所（~/.claude）に保存します。AIcoop はトークンを受け取りません（設計書 D-77）。",
-      "AI 社員は、仕事のたびに、その Claude Code のログインを読めるだけの形で使います（D-78）。",
+      "ログインは Claude Code がその場所に保存します。AIcoop はトークンを受け取りません（設計書 D-77・D-89）。",
+      "オーナー個人の Claude Code のログイン（~/.claude）とは別のログインなので、AI 社員がトークンを更新しても、",
+      "オーナー個人のログインは切れません。AI 社員は、仕事のたびに、このログインを使い、更新もします（D-90）。",
       "すでにログインしていれば、そう伝えて終わります。端末から実行してください。Claude Code（claude コマンド）が要ります。",
       "macOS では、まだ使えません（Claude Code がログインをキーチェーンに置くため）。",
     ],
-    options: [],
+    options: [
+      {
+        name: "relogin",
+        type: "boolean",
+        description:
+          "その場所で claude auth logout を動かしてから、ログインし直す（取り消したとき・ほかのアカウントにするとき）",
+      },
+    ],
     positionals: [],
     examples: [
-      { command: "login", note: "Claude にログインする（最初の1回と、ログインが切れたとき）" },
+      { command: "login", note: "AI 社員専用の Claude のログインをする（最初の1回）" },
+      { command: "login --relogin", note: "ログインし直す（疑わしいとき・切れたとき）" },
     ],
     related: ["check", "secret list"],
     load: () => import("./commands/login.ts"),

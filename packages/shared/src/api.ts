@@ -1128,7 +1128,7 @@ export interface SetupClaudeView {
   readonly supported: boolean;
   /** ログインする場所（Windows のランチャーから開いたときも、WSL2 の Ubuntu の中） */
   readonly where: "wsl" | "host";
-  /** ログインのコマンド（`claude auth login`） */
+  /** ログインのコマンド（`aicoop login`。AI 社員専用の場所にログインする。D-89） */
   readonly login_command: string;
   /** 前の版で登録した資格 `anthropic`（setup-token のトークン）が残っている。消して取り消すように知らせる */
   readonly legacy_secret: boolean;

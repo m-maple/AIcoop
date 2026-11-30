@@ -241,17 +241,22 @@ describe("D-54：srt の箱の資格プロキシ", () => {
   });
 });
 
-describe("D-78：箱の中で書けなくするファイル（オーナーの Claude のログインのハードリンク）", () => {
+describe("D-90：中身は書けるが名前を付け替えられないファイル（AI 社員専用の Claude のログインのハードリンク）", () => {
   const CRED = `${HOME}/.claude/.credentials.json`;
 
-  it("readOnlyFiles を denyWrite に入れる（ホームは書けるまま）", () => {
-    const settings = buildSrtSettings(input({ spec: spec({ readOnlyFiles: [CRED] }) }));
-    expect(settings.filesystem.denyWrite).toEqual([CRED]);
-    expect(settings.filesystem.allowWrite).toContain(HOME);
+  it("pinnedFiles を、ホームのあとに allowWrite へ重ねて入れる（srt はそのファイルを別のマウントにする）。denyWrite には入れない", () => {
+    const settings = buildSrtSettings(input({ spec: spec({ pinnedFiles: [CRED] }) }));
+    const { allowWrite } = settings.filesystem;
+    expect(allowWrite).toContain(HOME);
+    expect(allowWrite).toContain(CRED);
+    expect(allowWrite.indexOf(CRED)).toBeGreaterThan(allowWrite.indexOf(HOME));
+    expect(settings.filesystem.denyWrite).toEqual([]);
   });
 
-  it("なければ denyWrite は空", () => {
-    expect(buildSrtSettings(input()).filesystem.denyWrite).toEqual([]);
+  it("なければ denyWrite は空で、allowWrite にファイルは入らない", () => {
+    const settings = buildSrtSettings(input());
+    expect(settings.filesystem.denyWrite).toEqual([]);
+    expect(settings.filesystem.allowWrite).not.toContain(CRED);
   });
 
   it("拒否：書き込めるマウントの中でないパス・不正なパスは受け付けない", () => {
@@ -264,7 +269,7 @@ describe("D-78：箱の中で書けなくするファイル（オーナーの Cl
       HOME,
     ]) {
       expect(
-        () => buildSrtSettings(input({ spec: spec({ readOnlyFiles: [path] }) })),
+        () => buildSrtSettings(input({ spec: spec({ pinnedFiles: [path] }) })),
         path,
       ).toThrow();
     }
