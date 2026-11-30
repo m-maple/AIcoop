@@ -2,7 +2,7 @@
  * 画面が共通に使うもの（API・パスキー・時計・ログインの状態・届いているか）。
  * テストでは偽の fetch・時計を渡す。
  */
-import type { MeResponse } from "@aicoop/shared/api";
+import type { MeResponse, RestartResponse } from "@aicoop/shared/api";
 import { createContext, useContext } from "react";
 import type { ApiClient } from "../api/client.ts";
 import type { ServerStopped } from "../components/StopServer.tsx";
@@ -31,6 +31,8 @@ export interface AppDeps {
   readonly openEvents?: OpenEvents | null;
   /** 幅の広い画面か（5.8 の10、D-100。`matchMedia("(min-width: 1024px)")`）。既定は狭い画面 */
   readonly wideMedia?: (() => WideMedia | null) | null;
+  /** 起動し直すあいだに新しい制御サーバーを見に行く間隔（ミリ秒。既定 1000。D-114） */
+  readonly restartPollMs?: number;
 }
 
 /** `MediaQueryList` のうち使うところ */
@@ -75,6 +77,10 @@ export interface AppContextValue {
   readonly endSession: (reason: string) => void;
   /** 設定の画面の「止める」で制御サーバーを止めたあと：最後の画面だけにする（5.16 の2、D-76） */
   readonly serverStopped: (done: ServerStopped) => void;
+  /** 設定の画面の「起動し直す」のあと：新しい制御サーバーを待つ画面にする（5.16 の2、D-114） */
+  readonly serverRestarting: (restart: RestartResponse) => void;
+  /** 起動し直すあいだに新しい制御サーバーを見に行く間隔（ミリ秒。D-114） */
+  readonly restartPollMs: number;
 }
 
 export const AppContext = createContext<AppContextValue | null>(null);

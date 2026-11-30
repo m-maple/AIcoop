@@ -12,6 +12,7 @@ import type { ApiFailure } from "../api/client.ts";
 import { useApp } from "../lib/context.tsx";
 import { toFailure } from "../lib/resource.ts";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
+import { ReloadResult, RestartServerDialog, useReload } from "./RestartServer.tsx";
 import { ErrorBox } from "./ui.tsx";
 
 /** 止めたときの様子（最後の画面の、もう一度開く案内に使う） */
@@ -27,20 +28,40 @@ function restartHint(wsl: boolean): string {
     : "起動するときは、ターミナルで aicoop open を実行してください";
 }
 
-/** 設定の画面の「制御サーバー」（D-67）。いまは「止める」だけ */
+/** 設定の画面の「制御サーバー」（D-67・D-114）：読み直す・起動し直す・止める */
 export function ServerControlSection() {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState<"restart" | "stop" | null>(null);
+  const [reloadState, reload] = useReload();
   return (
     <section aria-labelledby="server-heading">
       <h2 id="server-heading">制御サーバー</h2>
-      <p>
-        制御サーバーを止めます（<code>aicoop stop</code> と同じ）。WSL2
-        の中で動いているときは、メモリを空けるため、その WSL のディストリもあわせて止めます。
+      <ul>
+        <li>
+          読み直す：設定のファイルを読み直します（<code>aicoop reload</code>{" "}
+          と同じ）。エラーがあれば、前の設定のまま動きます。
+        </li>
+        <li>
+          起動し直す：止めてから、新しい制御サーバーを起こします。この画面は待って、つなぎ直します。
+        </li>
+        <li>
+          止める：制御サーバーを止めます（<code>aicoop stop</code> と同じ）。WSL2
+          の中で動いているときは、メモリを空けるため、その WSL のディストリもあわせて止めます。
+        </li>
+      </ul>
+      <p className="actions">
+        <button type="button" disabled={reloadState.kind === "busy"} onClick={reload}>
+          読み直す
+        </button>
+        <button type="button" onClick={() => setOpen("restart")}>
+          起動し直す
+        </button>
+        <button type="button" className="button-danger" onClick={() => setOpen("stop")}>
+          止める
+        </button>
       </p>
-      <button type="button" className="button-danger" onClick={() => setOpen(true)}>
-        止める
-      </button>
-      {open && <StopServerDialog onCancel={() => setOpen(false)} />}
+      <ReloadResult state={reloadState} />
+      {open === "restart" && <RestartServerDialog onCancel={() => setOpen(null)} />}
+      {open === "stop" && <StopServerDialog onCancel={() => setOpen(null)} />}
     </section>
   );
 }

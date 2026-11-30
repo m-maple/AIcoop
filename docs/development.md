@@ -66,11 +66,11 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 - [x] 「CEOに聞いて自動で進める」（設計書 5.8 の7、D-34。CE-14〜CE-19）
 - [x] PC のブラウザでパスキーなしで承認する（設計書 5.8 の9、D-60〜D-62。2026-11-29 にオーナーが決定）：`approver.local_passkey`（既定 false）、`POST /auth/local/token`・`GET /auth/local`・`POST /auth/local/login`・`POST /approvals/confirm`、`aicoop open` のトークンつきの URL、承認アプリの `#/local-login` と確かめの窓での確定。スマホ（中継）は、いつもパスキー
   - [ ] オーナーの PC（WSL2 と Windows の既定のブラウザ）で、ランチャーから開いて承認・設定の保存まで確かめる
-- [x] 承認アプリの「止める」（設計書 5.16 の2 の一部、D-67・D-74〜D-76）：設定の画面の「制御サーバー」の「止める」、`GET /shutdown`・PC のブラウザのセッションからの `POST /shutdown`、監査ログ `daemon.stop`、WSL2 ならそのディストリだけを `wsl.exe --terminate` で止める（`power/wsl-terminate.ts`）、最後の画面。「起動し直す」「読み直す」は、まだ
+- [x] 承認アプリの「止める」（設計書 5.16 の2 の一部、D-67・D-74〜D-76）：設定の画面の「制御サーバー」の「止める」、`GET /shutdown`・PC のブラウザのセッションからの `POST /shutdown`、監査ログ `daemon.stop`、WSL2 ならそのディストリだけを `wsl.exe --terminate` で止める（`power/wsl-terminate.ts`）、最後の画面。「起動し直す」「読み直す」は下の P5 の項目（D-111〜D-114）
   - [ ] オーナーの PC で、設定の画面の「止める」で Ubuntu が止まり（`wsl -l -v` で Stopped）、スタートメニューの「AIcoop」から開き直せることを確かめる（QT-5）
 - [ ] 役割を中心にした設計原則（設計書 第2章、D-85。2026-12-01 にオーナーが決定）で作るもの
   - [x] 社員の記憶（RP-3、D-86〜D-88）：社員ごとの記憶のフォルダ（`data/members/<member>/memory/`、vm は `/memory`、srt はホストのパス）、`# あなたの記憶`（`MEMORY.md` の先頭の200行・16KB）、CEO の `save_memory`、実行の前と後の git の記録（`state/memory/<member>.git`）、`aicoop memory show|reset|restore`、`/memory` の API、承認アプリの「記憶」の画面（読むだけ）
-    - [ ] 承認アプリの記憶の画面に「消す」「この記録に戻す」のボタン（確かめの窓つき。PC のブラウザだけ。API の `POST /memory/{member}/reset`・`restore` はある。D-88 の4）
+    - [x] 承認アプリの記憶の画面に「記憶を消す」「この時点に戻す」のボタン（軽い確かめの窓。PC のブラウザだけ。D-110）
     - [ ] 本物の Gondolin（vm の箱）で `/memory` に読み書きできることを、vm の結合テスト（`AICOOP_VM_IT=1`）で確かめる（MM-9）
     - [ ] 本物のログインの Claude Code が、記憶のフォルダに書き、次の実行で「# あなたの記憶」を読んで使うことを確かめる（MM-9）
   - [ ] AI社員専用の Claude のログイン（D-89〜D-91）
@@ -117,7 +117,8 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
   - [ ] 組織の画面（設計書 5.15、D-66）：daemon の道（`GET /org`・`POST /org/changes`・`GET /org/proposals`）はできた（D-97）。画面は PC 向けに作り直す承認アプリで作る：組織図と有効な許可、採用・解雇・異動・指示書のフォーム、CEO の提案の一覧と承認。S-8 を本物の daemon で通す受け入れテスト（偽の CEO）
     - [ ] 部署・役職・トリガーのフォーム（設計書 5.15 の7、D-73。2026-11-29 にオーナーが決定）：部署・役職・トリガーの変更の型と確かめ（消せないもの・参照されているもの・E-005・E-007・E-013・E-014）、許可の欄（サービスの操作・パスのパラメーターの glob・`mode`・タグ・「⚠ 制限なし」）、影響を受ける社員ごとの有効な許可の前後の要約、`groups.yaml`・`roles.yaml`・`triggers.yaml` の変える項目だけの書き換え（足す・消す）、`GET /org` のフォームの選択肢、cron の次の3回の時刻、部長の雇用・解雇・担当の変更とレビュー待ちの回し直し、`vm` の `packages` を変えたときのイメージの案内
 - [ ] P5：CLI と同じことを画面で（設計書 5.16、D-63・D-67〜D-72。2026-11-29 にオーナーが決定）
-  - [ ] 止める・起動し直す・読み直す（5.16 の2、D-67）：`POST /shutdown`・`POST /reload` を PC のブラウザのセッションからも受ける、`POST /restart` と `runtime/restart-login.json`、設定の画面の「制御サーバー」
+  - [x] 止める・起動し直す・読み直す（5.16 の2、D-67・D-74〜D-76・D-111〜D-114）：`POST /reload` を PC のブラウザのセッションからも受ける、`POST /restart`（設定のエラーなら止めない。`aicoop daemon` が `aicoop start` と同じ形で新しい制御サーバーを起こす `relauncher`）と `runtime/restart-login.json`（`daemon/restart-login.ts`）、監査ログ `daemon.restart`、設定の画面の「制御サーバー」の3つのボタンと、起動し直すあいだの画面（`components/RestartServer.tsx`）。モックは `dev/mock-control.ts`
+    - [ ] オーナーの PC（WSL2）で、設定の画面の「起動し直す」で新しい制御サーバーが裏で起き、画面がつなぎ直してログインし直すことを確かめる（RS-6）
   - [ ] 修理モード（5.16 の3、D-68）：エラーのある設定で起動する、受ける道を絞る（ほかは 503 `repair_mode`）、直して読み直したら動き始める、E-008 を直すボタン、`aicoop daemon`・`start`・`open` の表示、承認アプリのどの画面にも出す知らせ
   - [ ] 実行の記録と監査ログの確かめ（5.16 の4・5、D-69）：`GET /tasks/{id}/log`（`cli` の `logs/format.ts` を daemon から使えるところへ移す）、`POST /audit/verify`、タスクの詳細と記録の画面
   - [ ] 端末と中継（5.16 の6、D-70）：`/pairing/local`・`/pairing/relay`・`/relay` の道を PC のブラウザのセッションからも受ける、承認アプリの中で作る QR コード、確認コードの「同じ」、中継の登録と状態
@@ -741,6 +742,19 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | QT-3 | ディストリを止めるかの決め方 | 呼び手で決める：PC のブラウザのセッション（パスキーなし・PC の端末）なら止め、CLI の Bearer なら止めない。本文で選ばせない | CLI はそのディストリの中のターミナルで動く。画面からはいつも止める（オーナーの依頼） |
 | QT-4 | 差し込みとテスト | `startDaemon` の `distroTerminator` は既定で止めない（`NO_DISTRO_TERMINATOR`）。`aicoop daemon` が `defaultDistroTerminator` を差し込む（`DaemonEntry.distroTerminator`）。テストは偽物で、呼ばれたときに `daemon.json`・`api_token` が消えていることを確かめる | テストで本物のディストリを止めない（NT-14 と同じ） |
 | QT-5 | 本物での確かめ | WSL2 の中から、切り離して起こした `wsl.exe` が、起こした node が終わったあとも動き、`WSL_INTEROP` の代わり（`/run/WSL/1_interop`）で Windows に届くことを、存在しないディストリの名前（`--terminate` が「見つからない」で終わる）で確かめた。オーナーのディストリを本当に止めることは確かめていない | オーナーの Ubuntu の状態を変えない |
+
+### 記憶の消す・戻すと、読み直す・起動し直すの画面（D-110〜D-114）
+
+オーナーの依頼（2026-12-01）：承認アプリに残っている「CLI にはあるが画面にない操作」を埋める。「手間を少なく」。細部（下の表）は実装で決めたので、オーナーに確かめる。
+
+| # | 内容 | いまの実装 | 理由 |
+|---|---|---|---|
+| RS-1 | 記憶の消す・戻すの確かめ | 署名も確定の窓（D-62）も使わず、ConfirmDialog だけ（D-110）。パスキーでログインした PC の端末も同じ。スマホ（中継）には出さない | 履歴に残り戻せる。権限を広げない |
+| RS-2 | 記憶の消す・戻すの置き場所 | 社員の画面の上に「記憶を消す」、履歴の記録ごとに「差分を見る」の隣に「この時点に戻す」。3列でも狭い画面でも真ん中の画面。右の詳細の「記憶を見る・消す・戻す」のリンクはそのまま | 履歴から選んで戻す（依頼のとおり） |
+| RS-3 | `POST /reload`・`/restart`・`/shutdown` の本文の確かめ | 3つとも同じ関数（`requireEmptyBody`）：本文も Content-Type もなければ通し、ほかは `{}` だけ | 今までの CLI は本文なしで送る |
+| RS-4 | 起動し直す道を持たないとき | `startDaemon` の `relauncher` がなければ `409`。テストの既定は持たない。`aicoop daemon` は `ctx.deps.spawnDaemon`（`aicoop start` と同じもの）を差し込む | テストで本物の daemon を起こさない（QT-4 と同じ） |
+| RS-5 | 起動し直したあとのトークンの受け方 | 新しい daemon は、承認の仕組みを作った直後（待ち受ける前）に読んで消し、`LocalLogin.seed`（ハッシュと期限のまま）で受ける。期限が2分＋5秒より先のもの・リンク・1 KiB を超えるものは使わない | 拒否側に倒す |
+| RS-6 | まだ確かめていないこと | 本物の `aicoop daemon` から `spawnDaemon` で起こした新しい daemon が、前の daemon が終わったあとも動き、ポートと鍵を取れること（単体テストは偽の relauncher で、鍵・daemon.json・api_token を消したあとに呼ぶことだけを確かめた）。本物のブラウザ（Edge）で、起動し直すあいだの待ち方とログインし直し | オーナーの PC の状態を変えない |
 
 ### セキュリティレビューの直し：作業フォルダの読み書きの差し替え（H-2・H-3）
 

@@ -2,6 +2,7 @@
  * 承認アプリ（5.8）の外枠：ログインの確かめ、ナビゲーション、制御サーバーに届かないときの表示、
  * 新しい版の知らせ。画面はハッシュの道（`#/pending` など）で切り替える。
  */
+import type { RestartResponse } from "@aicoop/shared/api";
 import {
   type ReactNode,
   useCallback,
@@ -13,6 +14,7 @@ import {
 } from "react";
 import { type ApiFailure, createApiClient } from "./api/client.ts";
 import { DetailsPane, Sidebar } from "./components/Desk.tsx";
+import { ServerRestartingScreen } from "./components/RestartServer.tsx";
 import { type ServerStopped, ServerStoppedScreen } from "./components/StopServer.tsx";
 import { ErrorBox } from "./components/ui.tsx";
 import { BoardProvider, useBoard } from "./lib/board-data.tsx";
@@ -86,6 +88,9 @@ export function App({ deps, update = NO_UPDATES }: { deps: AppDeps; update?: Upd
   const [reachable, setReachable] = useState(true);
   // 5.16 の2・D-76：設定の画面の「止める」のあとは、最後の画面だけを出し、制御サーバーを読まない
   const [stopped, setStopped] = useState<ServerStopped | null>(null);
+  // 5.16 の2・D-114：「起動し直す」のあとは、新しい制御サーバーを待つ画面だけを出す
+  const [restarting, setRestarting] = useState<RestartResponse | null>(null);
+  const finishRestart = useCallback(() => setRestarting(null), []);
   const cache = useMemo(() => createSnapshotCache(deps.storage), [deps.storage]);
   const relay = deps.relay ?? null;
   // 5.8 の10・D-100：幅の広い PC の画面だけ3列（スマホは幅にかかわらず今までの形）
@@ -136,10 +141,16 @@ export function App({ deps, update = NO_UPDATES }: { deps: AppDeps; update?: Upd
 
   // 届かないあいだは、ときどき確かめ直す
   useEffect(() => {
-    if (auth.kind !== "unreachable" || deps.pollMs === null || stopped !== null) return;
+    if (
+      auth.kind !== "unreachable" ||
+      deps.pollMs === null ||
+      stopped !== null ||
+      restarting !== null
+    )
+      return;
     const timer = setInterval(() => void checkSession(), deps.pollMs);
     return () => clearInterval(timer);
-  }, [auth.kind, deps.pollMs, checkSession, stopped]);
+  }, [auth.kind, deps.pollMs, checkSession, stopped, restarting]);
 
   const endSession = useCallback(
     (reason: string) => {
@@ -179,6 +190,8 @@ export function App({ deps, update = NO_UPDATES }: { deps: AppDeps; update?: Upd
       },
       endSession,
       serverStopped: setStopped,
+      serverRestarting: setRestarting,
+      restartPollMs: deps.restartPollMs ?? 1000,
     }),
     [api, deps, cache, reachable, auth, endSession, relay, wide],
   );
@@ -189,6 +202,10 @@ export function App({ deps, update = NO_UPDATES }: { deps: AppDeps; update?: Upd
     <AppContext.Provider value={ctx}>
       {stopped !== null ? (
         <StoppedShell done={stopped} />
+      ) : restarting !== null ? (
+        <BareShell title="AIcoop 承認（起動し直しています）">
+          <ServerRestartingScreen restart={restarting} onFinished={finishRestart} />
+        </BareShell>
       ) : (
         <Shell auth={auth} route={route} update={update} onRetry={checkSession} />
       )}
@@ -198,9 +215,18 @@ export function App({ deps, update = NO_UPDATES }: { deps: AppDeps; update?: Upd
 
 /** 「止める」のあと（D-76）：ナビゲーション・警告・読み直しのない、最後の画面だけ */
 function StoppedShell({ done }: { done: ServerStopped }) {
+  return (
+    <BareShell title="AIcoop 承認（止めました）">
+      <ServerStoppedScreen done={done} />
+    </BareShell>
+  );
+}
+
+/** ナビゲーション・警告のない外枠（止めたあと・起動し直すあいだ。D-76・D-114） */
+function BareShell({ title, children }: { title: string; children: ReactNode }) {
   useEffect(() => {
-    document.title = "AIcoop 承認（止めました）";
-  }, []);
+    document.title = title;
+  }, [title]);
   return (
     <>
       <header className="header">
@@ -210,7 +236,7 @@ function StoppedShell({ done }: { done: ServerStopped }) {
         </p>
       </header>
       <main id="main" tabIndex={-1}>
-        <ServerStoppedScreen done={done} />
+        {children}
       </main>
     </>
   );

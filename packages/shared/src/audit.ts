@@ -131,6 +131,11 @@ export interface AuditDataMap {
    */
   "daemon.stop": { readonly by: string; readonly wsl_distro_terminate: boolean };
   /**
+   * API（`POST /restart`）から制御サーバーを起動し直した（5.16 の2、D-112。subject は `daemon`）。起動し直した者と、
+   * 新しい制御サーバーで使うログインのトークンを出したか（D-113）
+   */
+  "daemon.restart": { readonly by: string; readonly login_token: boolean };
+  /**
    * CEO の組織の提案（subject は提案の ID。5.11 の7）の状態の変化と、決めた者。
    * 書いたファイルは、同じ提案の ID を change にした `config.change` に残す
    */

@@ -43,6 +43,8 @@ export interface AicoopPaths {
   readonly apiToken: string;
   /** 動いている daemon の pid・ポート・起動時刻 */
   readonly daemonInfo: string;
+  /** 起動し直したあとのログインのトークンの SHA-256 と期限（0600。新しい daemon が読んで消す。D-113） */
+  readonly restartLogin: string;
   /** daemon のログ（11.5。日ごとのファイルはこのフォルダに置く） */
   readonly daemonLogDir: string;
   groupWork(groupId: string): string;
@@ -104,6 +106,7 @@ export function aicoopPaths(home: string): AicoopPaths {
     imagesDir: join(home, "images"),
     apiToken: join(runtimeDir, "api_token"),
     daemonInfo: join(runtimeDir, "daemon.json"),
+    restartLogin: join(runtimeDir, "restart-login.json"),
     daemonLogDir: logsDir,
     groupWork: (g) => join(home, "data", "groups", requireName(g, "部署ID"), "work"),
     inboxStage: (g) => join(inboxStageDir, requireName(g, "部署ID")),
