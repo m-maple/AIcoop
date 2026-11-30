@@ -19,13 +19,17 @@ import type {
   CeoMessageRequest,
   CeoMessageResponse,
   ConfigIssue,
+  ConversationDirectoryResponse,
   CreateConfigChangeRequest,
   CreateConfigChangeResponse,
+  CreateConversationRequest,
+  CreateConversationResponse,
   CreateSecretChangeRequest,
   CreateSecretChangeResponse,
   CreateTaskRequest,
   CreateTaskResponse,
   GetConfigFileResponse,
+  GetConversationResponse,
   GetHoldResponse,
   GetImageBuildResponse,
   GetMemoryCommitResponse,
@@ -37,6 +41,8 @@ import type {
   ImageBuildView,
   ListAuditResponse,
   ListConfigFilesResponse,
+  ListConversationMessagesResponse,
+  ListConversationsResponse,
   ListDevicesResponse,
   ListGrantsResponse,
   ListHoldsResponse,
@@ -57,6 +63,8 @@ import type {
   PairingOptionsResponse,
   PairingRegisterRequest,
   PairingRegisterResponse,
+  PostConversationMessageRequest,
+  PostConversationMessageResponse,
   RevokeDeviceResponse,
   SetupCompanyRequest,
   SetupRepositoriesRequest,
@@ -64,6 +72,8 @@ import type {
   ShutdownInfoResponse,
   ShutdownResponse,
   StatusResponse,
+  StopConversationRequest,
+  StopConversationResponse,
   UsageResponse,
 } from "@aicoop/shared/api";
 import type { TaskStatus } from "../lib/labels.ts";
@@ -227,6 +237,21 @@ export function createApiClient(options: ApiClientOptions = {}) {
     askCeo: (id: string) => post<AskCeoResponse>(`/tasks/${seg(id)}/ask-ceo`, {}),
     // 5.8 の4 (8)・5.11 の4：CEO に頼む
     ceoMessage: (req: CeoMessageRequest) => post<CeoMessageResponse>("/ceo/messages", req),
+
+    // ---- 会話（5.17、5.8 の10・11。PC のブラウザだけ。中継からは 404） ----
+    conversationDirectory: () => get<ConversationDirectoryResponse>("/conversations/directory"),
+    listConversations: () => get<ListConversationsResponse>("/conversations?limit=500"),
+    createConversation: (req: CreateConversationRequest) =>
+      post<CreateConversationResponse>("/conversations", req),
+    getConversation: (id: string) => get<GetConversationResponse>(`/conversations/${seg(id)}`),
+    conversationMessages: (id: string, opts: { after?: string; limit?: number } = {}) =>
+      get<ListConversationMessagesResponse>(
+        `/conversations/${seg(id)}/messages${query({ after: opts.after, limit: opts.limit })}`,
+      ),
+    postConversationMessage: (id: string, req: PostConversationMessageRequest) =>
+      post<PostConversationMessageResponse>(`/conversations/${seg(id)}/messages`, req),
+    stopConversation: (id: string, req: StopConversationRequest = {}) =>
+      post<StopConversationResponse>(`/conversations/${seg(id)}/stop`, req),
 
     // ---- 保留・一時権限・承認（5.7、5.8 の3） ----
     listHolds: (statuses?: readonly HoldStatus[]) =>

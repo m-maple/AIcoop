@@ -94,6 +94,49 @@ describe("5.17 の1・9.2：会話を作る・読む（D-92・D-94）", () => {
   });
 });
 
+describe("5.8 の10・D-103：会話の相手の一覧（GET /conversations/directory）", () => {
+  it("部署（部屋にできるか・受け手）と AI の社員（役職・部署・CEO か・動かせるか・有効な許可の要約）を返す", async () => {
+    const res = await t.api({ path: "/conversations/directory" });
+    expect(res.status, res.text).toBe(200);
+    const groups = res.json.groups as { id: string; room: boolean; intake_member: string | null }[];
+    expect(groups.find((g) => g.id === "dev")).toMatchObject({
+      name: "開発部",
+      room: true,
+      intake_member: "dev-implementer",
+    });
+    expect(groups.find((g) => g.id === "ceo")?.room).toBe(false);
+    expect(groups.find((g) => g.id === "executives")?.room).toBe(false);
+    const members = res.json.members as {
+      member_id: string;
+      ceo: boolean;
+      manages: string | null;
+      group_id: string;
+      role_name: string;
+      permissions: { op: string; mode: string }[];
+    }[];
+    const ceo = members.find((m) => m.ceo);
+    expect(ceo?.member_id).toBe("ceo");
+    expect(members.filter((m) => m.ceo)).toHaveLength(1);
+    const impl = members.find((m) => m.member_id === "dev-implementer");
+    expect(impl).toMatchObject({ group_id: "dev", ceo: false, manages: null, runnable: true });
+    expect(impl?.permissions.length).toBeGreaterThan(0);
+    for (const p of impl?.permissions ?? []) {
+      expect(p.op).toMatch(/^[a-z0-9-]+\./);
+      expect(["allow", "hold"]).toContain(p.mode);
+    }
+    expect(members.find((m) => m.member_id === "mgr-dev")).toMatchObject({
+      group_id: "executives",
+      manages: "dev",
+    });
+    expect(res.json.ceo_member_id).toBe("ceo");
+  });
+
+  it("拒否：トークンがなければ 401", async () => {
+    const res = await apiRequest(t.daemon.port, { path: "/conversations/directory", token: null });
+    expect(res.status).toBe(401);
+  });
+});
+
 describe("5.17 の2：発言とターン（D-92）", () => {
   it("direct：発言は相手の社員のターン（chat・優先度0・スレッド chat-<会話ID>）になり、目的は発言そのもの", async () => {
     const c = (await create({ kind: "direct", member: "dev-implementer" })).json.conversation;

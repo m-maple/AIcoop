@@ -21,6 +21,7 @@ import {
   task,
   USAGE,
 } from "../testing/fixtures.ts";
+import { mockChatFetch } from "./mock-chat.ts";
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -47,6 +48,9 @@ export function mockFetch(): typeof fetch {
     const url = new URL(String(input), window.location.origin);
     const path = url.pathname.replace(/^\/api\/v1/, "");
     const method = init?.method ?? "GET";
+    // 5.17・5.8 の10・11：会話
+    const chat = mockChatFetch(method, path, url, JSON.parse(String(init?.body ?? "{}")));
+    if (chat !== null) return chat;
     // 5.8 の7・D-34：CEOに聞いて自動で進める
     const ask = /^\/tasks\/(t_[0-9A-Z]{26})\/ask-ceo$/.exec(path);
     if (ask !== null && method === "POST") {

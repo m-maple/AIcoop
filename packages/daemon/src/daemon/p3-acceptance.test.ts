@@ -351,6 +351,7 @@ describe("5.8 の2（P3：スマホ）・D-37：中継を通した端末の登�
     const id = created.json.conversation.id as string;
     for (const path of [
       "/conversations",
+      "/conversations/directory",
       `/conversations/${id}`,
       `/conversations/${id}/messages`,
       `/conversations/${id}/events`,

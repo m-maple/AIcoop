@@ -11,6 +11,7 @@
 import {
   type AuditActor,
   type CompanyConfig,
+  effectivePermissionsFor,
   isId,
   type ResolvedMember,
   resolveMember,
@@ -19,6 +20,7 @@ import {
 } from "@aicoop/shared";
 import {
   CONVERSATION_LIMITS,
+  type ConversationDirectoryResponse,
   type ConversationEvent,
   type ConversationMessageView,
   type ConversationParticipantView,
@@ -113,6 +115,8 @@ export interface ConversationService {
   list(limit: number): ConversationView[];
   create(req: CreateConversationRequest): ConversationView;
   get(id: string): GetConversationResponse;
+  /** 5.8 の10・D-103：会話の相手の一覧（部署と AI の社員） */
+  directory(now: Date): ConversationDirectoryResponse;
   messages(
     id: string,
     opts: { readonly after?: string; readonly limit: number },
@@ -562,6 +566,44 @@ export function createConversationService(
         conversation: toConversationView(db, conversation),
         participants: participants(conversation),
       };
+    },
+
+    directory(now) {
+      const config = options.config();
+      const groups = Object.entries(config.groups).map(([id, g]) => ({
+        id,
+        name: g.name,
+        box: g.box,
+        intake_member: g.intake_member ?? null,
+        room: !NO_ROOM_GROUPS.has(id),
+      }));
+      const members: ConversationDirectoryResponse["members"][number][] = [];
+      let ceoId: string | null = null;
+      for (const id of Object.keys(config.members)) {
+        const member = resolveMember(config, id);
+        if (member === undefined) continue;
+        const check = options.canRun(id);
+        const ceo = member.role.id === "ceo";
+        if (ceo && ceoId === null) ceoId = id;
+        // 有効な許可の要約：操作と重さだけ（一時権限・params の値は入れない。D-103）
+        const seen = new Map<string, "allow" | "hold">();
+        for (const p of effectivePermissionsFor(config, id, { now })) {
+          if (seen.get(p.op) !== "allow") seen.set(p.op, p.mode);
+        }
+        members.push({
+          member_id: id,
+          name: member.member.name,
+          role_id: member.role.id,
+          role_name: member.role.name,
+          group_id: member.group.id,
+          manages: member.member.manages ?? null,
+          ceo,
+          runnable: check.ok,
+          message: check.ok ? null : check.message,
+          permissions: [...seen].map(([op, mode]) => ({ op, mode })),
+        });
+      }
+      return { groups, members, ceo_member_id: ceoId };
     },
 
     messages(id, opts) {

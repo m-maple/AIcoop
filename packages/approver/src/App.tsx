@@ -12,10 +12,12 @@ import {
   useSyncExternalStore,
 } from "react";
 import { type ApiFailure, createApiClient } from "./api/client.ts";
+import { DetailsPane, Sidebar } from "./components/Desk.tsx";
 import { type ServerStopped, ServerStoppedScreen } from "./components/StopServer.tsx";
 import { ErrorBox } from "./components/ui.tsx";
 import { BoardProvider, useBoard } from "./lib/board-data.tsx";
 import { createSnapshotCache } from "./lib/cache.ts";
+import { ChatDataProvider } from "./lib/chat-data.tsx";
 import {
   AppContext,
   type AppContextValue,
@@ -23,12 +25,19 @@ import {
   type Session,
   useApp,
 } from "./lib/context.tsx";
+import { useWide } from "./lib/layout.ts";
 import { isLookingAtTab, UNSUPPORTED_NOTIFIER, useAttentionNotifications } from "./lib/notify.ts";
 import { PendingProvider, usePending } from "./lib/pending.tsx";
 import { toFailure } from "./lib/resource.ts";
 import { navigate, parseRoute, type Route, useRoute } from "./lib/router.ts";
 import { AuditScreen } from "./screens/AuditScreen.tsx";
 import { CeoScreen } from "./screens/CeoScreen.tsx";
+import {
+  ChatScreen,
+  ChatsScreen,
+  OfficeScreen,
+  TalkScreen,
+} from "./screens/ConversationScreen.tsx";
 import { DevicesScreen } from "./screens/DevicesScreen.tsx";
 import { GrantScreen } from "./screens/GrantScreen.tsx";
 import { HoldScreen } from "./screens/HoldScreen.tsx";
@@ -78,6 +87,9 @@ export function App({ deps, update = NO_UPDATES }: { deps: AppDeps; update?: Upd
   // 5.16 の2・D-76：設定の画面の「止める」のあとは、最後の画面だけを出し、制御サーバーを読まない
   const [stopped, setStopped] = useState<ServerStopped | null>(null);
   const cache = useMemo(() => createSnapshotCache(deps.storage), [deps.storage]);
+  const relay = deps.relay ?? null;
+  // 5.8 の10・D-100：幅の広い PC の画面だけ3列（スマホは幅にかかわらず今までの形）
+  const wide = useWide(deps.wideMedia, relay !== null);
 
   const api = useMemo(
     () =>
@@ -146,7 +158,10 @@ export function App({ deps, update = NO_UPDATES }: { deps: AppDeps; update?: Upd
       pollMs: deps.pollMs,
       hiddenPollMs: deps.pollMs === null ? null : (deps.hiddenPollMs ?? null),
       notifier: deps.notifier ?? UNSUPPORTED_NOTIFIER,
-      relay: deps.relay ?? null,
+      relay,
+      // 会話はスマホ（中継）からは使えない（5.17 の7）
+      openEvents: relay === null ? (deps.openEvents ?? null) : null,
+      wide,
       cache,
       storage: deps.storage,
       reachable,
@@ -165,7 +180,7 @@ export function App({ deps, update = NO_UPDATES }: { deps: AppDeps; update?: Upd
       endSession,
       serverStopped: setStopped,
     }),
-    [api, deps, cache, reachable, auth, endSession],
+    [api, deps, cache, reachable, auth, endSession, relay, wide],
   );
 
   const route = useRoute();
@@ -212,7 +227,7 @@ function Shell({
   update: UpdateSignal;
   onRetry: () => Promise<void>;
 }) {
-  const { passkeyless } = useApp();
+  const { passkeyless, wide, relay } = useApp();
   const mainRef = useRef<HTMLElement>(null);
   const routeKey = JSON.stringify(route);
   const first = useRef(true);
@@ -229,6 +244,15 @@ function Shell({
   }, [routeKey]);
 
   const signedIn = auth.kind === "logged_in" || auth.kind === "unreachable";
+
+  // 5.8 の10・D-100：幅の広い PC の画面で、道を付けずに開いたら社長室から（CEO がいなければホームへ移る）
+  const openedBare = useRef(/^#?\/?$/.test(window.location.hash));
+  useEffect(() => {
+    if (signedIn && wide && openedBare.current) {
+      openedBare.current = false;
+      navigate({ name: "office" });
+    }
+  }, [signedIn, wide]);
 
   let body: ReactNode;
   if (route.name === "local-login") {
@@ -257,6 +281,47 @@ function Shell({
     body = <RoutedScreen route={route} />;
   }
 
+  const footer = (
+    <footer className="footer">
+      <p>
+        {passkeyless
+          ? "AIcoop 承認 — 承認も却下も、確かめの窓で押したあと、PC の制御サーバーが確かめてから効きます。"
+          : auth.kind === "logged_in"
+            ? "AIcoop 承認 — 承認も却下も、この端末のパスキーで署名し、PC の制御サーバーが確かめてから効きます。"
+            : "AIcoop 承認 — 承認も却下も、PC の制御サーバーが確かめてから効きます。"}
+      </p>
+    </footer>
+  );
+
+  // 5.8 の10：PC の形（左のサイドバー・真ん中・右の詳細）
+  const desk = (
+    <div className="desk">
+      <button
+        type="button"
+        className="skip-link"
+        onClick={() => {
+          mainRef.current?.focus();
+        }}
+      >
+        本文へ移る
+      </button>
+      <Sidebar route={route} />
+      <div className="desk-main">
+        <Banners update={update} />
+        <main
+          id="main"
+          ref={mainRef}
+          tabIndex={-1}
+          className={chatRoute(route) ? "main-chat" : "main-page"}
+        >
+          {body}
+          {!chatRoute(route) && footer}
+        </main>
+      </div>
+      <DetailsPane route={route} />
+    </div>
+  );
+
   const content = (
     <>
       <button
@@ -274,36 +339,37 @@ function Shell({
       <main id="main" ref={mainRef} tabIndex={-1}>
         {body}
       </main>
-      <footer className="footer">
-        <p>
-          {passkeyless
-            ? "AIcoop 承認 — 承認も却下も、確かめの窓で押したあと、PC の制御サーバーが確かめてから効きます。"
-            : auth.kind === "logged_in"
-              ? "AIcoop 承認 — 承認も却下も、この端末のパスキーで署名し、PC の制御サーバーが確かめてから効きます。"
-              : "AIcoop 承認 — 承認も却下も、PC の制御サーバーが確かめてから効きます。"}
-        </p>
-      </footer>
+      {footer}
     </>
   );
 
-  return signedIn ? (
+  if (!signedIn) return content;
+  const inner = (
+    <>
+      <SetupGuide />
+      <AttentionNotifications />
+      {wide ? desk : content}
+    </>
+  );
+  return (
     <PendingProvider>
       <BoardProvider>
-        <SetupGuide />
-        <AttentionNotifications />
-        {content}
+        {relay === null ? <ChatDataProvider>{inner}</ChatDataProvider> : inner}
       </BoardProvider>
     </PendingProvider>
-  ) : (
-    content
   );
 }
 
 /**
- * 5.14 の3：ログインしたあと、準備が済んでいなければ準備の画面に案内する（開いてから1回だけ。
- * はじめの画面（ホーム・承認待ちの一覧）のときだけ。ほかの画面へのリンクで開いたときは、そのまま）。
+ * 5.14 の3・D-104：ログインしたあと、Claude へのログインが済んでいなければ準備の画面に案内する（開いてから
+ * 1回だけ。はじめの画面（ホーム・承認待ちの一覧・社長室）のときだけ。ほかの画面へのリンクで開いたときは、そのまま）。
  * 準備の確認は、ホームの分類（BoardProvider）が読んだものを使う。読めなければ案内しない
  */
+/** 会話の画面（真ん中を高さいっぱいに使う） */
+function chatRoute(route: Route): boolean {
+  return route.name === "office" || route.name === "chat" || route.name === "talk";
+}
+
 function SetupGuide() {
   const board = useBoard();
   const guided = useRef(false);
@@ -312,7 +378,12 @@ function SetupGuide() {
     if (setup === undefined || guided.current) return;
     guided.current = true;
     const first = parseRoute(window.location.hash).name;
-    if (!setup.ready && (first === "home" || first === "pending")) navigate({ name: "setup" });
+    // D-104：CEO と話すのに要るのは Claude へのログインだけ。ほかの段階はあとでよい
+    const claude = setup.steps.find((s) => s.id === "claude");
+    const needsLogin = claude !== undefined ? !claude.ok : !setup.ready;
+    if (needsLogin && (first === "home" || first === "pending" || first === "office")) {
+      navigate({ name: "setup" });
+    }
   }, [setup]);
   return null;
 }
@@ -407,6 +478,8 @@ const NAV_ITEMS: ReadonlyArray<{
   { href: "#/devices", label: "端末", match: ["devices"] },
   { href: "#/host-tools", label: "ホストの道具", match: ["host-tools"] },
   { href: "#/ceo", label: "CEO に頼む", match: ["ceo"] },
+  // 5.8 の10の1：狭い PC の画面にも会話を出す（スマホには出さない。会話の道は中継から 404）
+  { href: "#/chat", label: "会話", match: ["chats", "chat", "talk", "office"] },
   // 5.14 の3・4・5（PC のブラウザだけ）
   { href: "#/setup", label: "準備", match: ["setup"] },
   { href: "#/settings", label: "設定", match: ["settings"] },
@@ -418,6 +491,7 @@ const NAV_ITEMS: ReadonlyArray<{
 function Nav({ route }: { route: Route }) {
   const pending = usePending();
   const board = useBoard();
+  const app = useApp();
   const count = pending.ownerCount;
   // 5.8 の7：あなたの手が要るもの（判断待ち + 対応待ち）
   const attention = board.loading ? null : board.board.attention;
@@ -432,7 +506,9 @@ function Nav({ route }: { route: Route }) {
       <ul>
         {NAV_ITEMS.filter(
           // 5.8 の4 (8)：CEO がいない（A-4）・動かせないときは「CEO に頼む」を出さない（D-33）
-          (item) => item.href !== "#/ceo" || (board.status.data?.ceo ?? null) !== null,
+          (item) =>
+            (item.href !== "#/ceo" || (board.status.data?.ceo ?? null) !== null) &&
+            (item.href !== "#/chat" || app.relay === null),
         ).map((item) => {
           const current = item.match.includes(route.name);
           return (
@@ -492,6 +568,14 @@ function RoutedScreen({ route }: { route: Route }) {
       return <MemoryMemberScreen key={route.member} member={route.member} />;
     case "ceo":
       return <CeoScreen />;
+    case "office":
+      return <OfficeScreen />;
+    case "chats":
+      return <ChatsScreen />;
+    case "chat":
+      return <ChatScreen key={route.id} id={route.id} />;
+    case "talk":
+      return <TalkScreen key={`${route.target.kind}:${route.target.id}`} target={route.target} />;
     case "setup":
       return <SetupScreen />;
     case "settings":

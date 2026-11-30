@@ -118,6 +118,10 @@ export function SetupScreen() {
         AI 社員が動けるように、上から順に用意します。済んだものには「✓
         済み」が付きます。あとから何度でも、この画面を開き直せます。
       </p>
+      <p className="notice notice-ok">
+        CEO と話すのに要るのは Claude へのログインだけです。GitHub
+        と箱のイメージは、社員に開発などの仕事を頼むときまでに済ませれば大丈夫です。
+      </p>
       {data === undefined ? (
         setup.error !== undefined ? (
           <LoadFailed error={setup.error} what="準備の確認" />
@@ -294,7 +298,7 @@ function ClaudeLogin({
         で、AI 社員専用の場所にログインしたものを使います（オーナー個人の Claude Code
         のログインとは別です）。AIcoop はトークンを受け取りません。
       </p>
-      <LoginWindowButton target="claude" ok={ok} onCheck={onCheck} next="setup-github-heading" />
+      <LoginWindowButton target="claude" ok={ok} onCheck={onCheck} next={CLAUDE_DONE_ID} />
       {!ok && (
         <ol>
           <li>
@@ -334,7 +338,12 @@ type WindowState =
   | { readonly kind: "waiting"; readonly message: string }
   | { readonly kind: "manual"; readonly response: LoginTerminalResponse }
   | { readonly kind: "timeout" }
-  | { readonly kind: "failed"; readonly error: ApiFailure };
+  | { readonly kind: "failed"; readonly error: ApiFailure }
+  /** 窓でのログインが済んだ（Claude のときは、CEO と話せることを知らせる。D-104） */
+  | { readonly kind: "done" };
+
+/** Claude のログインが済んだ知らせの id（済んだらここへフォーカスを移す） */
+const CLAUDE_DONE_ID = "setup-claude-done";
 
 /**
  * D-105〜D-107：「ログインの窓を開く」。ログインそのものは窓の中の公式の Claude Code・gh がするので、
@@ -349,7 +358,7 @@ function LoginWindowButton({
   readonly target: "claude" | "github";
   readonly ok: boolean;
   readonly onCheck: () => void;
-  /** 済んだら移る見出しの id */
+  /** 済んだら移る先の id（Claude は済んだ知らせ、GitHub は次の段の見出し） */
   readonly next: string;
 }) {
   const app = useApp();
@@ -375,9 +384,12 @@ function LoginWindowButton({
 
   useEffect(() => {
     if (!waiting || !ok) return;
-    setState({ kind: "idle" });
-    document.getElementById(next)?.focus();
-  }, [waiting, ok, next]);
+    setState({ kind: "done" });
+  }, [waiting, ok]);
+
+  useEffect(() => {
+    if (state.kind === "done") document.getElementById(next)?.focus();
+  }, [state.kind, next]);
 
   const open = async () => {
     setState({ kind: "opening" });
@@ -391,7 +403,17 @@ function LoginWindowButton({
     }
   };
 
-  if (ok) return null;
+  if (ok) {
+    // D-104：CEO と話すのに要るのは Claude へのログインだけなので、済んだら社長室へ案内する
+    if (state.kind !== "done" || target !== "claude") return null;
+    return (
+      <p className="notice notice-ok" role="status" id={CLAUDE_DONE_ID} tabIndex={-1}>
+        <span aria-hidden="true">✓ </span>
+        Claude にログインしました。これで CEO と話せます：<a href="#/office">社長室で CEO と話す</a>
+        。GitHub と箱のイメージは、社員に仕事を頼むときまでに済ませれば大丈夫です。
+      </p>
+    );
+  }
   return (
     <div className="setup-sub">
       <button

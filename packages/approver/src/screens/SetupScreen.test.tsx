@@ -160,6 +160,31 @@ describe("5.14 の3：準備の画面", () => {
     expect(window.location.hash).toBe("#/pending");
   });
 
+  test("D-104：Claude へのログインが済んでいれば、GitHub・イメージが残っていても案内しない", async () => {
+    const { api } = setup({ hash: "#/pending", setup: setupResponse({}, ["claude"]) });
+    await waitFor(() => expect(api.count("GET /setup")).toBe(1));
+    // 読んだ結果で案内するかを決めるまで待つ（ホームの「準備が済んでいません」が出る）
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(window.location.hash).toBe("#/pending");
+  });
+
+  test("D-104：社長室で開いても、Claude へのログインがまだなら案内する", async () => {
+    setup({ hash: "#/office" });
+    await waitFor(() => expect(window.location.hash).toBe("#/setup"));
+  });
+
+  test("D-104：準備の画面に、CEO と話すのに要るのは Claude へのログインだけと書く", async () => {
+    setup();
+    expect(
+      await screen.findByText(/CEO と話すのに要るのは Claude へのログインだけです/),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/GitHub と箱のイメージは、社員に開発などの仕事を頼むときまでに/),
+    ).toBeTruthy();
+  });
+
   test("ほかの画面へのリンクで開いたときは、案内しない", async () => {
     const { api } = setup({ hash: "#/audit" });
     api.on("GET /audit", ok({ entries: [], next_after: null }));
@@ -242,7 +267,7 @@ describe("5.14 の3の2・D-105・D-107：ログインの窓を開く", () => {
     vi.useRealTimers();
   });
 
-  test("押すと本文 {} で窓を開くよう頼み、3秒ごとに確かめ直し、済んだら次の段（GitHub）の見出しへ移る", async () => {
+  test("押すと本文 {} で窓を開くよう頼み、3秒ごとに確かめ直し、済んだら CEO と話せることを知らせて社長室へ案内する（D-104）", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const { api } = setup();
     api.on("POST /setup/claude/login-terminal", ok(OPENED));
@@ -263,7 +288,11 @@ describe("5.14 の3の2・D-105・D-107：ログインの窓を開く", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(LOGIN_POLL_MS);
     });
-    await waitFor(() => expect(document.activeElement?.id).toBe("setup-github-heading"));
+    await waitFor(() => expect(document.activeElement?.id).toBe("setup-claude-done"));
+    const done = screen.getByText(/Claude にログインしました。これで CEO と話せます/);
+    expect(
+      within(done).getByRole("link", { name: "社長室で CEO と話す" }).getAttribute("href"),
+    ).toBe("#/office");
     expect(screen.queryByRole("button", { name: "ログインの窓を開く" })).toBeNull();
     const after = api.count("GET /setup");
     await act(async () => {

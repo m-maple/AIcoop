@@ -1,0 +1,392 @@
+/**
+ * 開発用（`?mock`）：会話（5.17、5.8 の10・11）の偽の API と SSE。本番のビルドには入らない。
+ *
+ * - 開発部の部屋と、実装AI との会話に、はじめから発言を入れておく（社長室は空：始め方の案内が出る）
+ * - 発言すると、宛先ごとにターンを作り、道具の行 → 返事の文 → 返事の発言 → 終わり、の順に SSE で流す
+ * - 「止める」で、動いているターンを取り消す
+ */
+import type {
+  ConversationEvent,
+  ConversationMessageView,
+  ConversationTurnView,
+  ConversationView,
+} from "@aicoop/shared/api";
+import type { EventSourceLike } from "../lib/conversation-events.ts";
+import { DIRECTORY, participant } from "../testing/fixtures.ts";
+
+type Listener = (e: { readonly data: string }) => void;
+
+let seq = 0;
+/** 作った順に並ぶ ID（Crockford の base32 の形） */
+function nextId(prefix: string): string {
+  seq++;
+  return `${prefix}_01JZ${String(seq).padStart(22, "0")}`;
+}
+
+const now = () => new Date().toISOString();
+
+interface Store {
+  conversations: ConversationView[];
+  messages: Map<string, ConversationMessageView[]>;
+  turns: Map<string, ConversationTurnView[]>;
+  sources: Map<string, Set<MockEventSource>>;
+}
+
+const store: Store = {
+  conversations: [],
+  messages: new Map(),
+  turns: new Map(),
+  sources: new Map(),
+};
+
+function addConversation(c: Omit<ConversationView, "thread" | "active_turns">): ConversationView {
+  const view: ConversationView = { ...c, thread: `chat-${c.id}`, active_turns: 0 };
+  store.conversations.push(view);
+  store.messages.set(c.id, []);
+  store.turns.set(c.id, []);
+  return view;
+}
+
+function addMessage(
+  m: Omit<ConversationMessageView, "id" | "created_at">,
+): ConversationMessageView {
+  const view: ConversationMessageView = { ...m, id: nextId("m"), created_at: now() };
+  store.messages.get(m.conversation_id)?.push(view);
+  const c = store.conversations.find((x) => x.id === m.conversation_id);
+  if (c !== undefined) Object.assign(c, { last_message_at: view.created_at });
+  emit(m.conversation_id, { event: "message", data: view });
+  return view;
+}
+
+function emit(conversationId: string, event: ConversationEvent): void {
+  for (const s of store.sources.get(conversationId) ?? []) s.dispatch(event.event, event.data);
+}
+
+function setTurn(
+  turn: ConversationTurnView,
+  over: Partial<ConversationTurnView>,
+): ConversationTurnView {
+  Object.assign(turn, over);
+  const c = store.conversations.find((x) => x.id === turn.conversation_id);
+  if (c !== undefined) {
+    const active = (store.turns.get(c.id) ?? []).filter(
+      (t) => !["done", "failed", "timeout", "cancelled", "done_without_report"].includes(t.status),
+    ).length;
+    Object.assign(c, { active_turns: active });
+  }
+  emit(turn.conversation_id, { event: "turn", data: { ...turn } });
+  return turn;
+}
+
+function seed() {
+  if (store.conversations.length > 0) return;
+  const room = addConversation({
+    id: nextId("v"),
+    kind: "room",
+    member_id: null,
+    group_id: "dev",
+    title: "開発部の部屋",
+    created_at: now(),
+    last_message_at: now(),
+  });
+  addMessage({
+    conversation_id: room.id,
+    author: "owner",
+    member_id: null,
+    body: "@dev-reviewer README の直しを見てもらえますか？",
+    to: ["dev-reviewer"],
+    reply_to: null,
+    task_id: null,
+  });
+  addMessage({
+    conversation_id: room.id,
+    author: "member",
+    member_id: "dev-reviewer",
+    body: [
+      "## 見たところ",
+      "",
+      "- 誤字が **2か所** あります（`README.md` の3行目と10行目）",
+      "- 手順の番号がずれています",
+      "",
+      "直し方の例：",
+      "",
+      "```sh",
+      "pnpm verify",
+      "```",
+      "",
+      "詳しくは [設計書の 5.17](https://github.com/raporapo/AIcoop/blob/main/docs/design.md) を見てください。",
+      "",
+      "> 外の文章に <img src=x onerror=alert(1)> のような HTML があっても、文字のまま出ます。",
+    ].join("\n"),
+    to: null,
+    reply_to: null,
+    task_id: nextId("t"),
+  });
+  const direct = addConversation({
+    id: nextId("v"),
+    kind: "direct",
+    member_id: "dev-implementer",
+    group_id: null,
+    title: "実装AIとの会話",
+    created_at: now(),
+    last_message_at: now(),
+  });
+  addMessage({
+    conversation_id: direct.id,
+    author: "owner",
+    member_id: null,
+    body: "テストが落ちている理由を調べて",
+    to: ["dev-implementer"],
+    reply_to: null,
+    task_id: null,
+  });
+  addMessage({
+    conversation_id: direct.id,
+    author: "system",
+    member_id: "dev-implementer",
+    body: "返事がないまま終わりました（取り消し）",
+    to: null,
+    reply_to: null,
+    task_id: nextId("t"),
+  });
+}
+
+/** 宛先：direct は相手、room は本文の @、なければ受け手 */
+function recipients(c: ConversationView, text: string): string[] {
+  if (c.kind === "direct") return c.member_id === null ? [] : [c.member_id];
+  const inRoom = DIRECTORY.members.filter((m) => m.group_id === c.group_id).map((m) => m.member_id);
+  const named = [...text.matchAll(/(?:^|\s)@([a-z0-9-]+)/g)]
+    .map((m) => m[1] ?? "")
+    .filter((id) => inRoom.includes(id));
+  if (named.length > 0) return [...new Set(named)].slice(0, 5);
+  const intake = DIRECTORY.groups.find((g) => g.id === c.group_id)?.intake_member;
+  return intake === undefined || intake === null ? [] : [intake];
+}
+
+const timers = new Map<string, ReturnType<typeof setTimeout>[]>();
+
+/** ターンを少しずつ進める（道具 → 返事の文 → 返事 → 終わり） */
+function play(turn: ConversationTurnView, text: string) {
+  const name = participant(turn.member_id).name;
+  const base = {
+    conversation_id: turn.conversation_id,
+    task_id: turn.task_id,
+    member_id: turn.member_id,
+  };
+  const steps: [number, () => void][] = [
+    [600, () => setTurn(turn, { status: "running", started_at: now() })],
+    [
+      1400,
+      () =>
+        emit(turn.conversation_id, {
+          event: "tool",
+          data: { ...base, name: "Read", summary: "README.md" },
+        }),
+    ],
+    [
+      2400,
+      () =>
+        emit(turn.conversation_id, {
+          event: "tool",
+          data: { ...base, name: "Bash", summary: "pnpm verify" },
+        }),
+    ],
+    [
+      3600,
+      () =>
+        emit(turn.conversation_id, {
+          event: "text",
+          data: { ...base, text: "README と設定を読みました。いまの形を **まとめています**…" },
+        }),
+    ],
+    [
+      5200,
+      () =>
+        addMessage({
+          conversation_id: turn.conversation_id,
+          author: "member",
+          member_id: turn.member_id,
+          body: `${name}です。「${Array.from(text).slice(0, 40).join("")}」について：\n\n1. いまの状態を確かめました\n2. 次にやることを決めましょう\n\n- 部署：開発部・営業部\n- 社員：${DIRECTORY.members.length}人\n\n必要なら \`aicoop check\` も見てください。`,
+          to: null,
+          reply_to: turn.message_id,
+          task_id: turn.task_id,
+        }),
+    ],
+    [5300, () => setTurn(turn, { status: "done", ended_at: now() })],
+  ];
+  timers.set(
+    turn.task_id,
+    steps.map(([ms, f]) => setTimeout(f, ms)),
+  );
+}
+
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+/** 会話の道なら応答、そうでなければ null */
+export function mockChatFetch(
+  method: string,
+  path: string,
+  url: URL,
+  body: unknown,
+): Response | null {
+  if (!path.startsWith("/conversations")) return null;
+  seed();
+  if (method === "GET" && path === "/conversations/directory") return json(200, DIRECTORY);
+  if (path === "/conversations") {
+    if (method === "GET") {
+      const list = [...store.conversations].sort((a, b) =>
+        a.last_message_at < b.last_message_at ? 1 : -1,
+      );
+      return json(200, { conversations: list });
+    }
+    const req = body as { kind?: string; member?: string; group?: string; title?: string };
+    const member = DIRECTORY.members.find((m) => m.member_id === req.member);
+    const group = DIRECTORY.groups.find((g) => g.id === req.group && g.room);
+    if (req.kind === "direct" && member !== undefined) {
+      const c = addConversation({
+        id: nextId("v"),
+        kind: "direct",
+        member_id: member.member_id,
+        group_id: null,
+        title: req.title ?? `${member.name}との会話`,
+        created_at: now(),
+        last_message_at: now(),
+      });
+      return json(201, { conversation: c });
+    }
+    if (req.kind === "room" && group !== undefined) {
+      const c = addConversation({
+        id: nextId("v"),
+        kind: "room",
+        member_id: null,
+        group_id: group.id,
+        title: req.title ?? `${group.name}の部屋`,
+        created_at: now(),
+        last_message_at: now(),
+      });
+      return json(201, { conversation: c });
+    }
+    return json(422, { error: "unknown_member", message: "その相手とは話せません" });
+  }
+  const m = /^\/conversations\/(v_[0-9A-Z]+)(\/messages|\/stop)?$/.exec(path);
+  const c = m === null ? undefined : store.conversations.find((x) => x.id === m[1]);
+  if (m === null || c === undefined)
+    return json(404, { error: "not_found", message: "その会話はありません" });
+  if (m[2] === undefined) {
+    const participants =
+      c.kind === "direct"
+        ? [participant(c.member_id ?? "")]
+        : DIRECTORY.members
+            .filter((x) => x.group_id === c.group_id)
+            .map((x) => participant(x.member_id));
+    return json(200, { conversation: c, participants });
+  }
+  if (m[2] === "/messages" && method === "GET") {
+    const after = url.searchParams.get("after");
+    const messages = (store.messages.get(c.id) ?? []).filter((x) => after === null || x.id > after);
+    const ids = new Set(messages.map((x) => x.id));
+    return json(200, {
+      messages,
+      turns: (store.turns.get(c.id) ?? []).filter((t) => ids.has(t.message_id)),
+    });
+  }
+  if (m[2] === "/messages") {
+    const text = String((body as { text?: unknown }).text ?? "");
+    const to = recipients(c, text);
+    if (to.length === 0)
+      return json(422, { error: "unknown_member", message: "宛先が決まりません" });
+    const message = addMessage({
+      conversation_id: c.id,
+      author: "owner",
+      member_id: null,
+      body: text,
+      to,
+      reply_to: null,
+      task_id: null,
+    });
+    const turns = to.map((memberId) => {
+      const turn: ConversationTurnView = {
+        task_id: nextId("t"),
+        conversation_id: c.id,
+        message_id: message.id,
+        member_id: memberId,
+        status: "queued",
+        error: null,
+        created_at: now(),
+        started_at: null,
+        ended_at: null,
+      };
+      store.turns.get(c.id)?.push(turn);
+      setTurn(turn, {});
+      play(turn, text);
+      return { ...turn };
+    });
+    return json(201, { message, turns });
+  }
+  // 止める
+  const taskId = (body as { task_id?: string }).task_id;
+  const cancelled: string[] = [];
+  for (const t of store.turns.get(c.id) ?? []) {
+    if (
+      (taskId === undefined || t.task_id === taskId) &&
+      ["queued", "starting", "running"].includes(t.status)
+    ) {
+      for (const timer of timers.get(t.task_id) ?? []) clearTimeout(timer);
+      setTurn(t, { status: "cancelled", ended_at: now() });
+      addMessage({
+        conversation_id: c.id,
+        author: "system",
+        member_id: t.member_id,
+        body: "返事がないまま終わりました（取り消し）",
+        to: null,
+        reply_to: t.message_id,
+        task_id: t.task_id,
+      });
+      cancelled.push(t.task_id);
+    }
+  }
+  return json(200, { cancelled });
+}
+
+class MockEventSource implements EventSourceLike {
+  onopen: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  private readonly listeners = new Map<string, Listener[]>();
+  private readonly conversationId: string;
+
+  constructor(url: string) {
+    const u = new URL(url, window.location.origin);
+    const m = /\/conversations\/([^/]+)\/events$/.exec(u.pathname);
+    this.conversationId = m?.[1] ?? "";
+    const set = store.sources.get(this.conversationId) ?? new Set();
+    set.add(this);
+    store.sources.set(this.conversationId, set);
+    const after = u.searchParams.get("after");
+    setTimeout(() => {
+      this.onopen?.();
+      if (after === null) return;
+      for (const msg of store.messages.get(this.conversationId) ?? []) {
+        if (msg.id > after) this.dispatch("message", msg);
+      }
+    }, 50);
+  }
+
+  addEventListener(type: string, listener: Listener): void {
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
+  }
+
+  dispatch(type: string, data: unknown): void {
+    for (const l of this.listeners.get(type) ?? []) l({ data: JSON.stringify(data) });
+  }
+
+  close(): void {
+    store.sources.get(this.conversationId)?.delete(this);
+  }
+}
+
+export const mockOpenEvents = (url: string): EventSourceLike => new MockEventSource(url);
