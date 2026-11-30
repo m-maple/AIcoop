@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { COMPANY_ID_PATTERN } from "@aicoop/shared";
+import { COMPANY_ID_PATTERN, loadConfig } from "@aicoop/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 import { createTestCli, type TestCli } from "../testing/harness.ts";
@@ -42,8 +42,8 @@ describe("9.1 aicoop init：雛形と .gitignore を作り、company.id を発�
     expect(company.name).toBe("サンプル商会");
   });
 
-  it("終わったら「次にすること」を番号つきで案内する", async () => {
-    const r = await cli.run(["init"]);
+  it("例の会社（--template sample）では、終わったら「次にすること」を番号つきで案内する", async () => {
+    const r = await cli.run(["init", "--template", "sample"]);
     expect(r.stdout).toContain("次にすること");
     const steps = [
       "your-org",
@@ -130,6 +130,48 @@ describe("9.1 aicoop init：雛形と .gitignore を作り、company.id を発�
   it.skipIf(process.platform === "win32")("作った home は自分だけが入れる（0700）", async () => {
     await cli.run(["init"]);
     expect(statSync(cli.home).mode & 0o777).toBe(0o700);
+  });
+});
+
+describe("D-99：aicoop init の既定は CEO だけの会社", () => {
+  it("部署 ceo・役職 ceo・社員 ceo だけを作り、例の部署・役職のプロンプトは作らない。設定として読める", async () => {
+    const r = await cli.run(["init"]);
+    expect(r.code, r.stderr).toBe(0);
+    const yaml = (name: string) => parseYaml(readFileSync(join(cli.home, name), "utf8"));
+    expect(Object.keys(yaml("groups.yaml").groups)).toEqual(["ceo"]);
+    expect(Object.keys(yaml("roles.yaml").roles)).toEqual(["ceo"]);
+    expect(yaml("members.yaml").members).toEqual({
+      ceo: { name: "CEO AI", group: "ceo", role: "ceo" },
+    });
+    expect(yaml("triggers.yaml").triggers).toEqual([]);
+    expect(existsSync(join(cli.home, "prompts", "roles", "ceo.md"))).toBe(true);
+    expect(existsSync(join(cli.home, "prompts", "roles", "implementer.md"))).toBe(false);
+    expect(existsSync(join(cli.home, "prompts", "groups"))).toBe(false);
+    expect(existsSync(join(cli.home, "role-templates.yaml"))).toBe(false);
+    const loaded = loadConfig(cli.home, { checkSecretsMode: false });
+    expect(loaded.ok, JSON.stringify(loaded.ok ? [] : loaded.issues)).toBe(true);
+  });
+
+  it("雛形の ceo.md に、オーナーと話しながら会社を作ること・案は承認まで効かないことが書いてある", async () => {
+    await cli.run(["init"]);
+    const md = readFileSync(join(cli.home, "prompts", "roles", "ceo.md"), "utf8");
+    expect(md).toContain("propose_org_change");
+    expect(md).toContain("get_org");
+    expect(md).toContain("オーナーが承認するまで何も変えません");
+  });
+
+  it("次にすることに、CEO と話して会社を作ることを出す", async () => {
+    const r = await cli.run(["init"]);
+    expect(r.stdout).toContain("いまは CEO だけです");
+    expect(r.stdout).toContain("aicoop login");
+    expect(r.stdout).toContain("aicoop ceo");
+    expect(r.stdout).not.toContain("your-org");
+  });
+
+  it("--template に知らない値を書けば使い方の誤り（終了コード 2、何も作らない）", async () => {
+    const r = await cli.run(["init", "--template", "big"]);
+    expect(r.code).toBe(2);
+    expect(existsSync(join(cli.home, "aicoop.yaml"))).toBe(false);
   });
 });
 

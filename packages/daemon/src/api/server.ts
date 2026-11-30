@@ -42,6 +42,7 @@ import { cancelTask, createTask, getTask, InvalidTaskTransitionError } from "../
 import { getUsageState, type UsageState } from "../db/usage.ts";
 import type { HostToolInfo, HostToolManager } from "../host-tools/manager.ts";
 import { MemoryHistory } from "../memory/history.ts";
+import type { OrgService } from "../org/service.ts";
 import type { AicoopPaths } from "../paths.ts";
 import { RelayError, type RelayService } from "../relay/service.ts";
 import type { RunHandle } from "../run/types.ts";
@@ -84,6 +85,7 @@ import { protectedApprovalRoutes, publicApprovalRoutes } from "./routes/approval
 import { registerConversationRoutes } from "./routes/conversations.ts";
 import { registerHoldRoutes } from "./routes/holds.ts";
 import { registerMemoryRoutes } from "./routes/memory.ts";
+import { orgRoutes } from "./routes/org.ts";
 import { settingsRoutes } from "./routes/settings.ts";
 import { setupRoutes } from "./routes/setup.ts";
 
@@ -150,6 +152,8 @@ export interface ApiControl {
   readonly memoryHistory?: MemoryHistory;
   /** 会話（5.17） */
   readonly conversations: ConversationService;
+  /** 組織（5.15・5.11 の7）。なければ組織の道は 404 */
+  readonly org?: OrgService;
   /** 会話の SSE のコメントの行の間隔（ミリ秒。テストで短くする） */
   readonly conversationPingMs?: number;
 }
@@ -406,7 +410,7 @@ export function createApiApp(control: ApiControl): Hono {
     await next();
   });
 
-  // 2. 本文の上限（設定の画面の変更 POST /config/changes だけ 1 MiB。ほかは 64 KiB）
+  // 2. 本文の上限（設定の画面の変更 POST /config/changes と組織の変更 POST /org/changes だけ 1 MiB。ほかは 64 KiB）
   const limitOf = (maxSize: number) =>
     bodyLimit({
       maxSize,
@@ -424,7 +428,8 @@ export function createApiApp(control: ApiControl): Hono {
   const defaultLimit = limitOf(MAX_BODY_BYTES);
   const configChangeLimit = limitOf(MAX_CONFIG_CHANGE_BODY_BYTES);
   app.use("*", (c, next) =>
-    c.req.method === "POST" && c.req.path === `${API_PREFIX}/config/changes`
+    c.req.method === "POST" &&
+    (c.req.path === `${API_PREFIX}/config/changes` || c.req.path === `${API_PREFIX}/org/changes`)
       ? configChangeLimit(c, next)
       : defaultLimit(c, next),
   );
@@ -841,6 +846,9 @@ export function createApiApp(control: ApiControl): Hono {
 
   // 準備の画面（5.14 の3）。PC のブラウザのセッションだけ（requireLocalSession）
   api.route("/", setupRoutes({ setup: control.setup, logger }));
+
+  // 組織（5.15・5.11 の7、D-97）。PC のブラウザのセッションだけ（requireLocalSession）
+  if (control.org !== undefined) api.route("/", orgRoutes({ org: control.org, logger }));
 
   // 会話（5.17）。CLI の Bearer と PC のブラウザのセッションだけ（中継は 404。D-93）
   registerConversationRoutes(api, {

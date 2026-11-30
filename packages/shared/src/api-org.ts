@@ -1,0 +1,335 @@
+/**
+ * ローカルHTTP API の形のうち、組織（5.15・5.11 の7、D-64〜D-66・D-73・D-96〜D-99）。
+ * `@aicoop/shared/api` から出す（承認アプリからも読むので、型と定数だけにする）。
+ *
+ * 道：`GET /org`、`POST /org/changes`、`GET /org/proposals?status=`、`GET /org/proposals/{id}`。
+ * どれも PC のブラウザのセッションだけ（Bearer は 401、中継は 404）。
+ * CEO の提案の承認・却下は `POST /approvals/intent`（`type: "org_change"`、`id` は提案の ID）から。
+ */
+import type { BoxKind } from "./box.ts";
+import type { ConfigIssue } from "./config-issue.ts";
+
+/** 操作のタグ（6.7） */
+export type OrgOperationTag = "reads_external" | "reads_internal" | "sends_external";
+
+/** 許可項目（groups.yaml の `ceiling`・roles.yaml の `allow`。6.3） */
+export interface OrgPermissionItem {
+  /** `<service>.<operation>` */
+  readonly op: string;
+  /** 書かなければ allow */
+  readonly mode?: "allow" | "hold";
+  /** パラメーターごとの glob。書かなければ制限なし（⚠） */
+  readonly params?: Readonly<Record<string, readonly string[]>>;
+}
+
+/** 採用（5.15 の2）。`intake: true` なら、その部署の受け手にする */
+export interface OrgHireChange {
+  readonly type: "hire";
+  readonly member: string;
+  readonly name: string;
+  readonly group: string;
+  readonly role: string;
+  /** 指示書（`prompts/members/<member>.md`。8000文字まで） */
+  readonly instructions?: string;
+  readonly intake?: true;
+}
+
+/** 解雇（5.15 の2） */
+export interface OrgFireChange {
+  readonly type: "fire";
+  readonly member: string;
+}
+
+/** 異動・変更（5.15 の2）。書いたものだけを変える。`instructions: null` は指示書を消す */
+export interface OrgUpdateChange {
+  readonly type: "update";
+  readonly member: string;
+  readonly name?: string;
+  readonly group?: string;
+  readonly role?: string;
+  readonly instructions?: string | null;
+  readonly intake?: true;
+}
+
+/** 部署の項目（groups.yaml と同じ名前。6.3）。`box` は srt か vm（none は選べない） */
+export interface OrgGroupFields {
+  readonly name?: string;
+  readonly box?: "srt" | "vm";
+  readonly memory_mib?: number;
+  readonly cpus?: number;
+  readonly packages?: readonly string[];
+  /** その部署の社員。`null` は受け手を消す */
+  readonly intake_member?: string | null;
+  /** 自分・executives・ceo は書けない（D-46） */
+  readonly can_request?: readonly string[];
+  readonly ceiling?: readonly OrgPermissionItem[];
+}
+
+export interface OrgGroupCreateChange extends OrgGroupFields {
+  readonly type: "group_create";
+  readonly group: string;
+  readonly name: string;
+}
+
+export interface OrgGroupUpdateChange extends OrgGroupFields {
+  readonly type: "group_update";
+  readonly group: string;
+}
+
+/** 部署を消す（オーナーのフォームだけ） */
+export interface OrgGroupDeleteChange {
+  readonly type: "group_delete";
+  readonly group: string;
+}
+
+/** 役職の項目（roles.yaml と同じ名前。6.4）。`instructions` はやり方の md（8000文字まで） */
+export interface OrgRoleFields {
+  readonly name?: string;
+  readonly model?: string;
+  readonly max_turns?: number;
+  readonly allow?: readonly OrgPermissionItem[];
+  /** `generate_image`、`<上流のID>.<道具名>`、`<上流のID>.*` */
+  readonly tools?: readonly string[];
+  /** `skills/` のフォルダ名 */
+  readonly skills?: readonly string[];
+  readonly instructions?: string;
+}
+
+export interface OrgRoleCreateChange extends OrgRoleFields {
+  readonly type: "role_create";
+  readonly role: string;
+  readonly name: string;
+  /** 新しい役職では、やり方の md は必須（社員が使う役職は md が要る） */
+  readonly instructions: string;
+}
+
+export interface OrgRoleUpdateChange extends OrgRoleFields {
+  readonly type: "role_update";
+  readonly role: string;
+}
+
+/** 役職を消す（オーナーのフォームだけ） */
+export interface OrgRoleDeleteChange {
+  readonly type: "role_delete";
+  readonly role: string;
+}
+
+/** 組織の変更の1つ（D-97）。CEO の提案とオーナーのフォームで同じ形 */
+export type OrgChange =
+  | OrgHireChange
+  | OrgFireChange
+  | OrgUpdateChange
+  | OrgGroupCreateChange
+  | OrgGroupUpdateChange
+  | OrgGroupDeleteChange
+  | OrgRoleCreateChange
+  | OrgRoleUpdateChange
+  | OrgRoleDeleteChange;
+
+export type OrgChangeType = OrgChange["type"];
+
+/** 組織の変更・提案の上限（5.11 の7・5.15 の2） */
+export const ORG_LIMITS = {
+  /** 1組の変更の数 */
+  changes: 10,
+  reasonChars: 2000,
+  nameChars: 60,
+  /** 指示書・やり方の md の文字数 */
+  instructionsChars: 8000,
+  /** 1回の実行で CEO が出せる案 */
+  proposalsPerRun: 3,
+  /** 会社で承認を待つ案 */
+  pendingProposals: 5,
+  /** 案の期限（時間） */
+  proposalHours: 72,
+} as const;
+
+/** 有効な許可の1項目（5.2.4 の E(m)） */
+export interface OrgEffectivePermissionView {
+  readonly op: string;
+  readonly mode: "allow" | "hold";
+  /** パラメーターごとの glob の一覧（どの一覧にも一致する値だけが通る） */
+  readonly params: Readonly<Record<string, readonly (readonly string[])[]>>;
+  /** パラメーターの制限がない（⚠ この操作のすべてに効く） */
+  readonly unrestricted: boolean;
+  readonly tags: readonly OrgOperationTag[];
+  /** 役職の allow から（role）か、一時権限から（grant） */
+  readonly source: "role" | "grant";
+}
+
+/** 1人の社員の、有効な許可の前後（増える操作を先に。D-96） */
+export interface OrgPermissionDelta {
+  readonly member_id: string;
+  readonly member_name: string;
+  /** 新しく使えるようになる操作 */
+  readonly added: readonly OrgEffectivePermissionView[];
+  /** 制限・mode が変わる操作 */
+  readonly changed: ReadonlyArray<{
+    readonly op: string;
+    readonly before: readonly OrgEffectivePermissionView[];
+    readonly after: readonly OrgEffectivePermissionView[];
+  }>;
+  /** 使えなくなる操作 */
+  readonly removed: readonly OrgEffectivePermissionView[];
+}
+
+/** 変わる項目の前後（値は JSON。なかったもの・消えるものは null） */
+export interface OrgFieldDelta {
+  readonly key: string;
+  readonly before: unknown;
+  readonly after: unknown;
+}
+
+export interface OrgChangeSummaryItem {
+  readonly type: OrgChangeType;
+  readonly target_kind: "member" | "group" | "role";
+  readonly target: string;
+  readonly fields: readonly OrgFieldDelta[];
+  /** 指示書・やり方の md の前後（全文。変えるときだけ） */
+  readonly instructions?: {
+    /** `prompts/` からの相対パス */
+    readonly path: string;
+    readonly before: string | null;
+    readonly after: string | null;
+  };
+}
+
+/** 組織の変更の要約（5.15 の3・7の6、D-65・D-96） */
+export interface OrgChangeSummary {
+  /** ⚠ を付けて先に見せる文（増える操作・制限のない許可・外へ送る操作・新しい W-002） */
+  readonly alerts: readonly string[];
+  readonly changes: readonly OrgChangeSummaryItem[];
+  /** 影響を受ける社員ごとの有効な許可の前後（増える操作がある社員を先に） */
+  readonly permissions: readonly OrgPermissionDelta[];
+  /** 変更で新しく出る警告（W-001〜W-003） */
+  readonly new_warnings: readonly ConfigIssue[];
+}
+
+export type OrgProposalStatus = "pending_owner" | "applied" | "rejected" | "expired" | "stale";
+
+/** CEO の組織の提案（7.2 の org_proposals。`GET /org/proposals`） */
+export interface OrgProposalView {
+  readonly id: string;
+  readonly status: OrgProposalStatus;
+  /** 提案の理由（CEO が書いた文。そう分かるように出す） */
+  readonly reason: string;
+  readonly changes: readonly OrgChange[];
+  readonly summary: OrgChangeSummary;
+  readonly task_id: string;
+  readonly run_id: string | null;
+  /** 案を出した会話（D-98） */
+  readonly conversation_id: string | null;
+  readonly created_at: string;
+  readonly expires_at: string;
+  readonly decided_at: string | null;
+  readonly decided_by: string | null;
+}
+
+/** `GET /org/proposals?status=<状態,状態>`（新しい順、200件まで） */
+export interface ListOrgProposalsResponse {
+  readonly proposals: readonly OrgProposalView[];
+}
+
+/** 承認の対象 `org_change` の要約（`summary_sha256` のもと） */
+export interface OrgProposalApprovalSummary {
+  readonly proposal_id: string;
+  readonly reason: string;
+  readonly summary: OrgChangeSummary;
+}
+
+/** `POST /org/changes`（オーナーのフォーム）。応答は `CreateConfigChangeResponse`（`summary.org` つき） */
+export interface CreateOrgChangeRequest {
+  readonly changes: readonly OrgChange[];
+}
+
+export interface OrgGroupView {
+  readonly id: string;
+  readonly name: string;
+  readonly box: BoxKind;
+  readonly memory_mib: number;
+  readonly cpus: number;
+  readonly packages: readonly string[];
+  readonly intake_member: string | null;
+  readonly can_request: readonly string[];
+  readonly ceiling: readonly OrgPermissionItem[];
+  /** 担当の部長 */
+  readonly manager: string | null;
+  /** 所属する AI の社員 */
+  readonly members: readonly string[];
+  /** ceo・executives（消せない。名前などだけ変えられる） */
+  readonly protected: boolean;
+}
+
+export interface OrgRoleView {
+  readonly id: string;
+  readonly name: string;
+  readonly model: string;
+  readonly max_turns: number;
+  /** やり方の md（`prompts/` からの相対パス） */
+  readonly prompt: string;
+  readonly has_instructions: boolean;
+  readonly allow: readonly OrgPermissionItem[];
+  readonly tools: readonly string[];
+  readonly skills: readonly string[];
+  /** ceo・manager（消せない） */
+  readonly protected: boolean;
+  /** この役職の社員 */
+  readonly members: readonly string[];
+}
+
+export interface OrgMemberView {
+  readonly id: string;
+  readonly kind: "ai" | "human";
+  readonly name: string;
+  readonly group: string | null;
+  readonly role: string | null;
+  readonly manages: string | null;
+  /** 指示書（`prompts/members/<id>.md` か、members.yaml の prompt）があるか */
+  readonly has_instructions: boolean;
+  /** CEO の提案で対象にできるか（D-64） */
+  readonly ceo_can_change: boolean;
+  /** オーナーのフォームで対象にできるか（D-73・D-97） */
+  readonly owner_can_change: boolean;
+  /** 有効な許可（5.2.4 の E(m)。人間の社員は空） */
+  readonly permissions: readonly OrgEffectivePermissionView[];
+  /** この社員にかかわる警告（W-001〜W-003） */
+  readonly warnings: readonly ConfigIssue[];
+}
+
+export interface OrgTriggerView {
+  readonly id: string;
+  readonly type: string;
+  readonly member: string;
+  readonly enabled: boolean;
+}
+
+/** サービスの操作（フォームの選択肢） */
+export interface OrgOperationView {
+  /** `<service>.<operation>` */
+  readonly op: string;
+  readonly service: string;
+  /** パスのパラメーター（`params` に glob を書ける名前） */
+  readonly path_params: readonly string[];
+  readonly tags: readonly OrgOperationTag[];
+}
+
+export interface OrgCatalogView {
+  readonly operations: readonly OrgOperationView[];
+  /** `skills/` のフォルダ名 */
+  readonly skills: readonly string[];
+  /** 上流MCP の ID（`tools` に `<ID>.*` などで書ける） */
+  readonly upstream: readonly string[];
+  /** ホストの道具の ID */
+  readonly host_tools: readonly string[];
+}
+
+/** `GET /org`（組織図とフォームの選択肢。5.15 の1） */
+export interface OrgResponse {
+  readonly groups: readonly OrgGroupView[];
+  readonly roles: readonly OrgRoleView[];
+  readonly members: readonly OrgMemberView[];
+  readonly triggers: readonly OrgTriggerView[];
+  readonly catalog: OrgCatalogView;
+  /** 承認を待つ CEO の提案の数 */
+  readonly pending_proposals: number;
+}

@@ -1,0 +1,189 @@
+/**
+ * 組織図（5.15 の1、`GET /org`）と、CEO の `get_org`（D-99）のもとになる形。純粋な関数。
+ *
+ * 有効な許可は、資格プロキシの判定と同じ `effectivePermissionsFor`（5.2.4 の E(m)）で求める。
+ * 資格の中身・資格の ID は含めない（サービスの操作の一覧だけ）。
+ */
+import type {
+  OrgCatalogView,
+  OrgGroupView,
+  OrgMemberView,
+  OrgOperationTag,
+  OrgPermissionItem,
+  OrgResponse,
+  OrgRoleView,
+} from "../api-org.ts";
+import {
+  type CompanyConfig,
+  effectivePermissionsFor,
+  managerOf,
+  membersOfGroup,
+  promptFilesFor,
+  resolveMember,
+} from "../config/company.ts";
+import type { ConfigIssue } from "../config-issue.ts";
+import type { GrantInput, PermissionItem } from "../permission.ts";
+import { rolePromptPath } from "./render.ts";
+import {
+  CEO_GROUP,
+  CEO_ROLE,
+  EXECUTIVES_GROUP,
+  MANAGER_ROLE,
+  PROTECTED_GROUPS,
+  PROTECTED_ROLES,
+} from "./scope.ts";
+import { permissionView } from "./summary.ts";
+
+export interface OrgViewOptions {
+  readonly warnings: readonly ConfigIssue[];
+  /** `skills/` のフォルダ名 */
+  readonly skills: readonly string[];
+  /** 承認を待つ CEO の提案の数 */
+  readonly pendingProposals: number;
+  /** 社員ごとの一時権限（有効な許可に重ねる。なければ役職の許可だけ） */
+  readonly grants?: (memberId: string) => readonly GrantInput[];
+  readonly now: Date;
+}
+
+const items = (list: readonly PermissionItem[]): OrgPermissionItem[] =>
+  list.map((i) => ({
+    op: i.op,
+    mode: i.mode,
+    ...(i.params !== undefined && { params: i.params }),
+  }));
+
+/** その社員にかかわる警告（W-001 は役職と社員、W-002・W-003 は部署） */
+export function warningsForMember(
+  warnings: readonly ConfigIssue[],
+  memberId: string,
+  roleId: string,
+  groupId: string,
+): ConfigIssue[] {
+  return warnings.filter((w) => {
+    const path = w.path ?? "";
+    if (w.code === "W-001")
+      return path.startsWith(`roles.${roleId}.`) && w.message.includes(memberId);
+    if (w.code === "W-002") return path === `groups.${groupId}`;
+    if (w.code === "W-003") return path.startsWith(`groups.${groupId}.`);
+    return false;
+  });
+}
+
+export function orgCatalog(config: CompanyConfig, skills: readonly string[]): OrgCatalogView {
+  const operations = config.catalog.services.flatMap((s) =>
+    s.operations.map((o) => ({
+      op: o.id,
+      service: s.id,
+      path_params: [
+        ...new Set(
+          o.matchers.flatMap((m) =>
+            [...m.pattern.source.matchAll(/\{([a-z][a-z0-9_]*)\}/g)].map((x) => x[1] as string),
+          ),
+        ),
+      ],
+      tags: [...o.tags] as OrgOperationTag[],
+    })),
+  );
+  return {
+    operations,
+    skills: [...skills].sort(),
+    upstream: Object.keys(config.mcpServers).sort(),
+    host_tools: Object.keys(config.hostTools ?? {}).sort(),
+  };
+}
+
+export function buildOrgView(config: CompanyConfig, opts: OrgViewOptions): OrgResponse {
+  const groups: OrgGroupView[] = Object.entries(config.groups).map(([id, g]) => ({
+    id,
+    name: g.name,
+    box: g.box,
+    memory_mib: g.memory_mib,
+    cpus: g.cpus,
+    packages: [...g.packages],
+    intake_member: g.intake_member ?? null,
+    can_request: [...g.can_request],
+    ceiling: items(g.ceiling),
+    manager: managerOf(config, id) ?? null,
+    members:
+      id === EXECUTIVES_GROUP
+        ? Object.entries(config.members)
+            .filter(([, m]) => m.kind === "ai" && m.role === MANAGER_ROLE)
+            .map(([mid]) => mid)
+        : membersOfGroup(config, id),
+    protected: PROTECTED_GROUPS.has(id),
+  }));
+  const roles: OrgRoleView[] = Object.entries(config.roles).map(([id, r]) => {
+    const prompt = rolePromptPath(config, id);
+    return {
+      id,
+      name: r.name,
+      model: r.model,
+      max_turns: r.max_turns,
+      prompt,
+      has_instructions: config.prompts.has(prompt),
+      allow: items(r.allow),
+      tools: [...r.tools],
+      skills: [...r.skills],
+      protected: PROTECTED_ROLES.has(id),
+      members: Object.entries(config.members)
+        .filter(([, m]) => m.kind === "ai" && m.role === id)
+        .map(([mid]) => mid),
+    };
+  });
+  const members: OrgMemberView[] = Object.entries(config.members).map(([id, m]) => {
+    if (m.kind !== "ai") {
+      return {
+        id,
+        kind: "human",
+        name: m.name,
+        group: null,
+        role: null,
+        manages: null,
+        has_instructions: false,
+        ceo_can_change: false,
+        owner_can_change: false,
+        permissions: [],
+        warnings: [],
+      };
+    }
+    const resolved = resolveMember(config, id);
+    const files = promptFilesFor(config, id);
+    const special =
+      m.role === CEO_ROLE ||
+      m.group === CEO_GROUP ||
+      m.role === MANAGER_ROLE ||
+      m.group === EXECUTIVES_GROUP;
+    return {
+      id,
+      kind: "ai",
+      name: m.name,
+      group: m.group,
+      role: m.role,
+      manages: m.manages ?? null,
+      has_instructions: files?.member !== undefined,
+      ceo_can_change: !special,
+      owner_can_change: !special,
+      permissions:
+        resolved === undefined
+          ? []
+          : effectivePermissionsFor(config, id, {
+              ...(opts.grants !== undefined && { grants: opts.grants(id) }),
+              now: opts.now,
+            }).map((p) => permissionView(config, p)),
+      warnings: warningsForMember(opts.warnings, id, m.role, resolved?.group.id ?? m.group),
+    };
+  });
+  return {
+    groups,
+    roles,
+    members,
+    triggers: config.triggers.map((t) => ({
+      id: t.id,
+      type: t.type,
+      member: t.member,
+      enabled: t.enabled,
+    })),
+    catalog: orgCatalog(config, opts.skills),
+    pending_proposals: opts.pendingProposals,
+  };
+}

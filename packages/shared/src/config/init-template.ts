@@ -16,12 +16,39 @@ export interface InitTemplateFile {
   readonly target: string;
 }
 
-/** 雛形のファイルの一覧（パスの順） */
-export function initTemplateFiles(dir: string = templatesDir()): InitTemplateFile[] {
+/**
+ * 雛形の種類（D-99）。`ceo` は CEO だけの会社（`aicoop init`・`aicoop open` の既定）、
+ * `sample` は例の会社（開発部・営業部）
+ */
+export type InitTemplateKind = "ceo" | "sample";
+export const INIT_TEMPLATE_KINDS: readonly InitTemplateKind[] = ["ceo", "sample"];
+
+/** 雛形の中で、複製しないもの（CEO だけの会社の差し替え、CEO が読む役職の雛形） */
+const NOT_COPIED = new Set(["ceo-only", "role-templates.yaml"]);
+/** CEO だけの会社で、`ceo-only/` のものに差し替えるファイル */
+const CEO_ONLY_FILES = new Set(["groups.yaml", "roles.yaml", "members.yaml", "triggers.yaml"]);
+
+/**
+ * 雛形のファイルの一覧（パスの順）。`kind` の既定は `sample`（例の会社。テストの会社もこれで作る）。
+ * `ceo` では、部署・役職・社員・トリガーを `ceo-only/` のものにし、例の部署・役職のプロンプトは入れない
+ */
+export function initTemplateFiles(
+  dir: string = templatesDir(),
+  kind: InitTemplateKind = "sample",
+): InitTemplateFile[] {
   const files: InitTemplateFile[] = [];
   const walk = (current: string, prefix: string) => {
     for (const entry of readdirSync(current, { withFileTypes: true })) {
       const relative = `${prefix}${entry.name}`;
+      if (prefix === "" && NOT_COPIED.has(entry.name)) continue;
+      if (kind === "ceo") {
+        if (prefix === "" && CEO_ONLY_FILES.has(entry.name)) {
+          files.push({ source: join(dir, "ceo-only", entry.name), target: entry.name });
+          continue;
+        }
+        if (relative === "prompts/groups") continue;
+        if (prefix === "prompts/roles/" && entry.name !== "ceo.md") continue;
+      }
       if (entry.isDirectory()) walk(join(current, entry.name), `${relative}/`);
       else if (entry.isFile()) {
         // npm などは .gitignore という名前のファイルを配らないので、雛形では gitignore にしておく

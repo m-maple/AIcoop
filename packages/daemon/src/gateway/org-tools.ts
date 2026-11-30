@@ -1,0 +1,171 @@
+/**
+ * CEO の組み込み道具 `get_org`・`propose_org_change`（5.3.3、5.11 の3・7、D-96・D-99）。
+ *
+ * - `get_org`：会社の今の形（部署・役職・社員・有効な許可・使えるサービスの操作・スキル・役職の雛形）を返す。
+ *   資格の中身・資格の ID は返さない
+ * - `propose_org_change`：組織の提案を出す。オーナーが承認するまで、設定は何も変わらない。
+ *   形・範囲・検証に通らない案は invalid_input で断り、何も残さない
+ *
+ * 引数は CEO（半分だけ信頼する）から来る。
+ */
+import type { CeoToolsContext } from "./ceo-tools.ts";
+import type { GatewayTool, GatewayToolResult } from "./server.ts";
+
+const notActive: GatewayToolResult = {
+  ok: false,
+  code: "not_allowed",
+  message: "このタスクはもう動いていないので、この道具は使えません",
+};
+const noOrg: GatewayToolResult = {
+  ok: false,
+  code: "not_allowed",
+  message: "この制御サーバーでは、組織の道具を使えません",
+};
+
+function onlyKeys(args: unknown, keys: readonly string[]): Record<string, unknown> | string {
+  if (args === undefined) return {};
+  if (typeof args !== "object" || args === null || Array.isArray(args)) {
+    return "引数はオブジェクトで渡してください";
+  }
+  const record = args as Record<string, unknown>;
+  const unknown = Object.keys(record).filter((k) => !keys.includes(k));
+  if (unknown.length > 0) {
+    return keys.length === 0
+      ? "この道具に引数はありません"
+      : `使える引数は ${keys.join("・")} だけです`;
+  }
+  return record;
+}
+
+export function getOrgTool(ctx: CeoToolsContext): GatewayTool {
+  return {
+    name: "get_org",
+    description:
+      "会社の今の形を読みます：部署（箱・受け手・上限）・役職（許可・道具・スキル・やり方の md の先頭）・社員（有効な許可）、使えるサービスの操作、スキル、上流MCP、ホストの道具、役職の雛形、承認を待つ組織の提案の数。組織の提案（propose_org_change）を考えるときに使います。",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    call(args) {
+      if (!ctx.active()) return notActive;
+      const a = onlyKeys(args, []);
+      if (typeof a === "string") return { ok: false, code: "invalid_input", message: a };
+      const org = ctx.org?.();
+      if (org === undefined) return noOrg;
+      return { ok: true, value: org.ceoView() };
+    },
+  };
+}
+
+const PERMISSION_ITEM = {
+  type: "object",
+  properties: {
+    op: { type: "string", description: "<service>.<operation>（get_org の catalog.operations）" },
+    mode: { type: "string", enum: ["allow", "hold"] },
+    params: {
+      type: "object",
+      additionalProperties: { type: "array", items: { type: "string" } },
+      description:
+        'パスのパラメーターごとの glob（例：{ repo: ["myorg/*"] }）。書かなければ制限なし',
+    },
+  },
+  required: ["op"],
+  additionalProperties: false,
+};
+
+export function proposeOrgChangeTool(ctx: CeoToolsContext): GatewayTool {
+  return {
+    name: "propose_org_change",
+    description:
+      "組織の提案を出します。社員の採用（hire）・解雇（fire）・異動や変更（update）と、部署（group_create・group_update）・役職（role_create・role_update）を作る・変える案です。オーナーが承認するまで、何も変わりません。承認・却下は、あとでタスクか会話で知らせます。部署・役職を消すこと、CEO・部長・役員室・人間の社員・トリガーは扱えません。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        reason: {
+          type: "string",
+          maxLength: 2000,
+          description: "提案の理由（オーナーが読みます）",
+        },
+        changes: {
+          type: "array",
+          minItems: 1,
+          maxItems: 10,
+          description:
+            "組織の変更。type ごとの項目：hire {member, name, group, role, instructions?, intake?}、fire {member}、update {member, name?, group?, role?, instructions?, intake?}、group_create {group, name, box?, memory_mib?, cpus?, packages?, intake_member?, can_request?, ceiling?}、group_update {group, …同じ項目}、role_create {role, name, instructions（やり方の md）, model?, max_turns?, allow?, tools?, skills?}、role_update {role, …同じ項目}",
+          items: {
+            type: "object",
+            properties: {
+              type: {
+                type: "string",
+                enum: [
+                  "hire",
+                  "fire",
+                  "update",
+                  "group_create",
+                  "group_update",
+                  "role_create",
+                  "role_update",
+                ],
+              },
+              member: { type: "string" },
+              group: { type: "string" },
+              role: { type: "string" },
+              name: { type: "string" },
+              instructions: { type: "string", maxLength: 8000 },
+              intake: { type: "boolean", enum: [true] },
+              box: { type: "string", enum: ["srt", "vm"] },
+              memory_mib: { type: "integer" },
+              cpus: { type: "integer" },
+              packages: { type: "array", items: { type: "string" } },
+              intake_member: { type: "string" },
+              can_request: { type: "array", items: { type: "string" } },
+              ceiling: { type: "array", items: PERMISSION_ITEM },
+              model: { type: "string" },
+              max_turns: { type: "integer" },
+              allow: { type: "array", items: PERMISSION_ITEM },
+              tools: { type: "array", items: { type: "string" } },
+              skills: { type: "array", items: { type: "string" } },
+            },
+            required: ["type"],
+          },
+        },
+      },
+      required: ["reason", "changes"],
+      additionalProperties: false,
+    },
+    call(args) {
+      if (!ctx.active()) return notActive;
+      const a = onlyKeys(args, ["reason", "changes"]);
+      if (typeof a === "string") return { ok: false, code: "invalid_input", message: a };
+      const org = ctx.org?.();
+      if (org === undefined) return noOrg;
+      const result = org.propose({
+        taskId: ctx.taskId,
+        runId: ctx.runId?.() ?? null,
+        memberId: ctx.memberId,
+        reason: a.reason,
+        changes: a.changes,
+      });
+      if (!result.ok) {
+        return {
+          ok: false,
+          code: result.code,
+          message:
+            result.errors.length === 0
+              ? result.message
+              : `${result.message}\n${result.errors.map((e) => `- ${e}`).join("\n")}`,
+        };
+      }
+      const p = result.proposal;
+      return {
+        ok: true,
+        value: {
+          ok: true,
+          proposal_id: p.id,
+          status: p.status,
+          expires_at: p.expires_at,
+          alerts: p.summary.alerts,
+          message:
+            "組織の提案を出しました。オーナーが承認するまで、何も変わりません。オーナーには、増える権限（⚠）を先に見せています。結果は、あとで知らせます。",
+        },
+      };
+    },
+  };
+}

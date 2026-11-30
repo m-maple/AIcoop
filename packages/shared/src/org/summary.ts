@@ -1,0 +1,285 @@
+/**
+ * 組織の変更の要約（5.15 の3・7の6、D-65・D-96）。オーナーが承認する前に見るもので、承認のときに
+ * いまの設定で作り直して比べる（違えば stale。5.11 の7）。同じ入力なら同じ値になるよう、並びを決めて作る。
+ *
+ * - 変更ごとに、変える項目の前後と、指示書・やり方の md の前後（全文）
+ * - 社員ごとの有効な許可（5.2.4 の E(m)。一時権限は含めない）の前後：増える・変わる・減る操作
+ * - ⚠ の文（`alerts`）：増える操作（制限のないもの・外へ送るものは強く）、制限がなくなる操作、
+ *   上限・許可に足す制限のない項目、新しく出る W-002
+ */
+import type {
+  OrgChange,
+  OrgChangeSummary,
+  OrgChangeSummaryItem,
+  OrgEffectivePermissionView,
+  OrgFieldDelta,
+  OrgOperationTag,
+  OrgPermissionDelta,
+} from "../api-org.ts";
+import { canonicalJson } from "../canonical-json.ts";
+import { type CompanyConfig, effectivePermissionsFor, resolveMember } from "../config/company.ts";
+import type { ConfigIssue } from "../config-issue.ts";
+import type { EffectivePermission, PermissionItem } from "../permission.ts";
+import { memberPromptPath, rolePromptPath } from "./render.ts";
+
+const GROUP_KEYS = [
+  "name",
+  "box",
+  "memory_mib",
+  "cpus",
+  "packages",
+  "intake_member",
+  "can_request",
+  "ceiling",
+] as const;
+const ROLE_KEYS = ["name", "model", "max_turns", "allow", "tools", "skills"] as const;
+
+export interface SummarizeOrgInput {
+  readonly before: CompanyConfig;
+  readonly beforeWarnings: readonly ConfigIssue[];
+  readonly after: CompanyConfig;
+  readonly afterWarnings: readonly ConfigIssue[];
+  readonly changes: readonly OrgChange[];
+}
+
+const json = (v: unknown): unknown => (v === undefined ? null : JSON.parse(JSON.stringify(v)));
+
+/** 有効な許可の1項目を、画面に出す形にする */
+export function permissionView(
+  config: CompanyConfig,
+  p: EffectivePermission,
+): OrgEffectivePermissionView {
+  const tags = (config.catalog.getOperation(p.op)?.tags ?? []) as readonly OrgOperationTag[];
+  return {
+    op: p.op,
+    mode: p.mode,
+    params: p.params,
+    unrestricted: Object.keys(p.params).length === 0,
+    tags: [...tags],
+    source: p.source.kind,
+  };
+}
+
+function permissionsOf(config: CompanyConfig, memberId: string): OrgEffectivePermissionView[] {
+  if (resolveMember(config, memberId) === undefined) return [];
+  return effectivePermissionsFor(config, memberId, { now: new Date(0) })
+    .map((p) => permissionView(config, p))
+    .sort((a, b) => cmp(canonicalJson(a), canonicalJson(b)));
+}
+
+const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+function byOp(
+  list: readonly OrgEffectivePermissionView[],
+): Map<string, OrgEffectivePermissionView[]> {
+  const out = new Map<string, OrgEffectivePermissionView[]>();
+  for (const p of list) out.set(p.op, [...(out.get(p.op) ?? []), p]);
+  return out;
+}
+
+function deltaOf(
+  before: CompanyConfig,
+  after: CompanyConfig,
+  memberId: string,
+): OrgPermissionDelta | null {
+  const b = byOp(permissionsOf(before, memberId));
+  const a = byOp(permissionsOf(after, memberId));
+  const added: OrgEffectivePermissionView[] = [];
+  const removed: OrgEffectivePermissionView[] = [];
+  const changed: OrgPermissionDelta["changed"][number][] = [];
+  for (const op of [...new Set([...b.keys(), ...a.keys()])].sort(cmp)) {
+    const was = b.get(op);
+    const now = a.get(op);
+    if (was === undefined && now !== undefined) added.push(...now);
+    else if (was !== undefined && now === undefined) removed.push(...was);
+    else if (was !== undefined && now !== undefined && canonicalJson(was) !== canonicalJson(now)) {
+      changed.push({ op, before: was, after: now });
+    }
+  }
+  if (added.length === 0 && removed.length === 0 && changed.length === 0) return null;
+  const member = after.members[memberId] ?? before.members[memberId];
+  return {
+    member_id: memberId,
+    member_name: member?.name ?? memberId,
+    added,
+    changed,
+    removed,
+  };
+}
+
+const issueKey = (i: ConfigIssue) => `${i.code}\u0000${i.path ?? ""}\u0000${i.message}`;
+
+function describePermission(p: OrgEffectivePermissionView): string {
+  const notes: string[] = [];
+  if (p.mode === "hold") notes.push("承認待ち（hold）");
+  if (p.unrestricted) notes.push("制限なし。この操作のすべてに効く");
+  if (p.tags.includes("sends_external") && p.mode === "allow") notes.push("外へ送る操作");
+  return notes.length === 0 ? p.op : `${p.op}（${notes.join("・")}）`;
+}
+
+/** 許可項目の欄で、新しく入る制限のない項目 */
+function newUnrestrictedItems(
+  before: readonly PermissionItem[] | undefined,
+  after: readonly PermissionItem[] | undefined,
+): string[] {
+  const had = new Set((before ?? []).filter((i) => i.params === undefined).map((i) => i.op));
+  return (after ?? []).filter((i) => i.params === undefined && !had.has(i.op)).map((i) => i.op);
+}
+
+export function summarizeOrgChanges(input: SummarizeOrgInput): OrgChangeSummary {
+  const { before, after, changes } = input;
+  const items: OrgChangeSummaryItem[] = changes.map((c) => summarizeChange(before, after, c));
+
+  const memberIds = [
+    ...new Set([...Object.keys(before.members), ...Object.keys(after.members)]),
+  ].sort(cmp);
+  const deltas = memberIds
+    .map((id) => deltaOf(before, after, id))
+    .filter((d): d is OrgPermissionDelta => d !== null)
+    .sort(
+      (x, y) =>
+        Number(y.added.length > 0) - Number(x.added.length > 0) || cmp(x.member_id, y.member_id),
+    );
+
+  const alerts: string[] = [];
+  for (const d of deltas) {
+    for (const p of d.added) {
+      alerts.push(
+        `⚠ ${d.member_name}（${d.member_id}）が新しく ${describePermission(p)} を使えるようになります`,
+      );
+    }
+    for (const c of d.changed) {
+      const wasOpen = c.before.some((p) => p.unrestricted);
+      const nowOpen = c.after.some((p) => p.unrestricted);
+      const wasHold = c.before.every((p) => p.mode === "hold");
+      const nowAllow = c.after.some((p) => p.mode === "allow");
+      if (!wasOpen && nowOpen) {
+        alerts.push(
+          `⚠ ${d.member_name}（${d.member_id}）の ${c.op} の制限がなくなります（この操作のすべてに効く）`,
+        );
+      }
+      if (wasHold && nowAllow) {
+        alerts.push(
+          `⚠ ${d.member_name}（${d.member_id}）の ${c.op} が、承認なし（allow）で使えるようになります`,
+        );
+      }
+    }
+  }
+  for (const c of changes) {
+    if (c.type === "group_create" || c.type === "group_update") {
+      const was = Object.hasOwn(before.groups, c.group)
+        ? before.groups[c.group]?.ceiling
+        : undefined;
+      const now = Object.hasOwn(after.groups, c.group) ? after.groups[c.group]?.ceiling : undefined;
+      for (const op of newUnrestrictedItems(was, now)) {
+        alerts.push(`⚠ 部署「${c.group}」の上限（ceiling）に、制限のない ${op} が入ります`);
+      }
+    }
+    if (c.type === "role_create" || c.type === "role_update") {
+      const was = Object.hasOwn(before.roles, c.role) ? before.roles[c.role]?.allow : undefined;
+      const now = Object.hasOwn(after.roles, c.role) ? after.roles[c.role]?.allow : undefined;
+      for (const op of newUnrestrictedItems(was, now)) {
+        alerts.push(`⚠ 役職「${c.role}」の許可（allow）に、制限のない ${op} が入ります`);
+      }
+    }
+  }
+  const had = new Set(input.beforeWarnings.map(issueKey));
+  const newWarnings = input.afterWarnings.filter((w) => !had.has(issueKey(w)));
+  for (const w of newWarnings) {
+    if (w.code === "W-002") alerts.push(`⚠ 持ち出しの危険（W-002）：${w.message}`);
+  }
+
+  return { alerts, changes: items, permissions: deltas, new_warnings: newWarnings };
+}
+
+function fieldDeltas(
+  keys: readonly string[],
+  was: Readonly<Record<string, unknown>> | undefined,
+  now: Readonly<Record<string, unknown>> | undefined,
+): OrgFieldDelta[] {
+  const out: OrgFieldDelta[] = [];
+  for (const key of keys) {
+    const b = json(was?.[key]);
+    const a = json(now?.[key]);
+    if (canonicalJson(b) !== canonicalJson(a)) out.push({ key, before: b, after: a });
+  }
+  return out;
+}
+
+function summarizeChange(
+  before: CompanyConfig,
+  after: CompanyConfig,
+  c: OrgChange,
+): OrgChangeSummaryItem {
+  const prompt = (config: CompanyConfig, path: string) => config.prompts.get(path) ?? null;
+  switch (c.type) {
+    case "hire":
+    case "fire":
+    case "update": {
+      const was = Object.hasOwn(before.members, c.member) ? before.members[c.member] : undefined;
+      const now = Object.hasOwn(after.members, c.member) ? after.members[c.member] : undefined;
+      const view = (config: CompanyConfig, m: typeof was) => {
+        if (m === undefined || m.kind !== "ai") return undefined;
+        const g = Object.hasOwn(config.groups, m.group) ? config.groups[m.group] : undefined;
+        return {
+          name: m.name,
+          group: m.group,
+          role: m.role,
+          intake: g?.intake_member === c.member,
+        };
+      };
+      const path = memberPromptPath(c.member);
+      const instructionsChange =
+        c.type === "fire" ? prompt(before, path) !== null : c.instructions !== undefined;
+      return {
+        type: c.type,
+        target_kind: "member",
+        target: c.member,
+        fields: fieldDeltas(
+          ["name", "group", "role", "intake"],
+          view(before, was),
+          view(after, now),
+        ),
+        ...(instructionsChange && {
+          instructions: {
+            path,
+            before: prompt(before, path),
+            after: c.type === "fire" ? null : (c.instructions ?? null),
+          },
+        }),
+      };
+    }
+    case "group_create":
+    case "group_update":
+    case "group_delete": {
+      const was = Object.hasOwn(before.groups, c.group) ? before.groups[c.group] : undefined;
+      const now = Object.hasOwn(after.groups, c.group) ? after.groups[c.group] : undefined;
+      return {
+        type: c.type,
+        target_kind: "group",
+        target: c.group,
+        fields: fieldDeltas(GROUP_KEYS, was, c.type === "group_delete" ? undefined : now),
+      };
+    }
+    case "role_create":
+    case "role_update":
+    case "role_delete": {
+      const was = Object.hasOwn(before.roles, c.role) ? before.roles[c.role] : undefined;
+      const now = Object.hasOwn(after.roles, c.role) ? after.roles[c.role] : undefined;
+      const path = rolePromptPath(c.type === "role_create" ? after : before, c.role);
+      const instructions =
+        c.type === "role_delete"
+          ? undefined
+          : c.instructions === undefined
+            ? undefined
+            : { path, before: prompt(before, path), after: c.instructions };
+      return {
+        type: c.type,
+        target_kind: "role",
+        target: c.role,
+        fields: fieldDeltas(ROLE_KEYS, was, c.type === "role_delete" ? undefined : now),
+        ...(instructions !== undefined && { instructions }),
+      };
+    }
+  }
+}

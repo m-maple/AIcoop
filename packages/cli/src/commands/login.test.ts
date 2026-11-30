@@ -54,7 +54,7 @@ async function setup(
       ...options.deps,
     },
   });
-  await cli.run(["init"]);
+  await cli.run(["init", "--template", "sample"]);
   return { calls, homes };
 }
 
@@ -257,7 +257,7 @@ describe("D-106：aicoop login --github（gh auth login を端末で動かすだ
         },
       },
     });
-    await cli.run(["init"]);
+    await cli.run(["init", "--template", "sample"]);
     const r = await cli.run(["login", "--github"], tty());
     expect(r.code, r.stderr).toBe(0);
     expect(calls).toEqual([

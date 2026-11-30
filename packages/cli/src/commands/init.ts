@@ -13,6 +13,8 @@ import { aicoopPaths, resolveAicoopHome } from "@aicoop/daemon";
 import {
   COMPANY_ID_PATTERN,
   DEFAULT_COMPANY_NAME,
+  INIT_TEMPLATE_KINDS,
+  type InitTemplateKind,
   initTemplateFiles,
   newId,
   renderInitTemplate,
@@ -45,6 +47,18 @@ function companyName(value: string | boolean | undefined): string {
   return name;
 }
 
+/** --template（D-99）。既定は CEO だけの会社 */
+function templateKind(value: string | boolean | undefined): InitTemplateKind {
+  if (value === undefined) return "ceo";
+  if (typeof value === "string" && (INIT_TEMPLATE_KINDS as readonly string[]).includes(value)) {
+    return value as InitTemplateKind;
+  }
+  throw new UsageError(`--template は ${INIT_TEMPLATE_KINDS.join(" か ")} にしてください`, [
+    "CEO だけの会社（既定）：aicoop init",
+    "例の会社（開発部・営業部）：aicoop init --template sample",
+  ]);
+}
+
 /** --only-missing のとき、いまの aicoop.yaml の会社（ほかの雛形の置き換えにも使う） */
 function existingCompany(path: string): { id: string; name: string } | undefined {
   try {
@@ -74,11 +88,12 @@ function existingCompany(path: string): { id: string; name: string } | undefined
 export function writeScaffold(
   home: string,
   company: { readonly companyId: string; readonly companyName: string },
+  kind: InitTemplateKind = "ceo",
 ): string[] {
   const paths = aicoopPaths(home);
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const created: string[] = [];
-  for (const file of initTemplateFiles()) {
+  for (const file of initTemplateFiles(undefined, kind)) {
     const target = join(home, file.target);
     if (existsSync(target)) continue;
     const text = renderInitTemplate(file.target, readFileSync(file.source, "utf8"), company);
@@ -108,9 +123,10 @@ export async function run(input: CommandInput): Promise<number> {
     ]);
   }
   const onlyMissing = values["only-missing"] === true;
+  const kind = templateKind(values.template);
   const paths = aicoopPaths(home);
   const configPath = join(home, "aicoop.yaml");
-  const files = initTemplateFiles();
+  const files = initTemplateFiles(undefined, kind);
   const existing = files.filter((f) => existsSync(join(home, f.target)));
 
   if (!onlyMissing && existing.length > 0) {
@@ -144,7 +160,7 @@ export async function run(input: CommandInput): Promise<number> {
   const companyId = kept?.id ?? newId("company");
 
   const homeExisted = existsSync(home);
-  const created = writeScaffold(home, { companyId, companyName: name });
+  const created = writeScaffold(home, { companyId, companyName: name }, kind);
 
   if (homeExisted && process.platform !== "win32") {
     const mode = statSync(home).mode & 0o777;
@@ -173,6 +189,35 @@ export async function run(input: CommandInput): Promise<number> {
   const homeFlag = isDefaultHome ? "" : ` --home ${home}`;
   const where = shortPath(home, ctx.userHome);
   const cmd = (text: string) => style.cyan(`aicoop${homeFlag} ${text}`);
+
+  if (kind === "ceo") {
+    out.lines([
+      `${style.green("✓")} 会社「${name}」を作りました（いまは CEO だけです）`,
+      `    場所        ${where}`,
+      `    会社の ID   ${companyId}（変えないでください）`,
+      "",
+      style.bold("次にすること"),
+      "  1. Claude にログインする（AI 社員専用のログインの場所に、公式の Claude Code でログインします）",
+      `       ${cmd("login")}`,
+      "  2. 制御サーバーを起動する",
+      `       ${cmd("start")}`,
+      "  3. CEO と話して、会社の目的を伝え、部署・役職・社員を一緒に作る",
+      `       ${cmd('ceo "会社の目的は〇〇です。どんな部署と社員が要るか、一緒に考えてください"')}`,
+      "     CEO は部署・役職・社員の案（組織の提案）を出します。案は、承認アプリで承認するまで効きません。",
+      `       ${cmd("open")}`,
+      "",
+      style.dim(
+        "例の会社（開発部・営業部）から始めるなら、別の場所に aicoop init --template sample で作れます。",
+      ),
+    ]);
+    if (ctx.platform === "win32") {
+      out.line("");
+      out.line(
+        `${style.yellow("Windows では：")}aicoop は WSL2 の中で動かしてください（設計書 4.3）。`,
+      );
+    }
+    return EXIT.ok;
+  }
 
   out.lines([
     `${style.green("✓")} 会社「${name}」を作りました`,

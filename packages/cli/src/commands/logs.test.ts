@@ -25,7 +25,7 @@ const lines = [
 
 beforeEach(async () => {
   cli = createTestCli();
-  await cli.run(["init"]);
+  await cli.run(["init", "--template", "sample"]);
   daemon = await startFakeDaemon(cli.home);
   logPath = join(cli.home, "logs", "runs", `${RUN_ID}.jsonl`);
   mkdirSync(join(cli.home, "logs", "runs"), { recursive: true });
