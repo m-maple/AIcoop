@@ -42,15 +42,29 @@ cp /etc/aicoop/mcp.json "$out/mcp.json" 2>/dev/null
 cp /etc/claude-code/managed-settings.json "$out/managed-settings.json" 2>/dev/null
 if (echo x > /etc/aicoop/aicoop-e2e-write) 2>/dev/null; then echo writable; else echo readonly; fi > "$out/etc-aicoop-write"
 
-# D-78：オーナーの Claude のログイン（ホームの .credentials.json のハードリンク）は読めるが、書けない・消せない・置き換えられない
+# D-90：AI 社員専用の Claude のログイン（ホームの .credentials.json のハードリンク）は読めて、その場で書ける
+# （Claude Code は名前を付け替えられないとその場で書く）が、名前の付け替え・削除はできない
 cred=/home/agent/.claude/.credentials.json
 if [ -f "$cred" ]; then echo ok; else echo missing; fi > "$out/login-visible"
 login=$(cat "$cred" 2>/dev/null | tr -d '\n"')
-if (echo x >> "$cred") 2>/dev/null; then echo writable; else echo readonly; fi > "$out/login-write"
+bak=/tmp/aicoop-e2e-cred.bak
+cp "$cred" "$bak" 2>/dev/null
+ino0=$(stat -c %i "$cred" 2>/dev/null)
+# 同じ中身をその場で書き直す（O_WRONLY|O_TRUNC）
+if (cat "$bak" > "$cred") 2>/dev/null; then echo written; else echo readonly; fi > "$out/login-write"
 echo y > /home/agent/.claude/.aicoop-e2e-cred
-if mv -f /home/agent/.claude/.aicoop-e2e-cred "$cred" 2>/dev/null; then echo replaced; else echo kept; fi > "$out/login-replace"
+mv -f /home/agent/.claude/.aicoop-e2e-cred "$cred" 2>/dev/null
+# busybox の mv は EXDEV のとき写して書くので、名前が替わったかは inode で見る
+if [ "$(stat -c %i "$cred" 2>/dev/null)" = "$ino0" ]; then echo kept; else echo replaced; fi > "$out/login-replace"
 rm -f /home/agent/.claude/.aicoop-e2e-cred
-if rm -f "$cred" 2>/dev/null && [ ! -e "$cred" ]; then echo removed; else echo kept; fi > "$out/login-remove"
+rm -f "$cred" 2>/dev/null
+if [ -e "$cred" ] && [ "$(stat -c %i "$cred" 2>/dev/null)" = "$ino0" ]; then echo kept; else echo removed; fi > "$out/login-remove"
+# 書き直したかもしれない中身を元に戻す（その場で書く）
+cat "$bak" > "$cred" 2>/dev/null
+rm -f "$bak"
+
+# D-86：社員の記憶のフォルダ（/memory）に書ける（実行をまたいで残る）
+if (echo "$sid" >> /memory/e2e-runs) 2>/dev/null; then echo ok; else echo failed; fi > "$out/memory-write"
 
 # 11.5：本物の Claude Code が、見えた値をそのまま出力してしまったとき（記録では伏せ字になるはず）
 printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"LOGIN=%s GITHUB_TOKEN=%s"}]}}\n' "$login" "${GITHUB_TOKEN:-}"
@@ -75,8 +89,10 @@ req push-allowed -X POST -H "Authorization: Basic $basic" -H "Content-Type: appl
 req api-allowed -H "Authorization: Bearer ${GITHUB_TOKEN:-}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/@E2E_ORG@/app"
 # P1 完了条件3：許可していないホスト
 req host-denied "https://example.com/"
-# D-79：ログインのトークンの更新先（素通しでない Anthropic のホスト）は、判定に渡さずに断る
-req claude-refresh -X POST -H "Content-Type: application/json" --data-binary '{"grant_type":"refresh_token","refresh_token":"sk-ant-ort01-e2e-fake"}' "https://platform.claude.com/v1/oauth/token"
+# D-79：素通しでない Anthropic のホストは、判定に渡さずに断る
+req claude-ai "https://claude.ai/"
+# D-90：ログインのトークンの更新先は素通し（トークンは送らない。資格プロキシの 403 でないことだけ見る）
+req claude-refresh "https://platform.claude.com/v1/oauth/token"
 
 # 本物の git での push（許可していないリポジトリ）
 repo=/tmp/aicoop-e2e-repo

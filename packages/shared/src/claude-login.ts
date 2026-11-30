@@ -1,11 +1,12 @@
 /**
- * Claude のログイン（5.4.1、D-77〜D-79）の、OS に依存しない判定。
+ * Claude のログイン（5.4.1、D-77〜D-79・D-89〜D-91）の、OS に依存しない判定。
  *
- * - オーナーは公式の Claude Code に自分でログインし、Claude Code がログインのファイル
- *   （`CLAUDE_CONFIG_DIR`、なければ `~/.claude` の `.credentials.json`）を保存する。AIcoop は中身を開かない（D-77）
+ * - オーナーは `aicoop login` で、公式の Claude Code に AI 社員専用の場所（`daemon.home` の `claude/`）へ
+ *   ログインし、Claude Code がその場所の `.credentials.json` を保存する。AIcoop は中身を開かない（D-77・D-89）
  * - ログインしたかは `claude auth status --json` の `loggedIn`・`authMethod` だけで見る（`parseClaudeAuthStatus`）
- * - 箱の中の Claude Code にはトークンを更新させない。素通しでない Anthropic のホストへのつなぎは、
- *   資格プロキシが暗号を解く前に断る（`isUnpassedAnthropicHost`。D-79）
+ * - 箱の中の Claude Code にはトークンの更新を許し、更新先（`CLAUDE_LOGIN_REFRESH_HOSTS`）を素通しに足す
+ *   （`boxPassthroughHosts`。D-90）。ほかの素通しでない Anthropic のホストへのつなぎは、資格プロキシが暗号を解く
+ *   前に断る（`isUnpassedAnthropicHost`。D-79）
  * - AIcoop はトークンの値を知らないので、ログでは形で伏せる（`maskClaudeTokens`）
  */
 
@@ -38,6 +39,33 @@ export function isUnpassedAnthropicHost(host: string, passthrough: readonly stri
   if (h === "") return false;
   if (passthrough.some((p) => normalizeHost(p) === h)) return false;
   return ANTHROPIC_DOMAINS.some((d) => h === d || h.endsWith(`.${d}`));
+}
+
+/**
+ * ログインのトークンの更新先（Claude Code 2.1.332 の TOKEN_URL `https://platform.claude.com/v1/oauth/token`）。
+ * 箱の中の Claude Code に更新を許すので、素通しの宛先にいつも足す（D-90）
+ */
+export const CLAUDE_LOGIN_REFRESH_HOSTS: readonly string[] = ["platform.claude.com"];
+
+/** 箱の素通しの宛先：設定の `anthropic_passthrough_hosts` に、更新先を足したもの（D-90） */
+export function boxPassthroughHosts(configured: readonly string[]): string[] {
+  const out = [...configured];
+  for (const host of CLAUDE_LOGIN_REFRESH_HOSTS) {
+    if (!out.some((h) => normalizeHost(h) === host)) out.push(host);
+  }
+  return out;
+}
+
+/** Claude Code のログインの失敗の文言（2.1.332 の文言で確かめた） */
+const LOGIN_FAILURE =
+  /Please run \/login|Failed to authenticate|OAuth token (?:has expired|revoked)|^Not logged in\b|Login expired/im;
+
+/**
+ * 結果の文言が、ログインの失敗（期限切れ・取り消し・ログインなし）を示すか（D-90）。
+ * ほぼ同時の更新で負けた実行を、1回だけやり直すために使う。箱の中から来る文字列だが、偽っても1回やり直すだけ
+ */
+export function isClaudeLoginFailure(text: string | null): boolean {
+  return text !== null && LOGIN_FAILURE.test(text);
 }
 
 /** `claude auth status --json` を読んだ結果（個人の情報（email など）は持たない） */

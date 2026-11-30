@@ -57,6 +57,7 @@ import { handleBlockedTask, requeueBlocked } from "../host-tools/blocked.ts";
 import { createHostToolManager, type HostToolManager } from "../host-tools/manager.ts";
 import type { WindowsHost } from "../host-tools/windows.ts";
 import { createDaemonLogger, type LineStream, pruneOldLogs } from "../log.ts";
+import { MemoryHistory } from "../memory/history.ts";
 import { type DesktopNotifier, NO_DESKTOP_NOTIFIER } from "../notify/desktop.ts";
 import { startDesktopNotifications } from "../notify/watch.ts";
 import { aicoopPaths } from "../paths.ts";
@@ -131,9 +132,9 @@ export interface StartDaemonOptions {
   /** 箱の種類ごとのドライバー。既定は `{ vm: createGondolinDriver(), none: createHostDriver() }` */
   readonly drivers?: BoxDrivers;
   /**
-   * オーナーの Claude のログイン（5.4.1、D-77・D-78）を見る場所。`aicoop daemon` は、このプロセスの OS のホームと
-   * `CLAUDE_CONFIG_DIR`（`defaultClaudeLoginHost`）を渡す。テストでは、偽のログインのファイルを置いた一時フォルダ
-   * （オーナーの本物のログインを使わないよう、既定は持たない）
+   * AI 社員専用の Claude のログイン（5.4.1、D-77・D-78・D-89）を見る場所。`aicoop daemon` は、`daemon.home` の
+   * `claude/`（`defaultClaudeLoginHost`）を渡す。テストでは、偽のログインのファイルを置いた一時フォルダ
+   * （本物のログインを使わないよう、既定は持たない）
    */
   readonly claudeLogin: ClaudeLoginHost;
   /** 待ち受けるポート。なければ aicoop.yaml の daemon.port（0 なら空いているポート。テスト用） */
@@ -428,6 +429,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
     });
     // SEC-1：その部署のタスクを順番待ちから取り出してから、実行が終わって外すまでを「箱が動いている」とする
     // （CEO の none は数えない）。そのあいだ、制御サーバーはその部署の作業フォルダを読み書きしない
+    // D-87：社員の記憶の履歴（実行と API で同じものを使い、同じ社員の記録・消す・戻すを1つずつにする）
+    const memoryHistory = new MemoryHistory(paths);
     const groupBusy = (groupId: string): boolean =>
       scheduler === undefined ||
       scheduler.active().some((h) => h.groupId === groupId && h.boxKind !== "none");
@@ -435,6 +438,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       db,
       paths,
       drivers,
+      memoryHistory,
       claudeLogin: options.claudeLogin,
       groupBusy,
       hostTools,
@@ -683,11 +687,11 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
     approvalTargets = { ...approvalTargets, ...settings.targets(), ...options.approvalTargets };
 
     // 準備の画面（5.14 の3）。ログインの状態・イメージの進み具合は、このプロセスのメモリの中だけ
-    const baseHost = defaultReadinessHost(now);
+    const baseHost = defaultReadinessHost(now, home);
     const host: ReadinessHost = {
       ...baseHost,
       ...(options.ghCli !== undefined && { gh: options.ghCli }),
-      // D-77：準備の確認の Claude へのログインは、実行と同じログインの場所を見る
+      // D-77・D-89：準備の確認の Claude へのログインは、実行と同じログインの場所を見る
       claudeLogin: () =>
         claudeLoginItem({
           host: options.claudeLogin,
@@ -768,6 +772,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       shutdownInfo: () => ({ wsl: distroTerminator.wsl, wsl_distro: distroTerminator.distro }),
       approvals,
       hostTools,
+      memoryHistory,
       approverDir: options.approverDir ?? defaultApproverDir(),
       settings,
       setup,

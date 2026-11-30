@@ -339,6 +339,10 @@ describe.skipIf(!ENABLED)(
         qemuAfter[run.id] = await qemuLeftAfterRun();
       }
       manualBox = boxReport(paths.groupWork("dev"), manual.runs[0]?.session_id ?? "（なし）");
+      // D-86：箱の中で /memory に書いたものが、ホストの dev-implementer の記憶のフォルダに残る
+      expect(
+        readFileSync(join(paths.memberMemory("dev-implementer"), "e2e-runs"), "utf8"),
+      ).toContain(manual.runs[0]?.session_id ?? "（なし）");
 
       // cron
       statusBeforeCron = (await api({ path: "/status" })).json as StatusResponse;
@@ -471,14 +475,18 @@ describe.skipIf(!ENABLED)(
         // 5.4.1 の2・D-78：Claude のログインは環境変数では渡さない
         expect(env).not.toContain("CLAUDE_CODE_OAUTH_TOKEN");
         expect(env).not.toContain(secrets.anthropic);
-        // ホームの .credentials.json（オーナーのログインのハードリンク）は読めるが、書けない・消せない・置き換えられない
+        // D-90：ホームの .credentials.json（AI 社員専用のログインのハードリンク）は読めて、その場で書けるが、
+        // 名前の付け替え・削除はできない
         expect(box.read("login-visible").trim()).toBe("ok");
-        expect(box.read("login-write").trim()).toBe("readonly");
+        expect(box.read("login-write").trim()).toBe("written");
         expect(box.read("login-replace").trim()).toBe("kept");
         expect(box.read("login-remove").trim()).toBe("kept");
-        // D-79：トークンの更新先には届かない（判定に渡さずに 403）
-        expect(box.read("claude-refresh.status").trim()).toBe("403");
-        expect(box.read("claude-refresh.body")).toContain("not_allowed");
+        // D-79：素通しでない Anthropic のホストには届かない（判定に渡さずに 403）
+        expect(box.read("claude-ai.status").trim()).toBe("403");
+        expect(box.read("claude-ai.body")).toContain("not_allowed");
+        // D-90：トークンの更新先は素通し（資格プロキシの 403 にならない）
+        expect(box.read("claude-refresh.body")).not.toContain('"aicoop"');
+        expect(box.read("claude-refresh.status").trim()).not.toBe("000");
         expect(env).toMatch(/^CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1$/m);
         expect(env).toMatch(/^IS_SANDBOX=1$/m);
         expect(env).toMatch(/^HOME=\/home\/agent$/m);
@@ -563,6 +571,8 @@ describe.skipIf(!ENABLED)(
         // 5.3.1 の5・5.1.7：MCP の設定と管理設定は、箱の中で読み取り専用
         expect(box.json("mcp.json")).toEqual(mcpConfig(gatewayToken(box)));
         expect(box.read("etc-aicoop-write").trim()).toBe("readonly");
+        // D-86：社員の記憶のフォルダ（/memory）に書け、ホストのその社員の記憶に残る
+        expect(box.read("memory-write").trim()).toBe("ok");
         expect(box.read("files").split("\n")).toEqual(
           expect.arrayContaining([
             "ok /etc/aicoop/mcp.json",

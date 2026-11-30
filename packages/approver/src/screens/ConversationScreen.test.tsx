@@ -98,6 +98,39 @@ describe("5.8 の10・D-100：PC の形（3列）", () => {
     expect(within(details).getByRole("heading", { name: "記憶" })).toBeTruthy();
   });
 
+  test("D-100・D-88：右の詳細の記憶。記憶の中身の数・最後に変わった時刻と、記憶の画面へのリンク", async () => {
+    const api = base({
+      "GET /memory/dev-implementer": ok({
+        member_id: "dev-implementer",
+        dir: "/home/owner/.aicoop/data/members/dev-implementer/memory",
+        exists: true,
+        running: false,
+        entries: [
+          { path: "MEMORY.md", kind: "file", bytes: 120 },
+          { path: "notes", kind: "dir", bytes: 0 },
+          { path: "notes/a.md", kind: "file", bytes: 40 },
+        ],
+        entries_truncated: false,
+        index: { text: "# 記憶", note: null, bytes: 30, truncated: false },
+        history: [
+          {
+            commit: "a".repeat(40),
+            time: "2026-11-28T02:00:00.000Z",
+            message: "実行のあと",
+            files: [],
+          },
+        ],
+      }),
+    });
+    renderApp({ api, wide: true, hash: "#/talk/member/dev-implementer" });
+    const details = await screen.findByRole("complementary", { name: "詳細" });
+    expect(await within(details).findByText(/ファイル 2個/)).toBeTruthy();
+    const link = within(details).getByRole("link", { name: "記憶を見る・消す・戻す" });
+    expect(link.getAttribute("href")).toBe("#/memory/dev-implementer");
+    const side = screen.getByRole("complementary", { name: "サイドバー" });
+    expect(within(side).getByRole("link", { name: "記憶" }).getAttribute("href")).toBe("#/memory");
+  });
+
   test("部署の部屋の詳細：箱・受け手・社員", async () => {
     renderApp({ api: base(), wide: true, hash: "#/talk/group/dev" });
     const details = await screen.findByRole("complementary", { name: "詳細" });

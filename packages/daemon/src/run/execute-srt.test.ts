@@ -65,7 +65,7 @@ describe("5.1.2・R-6 を外す：srt の部署の社員を srt の箱で動か�
     ]);
   });
 
-  it("5.1.7 の4：ホストのパスのまま、作業フォルダ・ホームは書けて、実行の etc は読めるだけ。スキル・管理設定はマウントしない", async () => {
+  it("5.1.7 の4・D-86：ホストのパスのまま、作業フォルダ・ホーム・その社員の記憶は書けて、実行の etc は読めるだけ。スキル・管理設定・ほかの社員の記憶はマウントしない", async () => {
     const { outcome } = await runSrt(reporting);
     const spec = srt.lastBox.spec;
     const runId = outcome.runId as string;
@@ -79,6 +79,11 @@ describe("5.1.2・R-6 を外す：srt の部署の社員を srt の箱で動か�
       {
         hostPath: t.paths.memberHome("design-image"),
         guestPath: t.paths.memberHome("design-image"),
+        readOnly: false,
+      },
+      {
+        hostPath: t.paths.memberMemory("design-image"),
+        guestPath: t.paths.memberMemory("design-image"),
         readOnly: false,
       },
       { hostPath: t.paths.runEtc(runId), guestPath: t.paths.runEtc(runId), readOnly: true },
@@ -131,9 +136,10 @@ describe("5.1.2・R-6 を外す：srt の部署の社員を srt の箱で動か�
     const call = srt.lastBox.execCalls[0];
     expect(call?.cwd).toBe(t.paths.groupWork("design"));
     expect(call?.env.HOME).toBe(t.paths.memberHome("design-image"));
-    // D-78：ログインは環境変数で渡さず、ホームの .claude のハードリンクを箱の中で書けなくする
+    // D-78・D-90：ログインは環境変数で渡さず、ホームの .claude のハードリンクを、箱の中では名前を付け替えられなくする
     expect(call?.env).not.toHaveProperty("CLAUDE_CODE_OAUTH_TOKEN");
-    expect(srt.lastBox.spec.readOnlyFiles).toEqual([
+    expect(srt.lastBox.spec.network.passthroughHosts).toContain("platform.claude.com");
+    expect(srt.lastBox.spec.pinnedFiles).toEqual([
       join(t.paths.memberHome("design-image"), ".claude", ".credentials.json"),
     ]);
     expect(call?.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBe("1");
@@ -152,7 +158,8 @@ describe("5.1.2・R-6 を外す：srt の部署の社員を srt の箱で動か�
   it("5.1.4：ネットワークは素通しの宛先と道具ゲートのポートだけ", async () => {
     const { task } = await runSrt(reporting);
     const spec = srt.lastBox.spec;
-    expect(spec.network.passthroughHosts).toEqual(["api.anthropic.com"]);
+    // D-90：設定の素通しの宛先に、ログインのトークンの更新先を足す
+    expect(spec.network.passthroughHosts).toEqual(["api.anthropic.com", "platform.claude.com"]);
     expect(spec.network.gatewayPort).toBe(listRunsForTask(t.db, task.id)[0]?.gatewayPort);
   });
 

@@ -32,6 +32,9 @@ export type Route =
   | { readonly name: "talk"; readonly target: TalkTarget }
   | { readonly name: "settings" }
   | { readonly name: "secrets" }
+  /** D-88：社員の記憶（一覧と、社員ごと） */
+  | { readonly name: "memory" }
+  | { readonly name: "memory-member"; readonly member: string }
   | {
       readonly name: "pair";
       readonly code: string | null;
@@ -52,6 +55,9 @@ export interface TalkTarget {
 }
 
 const CONFIG_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
+
+/** 社員の ID（6.5 の形） */
+const MEMBER_ID = /^[a-z0-9-]{1,40}$/;
 
 /** 承認の対象 tool_pin の ID（daemon の形と同じ：上流のID . 道具名） */
 const TOOL_PIN_ID = /^[a-z0-9][a-z0-9-]{0,39}\.[A-Za-z0-9_-]{1,64}$/;
@@ -142,6 +148,10 @@ export function parseRoute(hash: string): Route {
         token: token !== null && /^[A-Za-z0-9_-]{43}$/.test(token) ? token : null,
       };
     }
+    case "memory":
+      if (b === undefined) return { name: "memory" };
+      if (c === undefined && MEMBER_ID.test(b)) return { name: "memory-member", member: b };
+      return notFound;
     case "status":
     case "usage":
     case "audit":
@@ -186,6 +196,8 @@ export function hrefOf(route: Route): string {
         return `#/pair?${q.toString()}`;
       }
       return route.code === null ? "#/pair" : `#/pair?code=${encodeURIComponent(route.code)}`;
+    case "memory-member":
+      return `#/memory/${route.member}`;
     case "local-login":
       // トークンは道の書き方に戻さない（履歴・リンクに残さない）
       return "#/local-login";

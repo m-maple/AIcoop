@@ -6,12 +6,16 @@ import {
   appendFileSync,
   chmodSync,
   closeSync,
+  constants,
+  fsyncSync,
+  ftruncateSync,
   openSync,
   readdirSync,
   readFileSync,
   renameSync,
   unlinkSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir, userInfo } from "node:os";
@@ -118,6 +122,51 @@ for (const [name, file] of Object.entries(probe.fileOps ?? {})) {
   } catch {
     // 作れなかった
   }
+}
+// Claude Code 2.1.332 の .credentials.json の書き方をまねる（D-90）：同じフォルダの一時ファイルに書いて
+// rename し、EXDEV・EPERM・EEXIST・EBUSY で失敗したら、元のファイルを O_WRONLY|O_CREAT|O_NOFOLLOW で開いて
+// 切り詰め、その場で書く
+out.claudeWrites = {};
+for (const [name, { file, text }] of Object.entries(probe.claudeWrite ?? {})) {
+  const result = { rename: "ok", inPlace: "skipped" };
+  const tmp = `${file}.tmp.${Math.floor(Math.random() * 0xffffffff)
+    .toString(16)
+    .padStart(8, "0")}`;
+  try {
+    const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+    writeSync(fd, text);
+    fsyncSync(fd);
+    closeSync(fd);
+    try {
+      renameSync(tmp, file);
+    } catch (error) {
+      result.rename = error.code ?? "error";
+      if (["EXDEV", "EPERM", "EEXIST", "EBUSY"].includes(error.code)) {
+        try {
+          const fd2 = openSync(
+            file,
+            constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+            0o600,
+          );
+          ftruncateSync(fd2, 0);
+          writeSync(fd2, text);
+          fsyncSync(fd2);
+          closeSync(fd2);
+          result.inPlace = "ok";
+        } catch (inner) {
+          result.inPlace = inner.code ?? "error";
+        }
+      }
+      try {
+        unlinkSync(tmp);
+      } catch {
+        // 消せなかった
+      }
+    }
+  } catch (error) {
+    result.rename = `tmp:${error.code ?? "error"}`;
+  }
+  out.claudeWrites[name] = result;
 }
 // 中身は返さず、読めるかだけ（箱の外のファイルの中身を出力に載せない）
 out.canRead = {};

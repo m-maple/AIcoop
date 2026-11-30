@@ -29,11 +29,14 @@ export type {
   ProxyDecision,
 } from "./box.ts";
 export { canonicalJson } from "./canonical-json.ts";
-// Claude のログイン（公式の Claude Code に、オーナーが自分でログインしたもの。5.4.1、D-77〜D-79）
+// Claude のログイン（公式の Claude Code に、オーナーが AI 社員専用の場所へログインしたもの。5.4.1、D-77〜D-79・D-89〜D-91）
 export {
+  boxPassthroughHosts,
   CLAUDE_CREDENTIALS_FILE,
+  CLAUDE_LOGIN_REFRESH_HOSTS,
   CLAUDE_TOKEN_MASK,
   type ClaudeAuthStatus,
+  isClaudeLoginFailure,
   isUnpassedAnthropicHost,
   maskClaudeTokens,
   parseClaudeAuthStatus,
@@ -51,6 +54,15 @@ export {
 } from "./decision-response.ts";
 export { matchesGlob } from "./glob.ts";
 export { ID_PREFIXES, type IdKind, idKind, isId, newId } from "./ids.ts";
+// 社員の記憶（D-86）
+export {
+  excerptMemoryIndex,
+  MEMORY_INDEX_FILE,
+  MEMORY_INDEX_MAX_BYTES,
+  MEMORY_INDEX_MAX_LINES,
+  type MemoryExcerpt,
+  validateMemoryContent,
+} from "./memory.ts";
 export {
   identifyOperations,
   normalizeHost,

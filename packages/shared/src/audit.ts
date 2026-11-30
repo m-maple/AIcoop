@@ -129,6 +129,24 @@ export interface AuditDataMap {
    * 止まったあとで WSL のディストリも止めるか（D-75）
    */
   "daemon.stop": { readonly by: string; readonly wsl_distro_terminate: boolean };
+  /**
+   * オーナーが社員の記憶を消した（D-88。subject は社員）。消す前と消したあとの記録（git のコミット。変わって
+   * いなければ null）
+   */
+  "memory.reset": {
+    readonly member: string;
+    readonly by: string;
+    readonly before: string | null;
+    readonly after: string | null;
+  };
+  /** オーナーが社員の記憶を、その記録の中身に戻した（D-88。subject は社員） */
+  "memory.restore": {
+    readonly member: string;
+    readonly by: string;
+    readonly commit: string;
+    readonly before: string | null;
+    readonly after: string | null;
+  };
   /** 保存期間で消した範囲（5.10 の5） */
   checkpoint: CheckpointData;
 }

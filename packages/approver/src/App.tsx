@@ -45,6 +45,7 @@ import { HomeScreen } from "./screens/HomeScreen.tsx";
 import { HostToolsScreen } from "./screens/HostToolsScreen.tsx";
 import { LocalLoginScreen } from "./screens/LocalLoginScreen.tsx";
 import { LoginScreen } from "./screens/LoginScreen.tsx";
+import { MemoryMemberScreen, MemoryScreen } from "./screens/MemoryScreen.tsx";
 import { NewTaskScreen } from "./screens/NewTaskScreen.tsx";
 import { PairScreen } from "./screens/PairScreen.tsx";
 import { PendingScreen } from "./screens/PendingScreen.tsx";
@@ -483,6 +484,8 @@ const NAV_ITEMS: ReadonlyArray<{
   { href: "#/setup", label: "準備", match: ["setup"] },
   { href: "#/settings", label: "設定", match: ["settings"] },
   { href: "#/secrets", label: "資格", match: ["secrets"] },
+  // D-88：社員の記憶（PC のブラウザだけ。読むだけ）
+  { href: "#/memory", label: "記憶", match: ["memory", "memory-member"] },
 ];
 
 function Nav({ route }: { route: Route }) {
@@ -559,6 +562,10 @@ function RoutedScreen({ route }: { route: Route }) {
       return <DevicesScreen />;
     case "host-tools":
       return <HostToolsScreen />;
+    case "memory":
+      return <MemoryScreen />;
+    case "memory-member":
+      return <MemoryMemberScreen key={route.member} member={route.member} />;
     case "ceo":
       return <CeoScreen />;
     case "office":

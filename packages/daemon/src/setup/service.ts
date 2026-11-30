@@ -6,7 +6,7 @@
  * - 会社の名前・触ってよいリポジトリ：yaml の決まった値だけを書き換えた、設定の変更（署名を待つ。
  *   `Settings.proposeConfigChange`）を作る
  * - GitHub の資格：資格の画面と同じ `POST /secrets/changes` で登録する（ここには道を足さない）
- * - Claude へのログイン：オーナーが公式の Claude Code に自分でログインする（`claude auth login`）。ここでは
+ * - Claude へのログイン：オーナーが `aicoop login` で、公式の Claude Code に AI 社員専用の場所でログインする（D-89）。ここでは
  *   ログインしたかを準備の確認（`claude:login`）で確かめるだけで、ログインの URL・コード・トークンを扱わない（D-77）
  * - 箱のイメージ（`image-build.ts`）
  */
@@ -119,7 +119,8 @@ export function createSetup(deps: SetupDeps): Setup {
     return {
       supported: deps.host.platform !== "darwin" && deps.host.platform !== "win32",
       where: deps.host.windowsHost?.isWsl() === true ? "wsl" : "host",
-      login_command: "claude auth login",
+      // D-89：AI 社員専用の場所にログインする（claude auth login を直接動かすと、オーナー個人の場所に入る）
+      login_command: "aicoop login",
       legacy_secret: legacy,
     };
   };

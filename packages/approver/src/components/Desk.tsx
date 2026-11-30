@@ -6,9 +6,10 @@ import { useBoard } from "../lib/board-data.tsx";
 import { findGroup, findMember, targetOf, useChatData } from "../lib/chat-data.tsx";
 import { useApp } from "../lib/context.tsx";
 import { statusLabel, TASK_STATUS_LABELS } from "../lib/labels.ts";
+import { useResource } from "../lib/resource.ts";
 import { hrefOf, type Route, type TalkTarget } from "../lib/router.ts";
 import { SafeText } from "./text.tsx";
-import { Badge } from "./ui.tsx";
+import { Badge, TimeText } from "./ui.tsx";
 
 /** サイドバーの「そのほか」（5.8 の10の2） */
 const OTHER_ITEMS: ReadonlyArray<{
@@ -25,6 +26,7 @@ const OTHER_ITEMS: ReadonlyArray<{
   { href: "#/setup", label: "準備", match: ["setup"] },
   { href: "#/settings", label: "設定", match: ["settings"] },
   { href: "#/secrets", label: "資格", match: ["secrets"] },
+  { href: "#/memory", label: "記憶", match: ["memory", "memory-member"] },
 ];
 
 /** いま開いている相手（サイドバーの aria-current と、右の詳細に使う） */
@@ -266,6 +268,43 @@ function TaskLines({ tasks }: { tasks: readonly TaskView[] }) {
   );
 }
 
+/** 社員の記憶（D-86〜D-88）の要約と、記憶の画面（見る・消す・戻す）へのリンク */
+function MemorySummary({ memberId }: { memberId: string }) {
+  const app = useApp();
+  const memory = useResource(() => app.api.getMemory(memberId), {
+    key: `details:memory:${memberId}`,
+    poll: false,
+  });
+  const m = memory.data;
+  const files = m?.entries.filter((e) => e.kind === "file").length ?? 0;
+  const last = m?.history?.[0]?.time ?? null;
+  return (
+    <>
+      {memory.error !== undefined ? (
+        <p className="muted small">記憶を読めませんでした（{memory.error.message}）</p>
+      ) : m === undefined ? (
+        <p className="muted small">記憶を読んでいます…</p>
+      ) : !m.exists || files === 0 ? (
+        <p className="muted small">
+          まだ記憶はありません（仕事をすると、社員が自分で書き足します）。
+        </p>
+      ) : (
+        <p className="small">
+          ファイル {files}個{m.entries_truncated && "以上"}
+          {last !== null && (
+            <>
+              ・最後に変わった <TimeText iso={last} />
+            </>
+          )}
+        </p>
+      )}
+      <p className="small">
+        <a href={hrefOf({ name: "memory-member", member: memberId })}>記憶を見る・消す・戻す</a>
+      </p>
+    </>
+  );
+}
+
 /** 右の詳細（5.8 の10の4）。会話でない画面では出さない（null） */
 export function DetailsPane({ route }: { route: Route }) {
   const chat = useChatData();
@@ -345,9 +384,7 @@ export function DetailsPane({ route }: { route: Route }) {
         <h3>いま動いている仕事</h3>
         <TaskLines tasks={active.filter((t) => t.member_id === m.member_id)} />
         <h3>記憶</h3>
-        <p className="muted small">
-          社員の記憶は、まだこの画面に出せません（社員の記憶の機能ができたら、ここに出します）。
-        </p>
+        <MemorySummary key={m.member_id} memberId={m.member_id} />
       </aside>
     );
   }

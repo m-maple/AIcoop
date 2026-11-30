@@ -20,7 +20,7 @@ const SECRET_CHANGE = "x_01JQ0000000000000000000012";
 const CLAUDE: SetupResponse["claude"] = {
   supported: true,
   where: "wsl",
-  login_command: "claude auth login",
+  login_command: "aicoop login",
   legacy_secret: false,
 };
 
@@ -218,11 +218,11 @@ describe("5.14 の3の1：会社の名前", () => {
   });
 });
 
-describe("5.14 の3の2・D-77：Claude へのログイン（公式の Claude Code に、オーナーが自分でログインする）", () => {
-  test("ログインの手順（WSL2 の Ubuntu で claude auth login）を出し、「確かめる」で準備の確認をやり直す", async () => {
+describe("5.14 の3の2・D-77・D-89：Claude へのログイン（公式の Claude Code で、オーナーが AI 社員専用の場所にログインする）", () => {
+  test("ログインの手順（WSL2 の Ubuntu で aicoop login）を出し、「確かめる」で準備の確認をやり直す", async () => {
     const { api } = setup();
     const button = await screen.findByRole("button", { name: "ログインしたので確かめる" });
-    expect(screen.getByText("claude auth login")).toBeTruthy();
+    expect(screen.getByText("aicoop login")).toBeTruthy();
     expect(screen.getByText(/Ubuntu/)).toBeTruthy();
     const before = api.count("GET /setup");
     fireEvent.click(button);
@@ -240,7 +240,7 @@ describe("5.14 の3の2・D-77：Claude へのログイン（公式の Claude Co
   test("済んでいれば手順は出さず、もう一度確かめられる", async () => {
     setup({ setup: setupResponse({}, ["claude"]) });
     expect(await screen.findByRole("button", { name: "もう一度確かめる" })).toBeTruthy();
-    expect(screen.queryByText("claude auth login")).toBeNull();
+    expect(screen.queryByText("aicoop login")).toBeNull();
   });
 
   test("前の版の資格 anthropic が残っていれば、消して取り消すように知らせる", async () => {

@@ -69,12 +69,14 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 - [x] 承認アプリの「止める」（設計書 5.16 の2 の一部、D-67・D-74〜D-76）：設定の画面の「制御サーバー」の「止める」、`GET /shutdown`・PC のブラウザのセッションからの `POST /shutdown`、監査ログ `daemon.stop`、WSL2 ならそのディストリだけを `wsl.exe --terminate` で止める（`power/wsl-terminate.ts`）、最後の画面。「起動し直す」「読み直す」は、まだ
   - [ ] オーナーの PC で、設定の画面の「止める」で Ubuntu が止まり（`wsl -l -v` で Stopped）、スタートメニューの「AIcoop」から開き直せることを確かめる（QT-5）
 - [ ] 役割を中心にした設計原則（設計書 第2章、D-85。2026-12-01 にオーナーが決定）で作るもの
-  - [ ] 社員の記憶（RP-3、D-86〜D-88）：記憶を社員に付けて、次の実行へ引き継ぐ
+  - [x] 社員の記憶（RP-3、D-86〜D-88）：社員ごとの記憶のフォルダ（`data/members/<member>/memory/`、vm は `/memory`、srt はホストのパス）、`# あなたの記憶`（`MEMORY.md` の先頭の200行・16KB）、CEO の `save_memory`、実行の前と後の git の記録（`state/memory/<member>.git`）、`aicoop memory show|reset|restore`、`/memory` の API、承認アプリの「記憶」の画面（読むだけ）
+    - [ ] 承認アプリの記憶の画面に「消す」「この記録に戻す」のボタン（確かめの窓つき。PC のブラウザだけ。API の `POST /memory/{member}/reset`・`restore` はある。D-88 の4）
+    - [ ] 本物の Gondolin（vm の箱）で `/memory` に読み書きできることを、vm の結合テスト（`AICOOP_VM_IT=1`）で確かめる（MM-9）
+    - [ ] 本物のログインの Claude Code が、記憶のフォルダに書き、次の実行で「# あなたの記憶」を読んで使うことを確かめる（MM-9）
   - [ ] AI社員専用の Claude のログイン（D-89〜D-91）
 - [ ] オーナーが CEO・社員・部署と話す、CEO と話しながら会社を作る（2026-12-01 にオーナーが決定。Orca Bots を会社の組織と権限で作り直す）
   - [x] 会話の daemon と CLI（設計書 5.17、D-92〜D-95）：会話・部署の部屋・発言・ターン（トリガー `chat`）、`--resume` での続き、返事を会話に残す、SSE（`GET /conversations/{id}/events`）、止める、`aicoop chat`、`aicoop ceo` を CEO との会話への発言に。受け入れは `daemon/conversations-flow.test.ts`
-  - [x] 承認アプリを PC 向けに作り直し、会話の画面を作る（設計書 5.8 の10〜12、D-100〜D-104）：幅の広い画面（1024px 以上）の3列（サイドバー：社長室・部署の部屋と社員・あなたの判断待ち・仕事・そのほか／真ん中／右の詳細：役職・部署・できる操作・いま動いている仕事）、会話の画面（Markdown の一部を自前で読む `lib/markdown.tsx`、text・tool の流れ、止める、Enter で送る・@ の候補、SSE のつなぎ直し `lib/conversation-events.ts`）、社長室の始め方の案内（CEO を自動で動かさない）、会話の相手の一覧 `GET /conversations/directory`、最初に開いたときは Claude のログインだけを案内。モックは `dev/mock-chat.ts`（`?mock` で SSE も流れる）。狭い画面とスマホは今までの形
-    - [ ] 右の詳細の「記憶」：社員の記憶（D-86〜D-88、#71）の API が main に入ったら、記憶の表示（見る・消す・戻す）とつなぐ。いまは置き場所だけ（`components/Desk.tsx` の DetailsPane）
+  - [x] 承認アプリを PC 向けに作り直し、会話の画面を作る（設計書 5.8 の10〜12、D-100〜D-104）：幅の広い画面（1024px 以上）の3列（サイドバー：社長室・部署の部屋と社員・あなたの判断待ち・仕事・そのほか／真ん中／右の詳細：役職・部署・できる操作・いま動いている仕事・記憶の要約と記憶の画面へのリンク）、会話の画面（Markdown の一部を自前で読む `lib/markdown.tsx`、text・tool の流れ、止める、Enter で送る・@ の候補、SSE のつなぎ直し `lib/conversation-events.ts`）、社長室の始め方の案内（CEO を自動で動かさない）、会話の相手の一覧 `GET /conversations/directory`、最初に開いたときは Claude のログインだけを案内。モックは `dev/mock-chat.ts`（`?mock` で SSE も流れる）。狭い画面とスマホは今までの形
     - [ ] サイドバーの「そのほか」に組織の画面（5.15、D-66）を足す。`GET /org` ができたら、`GET /conversations/directory`（D-103）をそちらに寄せるかを決める
     - [ ] オーナーの PC の本物のブラウザ（Edge）で、本物の daemon の SSE（15秒の ping・切れたときのつなぎ直し）と、かなの変換中の Enter を確かめる
   - [ ] CEO と会社を作る（次の PR。D-96〜D-99 を使う）：CEO の組織の提案で部署・役職を新しく作る・変える案（ceiling・箱・allow・tools・skills・やり方の md・採用。増える権限に ⚠）、会話と案を結びつけて「承認待ちの案」を会話に出し、決まったら会話に結果を返す、CEO が会社の今の形を読む道具（`get_org`）、CEO だけの最初の会社（`aicoop init`）と雛形の `prompts/roles/ceo.md`・役職の雛形。T-16・5.15・5.11 の7・10.1 を直す。前提として、5.15 の組織の変更（D-64〜D-66・D-73）がまだできていない（下の「この先」の組織の変更・CEO の組織の提案・組織の画面）ので、その上に作る
@@ -680,21 +682,24 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | HT-13 | 承認アプリのホストの道具の画面 | 状態（記号と文）・起動した時刻と者（CEO なら社員 ID、オーナーなら「オーナー」）・理由。止まっている・確認に通らなかったときは「起動する」、動いている・起動中は「止める」。`GET /status` を読み直して見せる | 5.8 の4 (7) |
 | P4-1 | S-3 の受け入れのデザイン部の箱 | 設計書の例（6.3）と同じ `srt`（はじめは `srt` の箱がなかったので `vm` で通し、D-50 のあとで `srt` にした。受け入れの箱は偽物なので、srt のドライバーそのものは `box-srt` の結合テストで確かめる）。SNS への投稿は、組み込みにないサービス（テストの中の `services/sns.yaml`、`sns.post.create` を `mode: hold`）で、6.3 の例の `x.post.create` の代わりにした | `srt` は別の作業。依頼票・ホストの道具・重い操作の流れは箱の種類によらない |
 
-### Claude のログイン（D-77〜D-80）
+### Claude のログイン（D-77〜D-80、D-89〜D-91）
 
 | # | 内容 | いまの実装 | 理由 |
 |---|---|---|---|
-| LG-1 | ログインの場所 | 制御サーバーの環境変数の `CLAUDE_CONFIG_DIR`（絶対パスのときだけ）、なければ OS のホームの `.claude`。`aicoop daemon` は CLI の環境変数とホームで決め、`startDaemon` は既定を持たない（テストがオーナーの本物のログインを見ないように） | 自動起動の daemon は .profile を読まない（OP-3）ので、ほとんどは `~/.claude` |
+| LG-1 | ログインの場所 | **D-89 で改めた**：`daemon.home` の `claude/`（`aicoopClaudeConfigDir`）。`aicoop daemon`・`aicoop login`・`aicoop check` は CLI の `--home` で決め、`startDaemon` は既定を持たない（テストが本物のログインを見ないように）。場所のフォルダがシンボリックリンク・フォルダでない・ほかのユーザーのものなら使わない（`lstat`）。制御サーバーの `CLAUDE_CONFIG_DIR`・OS のホームの `.claude` は、前の形の案内（LG-13）にだけ使う | オーナー個人のログインと分ける。場所を `~/.claude` へのシンボリックリンクにして元に戻すことを許さない |
 | LG-2 | ログインしたかの確かめ | `lstat` で、ふつうのファイル・シンボリックリンクでない・同じ uid。そのあとホストの `claude auth status --json` を、`CLAUDE_CONFIG_DIR` を同じ場所にし、`CLAUDE_CODE_OAUTH_TOKEN`・`ANTHROPIC_API_KEY`・`ANTHROPIC_AUTH_TOKEN` などを外して動かす（15秒・64 KiB まで）。`loggedIn: true` かつ `authMethod: "claude.ai"` だけ済み。読めない出力・動かせないは済んでいない。`email` などは捨てる | 中身を開かずに確かめる（D-77）。環境変数のトークンで「ログインしている」と答えさせない |
 | LG-3 | 実行の始まりで確かめること | `lstat` の確かめだけ（`claude auth status` は動かさない）。ログインがなければ、箱を起こさずに日本語の理由（ログインの手順つき）で `failed` | 実行ごとにホストの Claude Code を動かさない。期限切れは Claude Code 自身が認証の失敗として出す |
-| LG-4 | ハードリンクの作り方 | 掃除（5.4.4）とホームの `CLAUDE.md` のあとで、社員の `.claude` が本物のフォルダかを `lstat` で確かめ、残っている `.credentials.json` を辿らずに消してから `link`。作ったあと inode と dev を比べる。`EXDEV` は daemon.home を同じディスクに置くように言う。実行の終わり（`#teardown`）に名前だけ消す | 箱が前の実行で置いたもの（攻撃者のログインなど）を使わせない |
-| LG-5 | vm の箱で書けなくする方法 | ホームのマウント（`RealFSProvider`）を `ShadowProvider`（`writeMode: "deny"`、`denySymlinkBypass` は既定の true）で包み、そのパスへの書き込みの `open`・`unlink`・`rename`（どちら向きも）・`chmod`・`mkdir`・`rmdir`・`symlink` だけを断る | 読む操作は今までどおり通す。シンボリックリンクを通した書き込みも断る |
-| LG-6 | 断る Anthropic のホスト | `anthropic.com`・`claude.ai`・`claude.com` そのものとその下（大文字・末尾の点・ポートは除いて比べる）で、素通しの宛先にないもの。理由は `not_allowed`。srt は CONNECT を `403`、平文の HTTP は本文を読まずに `403`。vm は資格プロキシのフックの最初で `403` | 名前が似ているだけのホスト（`notclaude.ai` など）は、今までどおり判定する |
-| LG-7 | `aicoop login` | Linux だけ（Windows は WSL2、macOS はまだ使えないと言う）。すでにログインしていれば何もせず 0。端末でなければ 2。`claude`（PATH か `~/.local/bin/claude`）の `auth login` を `stdio: inherit` で動かし（記録しない）、終わったら `claude:login` の項目で確かめる | 公式の画面をそのまま使う（D-77） |
-| LG-8 | 準備の画面の Claude の段階 | `GET /setup` の `claude`（`supported`・`where`（`wsl`・`host`）・`login_command`・`legacy_secret`）。「ログインしたので確かめる」は `GET /setup` をやり直すだけ。`/setup/claude-login` の道は消した（404） | ログインの URL・コードを AIcoop が受け渡さない |
+| LG-4 | ハードリンクの作り方 | 掃除（5.4.4）とホームの `CLAUDE.md` のあとで、社員の `.claude` が本物のフォルダかを `lstat` で確かめ、残っている `.credentials.json` を辿らずに消してから `link`。作ったあと inode と dev を比べ、覚えておく（LG-14）。実行の終わり（`#teardown`）に名前だけ消す。D-89 で元は `daemon.home` の中になったので、`EXDEV` は起きにくい | 箱が前の実行で置いたもの（攻撃者のログインなど）を使わせない |
+| LG-5 | 箱の中で名前を付け替えさせない方法（`BoxSpec.pinnedFiles`。D-90 で「書けなくする」から改めた） | srt：設定の `allowWrite` に、マウントのあとでこのファイルを足す（`denyWrite` は空）。bubblewrap が `--bind <file> <file>` で重ねるので、`rename`・`unlink` は `EBUSY`、追記・`chmod` は通る（WSL2 の srt 0.0.83 で確かめた）。vm：ホームのマウントを `ShadowProvider`（`writeMode: "deny"`、`denyWriteErrno: EBUSY`、`denySymlinkBypass` は既定の true）で包み、そのパスへの `rename`（どちら向きも。Gondolin は `EXDEV` を返す）・`unlink`・`mkdir`・`rmdir`・`symlink` だけを断る。書き込みの `open`・`chmod` は通す | Claude Code 2.1.332 は `rename` が `EXDEV`・`EPERM`・`EEXIST`・`EBUSY` で失敗するとその場で書く（D-90）。名前を付け替えられると、更新したトークンが共有の場所に戻らない |
+| LG-6 | 断る Anthropic のホスト | `anthropic.com`・`claude.ai`・`claude.com` そのものとその下（大文字・末尾の点・ポートは除いて比べる）で、素通しの宛先にないもの。理由は `not_allowed`。srt は CONNECT を `403`、平文の HTTP は本文を読まずに `403`。vm は資格プロキシのフックの最初で `403`。箱（と CEO）の素通しの宛先は、設定の `anthropic_passthrough_hosts` に `platform.claude.com` を足したもの（`boxPassthroughHosts`。D-90。`x.platform.claude.com` などは足さない） | 名前が似ているだけのホスト（`notclaude.ai` など）は、今までどおり判定する。更新先だけを足し、ほかの Anthropic のホストは開けない |
+| LG-7 | `aicoop login [--relogin]` | Linux だけ（Windows は WSL2、macOS はまだ使えないと言う）。すでにログインしていれば何もせず 0（`--relogin` を案内）。端末でなければ 2（場所も作らない）。場所のフォルダを `0700` で作り（広ければ絞る。シンボリックリンク・ほかのユーザーのものなら 1）、`CLAUDE_CONFIG_DIR=<home>/claude` を重ねて、`claude`（PATH か `~/.local/bin/claude`）の `auth login` を `stdio: inherit` で動かし（記録しない）、終わったら `claude:login` の項目で確かめる。`--relogin` は先に同じ場所で `auth logout` を動かす | 公式の画面をそのまま使う（D-77）。ログインはオーナー個人の場所に入らない（D-89） |
+| LG-8 | 準備の画面の Claude の段階 | `GET /setup` の `claude`（`supported`・`where`（`wsl`・`host`）・`login_command`（D-89 で `aicoop login`）・`legacy_secret`）。「ログインしたので確かめる」は `GET /setup` をやり直すだけ。`/setup/claude-login` の道は消した（404） | ログインの URL・コードを AIcoop が受け渡さない |
 | LG-9 | 前の資格 `anthropic` | 準備の確認の `secret:anthropic-legacy`（`ok: false`。準備の段階には入れず「ほかの準備」に出す）。資格の画面では消せるが置き換えられず、種類の選びにも出さない。CLI の `secret set --kind anthropic_oauth` は 2 | 使わないものを残させない。準備は止めない |
 | LG-10 | ログの伏せ字 | `sk-ant-` ＋英字2〜8・数字0〜4 ＋ `-` ＋8文字以上の英数字・`_`・`-` を `sk-ant-****` に（実行の記録・タスクの error） | AIcoop はトークンの値を知らない（D-79） |
-| LG-11 | まだ確かめていないこと（V-12） | 本物の Claude のログインで：箱の中の Claude Code がハードリンクのログインで動くか、アクセストークンの期限、期限が切れたときの動き、更新のトークンが使うたびに替わるか。macOS（キーチェーン）。vm の箱の ShadowProvider は CI の vm の結合テスト（p1.vm.e2e）で確かめる | 偽のログインのファイルで確かめたのは、srt（WSL2、srt 0.0.83）で読める・書けない・オーナーの ~/.claude のほかは読めない・更新先に届かないことと、Claude Code 2.1.332 の `auth status` がハードリンクのログインを読むこと |
+| LG-11 | まだ確かめていないこと（V-12） | 本物の Claude のログインで：箱の中の Claude Code がハードリンクのログインで動くか、アクセストークンの期限、期限が近づいたときに箱の中・CEO の Claude Code が本当に更新し、共有の場所に戻るか（2.1.332 の JS を読んだ結果のとおりか）、更新のトークンが使うたびに替わるか、ほぼ同時の更新の動き。macOS（キーチェーン） | 偽のログインのファイルで確かめたのは、srt（WSL2、srt 0.0.83）で Claude Code の書き方をまねた書き込みが共有の場所に入る（`rename` は `EBUSY`、その場で書ける、同じ inode）・削除と付け替えはできない・共有の場所そのものとオーナーの ~/.claude は読めない・`claude.ai` に届かないこと、vm（Gondolin の ShadowProvider）で同じこと（単体テストと p1.vm.e2e） |
+| LG-12 | CEO の付け替えを戻す（D-90） | CEO（`none`）の実行のあいだ、CEO のホームの `.claude` を `fs.watch` で見張り（100 ミリ秒待ってから）、実行の終わりとやり直しの前にも確かめる。`.credentials.json` がハードリンクを作ったときと別の inode の、同じユーザーのふつうのファイルなら、共有の場所のほうが新しく（mtime）なければ `rename` で共有の場所へ移してから `link` で作り直し、新しければ CEO のものを消して共有の場所の `link` に替える。シンボリックリンク・フォルダ・消えたもの・`EXDEV` は何もしない | 中身を開かずに（名前の付け替えだけで）ファイルを1つにする。ほかの箱が古いトークンで更新して失敗しないよう、実行の終わりまで待たない |
+| LG-13 | 前の形からの案内（D-91） | 共有の場所にログインがないとき、`legacyConfigDir`（制御サーバーの `CLAUDE_CONFIG_DIR`（絶対パス）、なければ OS のホームの `.claude`）の `.credentials.json` を `lstat` だけで見て、あれば「前の版は、オーナー個人の Claude Code のログイン（<場所>）を使っていましたが、いまは使いません（設計書 D-91）」を添える | 写して移さない。なぜ止まったかを分かるようにする |
+| LG-14 | ログインの失敗のやり直し（D-90） | 報告がなく、取り消し・時間切れ・道具待ちでなく、終了コードが 0 でなく、`result` の文言が `Please run /login`・`Failed to authenticate`・`OAuth token has expired`・`OAuth token revoked`・行頭の `Not logged in`・`Login expired` のどれかを含むとき（`isClaudeLoginFailure`）だけ、CEO の付け替えを戻し、ハードリンクを作り直して（共有の場所がほかの inode になっていても追う）、同じ箱で1回だけやり直す。再開するセッションは、1回目の init で記録したもの、なければ1回目と同じ | 箱の中から来る文字列だが、偽っても1回やり直すだけ。srt は実行のたびに bubblewrap がマウントし直すので、作り直したハードリンクが見える |
 
 ### srt の箱（P4）
 
@@ -774,6 +779,22 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | GH-5 | スコープ（D-83） | `gh auth status --hostname github.com --json hosts`。`--json` がなければ文字の出力（標準出力と標準エラーの両方）。アカウントは `active: true` のものだけ。`delete_repo`・`admin:*`・`site_admin`・`write:org`・`user`・`delete:packages` は済んでいない（`github:scopes`、GitHub の段）、`workflow` は注意だけ | Ubuntu の apt の gh は古く、`--json` がないことがある |
 | GH-6 | 準備の確認の項目 | `secret:github`（gh のログイン）・`github:scopes`・`github:repos`（GitHub の段）・`github:self-trigger`（D-84。ほかの項目） | 段の「済み」を、つながるかと強いスコープで決める |
 | GH-7 | 実機で確かめたこと（2026-11-30） | オーナーの WSL（Ubuntu）には gh がまだない（`command -v gh` が空）。Windows の gh 2.102.0 で、空の `GH_CONFIG_DIR` の `gh auth status --json hosts` が `{"hosts":{}}`、偽の `GH_TOKEN` で `state: "error"`・`login: ""`・`tokenSource` の形になることを確かめた（パースの形はこれに合わせた）。成功のときの形（`scopes` の欄）は gh のソースからで、本物のログインでは確かめていない。Windows の gh では、空の `GH_CONFIG_DIR` でも `gh auth token` が OS の資格情報マネージャーからトークンを返した（status は「ログインしていない」と言う）ので、トークンの有無と status が食い違いうる | オーナーの GitHub のログインを使わずに確かめられる範囲 |
+
+### 社員の記憶（D-86〜D-88）
+
+オーナーの決定（2026-12-01）：AI が1つの役割を深く掘れるよう、社員ごとの記憶を実行をまたいで残す（D-85 の「役割は積み上げる」）。細部（下の表）は実装で決めたので、オーナーに確かめる。
+
+| # | 内容 | いまの実装 | 理由 |
+|---|---|---|---|
+| MM-1 | 記憶のフォルダの場所 | `~/.aicoop/data/members/<member>/memory/`（ホームの隣。依頼の例は `~/.aicoop/memory/<member>/`）。箱の中は vm が `/memory`、srt はホストのパスのまま | `data/` は「git に入れない」「解雇しても消さない」（6.1）の決まりがすでにある。ホームの中に置くと、掃除（5.4.4 のホームの直下は `.claude` 以外消す）の例外が要る |
+| MM-2 | `# あなたの記憶` の中身 | 空・空白だけなら見出しごと省く。リンク・フォルダ・確かめて開けないものは「（MEMORY.md はリンクなので読みませんでした。…）」、UTF-8 でない・NUL を含むものは「（…ので、中身を入れていません）」と書く。改行・タブのほかの制御文字は取り除く。切ったら、残した行・バイトと全体のバイト数を書く | 何が起きたかを社員自身が分かり、直せる |
+| MM-3 | CEO の `save_memory` | `content` だけ。16384 バイトまで、改行・タブのほかの制御文字・書式文字（文字の向きなど）は `invalid_input`。同じフォルダに一時ファイルを作ってから名前を付け替える（`MEMORY.md` がリンクでもリンクの先は書かない）。結果は `{ saved, bytes }` | CEO はファイルの道具を持たない（5.11）。索引だけで足りる |
+| MM-4 | git の動かし方 | `--git-dir=state/memory/<member>.git --work-tree=<記憶>`、`-c core.hooksPath=state/memory/.no-hooks`（空）・`core.fsmonitor=false`・`core.attributesFile`・`core.excludesFile`（空のファイル `state/memory/.empty`）・`core.autocrlf=false`・`core.symlinks=true`・`commit.gpgSign=false`・`gc.autoDetach=false`・`user.name=aicoop`。環境変数は `PATH`・`SystemRoot`・`TMPDIR` などだけと、`HOME=state/memory`・`GIT_CONFIG_NOSYSTEM=1`・`GIT_CONFIG_GLOBAL=<空のファイル>`・`GIT_TERMINAL_PROMPT=0`・`LC_ALL=C`。`init --template=<空>`。コミットは `--no-verify` | 箱の書いた `.git/config`・フック、オーナーのグローバルの設定（フィルター）、制御サーバーの `GIT_DIR` などが効かないことをテストで確かめた |
+| MM-5 | 記録の文 | 「実行の前（タスク <id>・実行 <id>）」「実行のあと（…）」「オーナーが消す前の記憶」「オーナーが記憶を消しました」「オーナーが戻す前の記憶」「オーナーが記憶を <12桁> に戻しました」 | 履歴で、だれの変更かが分かる |
+| MM-6 | 戻し方 | 戻す前の中身を記録 → 記憶のフォルダを空にする → `read-tree <記録>` と `checkout-index --all --force` → 記録。消す・戻す前の記録ができない（git がない・大きすぎる）なら、消さずに断る（422 `unavailable`・500） | 取り返しのつかない消し方をしない |
+| MM-7 | API の細部 | `GET /memory` は、設定の AI の社員と、記憶のフォルダが残っている設定にいない社員（`in_config: false`）。知らない社員・形の違う ID は 404。記録の ID は16進数の7〜64文字だけ（`HEAD`・`--…` などは 404・400）。動いているかは、いま動いている箱の社員で見る。修理モードでは受けない（503） | 解雇しても記憶は残る（6.1）ので、見て消せるようにする。git にオプション・参照の名前を渡さない |
+| MM-8 | CLI | `aicoop memory show <member> [--commit <記録>] [--json]`・`memory reset <member>`・`memory restore <member> <記録>`。確かめの `[y/N]` は付けない（戻せるので）。端末に出すときは制御文字を取り除く | ほかの CLI と同じ形 |
+| MM-9 | まだ確かめていないこと | 本物の Gondolin の `/memory` のマウント（vm の結合テストは KVM の CI か実機）、本物のログインの Claude Code が記憶を書いて次の実行で使うこと。srt の箱で記憶のフォルダに書けて、ほかの社員の記憶が読めないことは WSL2 の結合テスト（`AICOOP_SRT_IT=1`）で確かめた | 本物のログインで claude を動かさない（オーナーの利用枠） |
 
 ### 会話（D-92〜D-95）
 

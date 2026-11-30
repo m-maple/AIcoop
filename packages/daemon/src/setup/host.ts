@@ -38,20 +38,24 @@ export function canAccess(path: string): boolean {
   }
 }
 
-/** 準備の確認の Claude へのログインの項目（D-77）を、このプロセスの OS・環境変数で確かめる */
+/**
+ * 準備の確認の Claude へのログインの項目（D-77）を、このプロセスの OS・環境変数で確かめる。
+ * 見るのは AI 社員専用のログインの場所（`aicoopHome` の `claude/`。D-89）
+ */
 export function defaultClaudeLoginCheck(
+  aicoopHome: string,
   userHome: string = homedir(),
   env: NodeJS.ProcessEnv = process.env,
 ): ReadinessHost["claudeLogin"] {
   return () =>
     claudeLoginItem({
-      host: defaultClaudeLoginHost(userHome, env),
+      host: defaultClaudeLoginHost(aicoopHome, userHome, env),
       claude: findClaudeCommand((command) => which(command, env), userHome),
       env,
     });
 }
 
-export function defaultReadinessHost(now: () => Date): ReadinessHost {
+export function defaultReadinessHost(now: () => Date, aicoopHome: string): ReadinessHost {
   return {
     platform: process.platform,
     arch: process.arch,
@@ -59,6 +63,6 @@ export function defaultReadinessHost(now: () => Date): ReadinessHost {
     canAccess,
     now,
     windowsHost: defaultWindowsHost(),
-    claudeLogin: defaultClaudeLoginCheck(),
+    claudeLogin: defaultClaudeLoginCheck(aicoopHome),
   };
 }
