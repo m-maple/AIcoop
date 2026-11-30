@@ -2,7 +2,7 @@
  * 5.8 の8の2：オーナーの手が要るものが増えたら、OS の通知を出す（D-32）。
  *
  * 30秒ごとに state.db を読み、前に読んだものと比べる。
- * - オーナーの承認を待つ保留・一時権限の申請（`pending_owner`）に、新しい ID が現れた
+ * - オーナーの承認を待つ保留・一時権限の申請・組織の提案（`pending_owner`）に、新しい ID が現れた
  * - タスクが、失敗・時間切れ・報告なしで新しく終わった
  * 起動したときにあったものでは知らせない。止めているあいだ（`notifications.desktop: false`）も読み続け、
  * あとで出すようにしても、止めていたあいだのものはまとめて知らせない。
@@ -13,7 +13,7 @@ import type { TaskStatus } from "@aicoop/shared";
 import { and, eq, gt, inArray } from "drizzle-orm";
 import type { Logger } from "pino";
 import type { StateDb } from "../db/open.ts";
-import { grants, holds, tasks, toolPins } from "../db/schema.ts";
+import { grants, holds, orgProposals, tasks, toolPins } from "../db/schema.ts";
 import type { TimerHandle, Timers } from "../timers.ts";
 import type { DesktopMessage } from "./desktop.ts";
 
@@ -25,7 +25,7 @@ const ENDED_LOOKBACK_MS = 60 * 60 * 1000;
 const NEEDS_LOOK: readonly TaskStatus[] = ["failed", "timeout", "done_without_report"];
 
 export interface AttentionSnapshot {
-  /** オーナーの承認を待つ保留・申請の ID */
+  /** オーナーの承認を待つ保留・申請・組織の提案の ID */
   readonly decide: ReadonlySet<string>;
   /** うまく終わらなかったタスクの ID（決まった時刻より後に終わったもの） */
   readonly ended: ReadonlySet<string>;
@@ -88,6 +88,14 @@ export function readAttention(db: StateDb, since: string): AttentionSnapshot {
     .where(eq(toolPins.pendingStatus, "pending_owner"))
     .all()) {
     decide.add(`tool_pin:${row.server}.${row.tool}:${row.hash}`);
+  }
+  // 5.11 の7・D-119：CEO の組織の提案（PC のブラウザで決める）
+  for (const row of db.orm
+    .select({ id: orgProposals.id })
+    .from(orgProposals)
+    .where(eq(orgProposals.status, "pending_owner"))
+    .all()) {
+    decide.add(row.id);
   }
   const ended = new Set<string>();
   for (const row of db.orm

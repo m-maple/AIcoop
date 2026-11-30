@@ -54,6 +54,14 @@ describe("5.8 の11の5・D-101：SSE のつなぎ方", () => {
     expect(t.sources.last().closed).toBe(true);
   });
 
+  test("5.8 の11の6・D-98：組織の提案の proposal イベントも渡す", async () => {
+    const t = setup([M1]);
+    await vi.advanceTimersByTimeAsync(0);
+    t.sources.last().emit("proposal", { id: "o_1", status: "applied" });
+    expect(t.events).toEqual([{ event: "proposal", data: { id: "o_1", status: "applied" } }]);
+    t.stop();
+  });
+
   test("発言がなければ after を付けない", async () => {
     const t = setup([null]);
     await vi.advanceTimersByTimeAsync(0);

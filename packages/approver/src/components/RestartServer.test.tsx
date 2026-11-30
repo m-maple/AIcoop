@@ -130,6 +130,35 @@ describe("5.16 の2・D-112〜D-114：設定の画面の「制御サーバー」
     expect(api.calls.find((c) => c.method === "POST" && c.path === "/restart")?.body).toEqual({});
   });
 
+  test.each([
+    ["狭い画面", false],
+    ["幅の広い PC の画面", true],
+  ])(
+    "D-114：起動し直しているあいだの題名は、つながり直したら元の題名に戻す（%s）",
+    async (_, wide) => {
+      let restarted = false;
+      renderApp({
+        hash: "#/settings",
+        me: LOCAL_ME,
+        wide,
+        routes: {
+          ...BASE,
+          "GET /auth/me": meAcrossRestart(LOCAL_ME, () => restarted),
+          "POST /restart": () => {
+            restarted = true;
+            return ok({ ok: true, login_token: "T".repeat(43), port: currentPort() });
+          },
+          "POST /auth/local/login": ok(LOCAL_ME),
+        },
+      });
+      const dialog = await openRestart();
+      fireEvent.click(within(dialog).getByRole("button", { name: "起動し直す" }));
+      await waitFor(() => expect(document.title).toBe("AIcoop 承認（起動し直しています）"));
+      await waitFor(() => expect(window.location.hash).toBe("#/home"));
+      await waitFor(() => expect(document.title).toBe("AIcoop 承認"));
+    },
+  );
+
   test("パスキーでログインした端末：新しい制御サーバーに届いたら、ログインの画面に「起動し直しました」と出す", async () => {
     let restarted = false;
     const { api } = renderApp({
@@ -147,6 +176,7 @@ describe("5.16 の2・D-112〜D-114：設定の画面の「制御サーバー」
     fireEvent.click(within(dialog).getByRole("button", { name: "起動し直す" }));
     expect(await screen.findByText(/起動し直しました。もう一度ログインしてください/)).toBeTruthy();
     expect(api.count("POST /auth/local/login")).toBe(0);
+    expect(document.title).toBe("AIcoop 承認");
   });
 
   test("ポートが変わるときは待たずに、新しいポートの承認アプリを開くリンク（トークンつき）を出す", async () => {

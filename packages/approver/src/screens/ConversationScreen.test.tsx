@@ -432,7 +432,7 @@ describe("5.8 の11・D-101：会話の画面", () => {
   });
 });
 
-describe("5.8 の11の6・7、D-124・D-125：振った仕事の行と未読", () => {
+describe("5.8 の11の7・8、D-124・D-125：振った仕事の行と未読", () => {
   const JOB = id("t", 300);
   const assignment = (
     status: ConversationAssignmentView["status"],

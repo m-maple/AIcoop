@@ -10,6 +10,7 @@ import {
   type ConversationTurnView,
   type ConversationView,
   type DirectoryMemberView,
+  type OrgProposalView,
 } from "@aicoop/shared/api";
 import {
   type FormEvent,
@@ -23,6 +24,7 @@ import {
   useState,
 } from "react";
 import type { ApiFailure } from "../api/client.ts";
+import { OrgProposalCard } from "../components/OrgProposalCard.tsx";
 import { SafeText } from "../components/text.tsx";
 import { Badge, ErrorBox, Loading, TimeText } from "../components/ui.tsx";
 import {
@@ -48,6 +50,8 @@ import { connectConversationEvents, type EventsState } from "../lib/conversation
 import { statusLabel, TASK_STATUS_LABELS } from "../lib/labels.ts";
 import { Markdown, PlainText } from "../lib/markdown.tsx";
 import { isLookingAtTab } from "../lib/notify.ts";
+import { PROPOSAL_STATUS_LABELS, proposalStatusAt } from "../lib/org.ts";
+import { usePending } from "../lib/pending.tsx";
 import { toFailure } from "../lib/resource.ts";
 import { hrefOf, navigate, type TalkTarget } from "../lib/router.ts";
 
@@ -165,22 +169,25 @@ async function loadAll(
 ): Promise<{
   messages: ConversationMessageView[];
   turns: ConversationTurnView[];
+  proposals: OrgProposalView[];
   assignments: ConversationAssignmentView[];
 }> {
   const messages: ConversationMessageView[] = [];
   const turns: ConversationTurnView[] = [];
+  const proposals: OrgProposalView[] = [];
   const assignments: ConversationAssignmentView[] = [];
   let after: string | undefined;
   for (let i = 0; i < 10; i++) {
     const res = await api.conversationMessages(id, { limit: 500, ...(after && { after }) });
     messages.push(...res.messages);
     turns.push(...res.turns);
+    proposals.push(...(res.proposals ?? []));
     // 古い制御サーバー・モックでは、ないこともある（D-121）
     assignments.push(...(res.assignments ?? []));
     if (res.messages.length < 500) break;
     after = res.messages.at(-1)?.id;
   }
-  return { messages, turns, assignments };
+  return { messages, turns, proposals, assignments };
 }
 
 export function ConversationPane({ conversationId, target, office }: PaneProps) {
@@ -226,6 +233,7 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
           type: "loaded",
           messages: all.messages,
           turns: all.turns,
+          proposals: all.proposals,
           assignments: all.assignments,
         });
         setLoadError(null);
@@ -434,11 +442,25 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
         )}
         {state.messages.length > 0 && (
           <ol className="messages" aria-label="発言">
-            {state.messages.map((m) => (
+            {state.messages.map((m, i) => (
               <MessageItem
                 key={m.id}
                 message={m}
                 names={names}
+                proposal={
+                  m.proposal_id !== undefined && m.proposal_id !== null
+                    ? (state.proposals[m.proposal_id] ?? null)
+                    : undefined
+                }
+                // 同じ案を指す2つ目からの発言（結果の知らせ）には、カードを重ねずに状態だけ出す
+                repeat={
+                  m.proposal_id !== undefined &&
+                  m.proposal_id !== null &&
+                  state.messages.slice(0, i).some((x) => x.proposal_id === m.proposal_id)
+                }
+                onProposal={(p) =>
+                  dispatch({ type: "event", event: { event: "proposal", data: p } })
+                }
                 assignment={
                   m.assigned_task_id != null ? state.assignments[m.assigned_task_id] : undefined
                 }
@@ -491,16 +513,72 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
   );
 }
 
+/**
+ * 5.8 の11の6・D-116：発言が指す組織の提案のカード。案の姿が発言の一覧・SSE になければ読む。
+ * 決めたあとは読み直す（SSE の proposal が来れば、それでも置き換わる）
+ */
+function ProposalSlot({
+  id,
+  proposal,
+  onProposal,
+}: {
+  id: string;
+  proposal: OrgProposalView | null;
+  onProposal: (p: OrgProposalView) => void;
+}) {
+  const app = useApp();
+  const pending = usePending();
+  const [error, setError] = useState<ApiFailure | null>(null);
+  const fetchIt = useCallback(async () => {
+    try {
+      onProposal(await app.api.getOrgProposal(id));
+      setError(null);
+    } catch (e) {
+      setError(toFailure(e));
+    }
+  }, [app.api, id, onProposal]);
+  const missing = proposal === null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 無いときに1回だけ読む
+  useEffect(() => {
+    if (missing) void fetchIt();
+  }, [missing]);
+  if (proposal === null) {
+    return error !== null ? (
+      <ErrorBox error={error} title="組織の提案を読めませんでした" />
+    ) : (
+      <Loading what="組織の提案" />
+    );
+  }
+  return (
+    <OrgProposalCard
+      proposal={proposal}
+      linkToDetail
+      onSettled={() => {
+        void fetchIt();
+        void pending.orgProposals.reload();
+      }}
+    />
+  );
+}
+
 function MessageItem({
   message: m,
   names,
+  proposal,
+  repeat = false,
+  onProposal,
   assignment,
 }: {
   message: ConversationMessageView;
   names: ReadonlyMap<string, ConversationParticipantView>;
+  /** 発言が指す組織の提案（指さなければ undefined、まだ姿がなければ null） */
+  proposal?: OrgProposalView | null;
+  repeat?: boolean;
+  onProposal: (p: OrgProposalView) => void;
   /** 振った仕事のいまの姿（D-125。`assigned_task_id` の発言だけ） */
   assignment?: ConversationAssignmentView | undefined;
 }) {
+  const app = useApp();
   const who = m.member_id !== null ? names.get(m.member_id) : undefined;
   const name = who?.name ?? m.member_id ?? "";
   if (m.author === "owner") {
@@ -536,6 +614,29 @@ function MessageItem({
         </p>
         {/* 結果の要点は外から来た文章なので、ただの文字として出す（D-122） */}
         <PlainText text={m.body} />
+        {proposal !== undefined &&
+          m.proposal_id !== undefined &&
+          m.proposal_id !== null &&
+          (repeat ? (
+            <p className="small">
+              <a href={hrefOf({ name: "org-proposal", id: m.proposal_id })}>
+                組織の提案 {m.proposal_id}
+              </a>
+              {proposal !== null && (
+                <>
+                  {" "}
+                  <Badge
+                    status={statusLabel(
+                      PROPOSAL_STATUS_LABELS,
+                      proposalStatusAt(proposal, app.now()),
+                    )}
+                  />
+                </>
+              )}
+            </p>
+          ) : (
+            <ProposalSlot id={m.proposal_id} proposal={proposal} onProposal={onProposal} />
+          ))}
         {m.assigned_task_id != null && (
           <AssignmentRow taskId={m.assigned_task_id} assignment={assignment} />
         )}
@@ -558,7 +659,7 @@ function MessageItem({
   );
 }
 
-/** 5.8 の11の6・D-125：振った仕事の行（状態と、タスクの詳細へのリンク） */
+/** 5.8 の11の7・D-125：振った仕事の行（状態と、タスクの詳細へのリンク） */
 function AssignmentRow({
   taskId,
   assignment,

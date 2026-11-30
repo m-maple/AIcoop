@@ -1,0 +1,160 @@
+import type { OrgOperationView, OrgProposalView } from "@aicoop/shared/api";
+import { describe, expect, test } from "vitest";
+import { orgProposal } from "../testing/fixtures.ts";
+import {
+  changeTitle,
+  effectiveParamsText,
+  idProblem,
+  instructionsProblem,
+  isRiskyPermission,
+  nameProblem,
+  permissionItems,
+  permissionItemText,
+  proposalApprovalSummary,
+  proposalStatusAt,
+  splitGlobs,
+  valueText,
+} from "./org.ts";
+
+const NOW = Date.parse("2026-12-01T00:00:00.000Z");
+
+const OPS: OrgOperationView[] = [
+  {
+    op: "github.repo.read",
+    service: "github",
+    path_params: ["repo"],
+    tags: ["reads_external"],
+  },
+  { op: "github.git.push", service: "github", path_params: ["repo"], tags: ["sends_external"] },
+  { op: "web.read", service: "web", path_params: [], tags: ["reads_external"] },
+];
+
+describe("D-116 の4：画面で扱う提案の状態", () => {
+  test("承認待ちで期限内なら承認待ち", () => {
+    const p = orgProposal({ expires_at: "2026-12-02T00:00:00.000Z" });
+    expect(proposalStatusAt(p, NOW)).toBe("pending_owner");
+  });
+
+  test("拒否側：承認待ちでも期限を過ぎていれば期限切れ。期限が読めなくても期限切れ", () => {
+    expect(proposalStatusAt(orgProposal({ expires_at: "2026-11-30T23:59:59.000Z" }), NOW)).toBe(
+      "expired",
+    );
+    expect(proposalStatusAt(orgProposal({ expires_at: "いつか" }), NOW)).toBe("expired");
+  });
+
+  test("決まった案は、そのままの状態", () => {
+    for (const status of ["applied", "rejected", "stale", "expired"] as const) {
+      expect(proposalStatusAt(orgProposal({ status }), NOW)).toBe(status);
+    }
+  });
+});
+
+describe("D-116・D-97：承認の要約は { proposal_id, reason, summary }", () => {
+  test("表示する要約のもとが、daemon の summary_sha256 のもとと同じ形", () => {
+    const p: OrgProposalView = orgProposal();
+    expect(proposalApprovalSummary(p)).toEqual({
+      proposal_id: p.id,
+      reason: p.reason,
+      summary: p.summary,
+    });
+  });
+});
+
+describe("5.15 の3・D-116：要約の読み方", () => {
+  test("変更の見出しは、種類と対象", () => {
+    expect(
+      changeTitle({ type: "hire", target_kind: "member", target: "sales-mailer", fields: [] }),
+    ).toBe("採用：社員 sales-mailer");
+    expect(
+      changeTitle({ type: "group_create", target_kind: "group", target: "growth", fields: [] }),
+    ).toBe("部署を作る：部署 growth");
+  });
+
+  test("値：なしは「なし」、配列は・でつなぎ、許可の項目は制限と mode を書く", () => {
+    expect(valueText(null)).toBe("なし");
+    expect(valueText([])).toBe("なし");
+    expect(valueText(["a", "b"])).toBe("a・b");
+    expect(valueText([{ op: "web.read" }])).toBe("web.read（⚠ 制限なし）");
+    expect(
+      permissionItemText({ op: "github.git.push", mode: "hold", params: { repo: ["acme/*"] } }),
+    ).toBe("github.git.push（repo: acme/*）・承認が要る");
+  });
+
+  test("D-96：制限のない許可と外へ送る操作に ⚠", () => {
+    const base = {
+      op: "github.repo.read",
+      mode: "allow" as const,
+      params: { repo: [["acme/*"]] },
+      unrestricted: false,
+      tags: ["reads_external" as const],
+      source: "role" as const,
+    };
+    expect(isRiskyPermission(base)).toBe(false);
+    expect(isRiskyPermission({ ...base, unrestricted: true, params: {} })).toBe(true);
+    expect(isRiskyPermission({ ...base, tags: ["sends_external"] })).toBe(true);
+    expect(effectiveParamsText(base)).toBe("repo: acme/*");
+    expect(effectiveParamsText({ ...base, unrestricted: true, params: {} })).toContain(
+      "⚠ 制限なし",
+    );
+  });
+});
+
+describe("D-118 の5：フォームの入力の確かめ（拒否側）", () => {
+  test("名前は1〜60文字で、制御文字・向きを変える文字・改行を入れられない", () => {
+    expect(nameProblem("営業AI")).toBeNull();
+    expect(nameProblem(" ")).not.toBeNull();
+    expect(nameProblem("あ".repeat(61))).not.toBeNull();
+    expect(nameProblem("請求‮exe")).not.toBeNull();
+    expect(nameProblem("a\nb")).not.toBeNull();
+  });
+
+  test("指示書は8000文字までで、改行とタブはよい。向きを変える文字はだめ", () => {
+    expect(instructionsProblem("# やり方\n\t手順")).toBeNull();
+    expect(instructionsProblem("a".repeat(8001))).not.toBeNull();
+    expect(instructionsProblem("⁦x")).not.toBeNull();
+    expect(instructionsProblem("\u0007")).not.toBeNull();
+  });
+
+  test("ID の形（6.3・6.5）", () => {
+    expect(idProblem("sales-mailer", "member")).toBeNull();
+    expect(idProblem("Sales", "member")).not.toBeNull();
+    expect(idProblem("../x", "member")).not.toBeNull();
+    expect(idProblem("growth", "config")).toBeNull();
+    expect(idProblem("-growth", "config")).not.toBeNull();
+  });
+});
+
+describe("5.15 の7の4・D-118 の2：許可の欄", () => {
+  test("glob は改行・カンマで区切る", () => {
+    expect(splitGlobs("acme/*\n acme/web , \n")).toEqual(["acme/*", "acme/web"]);
+  });
+
+  test("パラメーターを書いたら params、書かなければ制限なし。allow は mode を書かない", () => {
+    const { items, problems } = permissionItems(
+      [
+        { op: "github.repo.read", mode: "allow", params: { repo: "acme/*" } },
+        { op: "web.read", mode: "hold", params: {} },
+      ],
+      OPS,
+    );
+    expect(problems).toEqual([]);
+    expect(items).toEqual([
+      { op: "github.repo.read", params: { repo: ["acme/*"] } },
+      { op: "web.read", mode: "hold" },
+    ]);
+  });
+
+  test("拒否側：知らない操作・パスにないパラメーター・github.git.push の hold（E-005）は問題にする", () => {
+    const { items, problems } = permissionItems(
+      [
+        { op: "gmail.send", mode: "allow", params: {} },
+        { op: "web.read", mode: "allow", params: { url: "https://*" } },
+        { op: "github.git.push", mode: "hold", params: {} },
+      ],
+      OPS,
+    );
+    expect(problems).toHaveLength(3);
+    expect(problems.join("\n")).toContain("E-005");
+    expect(items).toEqual([]);
+  });
+});

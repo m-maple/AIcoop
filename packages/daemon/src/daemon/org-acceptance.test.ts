@@ -456,3 +456,44 @@ describe("5.15 の5・D-97：オーナーのフォーム（POST /org/changes）"
     expect(bad.status).toBe(400);
   });
 });
+
+describe("D-120：CEO の get_status に組織の提案", () => {
+  it("承認を待つ数と、新しい案の ID・状態・時刻・変更の数を返す。理由と変更の中身は返さない", async () => {
+    toolResults.length = 0;
+    ceoBehavior = ceoCalls([
+      [
+        "propose_org_change",
+        {
+          reason: "秘密の理由：レビューを増やしたい",
+          changes: [
+            {
+              type: "hire",
+              member: "dev-reviewer-status",
+              name: "レビューAI 2",
+              group: "dev",
+              role: "reviewer",
+            },
+          ],
+        },
+      ],
+      ["get_status", {}],
+    ]);
+    await say("レビューを増やして");
+    const proposed = parse(toolResults[0]?.result as CallToolResult);
+    expect(proposed.ok, JSON.stringify(proposed)).toBe(true);
+    const status = parse(toolResults[1]?.result as CallToolResult);
+    expect(status.org_proposals.pending_owner).toBeGreaterThanOrEqual(1);
+    expect(status.org_proposals.recent[0]).toEqual({
+      proposal_id: proposed.proposal_id,
+      status: "pending_owner",
+      changes: 1,
+      created_at: expect.any(String),
+      expires_at: expect.any(String),
+      decided_at: null,
+    });
+    expect(JSON.stringify(status.org_proposals)).not.toContain("秘密");
+    expect(JSON.stringify(status.org_proposals)).not.toContain("dev-reviewer-status");
+    // 後のテストに残さない
+    expect((await decideProposal(proposed.proposal_id, "reject")).status).toBe(200);
+  }, 30_000);
+});

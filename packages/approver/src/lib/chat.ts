@@ -8,6 +8,7 @@ import type {
   ConversationMessageView,
   ConversationParticipantView,
   ConversationTurnView,
+  OrgProposalView,
 } from "@aicoop/shared/api";
 import { isTerminalTask } from "./labels.ts";
 
@@ -67,11 +68,19 @@ export interface ChatState {
   readonly turns: Readonly<Record<string, ConversationTurnView>>;
   /** ターン（タスクの ID）ごとの、流れてきた返事の文と道具 */
   readonly streams: Readonly<Record<string, readonly StreamItem[]>>;
+  /** 発言が指す CEO の組織の提案の、いまの姿（ID ごと。D-98・D-116） */
+  readonly proposals: Readonly<Record<string, OrgProposalView>>;
   /** CEO が会話から振った仕事（タスクの ID ごと。D-121・D-125） */
   readonly assignments: Readonly<Record<string, ConversationAssignmentView>>;
 }
 
-export const EMPTY_CHAT: ChatState = { messages: [], turns: {}, streams: {}, assignments: {} };
+export const EMPTY_CHAT: ChatState = {
+  messages: [],
+  turns: {},
+  streams: {},
+  proposals: {},
+  assignments: {},
+};
 
 /** 1つのターンにためる流れの上限 */
 export const MAX_STREAM_ITEMS = 200;
@@ -81,6 +90,8 @@ export type ChatAction =
       readonly type: "loaded";
       readonly messages: readonly ConversationMessageView[];
       readonly turns: readonly ConversationTurnView[];
+      /** 発言の一覧の `proposals`（古い daemon・モックでは無い） */
+      readonly proposals?: readonly OrgProposalView[];
       /** 古い制御サーバー・モックでは、ないこともある */
       readonly assignments?: readonly ConversationAssignmentView[];
     }
@@ -105,6 +116,25 @@ function mergeMessages(
 function withoutKey<T>(record: Readonly<Record<string, T>>, key: string): Record<string, T> {
   const { [key]: _drop, ...rest } = record;
   return rest;
+}
+
+/**
+ * 案の姿を重ねる。決まった案（承認待ちでない）を、あとから読んだ承認待ちの姿には戻さない
+ * （SSE で決まったあとに、それより前の読み直しの結果が届くことがあるため。状態は1回だけ変わる）
+ */
+export function mergeProposals(
+  current: Readonly<Record<string, OrgProposalView>>,
+  added: readonly OrgProposalView[],
+): Record<string, OrgProposalView> {
+  const out = { ...current };
+  for (const p of added) {
+    const prev = out[p.id];
+    if (prev !== undefined && prev.status !== "pending_owner" && p.status === "pending_owner") {
+      continue;
+    }
+    out[p.id] = p;
+  }
+  return out;
 }
 
 function mergeTurns(
@@ -133,6 +163,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         messages: mergeMessages(state.messages, action.messages),
         turns,
         streams,
+        proposals: mergeProposals(state.proposals, action.proposals ?? []),
         assignments,
       };
     }
@@ -163,6 +194,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
               : state.streams,
           };
         }
+        case "proposal":
+          return { ...state, proposals: mergeProposals(state.proposals, [event.data]) };
         case "assignment": {
           const a = event.data;
           return { ...state, assignments: { ...state.assignments, [a.task_id]: a } };

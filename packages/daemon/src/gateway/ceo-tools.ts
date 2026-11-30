@@ -33,6 +33,7 @@ import {
 import { desc } from "drizzle-orm";
 import type { Logger } from "pino";
 import type { StateDb } from "../db/open.ts";
+import { countPendingOrgProposals, listOrgProposals } from "../db/org-proposals.ts";
 import { tasks } from "../db/schema.ts";
 import { createTask, getTask, listTasks, type Task, taskResultFiles } from "../db/tasks.ts";
 import { getUsageState } from "../db/usage.ts";
@@ -424,7 +425,7 @@ function getStatusTool(ctx: CeoToolsContext): GatewayTool {
   return {
     name: "get_status",
     description:
-      "部署と社員・動いている箱・タスク（状態ごとの数と新しいもの30件）・保留・利用枠・ホストの道具の状態を見ます。タスクの中身は read_task_result で読みます。",
+      "部署と社員・動いている箱・タスク（状態ごとの数と新しいもの30件）・保留・組織の提案（承認を待つ数と新しいもの10件の状態）・利用枠・ホストの道具の状態を見ます。タスクの中身は read_task_result で、会社の形は get_org で読みます。",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     call: guarded(ctx, (args) => {
       const a = objectArgs(args, []);
@@ -460,6 +461,15 @@ function getStatusTool(ctx: CeoToolsContext): GatewayTool {
         )
         .all() as Array<{ status: string; n: number }>;
       const usage = getUsageState(db);
+      // D-120：組織の提案の状態だけ（理由・変更の中身は返さない。会社の形は get_org で読む）
+      const proposals = listOrgProposals(db, { limit: RECENT_PROPOSALS }).map((p) => ({
+        proposal_id: p.id,
+        status: p.status,
+        changes: changeCount(p.changes),
+        created_at: p.createdAt,
+        expires_at: p.expiresAt,
+        decided_at: p.decidedAt,
+      }));
 
       // 部署と社員（オーナーが書いた設定）。CEO が振れる部署かどうかも出す
       const groups = Object.entries(config.groups).map(([id, g]) => ({
@@ -489,6 +499,7 @@ function getStatusTool(ctx: CeoToolsContext): GatewayTool {
             pending_manager: holds.find((h) => h.status === "pending_manager")?.n ?? 0,
             pending_owner: holds.find((h) => h.status === "pending_owner")?.n ?? 0,
           },
+          org_proposals: { pending_owner: countPendingOrgProposals(db), recent: proposals },
           usage:
             usage === undefined
               ? null
@@ -504,6 +515,19 @@ function getStatusTool(ctx: CeoToolsContext): GatewayTool {
       };
     }),
   };
+}
+
+/** get_status に出す組織の提案の数（新しい順。D-120） */
+const RECENT_PROPOSALS = 10;
+
+/** 変更（JSON の配列）の数。読めなければ 0 */
+function changeCount(json: string): number {
+  try {
+    const value: unknown = JSON.parse(json);
+    return Array.isArray(value) ? value.length : 0;
+  } catch {
+    return 0;
+  }
 }
 
 /** タスクの一覧の1行（ID・状態・時刻だけ。中身の文章は read_task_result で囲んで読む） */

@@ -5,6 +5,7 @@ import type {
   ConversationTurnView,
 } from "@aicoop/shared/api";
 import { describe, expect, test } from "vitest";
+import { orgProposal } from "../testing/fixtures.ts";
 import {
   activeTurns,
   chatReducer,
@@ -139,6 +140,26 @@ describe("5.8 の11の2・3・D-101：会話の状態（発言・ターン・流
   });
 });
 
+describe("5.8 の11の6・D-116：組織の提案の姿", () => {
+  test("読んだ proposals と SSE の proposal で、ID ごとに新しい姿に置き換える", () => {
+    let s = chatReducer(EMPTY_CHAT, {
+      type: "loaded",
+      messages: [msg(1, { author: "system", proposal_id: orgProposal().id })],
+      turns: [],
+      proposals: [orgProposal()],
+    });
+    expect(s.proposals[orgProposal().id]?.status).toBe("pending_owner");
+    s = chatReducer(s, {
+      type: "event",
+      event: { event: "proposal", data: orgProposal({ status: "applied" }) },
+    });
+    expect(s.proposals[orgProposal().id]?.status).toBe("applied");
+    // 読み直しで来た古い姿（承認待ち）では、決まった姿を戻さない
+    s = chatReducer(s, { type: "loaded", messages: [], turns: [], proposals: [orgProposal()] });
+    expect(s.proposals[orgProposal().id]?.status).toBe("applied");
+  });
+});
+
 describe("5.8 の11の5・D-101：つなぎ直すまでの待ち", () => {
   test("1・2・4・8・16・30秒、以降30秒", () => {
     expect(RETRY_DELAYS_MS).toEqual([1000, 2000, 4000, 8000, 16000, 30000]);
@@ -146,7 +167,7 @@ describe("5.8 の11の5・D-101：つなぎ直すまでの待ち", () => {
   });
 });
 
-describe("5.8 の11の6・D-125：振った仕事の行の状態", () => {
+describe("5.8 の11の7・D-125：振った仕事の行の状態", () => {
   const TASK = "t_01JQ0000000000000000000009";
   const assignment = (
     status: ConversationAssignmentView["status"],
