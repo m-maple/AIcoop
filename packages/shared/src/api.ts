@@ -192,6 +192,84 @@ export interface HostToolActionResponse {
   readonly tool: HostToolView;
 }
 
+// ---- 社員の記憶（D-88） ----
+
+/** `GET /memory` の1行 */
+export interface MemorySummaryView {
+  readonly member_id: string;
+  /** 設定にいる AI の社員か（解雇しても記憶は残る。6.1） */
+  readonly in_config: boolean;
+  /** 記憶のフォルダがあるか */
+  readonly exists: boolean;
+  /** 一覧で数えたファイルの数と合計のバイト数（500個まで） */
+  readonly files: number;
+  readonly bytes: number;
+  /** いまその社員が動いているか（消す・戻すは 409） */
+  readonly running: boolean;
+}
+
+export interface ListMemoryResponse {
+  readonly members: readonly MemorySummaryView[];
+}
+
+export interface MemoryEntryView {
+  readonly path: string;
+  readonly kind: "file" | "dir" | "link" | "other";
+  readonly bytes: number;
+}
+
+export interface MemoryCommitView {
+  readonly commit: string;
+  readonly time: string;
+  readonly message: string;
+  readonly files: readonly {
+    readonly path: string;
+    readonly added: number | null;
+    readonly deleted: number | null;
+  }[];
+}
+
+/** `GET /memory/{member}` */
+export interface GetMemoryResponse {
+  readonly member_id: string;
+  /** 記憶のフォルダのホストのパス */
+  readonly dir: string;
+  readonly exists: boolean;
+  readonly running: boolean;
+  readonly entries: readonly MemoryEntryView[];
+  /** 一覧を500個で切ったか */
+  readonly entries_truncated: boolean;
+  /** `MEMORY.md`（64 KiB まで。なければ null） */
+  readonly index: {
+    readonly text: string | null;
+    /** 読まなかった・切ったときの理由 */
+    readonly note: string | null;
+    readonly bytes: number;
+    readonly truncated: boolean;
+  } | null;
+  /** 履歴（新しい30件）。git がなければ null */
+  readonly history: readonly MemoryCommitView[] | null;
+}
+
+/** `GET /memory/{member}/commits/{commit}` */
+export interface GetMemoryCommitResponse {
+  readonly member_id: string;
+  readonly commit: string;
+  readonly patch: string;
+  readonly truncated: boolean;
+}
+
+/** `POST /memory/{member}/reset`・`POST /memory/{member}/restore` */
+export interface MemoryChangeResponse {
+  readonly member_id: string;
+  /** 消す・戻す前の中身の記録（変わっていなければ null） */
+  readonly before: string | null;
+  /** 消した・戻したあとの記録（変わっていなければ null） */
+  readonly after: string | null;
+  /** 戻した記録（restore だけ） */
+  readonly restored?: string;
+}
+
 export interface CeoView {
   readonly member_id: string;
   readonly name: string;
@@ -227,6 +305,7 @@ export interface CeoMessageResponse {
 // | `GET /conversations/{id}` | — | `GetConversationResponse`（参加する社員を含む） |
 // | `GET /conversations/{id}/messages?after=<m_>&limit=` | — | `ListConversationMessagesResponse`（古い順） |
 // | `POST /conversations/{id}/messages` | `PostConversationMessageRequest` | 201 `PostConversationMessageResponse` |
+// | `GET /conversations/directory` | — | `ConversationDirectoryResponse`（会話の相手の一覧。5.8 の10、D-103） |
 // | `POST /conversations/{id}/stop` | `StopConversationRequest` | `StopConversationResponse` |
 // | `GET /conversations/{id}/events?after=<m_>` | — | `text/event-stream`（`ConversationEvent`。下の説明） |
 //
@@ -325,6 +404,52 @@ export interface GetConversationResponse {
   readonly participants: readonly ConversationParticipantView[];
 }
 
+/** 会話の相手の一覧の部署（5.8 の10、D-103） */
+export interface DirectoryGroupView {
+  readonly id: string;
+  readonly name: string;
+  readonly box: "vm" | "srt" | "none";
+  /** 部署の受け手（なければ null） */
+  readonly intake_member: string | null;
+  /** 部署の部屋にできるか（`ceo`・`executives` は false。5.17 の1） */
+  readonly room: boolean;
+}
+
+/** 有効な許可の要約の1つ（役職の allow と部署の ceiling から。一時権限・params の値は含めない） */
+export interface DirectoryPermissionView {
+  /** `<サービス>.<操作>`（例 `github.pr.create`） */
+  readonly op: string;
+  /** `hold` は重い操作（オーナーの承認が要る。5.7.1） */
+  readonly mode: "allow" | "hold";
+}
+
+/** 会話の相手の一覧の AI の社員（5.8 の10、D-103） */
+export interface DirectoryMemberView {
+  readonly member_id: string;
+  readonly name: string;
+  readonly role_id: string;
+  readonly role_name: string;
+  /** 動く部署（部長は executives） */
+  readonly group_id: string;
+  /** 部長が担当する部署（ほかは null） */
+  readonly manages: string | null;
+  /** CEO（役職 ceo）か */
+  readonly ceo: boolean;
+  /** いま、この制御サーバーで動かせるか */
+  readonly runnable: boolean;
+  /** 動かせない理由（日本語） */
+  readonly message: string | null;
+  readonly permissions: readonly DirectoryPermissionView[];
+}
+
+/** `GET /conversations/directory`（部署・社員は設定の順） */
+export interface ConversationDirectoryResponse {
+  readonly groups: readonly DirectoryGroupView[];
+  readonly members: readonly DirectoryMemberView[];
+  /** CEO の社員 ID（いなければ null） */
+  readonly ceo_member_id: string | null;
+}
+
 /** 発言した者（`owner`：オーナー、`member`：社員の返事、`system`：返事がないまま終わったターンの知らせ） */
 export type ConversationAuthor = "owner" | "member" | "system";
 
@@ -334,7 +459,10 @@ export interface ConversationMessageView {
   readonly author: ConversationAuthor;
   /** member の発言の社員。system の発言では、そのターンの社員。owner は null */
   readonly member_id: string | null;
-  /** 本文。ただの文字として出す（HTML・Markdown として読まない） */
+  /**
+   * 本文。HTML としては読まない。承認アプリは、社員の返事だけを Markdown の一部として読み、
+   * オーナーと system の発言はただの文字として出す（5.8 の11、D-101）
+   */
   readonly body: string;
   /** owner の発言の宛先の社員（ほかは null） */
   readonly to: readonly string[] | null;
@@ -344,9 +472,10 @@ export interface ConversationMessageView {
   readonly task_id: string | null;
   /**
    * system の発言が知らせる CEO の組織の提案（D-98）。画面は、`ListConversationMessagesResponse.proposals`
-   * か `GET /org/proposals/{id}` で案の姿を出し、承認・却下（`org_change`）を出せる
+   * か `GET /org/proposals/{id}` で案の姿を出し、承認・却下（`org_change`）を出せる。daemon はいつも付ける
+   * （null か ID）。書かないのはモックなど
    */
-  readonly proposal_id: string | null;
+  readonly proposal_id?: string | null;
   readonly created_at: string;
 }
 

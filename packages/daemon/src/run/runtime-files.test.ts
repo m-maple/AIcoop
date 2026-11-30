@@ -181,11 +181,12 @@ describe("5.1.7 の4・5.4.2：srt の箱の runtime/<run_id>/etc/", () => {
 });
 
 describe("5.1.7：箱のマウントの表", () => {
-  it("作業フォルダ・ホームは書き込み可、設定・スキル・管理設定は読み取り専用", () => {
+  it("作業フォルダ・ホーム・その社員の記憶（D-86）は書き込み可、設定・スキル・管理設定は読み取り専用", () => {
     const runId = newId("run");
     expect(vmMounts(paths, { runId, groupId: "dev", memberId: "dev-implementer" })).toEqual([
       { hostPath: paths.groupWork("dev"), guestPath: "/work", readOnly: false },
       { hostPath: paths.memberHome("dev-implementer"), guestPath: "/home/agent", readOnly: false },
+      { hostPath: paths.memberMemory("dev-implementer"), guestPath: "/memory", readOnly: false },
       { hostPath: paths.runEtc(runId), guestPath: "/etc/aicoop", readOnly: true },
       {
         hostPath: paths.runSkills(runId),

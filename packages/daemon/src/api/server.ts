@@ -41,6 +41,7 @@ import { tasks } from "../db/schema.ts";
 import { cancelTask, createTask, getTask, InvalidTaskTransitionError } from "../db/tasks.ts";
 import { getUsageState, type UsageState } from "../db/usage.ts";
 import type { HostToolInfo, HostToolManager } from "../host-tools/manager.ts";
+import { MemoryHistory } from "../memory/history.ts";
 import type { OrgService } from "../org/service.ts";
 import type { AicoopPaths } from "../paths.ts";
 import { RelayError, type RelayService } from "../relay/service.ts";
@@ -83,6 +84,7 @@ import { appRoutes } from "./routes/app.ts";
 import { protectedApprovalRoutes, publicApprovalRoutes } from "./routes/approvals.ts";
 import { registerConversationRoutes } from "./routes/conversations.ts";
 import { registerHoldRoutes } from "./routes/holds.ts";
+import { registerMemoryRoutes } from "./routes/memory.ts";
 import { orgRoutes } from "./routes/org.ts";
 import { settingsRoutes } from "./routes/settings.ts";
 import { setupRoutes } from "./routes/setup.ts";
@@ -143,6 +145,11 @@ export interface ApiControl {
   readonly relay?: RelayService;
   /** ホストの道具（5.12） */
   readonly hostTools: HostToolManager;
+  /**
+   * 社員の記憶の履歴（D-87・D-88）。daemon は実行と同じものを渡す（同じ社員の記録・消す・戻すを1つずつにする）。
+   * なければ、この API の中で作る
+   */
+  readonly memoryHistory?: MemoryHistory;
   /** 会話（5.17） */
   readonly conversations: ConversationService;
   /** 組織（5.15・5.11 の7）。なければ組織の道は 404 */
@@ -819,6 +826,16 @@ export function createApiApp(control: ApiControl): Hono {
       }
       throw error;
     }
+  });
+
+  // 社員の記憶（D-88）。CLI の Bearer と PC のブラウザのセッションだけ（中継は 404）
+  registerMemoryRoutes(api, {
+    db,
+    paths: control.paths,
+    history: control.memoryHistory ?? new MemoryHistory(control.paths),
+    config: () => control.config(),
+    running: (memberId) => control.runningBoxes().some((b) => b.member_id === memberId),
+    logger,
   });
 
   // 端末の登録（CLI）・ログイン中の端末・端末・承認の署名（5.8）

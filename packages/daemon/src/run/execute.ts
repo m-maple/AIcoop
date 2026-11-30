@@ -34,6 +34,7 @@ import {
   type CompanyConfig,
   type EffectivePermission,
   effectivePermissionsFor,
+  excerptMemoryIndex,
   isClaudeLoginFailure,
   isTerminalTaskStatus,
   promptFilesFor,
@@ -79,6 +80,7 @@ import { ticketToolNamesFor, ticketTools } from "../gateway/ticket-tools.ts";
 import { connectUpstreamTools, type UpstreamTools } from "../gateway/upstream.ts";
 import type { HoldDeps } from "../holds/deps.ts";
 import { holdResultsForRun } from "../holds/results.ts";
+import { ensureMemoryDir, MemoryDirError, readMemoryIndex } from "../memory/store.ts";
 import { createProxyHandler } from "../proxy/decide.ts";
 import { CredentialError, prepareBoxSecrets } from "../secrets/issue.ts";
 import { deliverStagedInbox } from "../tickets/inbox.ts";
@@ -188,6 +190,8 @@ class RunExecution {
   readonly #env: RunEnvironment;
   /** ログインのハードリンクを作った社員のホームの `.claude`（D-78。#teardown で消す） */
   #loginLinkDir: string | null = null;
+  /** 記憶のフォルダを用意した社員（D-87。#teardown で記録する） */
+  #memoryMember: string | null = null;
   /** CEO（箱なし）が名前を付け替えて保存したログインを、共有の場所へ戻す見張り（D-90） */
   #loginWatcher: ClaudeLoginWatcher | null = null;
   /** 最初の init で記録したセッションID（D-90 のやり直しで再開に使う） */
@@ -482,6 +486,18 @@ class RunExecution {
     if (delivered > 0)
       this.#log.info({ tickets: delivered }, "依頼票の結果を /work/inbox に届けました");
 
+    // D-86・D-87：社員の記憶のフォルダを用意し、実行の前の中身を記録する（オーナーが手で直したものを、
+    // AI の変更と分けるため）。掃除（5.4.4）では消さない
+    const memoryDir = this.#env.paths.memberMemory(member.id);
+    try {
+      ensureMemoryDir(memoryDir);
+    } catch (error) {
+      if (error instanceof MemoryDirError) throw new RunFailure(error.message);
+      throw error;
+    }
+    this.#memoryMember = member.id;
+    await this.#recordMemory(member.id, `実行の前（タスク ${this.#task.id}・実行 ${run.id}）`);
+
     // 5.2.8：資格を用意する（CEO は外のサービスを使わないので、資格を渡さない。5.11）
     const effective =
       kind === "none"
@@ -533,9 +549,13 @@ class RunExecution {
             ],
             // B-16：srt の箱はホストのパスで動く（5.1.7 の4）
             workDir: kind === "srt" ? hostWork : GUEST_PATHS.work,
+            memoryDir: kind === "srt" ? memoryDir : GUEST_PATHS.memory,
             chat: this.#isChat(),
           }) + missingSecretsNote(prepared.missing);
-    writeHomeClaudeFiles(hostHome, buildClaudeMd({ ...prompts, toolsAndRules }));
+    writeHomeClaudeFiles(
+      hostHome,
+      buildClaudeMd({ ...prompts, memory: this.#memoryIndex(memoryDir), toolsAndRules }),
+    );
     // D-78・D-89：AI 社員専用のログインのファイルを、社員のホームの .claude にハードリンクで見せる（写さない）。
     // 箱の中では名前を付け替えさせない（BoxSpec.pinnedFiles。D-90）。実行が終わったら消す（#teardown）
     const claudeDir = join(hostHome, ".claude");
@@ -1207,6 +1227,14 @@ class RunExecution {
       removeClaudeLoginLink(this.#loginLinkDir);
       this.#loginLinkDir = null;
     }
+    if (this.#memoryMember !== null) {
+      // D-87：箱を壊したあとで、この実行で変わった記憶を記録する
+      await this.#recordMemory(
+        this.#memoryMember,
+        `実行のあと（タスク ${this.#task.id}・実行 ${this.runId ?? "-"}）`,
+      );
+    }
+    this.#memoryMember = null;
     if (this.#gateway !== null) {
       await this.#gateway.close().catch(() => {});
       this.#gateway = null;
@@ -1286,6 +1314,43 @@ class RunExecution {
         "タスクが終わったあとの処理（依頼票など）に失敗しました",
       );
     }
+  }
+
+  /** D-87：記憶のフォルダを記録する。記録できなくても実行は止めない（ログに書く） */
+  async #recordMemory(memberId: string, message: string): Promise<void> {
+    const history = this.#env.memoryHistory;
+    if (history === undefined) return;
+    try {
+      const r = await history.record(memberId, message);
+      if (r.status === "recorded") this.#log.info({ commit: r.commit }, "社員の記憶を記録しました");
+      else if (r.status === "no_git")
+        this.#log.warn(
+          "git がないので、社員の記憶の履歴を残せません（Ubuntu で sudo apt install git を実行してください）",
+        );
+      else if (r.status === "too_large")
+        this.#log.warn(
+          "社員の記憶が大きすぎるので、履歴に残しませんでした（64 MiB か 5000 個まで）",
+        );
+    } catch (error) {
+      this.#log.warn({ err: this.#safeError(error) }, "社員の記憶を記録できませんでした");
+    }
+  }
+
+  /** D-86 の4・5：MEMORY.md の先頭を「あなたの記憶」に入れる形にする（なければ null） */
+  #memoryIndex(memoryDir: string): string | null {
+    const read = readMemoryIndex(memoryDir);
+    if (read.kind === "missing") return null;
+    if (read.kind === "refused") {
+      this.#log.warn({ note: read.note }, "社員の記憶の索引を読みませんでした");
+      return `（${read.note}。記憶の索引 MEMORY.md は、リンクでないふつうのファイルにしてください）`;
+    }
+    const excerpt = excerptMemoryIndex(read.head, read.totalBytes);
+    if (excerpt.kind === "empty") return null;
+    if (excerpt.kind === "unreadable") {
+      this.#log.warn({ reason: excerpt.reason }, "社員の記憶の索引を読みませんでした");
+      return `（記憶の索引 MEMORY.md が${excerpt.reason}ので、中身を入れていません。UTF-8 のテキストで書き直してください）`;
+    }
+    return excerpt.text;
   }
 
   #audit(event: "start" | "stop"): void {

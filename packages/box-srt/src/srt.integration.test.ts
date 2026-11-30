@@ -510,4 +510,38 @@ describe.skipIf(!ENABLED)("srt の箱（本物の srt）", () => {
     },
     T,
   );
+
+  it(
+    "D-86：その社員の記憶のフォルダは読み書きでき、ほかの社員の記憶は読めず書けない",
+    async () => {
+      const memory = join(aicoop, "data", "members", "design-image", "memory");
+      const otherMemory = join(aicoop, "data", "members", "dev-implementer", "memory");
+      mkdirSync(memory, { recursive: true });
+      mkdirSync(otherMemory, { recursive: true });
+      writeFileSync(join(memory, "MEMORY.md"), "自分の記憶");
+      writeFileSync(join(otherMemory, "MEMORY.md"), "開発部の社員の記憶");
+      const box = await createBox({
+        mounts: [
+          { hostPath: work, guestPath: work, readOnly: false },
+          { hostPath: home, guestPath: home, readOnly: false },
+          { hostPath: memory, guestPath: memory, readOnly: false },
+          { hostPath: etc, guestPath: etc, readOnly: true },
+        ],
+      });
+      const result = await probe(box, [], {
+        write: { memory, otherMemory },
+        read: { memory: join(memory, "MEMORY.md"), otherMemory: join(otherMemory, "MEMORY.md") },
+      });
+      console.log(
+        `[D-86] write=${JSON.stringify(result.write)} read=${JSON.stringify(result.read)}`,
+      );
+      expect(result.write.memory).toBe("ok");
+      expect(readFileSync(join(memory, "aicoop-probe.txt"), "utf8")).toBe("x");
+      expect(result.read.memory).toBe("自分の記憶");
+      expect(result.write.otherMemory).not.toBe("ok");
+      expect(existsSync(join(otherMemory, "aicoop-probe.txt"))).toBe(false);
+      expect(result.read.otherMemory).not.toContain("開発部の社員の記憶");
+    },
+    T,
+  );
 });

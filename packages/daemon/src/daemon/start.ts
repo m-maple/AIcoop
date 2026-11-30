@@ -57,6 +57,7 @@ import { handleBlockedTask, requeueBlocked } from "../host-tools/blocked.ts";
 import { createHostToolManager, type HostToolManager } from "../host-tools/manager.ts";
 import type { WindowsHost } from "../host-tools/windows.ts";
 import { createDaemonLogger, type LineStream, pruneOldLogs } from "../log.ts";
+import { MemoryHistory } from "../memory/history.ts";
 import { type DesktopNotifier, NO_DESKTOP_NOTIFIER } from "../notify/desktop.ts";
 import { startDesktopNotifications } from "../notify/watch.ts";
 import { createOrgService, type OrgService } from "../org/service.ts";
@@ -430,6 +431,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
     });
     // SEC-1：その部署のタスクを順番待ちから取り出してから、実行が終わって外すまでを「箱が動いている」とする
     // （CEO の none は数えない）。そのあいだ、制御サーバーはその部署の作業フォルダを読み書きしない
+    // D-87：社員の記憶の履歴（実行と API で同じものを使い、同じ社員の記録・消す・戻すを1つずつにする）
+    const memoryHistory = new MemoryHistory(paths);
     const groupBusy = (groupId: string): boolean =>
       scheduler === undefined ||
       scheduler.active().some((h) => h.groupId === groupId && h.boxKind !== "none");
@@ -437,6 +440,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       db,
       paths,
       drivers,
+      memoryHistory,
       claudeLogin: options.claudeLogin,
       groupBusy,
       hostTools,
@@ -794,6 +798,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       shutdownInfo: () => ({ wsl: distroTerminator.wsl, wsl_distro: distroTerminator.distro }),
       approvals,
       hostTools,
+      memoryHistory,
       approverDir: options.approverDir ?? defaultApproverDir(),
       settings,
       setup,

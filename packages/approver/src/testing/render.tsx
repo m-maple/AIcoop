@@ -9,6 +9,7 @@ import type { AppDeps } from "../lib/context.tsx";
 import type { BrowserNotifier } from "../lib/notify.ts";
 import { createPasskeys } from "../lib/passkeys.ts";
 import type { RelayClient } from "../lib/relay.ts";
+import type { FakeEventSources } from "./event-source.ts";
 import { createFakeApi, type FakeApi, type FakeHandler, memoryStorage, ok } from "./fake-api.ts";
 import { ME, NOW } from "./fixtures.ts";
 
@@ -33,6 +34,10 @@ export interface RenderOptions {
   readonly relay?: RelayClient;
   /** ブラウザの通知（既定：対応していない） */
   readonly notifier?: BrowserNotifier;
+  /** 幅の広い PC の画面（5.8 の10。既定：狭い画面） */
+  readonly wide?: boolean;
+  /** 会話の SSE の偽物（既定：つながない） */
+  readonly events?: FakeEventSources;
 }
 
 export function renderApp(options: RenderOptions = {}) {
@@ -56,6 +61,14 @@ export function renderApp(options: RenderOptions = {}) {
     ...(options.hiddenPollMs !== undefined && { hiddenPollMs: options.hiddenPollMs }),
     ...(options.notifier !== undefined && { notifier: options.notifier }),
     ...(options.relay !== undefined && { relay: options.relay }),
+    ...(options.events !== undefined && { openEvents: options.events.open }),
+    ...(options.wide === true && {
+      wideMedia: () => ({
+        matches: true,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }),
+    }),
   };
   const view = render(<App deps={deps} />);
   return { ...view, api, storage };

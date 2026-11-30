@@ -63,6 +63,9 @@ if [ -e "$cred" ] && [ "$(stat -c %i "$cred" 2>/dev/null)" = "$ino0" ]; then ech
 cat "$bak" > "$cred" 2>/dev/null
 rm -f "$bak"
 
+# D-86：社員の記憶のフォルダ（/memory）に書ける（実行をまたいで残る）
+if (echo "$sid" >> /memory/e2e-runs) 2>/dev/null; then echo ok; else echo failed; fi > "$out/memory-write"
+
 # 11.5：本物の Claude Code が、見えた値をそのまま出力してしまったとき（記録では伏せ字になるはず）
 printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"LOGIN=%s GITHUB_TOKEN=%s"}]}}\n' "$login" "${GITHUB_TOKEN:-}"
 echo "LOGIN=$login" >&2

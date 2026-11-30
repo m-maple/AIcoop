@@ -8,6 +8,8 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
 import { safeLocalStorage } from "./lib/cache.ts";
 import type { AppDeps } from "./lib/context.tsx";
+import type { EventSourceLike } from "./lib/conversation-events.ts";
+import { WIDE_QUERY } from "./lib/layout.ts";
 import { browserNotifier } from "./lib/notify.ts";
 import { createPasskeys } from "./lib/passkeys.ts";
 import { HIDDEN_POLL_MS, POLL_MS } from "./lib/polling.ts";
@@ -33,11 +35,25 @@ async function deps(): Promise<AppDeps> {
     pollMs: POLL_MS,
     hiddenPollMs: HIDDEN_POLL_MS,
     notifier: browserNotifier(window),
+    // 5.8 の11の5：会話の SSE（同じオリジンのクッキーで。スマホは会話を使わない）
+    openEvents:
+      relay === null && typeof EventSource !== "undefined"
+        ? (url) => new EventSource(url) as unknown as EventSourceLike
+        : null,
+    // 5.8 の10：幅の広い画面だけ3列
+    wideMedia: typeof window.matchMedia === "function" ? () => window.matchMedia(WIDE_QUERY) : null,
   };
   // 開発用のサーバー（vite）で `?mock` を付けたときだけ、偽の API で画面を見る（本番のビルドには入らない）
   if (import.meta.env.DEV && new URLSearchParams(window.location.search).has("mock")) {
     const mock = await import("./dev/mock.ts");
-    return { ...real, fetch: mock.mockFetch(), passkeys: mock.mockPasskeys, storage: null };
+    const chat = await import("./dev/mock-chat.ts");
+    return {
+      ...real,
+      fetch: mock.mockFetch(),
+      passkeys: mock.mockPasskeys,
+      storage: null,
+      openEvents: chat.mockOpenEvents,
+    };
   }
   return real;
 }

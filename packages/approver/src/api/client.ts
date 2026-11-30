@@ -19,15 +19,21 @@ import type {
   CeoMessageRequest,
   CeoMessageResponse,
   ConfigIssue,
+  ConversationDirectoryResponse,
   CreateConfigChangeRequest,
   CreateConfigChangeResponse,
+  CreateConversationRequest,
+  CreateConversationResponse,
   CreateSecretChangeRequest,
   CreateSecretChangeResponse,
   CreateTaskRequest,
   CreateTaskResponse,
   GetConfigFileResponse,
+  GetConversationResponse,
   GetHoldResponse,
   GetImageBuildResponse,
+  GetMemoryCommitResponse,
+  GetMemoryResponse,
   GetTaskResponse,
   GrantStatusView,
   HoldStatus,
@@ -35,9 +41,12 @@ import type {
   ImageBuildView,
   ListAuditResponse,
   ListConfigFilesResponse,
+  ListConversationMessagesResponse,
+  ListConversationsResponse,
   ListDevicesResponse,
   ListGrantsResponse,
   ListHoldsResponse,
+  ListMemoryResponse,
   ListSecretsResponse,
   ListTasksResponse,
   ListTicketsResponse,
@@ -53,6 +62,8 @@ import type {
   PairingOptionsResponse,
   PairingRegisterRequest,
   PairingRegisterResponse,
+  PostConversationMessageRequest,
+  PostConversationMessageResponse,
   RevokeDeviceResponse,
   SetupCompanyRequest,
   SetupRepositoriesRequest,
@@ -60,6 +71,8 @@ import type {
   ShutdownInfoResponse,
   ShutdownResponse,
   StatusResponse,
+  StopConversationRequest,
+  StopConversationResponse,
   UsageResponse,
 } from "@aicoop/shared/api";
 import type { TaskStatus } from "../lib/labels.ts";
@@ -224,6 +237,21 @@ export function createApiClient(options: ApiClientOptions = {}) {
     // 5.8 の4 (8)・5.11 の4：CEO に頼む
     ceoMessage: (req: CeoMessageRequest) => post<CeoMessageResponse>("/ceo/messages", req),
 
+    // ---- 会話（5.17、5.8 の10・11。PC のブラウザだけ。中継からは 404） ----
+    conversationDirectory: () => get<ConversationDirectoryResponse>("/conversations/directory"),
+    listConversations: () => get<ListConversationsResponse>("/conversations?limit=500"),
+    createConversation: (req: CreateConversationRequest) =>
+      post<CreateConversationResponse>("/conversations", req),
+    getConversation: (id: string) => get<GetConversationResponse>(`/conversations/${seg(id)}`),
+    conversationMessages: (id: string, opts: { after?: string; limit?: number } = {}) =>
+      get<ListConversationMessagesResponse>(
+        `/conversations/${seg(id)}/messages${query({ after: opts.after, limit: opts.limit })}`,
+      ),
+    postConversationMessage: (id: string, req: PostConversationMessageRequest) =>
+      post<PostConversationMessageResponse>(`/conversations/${seg(id)}/messages`, req),
+    stopConversation: (id: string, req: StopConversationRequest = {}) =>
+      post<StopConversationResponse>(`/conversations/${seg(id)}/stop`, req),
+
     // ---- 保留・一時権限・承認（5.7、5.8 の3） ----
     listHolds: (statuses?: readonly HoldStatus[]) =>
       get<ListHoldsResponse>(`/holds${query({ status: statuses })}`),
@@ -235,6 +263,11 @@ export function createApiClient(options: ApiClientOptions = {}) {
     // 5.12 の2・9.2：ホストの道具の起動・停止
     startHostTool: (id: string) => post<HostToolActionResponse>(`/host-tools/${seg(id)}/start`, {}),
     stopHostTool: (id: string) => post<HostToolActionResponse>(`/host-tools/${seg(id)}/stop`, {}),
+    // D-88：社員の記憶（読むだけ。PC のブラウザだけ）
+    listMemory: () => get<ListMemoryResponse>("/memory"),
+    getMemory: (member: string) => get<GetMemoryResponse>(`/memory/${seg(member)}`),
+    getMemoryCommit: (member: string, commit: string) =>
+      get<GetMemoryCommitResponse>(`/memory/${seg(member)}/commits/${seg(commit)}`),
     // 9.2・5.6：依頼票の一覧
     listTickets: () => get<ListTicketsResponse>("/tickets?limit=50"),
     approvalIntent: (req: ApprovalIntentRequest) =>

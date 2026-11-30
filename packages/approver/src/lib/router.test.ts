@@ -152,3 +152,45 @@ describe("5.8 の9の2・D-61：パスキーなしのログインの道（#/loca
     expect(hrefOf({ name: "local-login", token })).toBe("#/local-login");
   });
 });
+
+describe("5.8 の10・D-100・D-102：社長室と会話の道", () => {
+  const V = "v_01JQ0000000000000000000001";
+  test("社長室・会話の一覧・会話・相手（社員・部署）", () => {
+    expect(parseRoute("#/office")).toEqual({ name: "office" });
+    expect(parseRoute("#/chat")).toEqual({ name: "chats" });
+    expect(parseRoute(`#/chat/${V}`)).toEqual({ name: "chat", id: V });
+    expect(parseRoute("#/talk/member/dev-implementer")).toEqual({
+      name: "talk",
+      target: { kind: "member", id: "dev-implementer" },
+    });
+    expect(parseRoute("#/talk/group/dev")).toEqual({
+      name: "talk",
+      target: { kind: "group", id: "dev" },
+    });
+    for (const r of [
+      { name: "office" },
+      { name: "chats" },
+      { name: "chat", id: V },
+      { name: "talk", target: { kind: "member", id: "ceo" } },
+      { name: "talk", target: { kind: "group", id: "dev" } },
+    ] as const) {
+      expect(parseRoute(hrefOf(r))).toEqual(r);
+    }
+  });
+
+  test("拒否：形の違う会話の ID・社員 ID・部署 ID・種類は not-found", () => {
+    for (const bad of [
+      "#/chat/m_01JQ0000000000000000000001",
+      "#/chat/v_01jq0000000000000000000001",
+      "#/chat/directory",
+      "#/talk/member/Dev",
+      "#/talk/member/..%2Fx",
+      "#/talk/room/dev",
+      "#/talk/group",
+      "#/office/x",
+      `#/chat/${V}/x`,
+    ]) {
+      expect(parseRoute(bad), bad).toMatchObject({ name: "not-found" });
+    }
+  });
+});

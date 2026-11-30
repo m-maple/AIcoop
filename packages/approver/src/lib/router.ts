@@ -22,8 +22,19 @@ export type Route =
   | { readonly name: "devices" }
   | { readonly name: "host-tools" }
   | { readonly name: "ceo" }
+  /** 5.8 の10・D-102：社長室（CEO との会話） */
+  | { readonly name: "office" }
+  /** 会話の一覧と、新しい会話 */
+  | { readonly name: "chats" }
+  /** 1つの会話（`v_...`） */
+  | { readonly name: "chat"; readonly id: string }
+  /** 相手（社員・部署）といちばん新しく話した会話（なければ最初の発言で作る） */
+  | { readonly name: "talk"; readonly target: TalkTarget }
   | { readonly name: "settings" }
   | { readonly name: "secrets" }
+  /** D-88：社員の記憶（一覧と、社員ごと） */
+  | { readonly name: "memory" }
+  | { readonly name: "memory-member"; readonly member: string }
   | {
       readonly name: "pair";
       readonly code: string | null;
@@ -36,6 +47,17 @@ export type Route =
    */
   | { readonly name: "local-login"; readonly token: string | null }
   | { readonly name: "not-found"; readonly hash: string };
+
+/** 会話の相手（5.8 の10）。ID は設定の ID の形（6.3・6.5） */
+export interface TalkTarget {
+  readonly kind: "member" | "group";
+  readonly id: string;
+}
+
+const CONFIG_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
+
+/** 社員の ID（6.5 の形） */
+const MEMBER_ID = /^[a-z0-9-]{1,40}$/;
 
 /** 承認の対象 tool_pin の ID（daemon の形と同じ：上流のID . 道具名） */
 const TOOL_PIN_ID = /^[a-z0-9][a-z0-9-]{0,39}\.[A-Za-z0-9_-]{1,64}$/;
@@ -100,6 +122,17 @@ export function parseRoute(hash: string): Route {
       }
       if (isId(b, "t")) return { name: "task", id: b };
       return notFound;
+    case "office":
+      return b === undefined ? { name: "office" } : notFound;
+    case "chat":
+      if (c !== undefined) return notFound;
+      if (b === undefined) return { name: "chats" };
+      return isId(b, "v") ? { name: "chat", id: b } : notFound;
+    case "talk":
+      if ((b === "member" || b === "group") && c !== undefined && CONFIG_ID.test(c)) {
+        return { name: "talk", target: { kind: b, id: c } };
+      }
+      return notFound;
     case "pair":
       if (b !== undefined) return notFound;
       return {
@@ -115,6 +148,10 @@ export function parseRoute(hash: string): Route {
         token: token !== null && /^[A-Za-z0-9_-]{43}$/.test(token) ? token : null,
       };
     }
+    case "memory":
+      if (b === undefined) return { name: "memory" };
+      if (c === undefined && MEMBER_ID.test(b)) return { name: "memory-member", member: b };
+      return notFound;
     case "status":
     case "usage":
     case "audit":
@@ -140,6 +177,12 @@ export function hrefOf(route: Route): string {
       return `#/pending/tool/${route.id}`;
     case "task":
       return `#/tasks/${route.id}`;
+    case "chats":
+      return "#/chat";
+    case "chat":
+      return `#/chat/${route.id}`;
+    case "talk":
+      return `#/talk/${route.target.kind}/${route.target.id}`;
     case "new-task":
       return route.from === null ? "#/tasks/new" : `#/tasks/new?from=${route.from}`;
     case "pair":
@@ -153,6 +196,8 @@ export function hrefOf(route: Route): string {
         return `#/pair?${q.toString()}`;
       }
       return route.code === null ? "#/pair" : `#/pair?code=${encodeURIComponent(route.code)}`;
+    case "memory-member":
+      return `#/memory/${route.member}`;
     case "local-login":
       // トークンは道の書き方に戻さない（履歴・リンクに残さない）
       return "#/local-login";

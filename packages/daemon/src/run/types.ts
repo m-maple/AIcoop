@@ -11,6 +11,7 @@ import type { Logger } from "pino";
 import type { ClaudeLoginHost } from "../claude/login.ts";
 import type { StateDb } from "../db/open.ts";
 import type { HostToolManager } from "../host-tools/manager.ts";
+import type { MemoryHistory } from "../memory/history.ts";
 import type { OrgService } from "../org/service.ts";
 import type { AicoopPaths } from "../paths.ts";
 import type { GhCli } from "../secrets/gh-cli.ts";
@@ -56,6 +57,11 @@ export interface RunEnvironment {
    * なければ gh を使わない（`aicoop daemon` が本物を差し込む。テストでは本物の gh を動かさない）
    */
   readonly ghCli?: GhCli;
+  /**
+   * 社員の記憶の履歴（D-87）。実行の前と後に、記憶のフォルダを git で記録する。
+   * なければ記録しない（記憶のフォルダは、なくても用意して箱に見せる）
+   */
+  readonly memoryHistory?: MemoryHistory;
   /**
    * 会話のターン（トリガー chat。5.17）の出来事。実行は、ターンのときだけ呼ぶ。文は、実行の記録と同じ
    * 伏せ字（11.5）と、制御文字・向きを変える文字の取り除きをしてから渡す（D-93）
