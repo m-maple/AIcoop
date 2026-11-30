@@ -216,7 +216,8 @@ export function listConfigFiles(home: string): ConfigFileView[] {
 
 export interface ConfigFileWrite {
   readonly path: string;
-  readonly content: string;
+  /** 新しい中身。null はファイルを消す（組織の変更の指示書など。D-97 の4） */
+  readonly content: string | null;
 }
 
 export interface WrittenFiles {
@@ -242,7 +243,7 @@ function atomicWrite(absolute: string, bytes: Buffer): void {
 export function writeConfigFiles(home: string, files: readonly ConfigFileWrite[]): WrittenFiles {
   const plans = files.map((f) => ({
     path: f.path,
-    bytes: Buffer.from(f.content, "utf8"),
+    bytes: f.content === null ? null : Buffer.from(f.content, "utf8"),
     before: currentBytes(home, f.path),
   }));
   const done: typeof plans = [];
@@ -264,6 +265,12 @@ export function writeConfigFiles(home: string, files: readonly ConfigFileWrite[]
     for (const p of plans) {
       // 確かめてから書くまでのあいだに、フォルダがリンクに変えられていないか、もう一度見る
       const resolved = resolvePath(home, p.path);
+      if (p.bytes === null) {
+        // 消す：ないファイルは何もしない（リンクでないことは resolvePath が確かめた）
+        if (resolved.stat !== null) rmSync(resolved.absolute);
+        done.push(p);
+        continue;
+      }
       for (const d of resolved.missingDirs) mkdirSync(d);
       if (resolved.missingDirs.length > 0) resolvePath(home, p.path);
       atomicWrite(resolved.absolute, p.bytes);

@@ -5,11 +5,11 @@
  * 署名が通ったら `apply` で状態を変えてもらう。保留の再送（5.2.6 の2）などの重い仕事は、
  * `apply` の中ではなく、そのあとに対象の側で行う（`afterApply`）。
  */
-import type { ApprovalDecision, ApprovalSubjectType } from "@aicoop/shared/api";
+import type { ApprovalDecision, ApprovalTargetType } from "@aicoop/shared/api";
 
 /** 承認アプリに見せ、署名の payload の `summary_sha256` のもとにするもの */
 export interface ApprovalSubject {
-  readonly type: ApprovalSubjectType;
+  readonly type: ApprovalTargetType;
   readonly id: string;
   /** いまの状態（hold なら pending_owner など） */
   readonly status: string;
@@ -20,7 +20,7 @@ export interface ApprovalSubject {
 }
 
 export interface ApprovalTarget {
-  readonly type: ApprovalSubjectType;
+  readonly type: ApprovalTargetType;
   /** 対象が無ければ undefined */
   describe(id: string): ApprovalSubject | undefined;
   /**
@@ -33,4 +33,4 @@ export interface ApprovalTarget {
   afterApply?(id: string, decision: ApprovalDecision): Promise<void>;
 }
 
-export type ApprovalTargets = Partial<Record<ApprovalSubjectType, ApprovalTarget>>;
+export type ApprovalTargets = Partial<Record<ApprovalTargetType, ApprovalTarget>>;

@@ -38,6 +38,7 @@ import {
   type ListSecretsResponse,
   MAX_CONFIG_CHANGE_FILES,
   MAX_CONFIG_FILE_BYTES,
+  type OrgChangeSummary,
   SETTINGS_CHANGE_TTL_MS,
   type SecretChangeSummary,
 } from "@aicoop/shared/api";
@@ -92,8 +93,17 @@ export interface SettingsDeps {
 
 export interface ConfigChangeInput {
   readonly path: string;
-  readonly content: string;
+  /** 新しい中身。null はファイルを消す（組織の変更だけが使う。D-97 の4） */
+  readonly content: string | null;
   readonly base_sha256: string | null;
+}
+
+/** 組織の画面の変更（`POST /org/changes`。D-97）が、設定の変更に添えるもの */
+export interface ConfigChangeExtra {
+  /** 要約に添える組織の要約（5.15 の3・7の6） */
+  readonly org?: OrgChangeSummary;
+  /** 書いて読み直したあと（同じトランザクションの中）。解雇・異動の後始末（5.15 の4） */
+  readonly onApplied?: (by: `owner:${string}`) => void;
 }
 
 export type SecretChangeInput =
@@ -106,7 +116,10 @@ export interface Settings {
   /** 本文（`POST /config/changes`）を確かめてから proposeConfigChange */
   createConfigChange(body: unknown): CreateConfigChangeResponse;
   /** 設定の変更を作る（署名を待つ）。準備の画面からも使う */
-  proposeConfigChange(files: readonly ConfigChangeInput[]): CreateConfigChangeResponse;
+  proposeConfigChange(
+    files: readonly ConfigChangeInput[],
+    extra?: ConfigChangeExtra,
+  ): CreateConfigChangeResponse;
   listSecrets(): ListSecretsResponse;
   /** 本文（`POST /secrets/changes`）を確かめてから proposeSecretChange */
   createSecretChange(body: unknown): CreateSecretChangeResponse;
@@ -121,11 +134,12 @@ interface PendingConfig {
   readonly id: string;
   readonly files: ReadonlyArray<{
     readonly path: string;
-    readonly content: string;
+    readonly content: string | null;
     readonly base: string | null;
   }>;
   readonly summary: ConfigChangeSummary;
   readonly expiresAt: number;
+  readonly onApplied?: (by: `owner:${string}`) => void;
 }
 
 interface PendingSecret {
@@ -144,6 +158,15 @@ interface PendingSecret {
 type Pending = PendingConfig | PendingSecret;
 
 const HEX64 = /^[0-9a-f]{64}$/;
+
+/** 検証に重ねる中身（消すファイルは重ねない：消しても設定の検証は変わらない md だけを消す） */
+function contentOverrides(
+  files: ReadonlyArray<{ readonly path: string; readonly content: string | null }>,
+): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const f of files) if (f.content !== null) out.set(f.path, f.content);
+  return out;
+}
 
 const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 
@@ -306,7 +329,7 @@ export function createSettings(deps: SettingsDeps): Settings {
       }
     }
     // 2. いまの設定に重ねて、もう一度検証する（変更に入っていないファイルが変わっていることがある）
-    const overrides = new Map(p.files.map((f) => [f.path, f.content]));
+    const overrides = contentOverrides(p.files);
     const checked = checkOverlay(overrides);
     if (!checked.ok) {
       pending.delete(p.id);
@@ -355,6 +378,7 @@ export function createSettings(deps: SettingsDeps): Settings {
         reloaded.issues,
       );
     }
+    p.onApplied?.(by);
     appendAudit(db, {
       actor: by,
       kind: "config.change",
@@ -486,7 +510,7 @@ export function createSettings(deps: SettingsDeps): Settings {
       return settings.proposeConfigChange(inputs);
     },
 
-    proposeConfigChange(inputs) {
+    proposeConfigChange(inputs, extra) {
       const seen = new Set<string>();
       const files: Array<PendingConfig["files"][number] & { before: string | null }> = [];
       for (const f of inputs) {
@@ -494,7 +518,7 @@ export function createSettings(deps: SettingsDeps): Settings {
           throw fileFailure(new ConfigFileError("not_allowed", ""), f.path);
         if (seen.has(f.path)) throw invalidInput(`${f.path} が2回書かれています`);
         seen.add(f.path);
-        if (Buffer.byteLength(f.content, "utf8") > MAX_CONFIG_FILE_BYTES) {
+        if (f.content !== null && Buffer.byteLength(f.content, "utf8") > MAX_CONFIG_FILE_BYTES) {
           throw new ApprovalFailure(
             413,
             "invalid_input",
@@ -521,11 +545,14 @@ export function createSettings(deps: SettingsDeps): Settings {
           );
         }
         if (before === f.content) throw invalidInput(`${f.path} は変わっていません`);
+        if (f.content === null && before === null) {
+          throw invalidInput(`${f.path} はないので、消せません`);
+        }
         files.push({ path: f.path, content: f.content, base: beforeSha, before });
       }
       if (files.length === 0) throw invalidInput("変えるファイルを1つ以上書いてください");
 
-      const checked = checkOverlay(new Map(files.map((f) => [f.path, f.content])));
+      const checked = checkOverlay(contentOverrides(files));
       if (!checked.ok) {
         throw new ApprovalFailure(
           422,
@@ -539,9 +566,10 @@ export function createSettings(deps: SettingsDeps): Settings {
         files: files.map((f) => ({
           path: f.path,
           before_sha256: f.base,
-          after_sha256: sha256(f.content),
-          diff: unifiedDiff(f.path, f.before, f.content),
+          after_sha256: f.content === null ? null : sha256(f.content),
+          diff: unifiedDiff(f.path, f.before, f.content ?? ""),
         })),
+        ...(extra?.org !== undefined && { org: extra.org }),
       };
       pending.set(id, {
         kind: "config",
@@ -549,6 +577,7 @@ export function createSettings(deps: SettingsDeps): Settings {
         files: files.map((f) => ({ path: f.path, content: f.content, base: f.base })),
         summary,
         expiresAt,
+        ...(extra?.onApplied !== undefined && { onApplied: extra.onApplied }),
       });
       logger.info(
         { change_id: id, paths: files.map((f) => f.path) },

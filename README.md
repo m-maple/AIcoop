@@ -53,7 +53,7 @@ aicoop は、この ComfyUI を起動も停止もしません（aicoop を止め
 
 #### Windows のランチャー（スタートメニューの「AIcoop」）
 
-ターミナルを開かずに、スタートメニューの「AIcoop」から承認アプリを開けます（設計書 5.14 の1）。ランチャーは WSL の中で `aicoop open --launcher` を窓なしで動かし、承認アプリを既定のブラウザで開きます。はじめて開いたときは、設定の雛形（会社の名前は「わたしの会社」。あとで変えられます）を作り、制御サーバーを起動して、この PC のブラウザを承認アプリの端末として登録します。ブラウザでパスキーを作ると6桁の確認コードが出るので、メッセージボックスの数字と同じなら「はい」を押します。
+ターミナルを開かずに、スタートメニューの「AIcoop」から承認アプリを開けます（設計書 5.14 の1）。ランチャーは WSL の中で `aicoop open --launcher` を窓なしで動かし、承認アプリを既定のブラウザで開きます。はじめて開いたときは、何も聞かずに設定の雛形（会社の名前は「わたしの会社」。あとで変えられます）を作り、制御サーバーを起動して、承認アプリの「準備」の画面を開きます（設計書 D-108）。そこで「ログインの窓を開く」を押すと、Windows の側にターミナルの窓が開き、その中で `aicoop login` が動くので、ブラウザで Claude にログインすれば使い始められます（D-105。窓の中のログインは公式の Claude Code がし、AIcoop はトークンを受け取りません）。GitHub も、使うときに同じボタンでつなげます（D-106）。PC でパスキーを使う設定（`approver.local_passkey: true`）では、はじめにこの PC のブラウザを承認アプリの端末として登録します。ブラウザでパスキーを作ると6桁の確認コードが出るので、メッセージボックスの数字と同じなら「はい」を押します。
 
 まず、Ubuntu の中で `aicoop` を PATH に置きます。ランチャーと自動起動は `wsl -e` で動かすので `~/.bashrc`・`~/.profile` を読みません。`alias` や `~/.local/bin` ではなく、`/usr/local/bin` に置き、node も絶対パスで書きます。
 
@@ -83,7 +83,8 @@ git clone https://github.com/raporapo/AIcoop.git && cd AIcoop
 pnpm install
 alias aicoop="node $PWD/packages/cli/bin/aicoop.ts"   # または、リポジトリの中で pnpm aicoop <コマンド>
 
-aicoop init --name "サンプル商会"   # ~/.aicoop に雛形を作る。次にすることが番号つきで出ます
+aicoop init --name "サンプル商会" --template sample   # ~/.aicoop に例の会社（開発部・営業部）の雛形を作る。次にすることが番号つきで出ます
+#   （--template を書かなければ CEO だけの会社。aicoop ceo で CEO と話しながら、部署・役職・社員を一緒に作る）
 # ~/.aicoop/groups.yaml の your-org を、自分の GitHub のユーザー名か組織名に書き換える
 aicoop login                        # 公式の Claude Code で、AI 社員専用のログインをする（~/.aicoop/claude で claude auth login を動かすだけ。トークンは AIcoop に来ない）
 sudo apt install gh && gh auth login # GitHub にログインする（GitHub CLI。AIcoop はこのログインを使い、トークンは写さない）
@@ -122,7 +123,7 @@ aicoop open                            # 制御サーバーを起こし、この
 - PC でもパスキーを使いたいときは、`aicoop.yaml` に `approver: { local_passkey: true }` を書いて `aicoop reload` し、`aicoop pair --local` で登録します（出た URL をブラウザで開き、コードと端末の名前を入れてパスキーを作り、6桁の数字がターミナルと同じか確かめて y を押します）。
 - スマホ（中継。P3）は、この設定にかかわらず、いつもパスキーで登録・ログイン・署名します。
 
-- いちばん簡単なのは、ランチャー（Windows はスタートメニューの「AIcoop」、macOS・Linux は `aicoop open`）から開き、出てくる「準備」の画面で上から順に進めることです（設計書 5.14 の3）。会社の名前 → Claude へのログイン（画面の手順どおり、Ubuntu などのターミナルで `aicoop login` を実行してから「ログインしたので確かめる」）→ GitHub（Ubuntu で `gh auth login` してから「確かめ直す」。トークン・GitHub App を貼り付けてもよい）と触ってよいリポジトリ → 箱のイメージ、の順に、ターミナルを開かずに用意できます。設定・資格を変えるものは、どれも確かめの窓（パスキーを使う設定ではパスキーの署名）を通してから保存します。準備の画面は、ナビの「準備」から何度でも開き直せます。
+- いちばん簡単なのは、ランチャー（Windows はスタートメニューの「AIcoop」、macOS・Linux は `aicoop open`）から開き、出てくる「準備」の画面で上から順に進めることです（設計書 5.14 の3）。会社の名前 → Claude へのログイン（WSL2 なら「ログインの窓を開く」。開いた窓でログインすると、画面が自動で進みます。ほかの OS では、ターミナルで `aicoop login` を実行してから「ログインしたので確かめる」）→ GitHub（同じく「ログインの窓を開く」か、Ubuntu で `gh auth login` してから「確かめ直す」。トークン・GitHub App を貼り付けてもよい）と触ってよいリポジトリ → 箱のイメージ（と、srt の箱に要るもの。Ubuntu の AppArmor の制限があれば、その外し方も出ます）、の順に、ターミナルを開かずに用意できます。設定・資格を変えるものは、どれも確かめの窓（パスキーを使う設定ではパスキーの署名）を通してから保存します。準備の画面は、ナビの「準備」から何度でも開き直せます。
 - Claude へのログインは、制御サーバーと同じ場所（Windows なら WSL2 の Ubuntu の中）で `aicoop login` を実行して行います。ログインは AI 社員専用の場所（`~/.aicoop/claude`）に入り、オーナー個人の Claude Code のログイン（`~/.claude`）とは別です。個人のログインはそのまま使え、AI 社員がトークンを更新しても切れません。Windows に入っている Claude Code のログインは使いません。トークンの更新は、箱の中の Claude Code と CEO が自分で行います（設計書 D-89・D-90）。
 - 前の版（オーナー個人の `~/.claude` のログインを使っていた版）から上げたときは、`aicoop login` で一度ログインしてください。前のログインは写して移しません（設計書 D-91）。
 - 前の版で登録した資格 `anthropic`（`claude setup-token` のトークン）は、もう使いません。`aicoop secret rm anthropic`（か「資格」の画面）で消し、Claude のアカウントの設定で、そのトークンを取り消してください。

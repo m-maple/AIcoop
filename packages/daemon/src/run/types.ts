@@ -12,6 +12,7 @@ import type { ClaudeLoginHost } from "../claude/login.ts";
 import type { StateDb } from "../db/open.ts";
 import type { HostToolManager } from "../host-tools/manager.ts";
 import type { MemoryHistory } from "../memory/history.ts";
+import type { OrgService } from "../org/service.ts";
 import type { AicoopPaths } from "../paths.ts";
 import type { GhCli } from "../secrets/gh-cli.ts";
 
@@ -66,6 +67,8 @@ export interface RunEnvironment {
    * 伏せ字（11.5）と、制御文字・向きを変える文字の取り除きをしてから渡す（D-93）
    */
   readonly onChatEvent?: (taskId: string, event: ChatRunEvent) => void;
+  /** 組織（CEO の propose_org_change・get_org。5.11 の7、D-99）。なければ、その道具は not_allowed */
+  readonly org?: () => OrgService | undefined;
 }
 
 /** 会話のターンの実行の出来事（5.17 の3・4、D-92・D-93） */

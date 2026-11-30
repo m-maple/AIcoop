@@ -60,6 +60,7 @@ import { createDaemonLogger, type LineStream, pruneOldLogs } from "../log.ts";
 import { MemoryHistory } from "../memory/history.ts";
 import { type DesktopNotifier, NO_DESKTOP_NOTIFIER } from "../notify/desktop.ts";
 import { startDesktopNotifications } from "../notify/watch.ts";
+import { createOrgService, type OrgService } from "../org/service.ts";
 import { aicoopPaths } from "../paths.ts";
 import { type DistroTerminator, NO_DISTRO_TERMINATOR } from "../power/wsl-terminate.ts";
 import { createRelayService, type RelayService } from "../relay/service.ts";
@@ -71,6 +72,7 @@ import { readSecret } from "../secrets/store.ts";
 import { createSettings } from "../settings/service.ts";
 import { defaultReadinessHost } from "../setup/host.ts";
 import { createImageBuilds, type ImageBuildRunner } from "../setup/image-build.ts";
+import { type LoginTerminal, NO_LOGIN_TERMINAL } from "../setup/login-terminal.ts";
 import type { ReadinessHost } from "../setup/readiness.ts";
 import { createSetup } from "../setup/service.ts";
 import { settleOpenTickets, settleTicketForTask } from "../tickets/finish.ts";
@@ -184,6 +186,11 @@ export interface StartDaemonOptions {
    * （テストで本物のディストリを止めない）。`aicoop daemon` が、この PC の本物（`defaultDistroTerminator`）を差し込む
    */
   readonly distroTerminator?: DistroTerminator;
+  /**
+   * 準備の画面の「ログインの窓を開く」（D-105・D-106）。既定は開かない（テストで本物の窓を開かない）。
+   * `aicoop daemon` が、この PC の本物（`defaultLoginTerminal`）を差し込む
+   */
+  readonly loginTerminal?: LoginTerminal;
   /**
    * 承認アプリの「起動し直す」（5.16 の2、D-112）で止まったあと、新しい制御サーバーを起こす。なければ起動し直せない
    * （`POST /restart` は 409）。`aicoop daemon` が、`aicoop start` と同じ形で裏に起こすものを差し込む
@@ -318,6 +325,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
   let stopSetup: () => Promise<void> = async () => {};
   let hostTools: HostToolManager;
   let conversations: ConversationService | undefined;
+  let orgService: OrgService | undefined;
 
   try {
     // 3. ログ・state.db
@@ -462,6 +470,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       onTaskCreated: () => scheduler.kick(),
       // 5.17：会話のターンの出来事（返事の文・道具・終わり）を、会話と SSE に渡す
       onChatEvent: (taskId, event) => conversations?.runEvent(taskId, event),
+      // 5.11 の7・D-99：CEO の組織の提案と get_org
+      org: () => orgService,
       // 5.6 の5・6：受け手のタスクが終わったら、依頼票を終える。5.12 の6：道具待ちなら CEO に頼む
       onTaskFinished: (taskId) => {
         settleTicketForTask(holdDeps, taskId);
@@ -725,6 +735,28 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
     });
     approvalTargets = { ...approvalTargets, ...settings.targets(), ...options.approvalTargets };
 
+    // 組織（5.15・5.11 の7、D-96〜D-98）：組織図・オーナーのフォーム・CEO の組織の提案と承認の対象 org_change
+    orgService = createOrgService({
+      home,
+      paths,
+      db,
+      logger,
+      now,
+      config: () => config,
+      warnings: () => warnings,
+      validate: (overrides) => loadConfig(home, { now: now(), overrides }),
+      reload: (actor) => reloadConfig(actor),
+      settings,
+      conversations: () => conversations,
+      canRun: (memberId) => canRun(memberId).ok,
+      taskCreated: () => scheduler.kick(),
+    });
+    approvalTargets = {
+      ...approvalTargets,
+      org_change: orgService.target(),
+      ...options.approvalTargets,
+    };
+
     // 準備の画面（5.14 の3）。ログインの状態・イメージの進み具合は、このプロセスのメモリの中だけ
     const baseHost = defaultReadinessHost(now, home);
     const host: ReadinessHost = {
@@ -745,6 +777,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       host,
       settings,
       config: () => config,
+      loginTerminal: options.loginTerminal ?? NO_LOGIN_TERMINAL,
       images: createImageBuilds({
         home,
         platform: host.platform,
@@ -854,6 +887,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       setup,
       relay,
       conversations: conversationService,
+      org: orgService,
       ...(options.conversationPingMs !== undefined && {
         conversationPingMs: options.conversationPingMs,
       }),
@@ -930,6 +964,12 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         settleOpenTickets(holdDeps);
       } catch (error) {
         logger.error({ err: error }, "依頼票を終えられませんでした");
+      }
+      // CEO の組織の提案の期限（72時間。5.11 の7）
+      try {
+        orgService?.expireOverdue();
+      } catch (error) {
+        logger.error({ err: error }, "組織の提案の期限を確かめられませんでした");
       }
       holdTimer = timers.setTimeout(checkHoldExpiry, HOLD_EXPIRY_INTERVAL_MS);
     };

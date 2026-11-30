@@ -31,7 +31,7 @@ import {
   type ApprovalDecision,
   type ApprovalIntentResponse,
   type ApprovalPayload,
-  type ApprovalSubjectType,
+  type ApprovalTargetType,
   LOCAL_SESSION_DEVICE_ID,
 } from "@aicoop/shared/api";
 import { generateAuthenticationOptions } from "@simplewebauthn/server";
@@ -52,7 +52,7 @@ export const MAX_PENDING_INTENTS = 64;
 /** 期限を過ぎた payload も、しばらく覚えておく（「期限切れ」と正しく答えるため） */
 const KEEP_EXPIRED_MS = 10 * 60 * 1000;
 
-export const APPROVAL_SUBJECT_TYPES: readonly ApprovalSubjectType[] = [
+export const APPROVAL_SUBJECT_TYPES: readonly ApprovalTargetType[] = [
   "hold",
   "grant",
   "tool_pin",
@@ -61,6 +61,7 @@ export const APPROVAL_SUBJECT_TYPES: readonly ApprovalSubjectType[] = [
   "human_result",
   "config_change",
   "secret_change",
+  "org_change",
 ];
 const DECISIONS: readonly ApprovalDecision[] = ["approve", "reject"];
 /** 対象の ID：印字できる ASCII で1〜200文字 */
@@ -113,13 +114,13 @@ export function challengeFor(payload: ApprovalPayload): string {
 }
 
 function readIntentBody(raw: unknown): {
-  readonly type: ApprovalSubjectType;
+  readonly type: ApprovalTargetType;
   readonly id: string;
   readonly decision: ApprovalDecision;
 } {
   const body = objectBody(raw, ["type", "id", "decision"]);
   const { type, id, decision } = body;
-  if (!APPROVAL_SUBJECT_TYPES.includes(type as ApprovalSubjectType)) {
+  if (!APPROVAL_SUBJECT_TYPES.includes(type as ApprovalTargetType)) {
     throw invalidInput(`type は ${APPROVAL_SUBJECT_TYPES.join("・")} のどれかにしてください`);
   }
   if (!DECISIONS.includes(decision as ApprovalDecision)) {
@@ -128,7 +129,7 @@ function readIntentBody(raw: unknown): {
   if (typeof id !== "string" || !SUBJECT_ID.test(id)) {
     throw invalidInput("id（対象の ID）を書いてください");
   }
-  return { type: type as ApprovalSubjectType, id, decision: decision as ApprovalDecision };
+  return { type: type as ApprovalTargetType, id, decision: decision as ApprovalDecision };
 }
 
 export function createSigner(ctx: ApprovalContext, targets: () => ApprovalTargets): Signer {
@@ -141,7 +142,7 @@ export function createSigner(ctx: ApprovalContext, targets: () => ApprovalTarget
     for (const [nonce, i] of intents) if (i.expiresAt + KEEP_EXPIRED_MS < t) intents.delete(nonce);
   };
 
-  const targetFor = (type: ApprovalSubjectType): ApprovalTarget | undefined => {
+  const targetFor = (type: ApprovalTargetType): ApprovalTarget | undefined => {
     const t = targets()[type];
     return t !== undefined && t.type === type ? t : undefined;
   };

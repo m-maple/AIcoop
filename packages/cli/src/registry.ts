@@ -39,10 +39,11 @@ export const COMMANDS: readonly CommandDef[] = [
     name: "init",
     section: "setup",
     summary: "~/.aicoop に会社の雛形を作る",
-    usage: ["init [--name <会社名>]", "init --only-missing"],
+    usage: ["init [--name <会社名>] [--template ceo|sample]", "init --only-missing"],
     description: [
       "設定ファイル（aicoop.yaml・groups.yaml・roles.yaml・members.yaml・triggers.yaml・prompts/）と",
       ".gitignore、data/・logs/・runtime/・state/holds/ を作り、会社の ID を発行します。",
+      "既定は CEO だけの会社です。CEO と話しながら、部署・役職・社員を一緒に作っていきます（aicoop ceo）。",
       "すでに設定があるときは、何も上書きせずに止まります。",
     ],
     options: [
@@ -54,6 +55,13 @@ export const COMMANDS: readonly CommandDef[] = [
           "承認アプリに出す会社の名前（既定：わたしの会社。あとで aicoop.yaml で変えられます）",
       },
       {
+        name: "template",
+        type: "string",
+        value: "ceo|sample",
+        description:
+          "雛形の種類。ceo は CEO だけの会社（既定）、sample は例の会社（開発部・営業部）",
+      },
+      {
         name: "only-missing",
         type: "boolean",
         description: "すでにあるファイルはそのままにして、足りない雛形のファイルだけを作る",
@@ -62,7 +70,8 @@ export const COMMANDS: readonly CommandDef[] = [
     ],
     positionals: [],
     examples: [
-      { command: 'init --name "サンプル商会"', note: "会社を作る" },
+      { command: 'init --name "サンプル商会"', note: "CEO だけの会社を作る" },
+      { command: "init --template sample", note: "例の会社（開発部・営業部）を作る" },
       { command: "init --only-missing", note: "消してしまった雛形のファイルだけを作り直す" },
       { command: "--home ./my-company init", note: "~/.aicoop 以外の場所に作る" },
     ],
@@ -214,7 +223,7 @@ export const COMMANDS: readonly CommandDef[] = [
     name: "login",
     section: "secret",
     summary: "公式の Claude Code で、AI 社員専用の Claude のログインをする",
-    usage: ["login [--relogin]"],
+    usage: ["login [--relogin] [--pause]", "login --github [--pause]"],
     description: [
       "AI 社員専用のログインの場所（<home>/claude。既定 ~/.aicoop/claude）を作り、そこを CLAUDE_CONFIG_DIR にして、",
       "公式の claude auth login を、この端末でそのまま動かします。ブラウザで Claude のアカウントにログインすると、",
@@ -223,6 +232,8 @@ export const COMMANDS: readonly CommandDef[] = [
       "オーナー個人のログインは切れません。AI 社員は、仕事のたびに、このログインを使い、更新もします（D-90）。",
       "すでにログインしていれば、そう伝えて終わります。端末から実行してください。Claude Code（claude コマンド）が要ります。",
       "macOS では、まだ使えません（Claude Code がログインをキーチェーンに置くため）。",
+      "--github は、代わりに GitHub CLI の gh auth login（github.com・HTTPS・ブラウザ）を動かします（D-106）。",
+      "準備の画面の「ログインの窓を開く」は、Windows の側に窓を開いて aicoop login --pause を動かします（D-105）。",
     ],
     options: [
       {
@@ -231,11 +242,23 @@ export const COMMANDS: readonly CommandDef[] = [
         description:
           "その場所で claude auth logout を動かしてから、ログインし直す（取り消したとき・ほかのアカウントにするとき）",
       },
+      {
+        name: "github",
+        type: "boolean",
+        description:
+          "Claude の代わりに、GitHub CLI（gh auth login）で github.com にログインする（トークンは gh が持つ）",
+      },
+      {
+        name: "pause",
+        type: "boolean",
+        description: "終わったあと Enter を待つ（準備の画面が開いた窓が、すぐ閉じないように）",
+      },
     ],
     positionals: [],
     examples: [
       { command: "login", note: "AI 社員専用の Claude のログインをする（最初の1回）" },
       { command: "login --relogin", note: "ログインし直す（疑わしいとき・切れたとき）" },
+      { command: "login --github", note: "GitHub CLI で github.com にログインする" },
     ],
     related: ["check", "secret list"],
     load: () => import("./commands/login.ts"),

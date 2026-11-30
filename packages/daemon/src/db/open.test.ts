@@ -172,8 +172,26 @@ const DESIGN_TABLES: Record<string, string[]> = {
     "task_id",
     "actor",
     "created_at",
+    // 版8（D-98）
+    "proposal_id",
   ],
   conversation_turns: ["task_id", "conversation_id", "message_id", "member_id", "created_at"],
+  // 版8（5.11 の7・D-65・D-98）
+  org_proposals: [
+    "id",
+    "task_id",
+    "run_id",
+    "thread",
+    "conversation_id",
+    "reason",
+    "changes",
+    "summary",
+    "status",
+    "created_at",
+    "expires_at",
+    "decided_at",
+    "decided_by",
+  ],
   audit_log: ["seq", "ts", "actor", "kind", "subject", "data", "prev_hash", "hash"],
 };
 
@@ -194,6 +212,7 @@ const DRIZZLE_TABLES: SQLiteTable[] = [
   schema.conversations,
   schema.conversationMessages,
   schema.conversationTurns,
+  schema.orgProposals,
   schema.auditLog,
 ];
 

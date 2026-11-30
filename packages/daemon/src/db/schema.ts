@@ -5,7 +5,7 @@
  * 時刻は UTC の ISO 8601 文字列、JSON は文字列で保存する（7.1）。
  */
 import type { BoxKind, TaskStatus, TriggerKind } from "@aicoop/shared";
-import type { ApprovalSubjectType } from "@aicoop/shared/api";
+import type { ApprovalTargetType, OrgProposalStatus } from "@aicoop/shared/api";
 import { index, integer, primaryKey, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 export const tasks = sqliteTable(
@@ -175,7 +175,7 @@ export const tickets = sqliteTable(
 
 export const approvals = sqliteTable("approvals", {
   id: text("id").primaryKey(),
-  subjectType: text("subject_type").$type<ApprovalSubjectType>().notNull(),
+  subjectType: text("subject_type").$type<ApprovalTargetType>().notNull(),
   subjectId: text("subject_id").notNull(),
   decision: text("decision").$type<"approve" | "reject">().notNull(),
   deviceId: text("device_id").notNull(),
@@ -295,6 +295,8 @@ export const conversationMessages = sqliteTable(
     /** owner の発言の、発言した者（監査ログの actor と同じ形） */
     actor: text("actor"),
     createdAt: text("created_at").notNull(),
+    /** system の発言が知らせる組織の提案（D-98） */
+    proposalId: text("proposal_id"),
   },
   (t) => [index("conversation_messages_conversation").on(t.conversationId, t.id)],
 );
@@ -310,6 +312,32 @@ export const conversationTurns = sqliteTable(
     createdAt: text("created_at").notNull(),
   },
   (t) => [index("conversation_turns_conversation").on(t.conversationId, t.messageId)],
+);
+
+/** CEO の組織の提案（5.11 の7・D-65・D-98） */
+export const orgProposals = sqliteTable(
+  "org_proposals",
+  {
+    id: text("id").primaryKey(),
+    taskId: text("task_id").notNull(),
+    runId: text("run_id"),
+    thread: text("thread").notNull(),
+    conversationId: text("conversation_id"),
+    reason: text("reason").notNull(),
+    /** 組織の変更（JSON） */
+    changes: text("changes").notNull(),
+    /** 要約（JSON。5.15 の3） */
+    summary: text("summary").notNull(),
+    status: text("status").$type<OrgProposalStatus>().notNull(),
+    createdAt: text("created_at").notNull(),
+    expiresAt: text("expires_at").notNull(),
+    decidedAt: text("decided_at"),
+    decidedBy: text("decided_by"),
+  },
+  (t) => [
+    index("org_proposals_status").on(t.status, t.createdAt),
+    index("org_proposals_task").on(t.taskId),
+  ],
 );
 
 export const auditLog = sqliteTable(

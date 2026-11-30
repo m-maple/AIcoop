@@ -232,6 +232,13 @@ export const realDeps: CliDeps = {
       return false;
     }
   },
+  readSystemText: (path) => {
+    try {
+      return readFileSync(path, "utf8").slice(0, 4096);
+    } catch {
+      return null;
+    }
+  },
 };
 
 export function realContext(argv: readonly string[]): CliContext {

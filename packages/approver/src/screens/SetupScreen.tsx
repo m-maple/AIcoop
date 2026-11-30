@@ -6,6 +6,8 @@
  *   SecretChangeReview。5.14 の4の3・5）
  * - Claude へのログイン：オーナーがホストで、AI 社員専用の場所に公式の Claude Code でログインする手順（`aicoop login`。D-89）を出し、
  *   「確かめる」で準備の確認をやり直す。ログインの URL・コード・トークンはこの画面に来ない（D-77）
+ * - 「ログインの窓を開く」（D-105・D-106）：WSL2 なら制御サーバーが Windows の側に窓を開く。開いたら3秒ごとに
+ *   準備の確認を読み直し（10分まで）、済んだら次の段へ移る（D-107）
  * - GitHub の資格の欄は type=password で、React の状態に入れず、送る前に空にする（資格の画面と同じ。ST-25）
  * - PC のブラウザだけ（5.14 の6）
  */
@@ -15,6 +17,7 @@ import {
   type CreateSecretChangeResponse,
   type ImageBuildView,
   isRepositoryPattern,
+  type LoginTerminalResponse,
   MAX_COMPANY_NAME_CHARS,
   MAX_SETUP_REPOSITORIES,
   type SecretKindName,
@@ -93,7 +96,7 @@ function Step({
   const headingId = `setup-${id}-heading`;
   return (
     <section className="setup-step" aria-labelledby={headingId}>
-      <h2 id={headingId}>
+      <h2 id={headingId} tabIndex={-1}>
         {n}. {STEP_TITLE[id]} <StepMark ok={step?.ok ?? false} />
       </h2>
       <Items items={step?.items ?? []} />
@@ -295,6 +298,7 @@ function ClaudeLogin({
         で、AI 社員専用の場所にログインしたものを使います（オーナー個人の Claude Code
         のログインとは別です）。AIcoop はトークンを受け取りません。
       </p>
+      <LoginWindowButton target="claude" ok={ok} onCheck={onCheck} next={CLAUDE_DONE_ID} />
       {!ok && (
         <ol>
           <li>
@@ -321,6 +325,124 @@ function ClaudeLogin({
         {ok ? "もう一度確かめる" : "ログインしたので確かめる"}
       </button>
     </>
+  );
+}
+
+/** D-107：窓を開いたあと、準備の確認を読み直す間隔と、読み直す長さ */
+export const LOGIN_POLL_MS = 3000;
+export const LOGIN_POLL_LIMIT_MS = 10 * 60 * 1000;
+
+type WindowState =
+  | { readonly kind: "idle" }
+  | { readonly kind: "opening" }
+  | { readonly kind: "waiting"; readonly message: string }
+  | { readonly kind: "manual"; readonly response: LoginTerminalResponse }
+  | { readonly kind: "timeout" }
+  | { readonly kind: "failed"; readonly error: ApiFailure }
+  /** 窓でのログインが済んだ（Claude のときは、CEO と話せることを知らせる。D-104） */
+  | { readonly kind: "done" };
+
+/** Claude のログインが済んだ知らせの id（済んだらここへフォーカスを移す） */
+const CLAUDE_DONE_ID = "setup-claude-done";
+
+/**
+ * D-105〜D-107：「ログインの窓を開く」。ログインそのものは窓の中の公式の Claude Code・gh がするので、
+ * この画面は窓を開くよう頼み、済むまで準備の確認を読み直すだけ
+ */
+function LoginWindowButton({
+  target,
+  ok,
+  onCheck,
+  next,
+}: {
+  readonly target: "claude" | "github";
+  readonly ok: boolean;
+  readonly onCheck: () => void;
+  /** 済んだら移る先の id（Claude は済んだ知らせ、GitHub は次の段の見出し） */
+  readonly next: string;
+}) {
+  const app = useApp();
+  const [state, setState] = useState<WindowState>({ kind: "idle" });
+  const waiting = state.kind === "waiting";
+  // 読み直すたびに onCheck は作り直されるので、読み直しの時計は作り直さない
+  const check = useRef(onCheck);
+  check.current = onCheck;
+
+  useEffect(() => {
+    if (!waiting || ok) return;
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      if (Date.now() - started >= LOGIN_POLL_LIMIT_MS) {
+        window.clearInterval(timer);
+        setState({ kind: "timeout" });
+        return;
+      }
+      check.current();
+    }, LOGIN_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [waiting, ok]);
+
+  useEffect(() => {
+    if (!waiting || !ok) return;
+    setState({ kind: "done" });
+  }, [waiting, ok]);
+
+  useEffect(() => {
+    if (state.kind === "done") document.getElementById(next)?.focus();
+  }, [state.kind, next]);
+
+  const open = async () => {
+    setState({ kind: "opening" });
+    try {
+      const res = await app.api.openLoginTerminal(target);
+      setState(
+        res.opened ? { kind: "waiting", message: res.message } : { kind: "manual", response: res },
+      );
+    } catch (e) {
+      setState({ kind: "failed", error: toFailure(e) });
+    }
+  };
+
+  if (ok) {
+    // D-104：CEO と話すのに要るのは Claude へのログインだけなので、済んだら社長室へ案内する
+    if (state.kind !== "done" || target !== "claude") return null;
+    return (
+      <p className="notice notice-ok" role="status" id={CLAUDE_DONE_ID} tabIndex={-1}>
+        <span aria-hidden="true">✓ </span>
+        Claude にログインしました。これで CEO と話せます：<a href="#/office">社長室で CEO と話す</a>
+        。GitHub と箱のイメージは、社員に仕事を頼むときまでに済ませれば大丈夫です。
+      </p>
+    );
+  }
+  return (
+    <div className="setup-sub">
+      <button
+        type="button"
+        className="primary"
+        onClick={() => void open()}
+        disabled={state.kind === "opening" || waiting}
+      >
+        ログインの窓を開く
+      </button>
+      {state.kind === "waiting" && (
+        <p className="notice notice-info" role="status">
+          <SafeText text={state.message} />
+        </p>
+      )}
+      {state.kind === "manual" && (
+        <p className="notice notice-warn" role="status">
+          <SafeText text={state.response.message} />（<code>{state.response.command}</code>）
+        </p>
+      )}
+      {state.kind === "timeout" && (
+        <p className="notice notice-warn" role="status">
+          10分たっても、ログインを確かめられませんでした。窓でログインが済んだら、確かめるボタンを押してください。
+        </p>
+      )}
+      {state.kind === "failed" && (
+        <ErrorBox error={state.error} title="ログインの窓を開けませんでした" />
+      )}
+    </div>
   );
 }
 
@@ -406,6 +528,12 @@ function GhLoginPanel({
           <li>終わったら「確かめ直す」を押す</li>
         </ol>
       )}
+      <LoginWindowButton
+        target="github"
+        ok={gh?.logged_in === true}
+        onCheck={onRecheck}
+        next="setup-image-heading"
+      />
       {gh?.logged_in === true && broad.length > 0 && (
         <p className="notice notice-error" role="alert">
           トークンに、AI に要らない強いスコープ（{broad.join("・")}）があります。Ubuntu で{" "}

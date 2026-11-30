@@ -58,7 +58,7 @@ describe("5.14 の1 aicoop start --autostart：Windows のログオン時の自�
   });
 
   it("動いていれば何もしない（0。ログにも書かない）", async () => {
-    await cli.run(["init"]);
+    await cli.run(["init", "--template", "sample"]);
     const other = await startFakeDaemon(cli.home);
     other.on("GET /status", { body: statusResponse() });
     try {
@@ -72,7 +72,7 @@ describe("5.14 の1 aicoop start --autostart：Windows のログオン時の自�
   });
 
   it("動いていなければ起動し、時刻と結果を logs/autostart.log に足す", async () => {
-    await cli.run(["init"]);
+    await cli.run(["init", "--template", "sample"]);
     const r = await cli.run(["start", "--autostart"]);
     expect(r.code, r.stderr).toBe(0);
     expect(spawnCalls).toBe(1);
@@ -83,7 +83,7 @@ describe("5.14 の1 aicoop start --autostart：Windows のログオン時の自�
   });
 
   it("起動できなければ、理由を logs/autostart.log に書いて 1", async () => {
-    await cli.run(["init"]);
+    await cli.run(["init", "--template", "sample"]);
     const path = join(cli.home, "aicoop.yaml");
     writeFileSync(
       path,

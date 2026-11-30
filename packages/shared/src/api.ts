@@ -15,6 +15,10 @@ import type { ConfigIssue } from "./config-issue.ts";
 
 export type { ConfigIssue } from "./config-issue.ts";
 
+import type { OrgChangeSummary, OrgProposalView } from "./api-org.ts";
+
+export * from "./api-org.ts";
+
 import type { TriggerKind } from "./scheduler.ts";
 import type { TaskStatus } from "./task-state.ts";
 
@@ -466,6 +470,12 @@ export interface ConversationMessageView {
   readonly reply_to: string | null;
   /** member・system の発言のターンのタスク */
   readonly task_id: string | null;
+  /**
+   * system の発言が知らせる CEO の組織の提案（D-98）。画面は、`ListConversationMessagesResponse.proposals`
+   * か `GET /org/proposals/{id}` で案の姿を出し、承認・却下（`org_change`）を出せる。daemon はいつも付ける
+   * （null か ID）。書かないのはモックなど
+   */
+  readonly proposal_id?: string | null;
   readonly created_at: string;
 }
 
@@ -489,6 +499,8 @@ export interface ListConversationMessagesResponse {
   readonly messages: readonly ConversationMessageView[];
   /** 返した owner の発言のターン（作った順） */
   readonly turns: readonly ConversationTurnView[];
+  /** 返した発言が指す組織の提案（`proposal_id`）の、いまの姿（D-98） */
+  readonly proposals: readonly OrgProposalView[];
 }
 
 /**
@@ -539,7 +551,9 @@ export type ConversationEvent =
   | { readonly event: "message"; readonly data: ConversationMessageView }
   | { readonly event: "turn"; readonly data: ConversationTurnView }
   | { readonly event: "text"; readonly data: ConversationTextEvent }
-  | { readonly event: "tool"; readonly data: ConversationToolEvent };
+  | { readonly event: "tool"; readonly data: ConversationToolEvent }
+  /** この会話で出た組織の提案の、いまの姿（出したとき・決まったとき。D-98） */
+  | { readonly event: "proposal"; readonly data: OrgProposalView };
 
 /**
  * `POST /tasks/{id}/ask-ceo`（「CEOに聞いて自動で進める」。5.8 の7、D-34）。本文は `{}`。
@@ -882,6 +896,12 @@ export type ApprovalSubjectType =
   /** 資格の画面の登録・置き換え・削除（5.14 の5。`POST /secrets/changes` で作った変更の ID） */
   | "secret_change";
 
+/**
+ * 承認の署名で扱うすべての対象。`ApprovalSubjectType` に、CEO の組織の提案（`org_change`。5.11 の7、
+ * `GET /org/proposals` の ID）を足したもの（D-97）。PC 向けに作り直す承認アプリの画面は、こちらを使う
+ */
+export type ApprovalTargetType = ApprovalSubjectType | "org_change";
+
 export type ApprovalDecision = "approve" | "reject";
 
 /**
@@ -890,7 +910,7 @@ export type ApprovalDecision = "approve" | "reject";
  * の正規化JSON の SHA-256（16進の小文字）。
  */
 export interface ApprovalPayload {
-  readonly type: ApprovalSubjectType;
+  readonly type: ApprovalTargetType;
   readonly id: string;
   readonly decision: ApprovalDecision;
   readonly company_id: string;
@@ -904,7 +924,7 @@ export interface ApprovalPayload {
 
 /** `POST /approvals/intent`（クッキー） */
 export interface ApprovalIntentRequest {
-  readonly type: ApprovalSubjectType;
+  readonly type: ApprovalTargetType;
   readonly id: string;
   readonly decision: ApprovalDecision;
 }
@@ -935,7 +955,7 @@ export interface ApprovalAssertRequest {
 
 export interface ApprovalView {
   readonly id: string;
-  readonly subject_type: ApprovalSubjectType;
+  readonly subject_type: ApprovalTargetType;
   readonly subject_id: string;
   readonly decision: ApprovalDecision;
   readonly device_id: string;
@@ -1142,7 +1162,8 @@ export interface ConfigChangeFileSummary {
   readonly path: string;
   /** 変える前の SHA-256。新しいファイルなら null */
   readonly before_sha256: string | null;
-  readonly after_sha256: string;
+  /** 変えたあとの SHA-256。ファイルを消すなら null（組織の変更。D-97 の4） */
+  readonly after_sha256: string | null;
   /** unified diff（`--- a/<path>`・`+++ b/<path>` から） */
   readonly diff: string;
 }
@@ -1150,6 +1171,8 @@ export interface ConfigChangeFileSummary {
 /** 承認の要約（`summary_sha256` = この値の正規化JSON の SHA-256） */
 export interface ConfigChangeSummary {
   readonly files: readonly ConfigChangeFileSummary[];
+  /** 組織の画面のフォーム（`POST /org/changes`）で作った変更の、組織の要約（5.15 の3・7の6、D-97） */
+  readonly org?: OrgChangeSummary;
 }
 
 /**
@@ -1311,6 +1334,19 @@ export interface SetupCompanyRequest {
 /** `POST /setup/github/repositories` */
 export interface SetupRepositoriesRequest {
   readonly repositories: readonly string[];
+}
+
+/**
+ * `POST /setup/claude/login-terminal`・`POST /setup/github/login-terminal`（D-105・D-106）。
+ * 窓を開いたか・オーナーへの案内。トークン・ログインの URL・コードは含まない
+ */
+export interface LoginTerminalResponse {
+  /** Windows の側にターミナルの窓を開いた */
+  readonly opened: boolean;
+  /** 次にすること（開けなかったときは、ターミナルで実行する手順） */
+  readonly message: string;
+  /** 窓の中で動かす・ターミナルで実行するコマンド（`aicoop login`・`gh auth login`・`sudo apt install gh`） */
+  readonly command: string;
 }
 
 /** 会社の名前の長さの上限 */

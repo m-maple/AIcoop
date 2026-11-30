@@ -754,6 +754,21 @@ describe("5.17 の3・D-92：会話のターンのタスク本文と、仕事の
     expect(() => buildChatPrompt({ message: "  \n" })).toThrow();
   });
 
+  it("5.11 の7・D-96・D-99：CEO に propose_org_change があれば、案の範囲と承認まで効かないことを書く", () => {
+    const text = buildCeoToolsAndRules({
+      tools: ["assign_task", "get_status", "read_task_result", "get_org", "propose_org_change"],
+      workDir: "/home/me/.aicoop/data/groups/ceo/work",
+      chat: true,
+    });
+    expect(text).toContain("## 会社の形を変える（組織の提案）");
+    expect(text).toContain("オーナーが承認するまで何も変えません");
+    expect(text).toContain("部署・役職を消すこと");
+    expect(text).toContain("`mcp__aicoop__get_org`");
+    expect(text).toContain("同じ会話で知らせます");
+    const without = buildCeoToolsAndRules({ tools: ["assign_task"], workDir: "/w" });
+    expect(without).not.toContain("組織の提案");
+  });
+
   it("ターンの「使える道具とルール」は、report_result を必須にせず、返事の文で終えると書く（社員・CEO）", () => {
     const member = buildToolsAndRules({ catalog, effective: [], tools: [], chat: true });
     const ceo = buildCeoToolsAndRules({ tools: ["assign_task"], workDir: "/w", chat: true });

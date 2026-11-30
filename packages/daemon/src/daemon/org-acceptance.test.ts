@@ -1,0 +1,458 @@
+/**
+ * CEO と会社を作る（5.11 の7・5.15・5.17 の10、D-96〜D-99）の受け入れ条件を、本物の daemon・本物の実行・
+ * 偽の CEO（道具ゲートを本当に呼ぶ）と、承認アプリと同じ HTTP の流れ（端末の登録 → ログイン → 署名）で確かめる。
+ */
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { canonicalJson } from "@aicoop/shared";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
+import { createStartRun } from "../run/execute.ts";
+import { type Browser, browser } from "../testing/browser.ts";
+import { withLaterPhaseMembers } from "../testing/company.ts";
+import { startTestDaemon, type TestDaemon } from "../testing/daemon.ts";
+import { FakeBoxDriver, type FakeClaude, fakeEvents } from "../testing/fake-box.ts";
+
+const HOUR = 3600_000;
+let offset = 0;
+let t: TestDaemon;
+let owner: Browser;
+
+/** CEO の偽の Claude Code の動き（テストごとに差し替える） */
+let ceoBehavior: FakeClaude | undefined;
+const toolResults: Array<{ name: string; result: CallToolResult }> = [];
+/** 社員ごとの、止めておく動き（解雇のあとの後始末を確かめる） */
+const blockers = new Map<string, Promise<void>>();
+const dispatch: FakeClaude = async (claude) => {
+  if (claude.spec.memberId === "ceo" && ceoBehavior !== undefined) return ceoBehavior(claude);
+  const blocker = blockers.get(claude.spec.memberId);
+  if (blocker !== undefined) await blocker;
+  claude.emit(fakeEvents.init(`sess-${claude.spec.memberId}`));
+  claude.emit(fakeEvents.result({ result: "わかりました" }));
+  return 0;
+};
+
+/** CEO が道具を順に呼び、返事の文で終える */
+function ceoCalls(
+  calls: Array<[string, Record<string, unknown>]>,
+  reply = "案を出しました",
+): FakeClaude {
+  return async (claude) => {
+    claude.emit(fakeEvents.init("sess-ceo"));
+    for (const [name, args] of calls) {
+      toolResults.push({ name, result: await claude.callTool(name, args) });
+    }
+    claude.emit(fakeEvents.result({ result: reply }));
+    return 0;
+  };
+}
+
+// biome-ignore lint/suspicious/noExplicitAny: テストで形を確かめるため
+const parse = (r: CallToolResult): any => JSON.parse((r.content[0] as { text: string }).text);
+const sha = (value: unknown) => createHash("sha256").update(canonicalJson(value)).digest("hex");
+const read = (relative: string) => readFileSync(join(t.company.home, relative), "utf8");
+
+async function waitTask(taskId: string, statuses: string[]) {
+  const started = Date.now();
+  for (;;) {
+    const task = (await t.api({ path: `/tasks/${taskId}` })).json.task;
+    if (statuses.includes(task.status)) return task;
+    if (Date.now() - started > 20_000) throw new Error(`タスク ${taskId} は ${task.status} のまま`);
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+async function say(message: string) {
+  const res = await t.api({ method: "POST", path: "/ceo/messages", body: { message } });
+  expect(res.status, res.text).toBe(201);
+  await waitTask(res.json.task.id, ["done", "done_without_report", "failed"]);
+  return res.json as { conversation_id: string; task: { id: string }; message_id: string };
+}
+
+async function messagesOf(conversationId: string) {
+  const res = await t.api({ path: `/conversations/${conversationId}/messages?limit=500` });
+  expect(res.status, res.text).toBe(200);
+  return res.json;
+}
+
+async function decideProposal(id: string, decision: "approve" | "reject") {
+  const shown = await owner.get(`/org/proposals/${id}`);
+  expect(shown.status, shown.text).toBe(200);
+  const p = shown.json;
+  const intent = await owner.post("/approvals/intent", { type: "org_change", id, decision });
+  expect(intent.status, intent.text).toBe(200);
+  // 承認アプリが表示する要約（{ proposal_id, reason, summary }）のハッシュと一致する
+  expect(intent.json.payload.summary_sha256).toBe(
+    sha({ proposal_id: p.id, reason: p.reason, summary: p.summary }),
+  );
+  const response = owner.auth.getAssertion(intent.json.options as never);
+  return owner.post("/approvals/assert", { payload: intent.json.payload, response });
+}
+
+const MARKETING = [
+  {
+    type: "group_create",
+    group: "growth",
+    name: "グロース部",
+    ceiling: [{ op: "web.read" }],
+  },
+  {
+    type: "role_create",
+    role: "growth-sns",
+    name: "SNS担当",
+    allow: [{ op: "web.read" }],
+    instructions: "# SNS担当のやり方\n投稿の案を作る。\n",
+  },
+  {
+    type: "hire",
+    member: "growth-sns-ai",
+    name: "SNS AI",
+    group: "growth",
+    role: "growth-sns",
+    intake: true,
+  },
+];
+
+beforeAll(async () => {
+  t = await startTestDaemon({
+    company: {
+      transform: (target, text) =>
+        withLaterPhaseMembers(target, text).replace(/^ {4}packages: .*\n/m, ""),
+    },
+    startRun: createStartRun({ stopWaitMs: 2000 }),
+    daemon: {
+      drivers: {
+        vm: new FakeBoxDriver(dispatch),
+        none: new FakeBoxDriver(dispatch, "none"),
+        srt: new FakeBoxDriver(dispatch, "srt"),
+      },
+      now: () => new Date(Date.now() + offset),
+    },
+  });
+  owner = browser(t.daemon.port);
+  await owner.pair(t.daemon.token, "オーナーのPC");
+  const login = await owner.login();
+  expect(login.status, login.text).toBe(200);
+}, 30_000);
+afterAll(async () => {
+  await t?.cleanup();
+});
+
+describe("D-99：CEO の get_org", () => {
+  it("部署・役職・社員と役職の雛形を返し、資格の中身・ID は返さない", async () => {
+    toolResults.length = 0;
+    ceoBehavior = ceoCalls([["get_org", {}]]);
+    await say("会社の形を見て");
+    const value = parse(toolResults[0]?.result as CallToolResult);
+    expect(value.groups.map((g: { id: string }) => g.id)).toContain("dev");
+    expect(
+      value.members.find((m: { id: string }) => m.id === "dev-implementer").permissions.length,
+    ).toBeGreaterThan(0);
+    expect(value.role_templates.length).toBeGreaterThan(3);
+    expect(value.roles.find((r: { id: string }) => r.id === "ceo").instructions_excerpt).toContain(
+      "CEO",
+    );
+    expect(value.catalog.operations.some((o: { op: string }) => o.op === "web.read")).toBe(true);
+    expect(JSON.stringify(value)).not.toMatch(/GITHUB_TOKEN|secrets\.json|ghp_/);
+  }, 30_000);
+});
+
+describe("5.11 の7・D-96・D-98：会話の中で CEO が部署・役職を作って雇う案を出し、オーナーが承認する", () => {
+  it("承認するまで設定は変わらず、承認で書き、会話に結果と CEO のターンが残る", async () => {
+    const groupsBefore = read("groups.yaml");
+    toolResults.length = 0;
+    ceoBehavior = ceoCalls([
+      [
+        "propose_org_change",
+        { reason: "SNS で発信するために、グロース部を作りたい", changes: MARKETING },
+      ],
+    ]);
+    const first = await say("SNS で発信したい");
+    const proposed = parse(toolResults[0]?.result as CallToolResult);
+    expect(proposed.ok, JSON.stringify(proposed)).toBe(true);
+    expect(proposed.proposal_id).toMatch(/^o_/);
+    expect(proposed.alerts.some((a: string) => a.startsWith("⚠") && a.includes("web.read"))).toBe(
+      true,
+    );
+
+    // 承認するまで、ファイルは変わらない
+    expect(read("groups.yaml")).toBe(groupsBefore);
+    expect(read("members.yaml")).not.toContain("growth-sns-ai");
+
+    // 会話に、案の ID つきの system の発言と、案のいまの姿
+    const listed = await messagesOf(first.conversation_id);
+    const notice = listed.messages.find(
+      (m: { proposal_id: string | null }) => m.proposal_id === proposed.proposal_id,
+    );
+    expect(notice).toMatchObject({ author: "system" });
+    expect(listed.proposals[0]).toMatchObject({
+      id: proposed.proposal_id,
+      status: "pending_owner",
+      conversation_id: first.conversation_id,
+    });
+    expect(listed.proposals[0].summary.permissions[0].member_id).toBe("growth-sns-ai");
+
+    // CLI の Bearer からは、組織の道は使えない（PC のブラウザのセッションだけ）
+    expect((await t.api({ path: "/org/proposals" })).status).toBe(401);
+    expect((await t.api({ path: "/org" })).status).toBe(401);
+
+    // 決まったあとの CEO のターンの返事
+    ceoBehavior = ceoCalls([], "グロース部に仕事を振ります");
+    const decided = await decideProposal(proposed.proposal_id, "approve");
+    expect(decided.status, decided.text).toBe(200);
+    expect(decided.json.subject_status).toBe("applied");
+
+    // 書いた：コメントと、変えない行はそのまま
+    const groups = read("groups.yaml");
+    expect(groups.startsWith(groupsBefore.trimEnd().split("\n").slice(0, 30).join("\n"))).toBe(
+      true,
+    );
+    expect(parseYaml(groups).groups.growth).toMatchObject({
+      name: "グロース部",
+      intake_member: "growth-sns-ai",
+    });
+    expect(read("prompts/roles/growth-sns.md")).toContain("SNS担当のやり方");
+    const org = await owner.get("/org");
+    expect(org.status).toBe(200);
+    const hired = org.json.members.find((m: { id: string }) => m.id === "growth-sns-ai");
+    expect(hired.permissions.map((p: { op: string }) => p.op)).toEqual(["web.read"]);
+
+    // 会話に結果が残り、CEO のターンができる（D-98）
+    const started = Date.now();
+    for (;;) {
+      const after = await messagesOf(first.conversation_id);
+      const result = after.messages.find(
+        (m: { proposal_id: string | null; body: string }) =>
+          m.proposal_id === proposed.proposal_id && m.body.includes("効きました"),
+      );
+      const reply = after.messages.find(
+        (m: { author: string; body: string }) =>
+          m.author === "member" && m.body === "グロース部に仕事を振ります",
+      );
+      if (result !== undefined && reply !== undefined) {
+        expect(after.proposals[0].status).toBe("applied");
+        expect(after.turns.some((x: { message_id: string }) => x.message_id === result.id)).toBe(
+          true,
+        );
+        break;
+      }
+      if (Date.now() - started > 20_000) throw new Error(JSON.stringify(after.messages));
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const audit = await t.api({ path: "/audit?limit=1000" });
+    const kinds = (audit.json.entries as Array<{ kind: string; subject: string }>).filter(
+      (e) => e.subject === proposed.proposal_id,
+    );
+    expect(kinds.map((e) => e.kind)).toEqual(
+      expect.arrayContaining(["org_proposal.state", "config.change", "approval"]),
+    );
+  }, 60_000);
+});
+
+describe("D-96：CEO の提案で断るもの（拒否側）。何も残らない", () => {
+  const cases: Array<[string, unknown[]]> = [
+    ["部署を消す", [{ type: "group_delete", group: "sales" }]],
+    ["CEO を解雇する", [{ type: "fire", member: "ceo" }]],
+    ["部長を対象にする", [{ type: "update", member: "mgr-dev", name: "x" }]],
+    [
+      "役員室に雇う",
+      [{ type: "hire", member: "x1", name: "x", group: "executives", role: "researcher" }],
+    ],
+    [
+      "E-005（push を hold にする上限）",
+      [
+        {
+          type: "group_update",
+          group: "dev",
+          ceiling: [{ op: "github.git.push", mode: "hold", params: { repo: ["your-org/*"] } }],
+        },
+      ],
+    ],
+    ["トリガーの変更", [{ type: "trigger_create", id: "x" }]],
+  ];
+  it("どれも invalid_input で、org_proposals にもファイルにも何も残らない", async () => {
+    const before = (await owner.get("/org/proposals")).json.proposals.length;
+    const files = ["groups.yaml", "roles.yaml", "members.yaml"].map(read);
+    toolResults.length = 0;
+    ceoBehavior = ceoCalls(
+      cases.map(
+        ([, changes]) =>
+          ["propose_org_change", { reason: "試す", changes }] as [string, Record<string, unknown>],
+      ),
+    );
+    await say("いろいろ試して");
+    expect(toolResults).toHaveLength(cases.length);
+    toolResults.forEach((r, i) => {
+      const value = parse(r.result);
+      expect(value.error, `${cases[i]?.[0]}：${JSON.stringify(value)}`).toBe("invalid_input");
+    });
+    expect((await owner.get("/org/proposals")).json.proposals.length).toBe(before);
+    expect(["groups.yaml", "roles.yaml", "members.yaml"].map(read)).toEqual(files);
+  }, 30_000);
+});
+
+describe("5.11 の7：stale・却下・期限切れは、どれも設定を変えない", () => {
+  async function propose(
+    reason: string,
+    changes: unknown[],
+  ): Promise<{ id: string; conversation: string }> {
+    toolResults.length = 0;
+    ceoBehavior = ceoCalls([["propose_org_change", { reason, changes }]]);
+    const said = await say(reason);
+    const value = parse(toolResults[0]?.result as CallToolResult);
+    expect(value.ok, JSON.stringify(value)).toBe(true);
+    return { id: value.proposal_id, conversation: said.conversation_id };
+  }
+
+  it("承認を待つあいだに役職の allow が変わったら、承認しても書かずに stale", async () => {
+    const p = await propose("調査担当を増やす", [
+      {
+        type: "hire",
+        member: "sales-researcher-2",
+        name: "調査AI 2",
+        group: "sales",
+        role: "researcher",
+      },
+    ]);
+    // オーナーが roles.yaml の researcher の allow を変えて読み直す（増える操作が変わる）
+    const roles = read("roles.yaml");
+    writeFileSync(
+      join(t.company.home, "roles.yaml"),
+      roles.replace(
+        '  researcher:\n    name: "調査担当"\n    allow:\n      - { op: "web.read" }',
+        '  researcher:\n    name: "調査担当"\n    allow:\n      - { op: "web.read" }\n      - { op: "gmail.message.read" }',
+      ),
+    );
+    expect(read("roles.yaml")).not.toBe(roles);
+    const reload = await t.api({ method: "POST", path: "/reload" });
+    expect(reload.status, reload.text).toBe(200);
+    const members = read("members.yaml");
+    const decided = await decideProposal(p.id, "approve");
+    expect(decided.status, decided.text).toBe(200);
+    expect(decided.json.subject_status).toBe("stale");
+    expect(read("members.yaml")).toBe(members);
+    writeFileSync(join(t.company.home, "roles.yaml"), roles);
+    await t.api({ method: "POST", path: "/reload" });
+  }, 60_000);
+
+  it("却下は rejected で、設定を変えない", async () => {
+    const p = await propose("名前を変える", [
+      { type: "update", member: "sales-researcher", name: "リサーチAI" },
+    ]);
+    const members = read("members.yaml");
+    const decided = await decideProposal(p.id, "reject");
+    expect(decided.json.subject_status).toBe("rejected");
+    expect(read("members.yaml")).toBe(members);
+  }, 60_000);
+
+  it("72時間を過ぎたら expired になり、会話に知らせ、承認できない", async () => {
+    const p = await propose("期限を試す", [
+      { type: "update", member: "sales-researcher", name: "期限AI" },
+    ]);
+    offset += 73 * HOUR;
+    try {
+      // 8時間でログインが切れるので、ログインし直す
+      expect((await owner.login()).status).toBe(200);
+      const got = await owner.get(`/org/proposals/${p.id}`);
+      expect(got.json.status).toBe("expired");
+      const intent = await owner.post("/approvals/intent", {
+        type: "org_change",
+        id: p.id,
+        decision: "approve",
+      });
+      expect(intent.status).toBe(409);
+      const listed = await messagesOf(p.conversation);
+      expect(
+        listed.messages.some(
+          (m: { proposal_id: string | null; body: string }) =>
+            m.proposal_id === p.id && m.body.includes("期限"),
+        ),
+      ).toBe(true);
+    } finally {
+      offset -= 73 * HOUR;
+      expect((await owner.login()).status).toBe(200);
+    }
+  }, 60_000);
+});
+
+describe("5.15 の5・D-97：オーナーのフォーム（POST /org/changes）", () => {
+  it("設定の変更（config_change）になり、要約に組織の要約が付き、署名で書く", async () => {
+    const res = await owner.post("/org/changes", {
+      changes: [{ type: "update", member: "sales-researcher", name: "市場調査AI" }],
+    });
+    expect(res.status, res.text).toBe(201);
+    expect(res.json.summary.org.changes[0]).toMatchObject({
+      type: "update",
+      target: "sales-researcher",
+    });
+    expect(res.json.summary.files[0].path).toBe("members.yaml");
+    const intent = await owner.post("/approvals/intent", {
+      type: "config_change",
+      id: res.json.id,
+      decision: "approve",
+    });
+    expect(intent.json.payload.summary_sha256).toBe(sha(res.json.summary));
+    const response = owner.auth.getAssertion(intent.json.options as never);
+    const done = await owner.post("/approvals/assert", { payload: intent.json.payload, response });
+    expect(done.status, done.text).toBe(200);
+    expect(parseYaml(read("members.yaml")).members["sales-researcher"].name).toBe("市場調査AI");
+  }, 30_000);
+
+  it("5.15 の4：解雇を書いたあと、その社員の queued のタスクは cancelled、動いているタスクは最後まで動く", async () => {
+    let release = () => {};
+    blockers.set(
+      "design-image",
+      new Promise<void>((r) => {
+        release = r;
+      }),
+    );
+    const post = (purpose: string) =>
+      t.api({
+        method: "POST",
+        path: "/tasks",
+        body: { member: "design-image", purpose, done_when: "済" },
+      });
+    const running = await post("1つめ");
+    expect(running.status, running.text).toBe(201);
+    await waitTask(running.json.task.id, ["running"]);
+    const queued = await post("2つめ");
+    expect(queued.json.task.status).toBe("queued");
+
+    const res = await owner.post("/org/changes", {
+      changes: [{ type: "fire", member: "design-image" }],
+    });
+    expect(res.status, res.text).toBe(201);
+    expect(res.json.summary.files.map((f: { path: string }) => f.path)).toContain("members.yaml");
+    const intent = await owner.post("/approvals/intent", {
+      type: "config_change",
+      id: res.json.id,
+      decision: "approve",
+    });
+    const response = owner.auth.getAssertion(intent.json.options as never);
+    const done = await owner.post("/approvals/assert", { payload: intent.json.payload, response });
+    expect(done.status, done.text).toBe(200);
+    expect(parseYaml(read("members.yaml")).members["design-image"]).toBeUndefined();
+    expect((await t.api({ path: `/tasks/${queued.json.task.id}` })).json.task.status).toBe(
+      "cancelled",
+    );
+    expect((await t.api({ path: `/tasks/${running.json.task.id}` })).json.task.status).toBe(
+      "running",
+    );
+    release();
+    blockers.delete("design-image");
+    await waitTask(running.json.task.id, ["done", "done_without_report"]);
+  }, 60_000);
+
+  it("拒否：CEO・人間の社員・役員室を対象にする変更は作れない（422）", async () => {
+    const ceo = await owner.post("/org/changes", { changes: [{ type: "fire", member: "ceo" }] });
+    expect(ceo.status).toBe(422);
+    const exec = await owner.post("/org/changes", {
+      changes: [{ type: "group_update", group: "executives", ceiling: [{ op: "web.read" }] }],
+    });
+    expect(exec.status).toBe(422);
+    const bad = await owner.post("/org/changes", { changes: [{ type: "hire" }] });
+    expect(bad.status).toBe(400);
+  });
+});

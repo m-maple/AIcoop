@@ -206,6 +206,87 @@ describe("D-55：使う箱の前提だけを確かめる", () => {
   });
 });
 
+describe("D-109：srt の前提の、Ubuntu の AppArmor の制限（os:userns）", () => {
+  const srtOnly = {
+    groups: { dev: { name: "開発部", ceiling: [] } },
+    roles: { implementer: { name: "実装担当", allow: [] } },
+    members: { "dev-implementer": { name: "実装AI", group: "dev", role: "implementer" } },
+  };
+  const SYSCTL = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
+  const ENABLED = "/sys/module/apparmor/parameters/enabled";
+  const PROFILE = "/etc/apparmor.d/bwrap-userns-restrict";
+  const DISABLED = "/etc/apparmor.d/disable/bwrap-userns-restrict";
+  const files =
+    (map: Record<string, string>) =>
+    (path: string): string | null =>
+      map[path] ?? null;
+  const check = (map: Record<string, string>, over: Partial<ReadinessHost> = {}) =>
+    checkHostReadiness(
+      host({ readText: files(map), ...over }),
+      home,
+      loadTestCompany(home, srtOnly),
+    );
+
+  it("制限がなければ（ファイルがない・0。WSL2 の多く）、済み", async () => {
+    expect(byId(await check({}), "os:userns")?.ok).toBe(true);
+    expect(byId(await check({ [SYSCTL]: "0\n", [ENABLED]: "N\n" }), "os:userns")?.ok).toBe(true);
+  });
+
+  it("拒否：kernel.apparmor_restrict_unprivileged_userns が 1 なら済まず、日本語の理由と直し方を出す", async () => {
+    const item = byId(await check({ [SYSCTL]: "1\n" }), "os:userns");
+    expect(item?.ok).toBe(false);
+    expect(item?.message).toContain("AppArmor");
+    expect(item?.message).toContain("srt の箱が動きません");
+    expect(item?.hint).toContain("kernel.apparmor_restrict_unprivileged_userns=0");
+    expect(item?.hint).toContain("/etc/sysctl.d/");
+    expect(item?.hint).toContain("sudo sysctl --system");
+  });
+
+  it("拒否：AppArmor が有効で bwrap-userns-restrict があれば済まず、外し方を出す", async () => {
+    const item = byId(await check({ [ENABLED]: "Y\n", [PROFILE]: "profile ..." }), "os:userns");
+    expect(item?.ok).toBe(false);
+    expect(item?.message).toContain("bwrap-userns-restrict");
+    expect(item?.hint).toContain("/etc/apparmor.d/disable/");
+    expect(item?.hint).toContain("apparmor_parser -R");
+  });
+
+  it("bwrap-userns-restrict を disable に入れてあれば・AppArmor が無効なら、済み", async () => {
+    expect(
+      byId(await check({ [ENABLED]: "Y", [PROFILE]: "x", [DISABLED]: "x" }), "os:userns")?.ok,
+    ).toBe(true);
+    expect(byId(await check({ [ENABLED]: "N", [PROFILE]: "x" }), "os:userns")?.ok).toBe(true);
+  });
+
+  it("両方あれば、両方の直し方を1つの項目に出す", async () => {
+    const item = byId(await check({ [SYSCTL]: "1", [ENABLED]: "Y", [PROFILE]: "x" }), "os:userns");
+    expect(item?.ok).toBe(false);
+    expect(item?.hint).toContain("sysctl");
+    expect(item?.hint).toContain("apparmor_parser -R");
+  });
+
+  it("srt の部署がない・Linux でない・ファイルを読めないホスト（readText がない）なら、項目を出さない", async () => {
+    const vmOnly = await checkHostReadiness(
+      host({ readText: files({ [SYSCTL]: "1" }) }),
+      home,
+      loadTestCompany(home),
+    );
+    expect(byId(vmOnly, "os:userns")).toBeUndefined();
+    expect(
+      byId(await check({ [SYSCTL]: "1" }, { platform: "darwin", arch: "arm64" }), "os:userns"),
+    ).toBeUndefined();
+    const noReader = await checkHostReadiness(host(), home, loadTestCompany(home, srtOnly));
+    expect(byId(noReader, "os:userns")).toBeUndefined();
+  });
+
+  it("準備の画面ではイメージの段（os:）に入る：bwrap・socat・rg の項目と並んで出る", async () => {
+    const items = await check({ [SYSCTL]: "1" }, { which: () => null });
+    expect(byId(items, "os:srt")?.hint).toBe(
+      "sudo apt install bubblewrap socat ripgrep（Debian・Ubuntu の場合）",
+    );
+    expect(byId(items, "os:userns")?.ok).toBe(false);
+  });
+});
+
 describe("D-57：Windows の側の ComfyUI の前提（runs_on: windows のときだけ）", () => {
   const windowsTool = {
     comfyui: {

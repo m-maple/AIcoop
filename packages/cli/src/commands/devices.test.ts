@@ -21,7 +21,7 @@ let cli: TestCli;
 let daemon: FakeDaemon;
 beforeEach(async () => {
   cli = createTestCli();
-  await cli.run(["init"]);
+  await cli.run(["init", "--template", "sample"]);
   daemon = await startFakeDaemon(cli.home);
   daemon.on("GET /devices", { body: { devices: [B, A] } });
   daemon.on(`POST /devices/${A.id}/revoke`, {

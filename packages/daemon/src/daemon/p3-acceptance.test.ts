@@ -49,6 +49,8 @@ const pushes: Array<{ endpoint: string; body: string; at: number }> = [];
 /** 中継が乗っ取られたときの真似（null なら、そのまま運ぶ） */
 let tamper: ((frame: { kind: string; text: string }) => string[]) | null = null;
 const devNotes: Array<Record<string, unknown>> = [];
+/** ログインの窓を開こうとした回数（D-105。本物の窓は開かない） */
+const loginWindows: string[] = [];
 const promptOf = (cmd: readonly string[]) => cmd[cmd.indexOf("-p") + 1] ?? "";
 const bodyOf = (d: unknown) =>
   JSON.parse((d as { body?: string }).body ?? "null") as Record<string, unknown>;
@@ -206,6 +208,12 @@ beforeAll(async () => {
         : services.fetch(input, init),
     now: () => new Date(Date.now() + offset),
     relayEndpoint: relay.url,
+    loginTerminal: {
+      open: (target) => {
+        loginWindows.push(target);
+        return { kind: "opened", response: { opened: true, message: "", command: "" } };
+      },
+    },
   });
   owner = browser(daemon.port);
   mobile = phone({ relayEndpoint: relay.url, relayOrigin: RELAY_URL });
@@ -304,6 +312,14 @@ describe("5.8 の2（P3：スマホ）・D-37：中継を通した端末の登�
       404,
     );
     expect((await mobile.post("/relay/register", {})).status).toBe(401);
+  });
+
+  it("D-105・D-106 拒否：スマホ（中継）からは、ログインの窓を開く道は道がないもの（404）で、窓は開かない", async () => {
+    for (const path of ["/setup/claude/login-terminal", "/setup/github/login-terminal"]) {
+      const res = await mobile.post(path, {});
+      expect(res.status, path).toBe(404);
+    }
+    expect(loginWindows).toEqual([]);
   });
 
   it("D-88 拒否：スマホ（中継）からは、社員の記憶を読む・消す・戻す道は、道がないもの（404）", async () => {

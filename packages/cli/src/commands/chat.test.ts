@@ -37,6 +37,7 @@ function message(over: Partial<ConversationMessageView> = {}): ConversationMessa
     to: ["ceo"],
     reply_to: null,
     task_id: null,
+    proposal_id: null,
     created_at: "2026-12-01T00:00:00.000Z",
     ...over,
   };
@@ -61,7 +62,7 @@ let cli: TestCli;
 let daemon: FakeDaemon;
 beforeEach(async () => {
   cli = createTestCli();
-  await cli.run(["init"]);
+  await cli.run(["init", "--template", "sample"]);
   daemon = await startFakeDaemon(cli.home);
   daemon.on("GET /conversations", { body: { conversations: [] } });
   daemon.on("POST /conversations", (req) => ({

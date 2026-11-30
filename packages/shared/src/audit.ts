@@ -96,7 +96,8 @@ export interface AuditDataMap {
     readonly files: ReadonlyArray<{
       readonly path: string;
       readonly before_sha256: string | null;
-      readonly after_sha256: string;
+      /** 消したファイルは null（組織の変更。D-97 の4） */
+      readonly after_sha256: string | null;
     }>;
   };
   /** 資格のIDと、登録か削除か（中身は書かない） */
@@ -134,6 +135,11 @@ export interface AuditDataMap {
    * 新しい制御サーバーで使うログインのトークンを出したか（D-113）
    */
   "daemon.restart": { readonly by: string; readonly login_token: boolean };
+  /**
+   * CEO の組織の提案（subject は提案の ID。5.11 の7）の状態の変化と、決めた者。
+   * 書いたファイルは、同じ提案の ID を change にした `config.change` に残す
+   */
+  "org_proposal.state": { readonly from: string | null; readonly to: string; readonly by: string };
   /**
    * オーナーが社員の記憶を消した（D-88。subject は社員）。消す前と消したあとの記録（git のコミット。変わって
    * いなければ null）

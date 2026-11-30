@@ -56,7 +56,7 @@ async function waitFor<T>(what: string, probe: () => Promise<T | undefined>): Pr
 
 beforeAll(async () => {
   cli = createTestCli();
-  expect((await cli.run(["init"])).code).toBe(0);
+  expect((await cli.run(["init", "--template", "sample"])).code).toBe(0);
   useVm(cli.home);
   // D-78・D-89：偽の AI 社員専用の Claude のログイン（本物の ~/.claude・~/.aicoop は使わない）
   const configDir = join(cli.home, "claude");
