@@ -6,6 +6,7 @@ import { useBoard } from "../lib/board-data.tsx";
 import { findGroup, findMember, targetOf, useChatData } from "../lib/chat-data.tsx";
 import { useApp } from "../lib/context.tsx";
 import { statusLabel, TASK_STATUS_LABELS } from "../lib/labels.ts";
+import { usePending } from "../lib/pending.tsx";
 import { useResource } from "../lib/resource.ts";
 import { hrefOf, type Route, type TalkTarget } from "../lib/router.ts";
 import { SafeText } from "./text.tsx";
@@ -58,7 +59,10 @@ export function Sidebar({ route }: { route: Route }) {
   const chat = useChatData();
   const dir = chat?.directory.data;
   const current = useCurrentTarget(route);
-  const attention = board.loading ? null : board.board.attention;
+  // D-119：判断待ちと対応待ちは分けて数える（ホームの2つの分類と同じ件数）
+  const decide = board.loading ? null : board.board.decideCount;
+  const act = board.loading ? null : board.board.actCount;
+  const proposals = usePending().ownerOrgProposals.length;
   const ceo = dir?.ceo_member_id ?? board.status.data?.ceo?.member_id ?? null;
   const company = board.status.data?.company.name;
   const busy = new Set(
@@ -209,10 +213,24 @@ export function Sidebar({ route }: { route: Route }) {
                 ●
               </span>
               <span className="sb-label">あなたの判断待ち</span>
-              {attention !== null && attention > 0 && (
+              {decide !== null && decide > 0 && (
                 <span className="count count-attention">
-                  {attention}
-                  <span className="sr-only">件、あなたの手が要ります</span>
+                  {decide}
+                  <span className="sr-only">件</span>
+                </span>
+              )}
+            </a>
+          </li>
+          <li>
+            <a href="#/home">
+              <span className="sb-avatar" aria-hidden="true">
+                ◎
+              </span>
+              <span className="sb-label">あなたの対応待ち</span>
+              {act !== null && act > 0 && (
+                <span className="count">
+                  {act}
+                  <span className="sr-only">件</span>
                 </span>
               )}
             </a>
@@ -228,6 +246,23 @@ export function Sidebar({ route }: { route: Route }) {
                 ▤
               </span>
               <span className="sb-label">仕事</span>
+            </a>
+          </li>
+          <li>
+            <a
+              href="#/org"
+              aria-current={["org", "org-proposal"].includes(route.name) ? "page" : undefined}
+            >
+              <span className="sb-avatar" aria-hidden="true">
+                ⌗
+              </span>
+              <span className="sb-label">組織</span>
+              {proposals > 0 && (
+                <span className="count count-attention">
+                  {proposals}
+                  <span className="sr-only">件の提案が承認を待っています</span>
+                </span>
+              )}
             </a>
           </li>
         </ul>

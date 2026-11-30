@@ -24,7 +24,7 @@ import { type NotifyPermission, readNotifyOff, writeNotifyOff } from "../lib/not
 import { useNow } from "../lib/polling.ts";
 import { hrefOf } from "../lib/router.ts";
 import { deadline } from "../lib/time.ts";
-import { GrantLine, HoldLine, ToolPinLine } from "./PendingScreen.tsx";
+import { GrantLine, HoldLine, OrgProposalLine, ToolPinLine } from "./PendingScreen.tsx";
 
 interface LaneInfo {
   readonly id: LaneId;
@@ -186,6 +186,20 @@ function Item({ item, lane }: { readonly item: BoardItem; readonly lane: LaneId 
           <ToolPinLine pin={item.pin} />
         </a>
       );
+    case "org_proposal": {
+      const level = deadline(item.proposal.expires_at, now).level;
+      return (
+        <a
+          href={hrefOf({ name: "org-proposal", id: item.proposal.id })}
+          className={`pending-item board-link lane-${lane} level-${level}`}
+        >
+          <OrgProposalLine proposal={item.proposal} />
+          <span className="pending-deadline">
+            <DeadlineText iso={item.proposal.expires_at} />
+          </span>
+        </a>
+      );
+    }
     case "setup":
       return (
         <a href={hrefOf({ name: "setup" })} className={`pending-item board-link lane-${lane}`}>

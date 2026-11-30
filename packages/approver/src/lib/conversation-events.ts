@@ -33,7 +33,7 @@ export interface ConnectOptions {
   readonly onState?: (state: EventsState) => void;
 }
 
-const NAMES = ["message", "turn", "text", "tool"] as const;
+const NAMES = ["message", "turn", "text", "tool", "proposal"] as const;
 
 /** つなぐ。返り値で止める */
 export function connectConversationEvents(options: ConnectOptions): () => void {

@@ -21,7 +21,12 @@ import {
   task,
   USAGE,
 } from "../testing/fixtures.ts";
-import { mockChatFetch } from "./mock-chat.ts";
+import {
+  decideMockProposal,
+  mockChatFetch,
+  mockOrgFetch,
+  mockProposalSummary,
+} from "./mock-chat.ts";
 import { createMockControl } from "./mock-control.ts";
 
 function json(status: number, body: unknown): Response {
@@ -56,6 +61,9 @@ export function mockFetch(): typeof fetch {
     // 5.17・5.8 の10・11：会話
     const chat = mockChatFetch(method, path, url, JSON.parse(String(init?.body ?? "{}")));
     if (chat !== null) return chat;
+    // 5.15・D-117：組織と CEO の組織の提案
+    const org = mockOrgFetch(method, path, url);
+    if (org !== null) return org;
     // 5.8 の7・D-34：CEOに聞いて自動で進める
     const ask = /^\/tasks\/(t_[0-9A-Z]{26})\/ask-ceo$/.exec(path);
     if (ask !== null && method === "POST") {
@@ -94,7 +102,11 @@ export function mockFetch(): typeof fetch {
           company_id: "c_01JQ0000000000000000000001",
           summary_sha256: await sha256Hex(
             canonicalJson(
-              changes.get(String(body.id)) ?? holds.find((h) => h.id === body.id)?.summary ?? null,
+              body.type === "org_change"
+                ? mockProposalSummary(String(body.id))
+                : (changes.get(String(body.id)) ??
+                    holds.find((h) => h.id === body.id)?.summary ??
+                    null),
             ),
           ),
           issued_at: new Date().toISOString(),
@@ -110,6 +122,13 @@ export function mockFetch(): typeof fetch {
         const body = JSON.parse(String(init?.body ?? "{}")) as {
           payload?: { type?: string; id?: string; decision?: string };
         };
+        const orgStatus =
+          body.payload?.type === "org_change"
+            ? decideMockProposal(
+                String(body.payload.id),
+                body.payload.decision === "approve" ? "approve" : "reject",
+              )
+            : null;
         return json(200, {
           approval: {
             id: "a_01JQ0000000000000000000009",
@@ -119,7 +138,13 @@ export function mockFetch(): typeof fetch {
             device_id: local ? "local_session" : THIS_DEVICE.id,
             verified_at: new Date().toISOString(),
           },
-          subject_status: body.payload?.decision === "approve" ? "approved" : "rejected",
+          subject_status:
+            orgStatus ??
+            (body.payload?.decision !== "approve"
+              ? "rejected"
+              : body.payload.type === "config_change" || body.payload.type === "secret_change"
+                ? "applied"
+                : "approved"),
         });
       }
       case "GET /holds":
@@ -270,6 +295,58 @@ export function mockFetch(): typeof fetch {
             { code: "W-001", message: "役職の allow に、部署の ceiling にない操作があります" },
           ],
           expires_at: ME.expires_at,
+        });
+      }
+      // 5.15 の5・D-118：組織の画面のオーナーのフォーム（要約は変更の種類と対象だけの偽物）
+      case "POST /org/changes": {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          changes?: Array<Record<string, unknown> & { type: string }>;
+        };
+        const c = body.changes?.[0];
+        const target = String(c?.member ?? c?.group ?? c?.role ?? "");
+        const kind = c?.member !== undefined ? "member" : c?.group !== undefined ? "group" : "role";
+        const file =
+          kind === "member" ? "members.yaml" : kind === "group" ? "groups.yaml" : "roles.yaml";
+        const summary = {
+          files: [
+            {
+              path: file,
+              before_sha256: "e".repeat(64),
+              after_sha256: "f".repeat(64),
+              diff: `--- a/${file}
++++ b/${file}
+@@ -1,2 +1,3 @@
+ ${kind}s:
++  ${target}: # （偽の差分）
+`,
+            },
+          ],
+          org: {
+            alerts:
+              (c?.ceiling as unknown[] | undefined)?.length ||
+              (c?.allow as unknown[] | undefined)?.length
+                ? [`⚠ ${target} の許可が変わります（偽の要約。本物は増える操作と社員を並べます）`]
+                : [],
+            changes: [
+              {
+                type: c?.type ?? "update",
+                target_kind: kind,
+                target,
+                fields: Object.entries(c ?? {})
+                  .filter(([k]) => !["type", "member", "group", "role", "instructions"].includes(k))
+                  .map(([key, after]) => ({ key, before: null, after })),
+              },
+            ],
+            permissions: [],
+            new_warnings: [],
+          },
+        };
+        changes.set("x_01JQ0000000000000000000007", summary);
+        return json(201, {
+          id: "x_01JQ0000000000000000000007",
+          summary,
+          warnings: [],
+          expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
         });
       }
       case "GET /secrets":

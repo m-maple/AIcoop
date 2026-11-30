@@ -7,6 +7,7 @@ import type {
   ConversationMessageView,
   ConversationParticipantView,
   ConversationTurnView,
+  OrgProposalView,
 } from "@aicoop/shared/api";
 import { isTerminalTask } from "./labels.ts";
 
@@ -66,9 +67,11 @@ export interface ChatState {
   readonly turns: Readonly<Record<string, ConversationTurnView>>;
   /** ターン（タスクの ID）ごとの、流れてきた返事の文と道具 */
   readonly streams: Readonly<Record<string, readonly StreamItem[]>>;
+  /** 発言が指す CEO の組織の提案の、いまの姿（ID ごと。D-98・D-116） */
+  readonly proposals: Readonly<Record<string, OrgProposalView>>;
 }
 
-export const EMPTY_CHAT: ChatState = { messages: [], turns: {}, streams: {} };
+export const EMPTY_CHAT: ChatState = { messages: [], turns: {}, streams: {}, proposals: {} };
 
 /** 1つのターンにためる流れの上限 */
 export const MAX_STREAM_ITEMS = 200;
@@ -78,6 +81,8 @@ export type ChatAction =
       readonly type: "loaded";
       readonly messages: readonly ConversationMessageView[];
       readonly turns: readonly ConversationTurnView[];
+      /** 発言の一覧の `proposals`（古い daemon・モックでは無い） */
+      readonly proposals?: readonly OrgProposalView[];
     }
   | {
       readonly type: "posted";
@@ -102,6 +107,25 @@ function withoutKey<T>(record: Readonly<Record<string, T>>, key: string): Record
   return rest;
 }
 
+/**
+ * 案の姿を重ねる。決まった案（承認待ちでない）を、あとから読んだ承認待ちの姿には戻さない
+ * （SSE で決まったあとに、それより前の読み直しの結果が届くことがあるため。状態は1回だけ変わる）
+ */
+export function mergeProposals(
+  current: Readonly<Record<string, OrgProposalView>>,
+  added: readonly OrgProposalView[],
+): Record<string, OrgProposalView> {
+  const out = { ...current };
+  for (const p of added) {
+    const prev = out[p.id];
+    if (prev !== undefined && prev.status !== "pending_owner" && p.status === "pending_owner") {
+      continue;
+    }
+    out[p.id] = p;
+  }
+  return out;
+}
+
 function mergeTurns(
   current: Readonly<Record<string, ConversationTurnView>>,
   added: readonly ConversationTurnView[],
@@ -122,7 +146,12 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       for (const t of action.turns) {
         if (isTerminalTask(t.status)) streams = withoutKey(streams, t.task_id);
       }
-      return { messages: mergeMessages(state.messages, action.messages), turns, streams };
+      return {
+        messages: mergeMessages(state.messages, action.messages),
+        turns,
+        streams,
+        proposals: mergeProposals(state.proposals, action.proposals ?? []),
+      };
     }
     case "posted":
       return {
@@ -151,6 +180,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
               : state.streams,
           };
         }
+        case "proposal":
+          return { ...state, proposals: mergeProposals(state.proposals, [event.data]) };
         case "text":
         case "tool": {
           const id = event.data.task_id;

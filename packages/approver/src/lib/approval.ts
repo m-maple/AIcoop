@@ -16,7 +16,7 @@
 import type {
   ApprovalAssertResponse,
   ApprovalDecision,
-  ApprovalSubjectType,
+  ApprovalTargetType,
 } from "@aicoop/shared/api";
 import { type ApiClient, ApiFailure } from "../api/client.ts";
 import { canonicalJson, sha256Base64Url, sha256Hex } from "./canonical.ts";
@@ -40,7 +40,7 @@ export type SignResult =
 export interface SignInput {
   readonly api: ApiClient;
   readonly passkeys: Passkeys;
-  readonly type: ApprovalSubjectType;
+  readonly type: ApprovalTargetType;
   readonly id: string;
   readonly decision: ApprovalDecision;
   /** 画面に表示した要約（保留のとき）。payload の summary_sha256 と照らす */

@@ -1628,3 +1628,171 @@ main:not(.main-chat) .mentions {
 main:not(.main-chat) .turn-bar {
   padding: 6px 8px;
 }
+
+/* ---- 組織の画面と、組織の提案のカード（5.15、5.8 の11の6、D-116〜D-118） ---- */
+
+.form select {
+  font: inherit;
+  min-height: 44px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  max-width: 100%;
+}
+
+.form label.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 400;
+}
+
+.form label.check input {
+  min-height: auto;
+}
+
+.form fieldset {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 12px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.form legend {
+  font-weight: 700;
+}
+
+.perm-row {
+  display: grid;
+  gap: 6px;
+  padding: 8px 0;
+  border-bottom: 1px dashed var(--border);
+}
+
+.org-proposal {
+  background: var(--bg);
+  border-left: 6px solid var(--accent);
+  max-width: 760px;
+}
+
+.msg .org-proposal {
+  margin-top: 8px;
+}
+
+.org-proposal-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.org-proposal-head h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.org-alerts ul {
+  margin: 4px 0;
+  padding-left: 1.2rem;
+}
+
+.org-alerts li {
+  font-weight: 700;
+}
+
+.org-summary h4 {
+  margin: 12px 0 4px;
+  font-size: 0.95rem;
+}
+
+.org-changes,
+.org-perms {
+  margin: 0;
+  padding-left: 1.2rem;
+}
+
+.org-change {
+  margin: 6px 0;
+}
+
+.org-change-title {
+  margin: 0 0 4px;
+}
+
+.org-fields,
+.org-table {
+  border-collapse: collapse;
+  font-size: 0.9rem;
+  width: 100%;
+}
+
+.org-fields th,
+.org-fields td,
+.org-table th,
+.org-table td {
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.org-md {
+  max-height: 320px;
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  white-space: pre-wrap;
+  font-size: 0.85rem;
+}
+
+.org-perm-added {
+  font-weight: 700;
+}
+
+.org-groups {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+}
+
+.org-group h3 {
+  margin: 0 0 8px;
+}
+
+.org-members {
+  margin: 8px 0;
+  padding-left: 0;
+  list-style: none;
+}
+
+.org-member {
+  padding: 6px 0;
+  border-top: 1px solid var(--border);
+}
+
+.org-member summary {
+  cursor: pointer;
+}
+
+.org-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.org-form,
+.org-review {
+  background: var(--bg);
+}
+
+.org-table {
+  display: block;
+  overflow-x: auto;
+}

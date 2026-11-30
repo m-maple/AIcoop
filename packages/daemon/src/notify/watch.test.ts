@@ -2,6 +2,7 @@ import type { Logger } from "pino";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createGrant } from "../db/grants.ts";
 import { transitionHold } from "../db/holds.ts";
+import { createOrgProposal, decideOrgProposal } from "../db/org-proposals.ts";
 import { createTask, transitionTask } from "../db/tasks.ts";
 import { checkToolPin } from "../db/tool-pins.ts";
 import { createHoldTestEnv, type HoldTestEnv } from "../testing/holds.ts";
@@ -154,6 +155,27 @@ describe("5.8 の8の2：制御サーバーの通知", () => {
     await tick();
     expect(sent.map((m) => m.lines)).toEqual([["あなたの判断待ちが 1 件あります"]]);
     expect(JSON.stringify(sent)).not.toContain("notion");
+    handle.stop();
+  });
+
+  it("5.8 の8の2・D-119：CEO の組織の提案（pending_owner）も判断待ちとして数える。理由は出さない。決まったものは数えない", async () => {
+    const { sent, tick, handle } = start();
+    await tick();
+    const proposal = createOrgProposal(t.db, {
+      taskId: task(),
+      runId: null,
+      thread: "ceo",
+      conversationId: null,
+      reason: "秘密の理由で営業を雇います",
+      changes: [{ type: "fire", member: "sales-mailer" }],
+      summary: { alerts: [], changes: [], permissions: [], new_warnings: [] },
+    });
+    await tick();
+    expect(sent.map((m) => m.lines)).toEqual([["あなたの判断待ちが 1 件あります"]]);
+    expect(JSON.stringify(sent)).not.toContain("秘密");
+    expect(readAttention(t.db, "2000-01-01T00:00:00.000Z").decide.has(proposal.id)).toBe(true);
+    decideOrgProposal(t.db, proposal.id, "rejected", "owner");
+    expect(readAttention(t.db, "2000-01-01T00:00:00.000Z").decide.has(proposal.id)).toBe(false);
     handle.stop();
   });
 

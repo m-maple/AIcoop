@@ -24,6 +24,7 @@ import type {
   CreateConfigChangeResponse,
   CreateConversationRequest,
   CreateConversationResponse,
+  CreateOrgChangeRequest,
   CreateSecretChangeRequest,
   CreateSecretChangeResponse,
   CreateTaskRequest,
@@ -47,6 +48,7 @@ import type {
   ListGrantsResponse,
   ListHoldsResponse,
   ListMemoryResponse,
+  ListOrgProposalsResponse,
   ListSecretsResponse,
   ListTasksResponse,
   ListTicketsResponse,
@@ -60,6 +62,9 @@ import type {
   LogoutResponse,
   MemoryChangeResponse,
   MeResponse,
+  OrgProposalStatus,
+  OrgProposalView,
+  OrgResponse,
   PairingOptionsRequest,
   PairingOptionsResponse,
   PairingRegisterRequest,
@@ -255,6 +260,15 @@ export function createApiClient(options: ApiClientOptions = {}) {
       post<PostConversationMessageResponse>(`/conversations/${seg(id)}/messages`, req),
     stopConversation: (id: string, req: StopConversationRequest = {}) =>
       post<StopConversationResponse>(`/conversations/${seg(id)}/stop`, req),
+
+    // ---- 組織（5.15・5.11 の7、D-97。PC のブラウザだけ。中継からは 404） ----
+    org: () => get<OrgResponse>("/org"),
+    /** オーナーのフォーム。応答は設定の変更（`config_change`。`summary.org` つき） */
+    createOrgChange: (req: CreateOrgChangeRequest) =>
+      post<CreateConfigChangeResponse>("/org/changes", req),
+    listOrgProposals: (statuses?: readonly OrgProposalStatus[]) =>
+      get<ListOrgProposalsResponse>(`/org/proposals${query({ status: statuses })}`),
+    getOrgProposal: (id: string) => get<OrgProposalView>(`/org/proposals/${seg(id)}`),
 
     // ---- 保留・一時権限・承認（5.7、5.8 の3） ----
     listHolds: (statuses?: readonly HoldStatus[]) =>

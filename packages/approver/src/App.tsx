@@ -49,6 +49,7 @@ import { LocalLoginScreen } from "./screens/LocalLoginScreen.tsx";
 import { LoginScreen } from "./screens/LoginScreen.tsx";
 import { MemoryMemberScreen, MemoryScreen } from "./screens/MemoryScreen.tsx";
 import { NewTaskScreen } from "./screens/NewTaskScreen.tsx";
+import { OrgProposalScreen, OrgScreen } from "./screens/OrgScreen.tsx";
 import { PairScreen } from "./screens/PairScreen.tsx";
 import { PendingScreen } from "./screens/PendingScreen.tsx";
 import { SecretsScreen } from "./screens/SecretsScreen.tsx";
@@ -226,6 +227,10 @@ function StoppedShell({ done }: { done: ServerStopped }) {
 function BareShell({ title, children }: { title: string; children: ReactNode }) {
   useEffect(() => {
     document.title = title;
+    // 待つ画面から戻ったら（ログインの画面を含む）、元の題名に戻す（D-114）
+    return () => {
+      document.title = "AIcoop 承認";
+    };
   }, [title]);
   return (
     <>
@@ -373,6 +378,7 @@ function Shell({
   const inner = (
     <>
       <SetupGuide />
+      <TitleCount />
       <AttentionNotifications />
       {wide ? desk : content}
     </>
@@ -411,6 +417,20 @@ function SetupGuide() {
       navigate({ name: "setup" });
     }
   }, [setup]);
+  return null;
+}
+
+/**
+ * 5.8 の7：タブの題名に、あなたの手が要るもの（判断待ち + 対応待ち）の件数を出す。狭い画面でも PC の形でも
+ * 出す（D-114：起動し直したあとの待つ画面の題名も、ここで元に戻る）
+ */
+function TitleCount() {
+  const board = useBoard();
+  const attention = board.loading ? null : board.board.attention;
+  useEffect(() => {
+    document.title =
+      attention !== null && attention > 0 ? `（${attention}）AIcoop 承認` : "AIcoop 承認";
+  }, [attention]);
   return null;
 }
 
@@ -506,6 +526,8 @@ const NAV_ITEMS: ReadonlyArray<{
   { href: "#/ceo", label: "CEO に頼む", match: ["ceo"] },
   // 5.8 の10の1：狭い PC の画面にも会話を出す（スマホには出さない。会話の道は中継から 404）
   { href: "#/chat", label: "会話", match: ["chats", "chat", "talk", "office"] },
+  // 5.15・D-117：組織（PC のブラウザだけ。中継からは 404）
+  { href: "#/org", label: "組織", match: ["org", "org-proposal"] },
   // 5.14 の3・4・5（PC のブラウザだけ）
   { href: "#/setup", label: "準備", match: ["setup"] },
   { href: "#/settings", label: "設定", match: ["settings"] },
@@ -522,11 +544,6 @@ function Nav({ route }: { route: Route }) {
   // 5.8 の7：あなたの手が要るもの（判断待ち + 対応待ち）
   const attention = board.loading ? null : board.board.attention;
 
-  useEffect(() => {
-    document.title =
-      attention !== null && attention > 0 ? `（${attention}）AIcoop 承認` : "AIcoop 承認";
-  }, [attention]);
-
   return (
     <nav className="nav" aria-label="画面">
       <ul>
@@ -534,7 +551,7 @@ function Nav({ route }: { route: Route }) {
           // 5.8 の4 (8)：CEO がいない（A-4）・動かせないときは「CEO に頼む」を出さない（D-33）
           (item) =>
             (item.href !== "#/ceo" || (board.status.data?.ceo ?? null) !== null) &&
-            (item.href !== "#/chat" || app.relay === null),
+            ((item.href !== "#/chat" && item.href !== "#/org") || app.relay === null),
         ).map((item) => {
           const current = item.match.includes(route.name);
           return (
@@ -592,6 +609,10 @@ function RoutedScreen({ route }: { route: Route }) {
       return <MemoryScreen />;
     case "memory-member":
       return <MemoryMemberScreen key={route.member} member={route.member} />;
+    case "org":
+      return <OrgScreen />;
+    case "org-proposal":
+      return <OrgProposalScreen key={route.id} id={route.id} />;
     case "ceo":
       return <CeoScreen />;
     case "office":

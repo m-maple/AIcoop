@@ -88,6 +88,7 @@ export function BoardProvider({ children }: { readonly children: ReactNode }) {
     holds: pending.holds.data?.holds ?? [],
     grants: pending.grants.data?.grants ?? [],
     toolPins: pending.toolPins.data?.tool_pins ?? [],
+    orgProposals: pending.orgProposals.data?.proposals ?? [],
     tasks: [...(active.data?.tasks ?? []), ...(ended.data?.tasks ?? [])],
     warnings: status.data?.warnings.length ?? 0,
     // 読めない（スマホ・PC のブラウザでない）ときは、準備の項目を出さない

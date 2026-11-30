@@ -35,6 +35,9 @@ export type Route =
   /** D-88：社員の記憶（一覧と、社員ごと） */
   | { readonly name: "memory" }
   | { readonly name: "memory-member"; readonly member: string }
+  /** 5.15・D-117：組織の画面と、CEO の組織の提案の詳細（`o_...`） */
+  | { readonly name: "org" }
+  | { readonly name: "org-proposal"; readonly id: string }
   | {
       readonly name: "pair";
       readonly code: string | null;
@@ -148,6 +151,10 @@ export function parseRoute(hash: string): Route {
         token: token !== null && /^[A-Za-z0-9_-]{43}$/.test(token) ? token : null,
       };
     }
+    case "org":
+      if (b === undefined) return { name: "org" };
+      if (b === "proposals" && isId(c, "o")) return { name: "org-proposal", id: c };
+      return notFound;
     case "memory":
       if (b === undefined) return { name: "memory" };
       if (c === undefined && MEMBER_ID.test(b)) return { name: "memory-member", member: b };
@@ -198,6 +205,8 @@ export function hrefOf(route: Route): string {
       return route.code === null ? "#/pair" : `#/pair?code=${encodeURIComponent(route.code)}`;
     case "memory-member":
       return `#/memory/${route.member}`;
+    case "org-proposal":
+      return `#/org/proposals/${route.id}`;
     case "local-login":
       // トークンは道の書き方に戻さない（履歴・リンクに残さない）
       return "#/local-login";
