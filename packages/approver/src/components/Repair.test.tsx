@@ -61,7 +61,7 @@ describe("5.16 の3・D-139：修理モードの承認アプリ", () => {
         .getAllByRole("link")
         .map((a) => a.textContent),
     ).toEqual(["修理", "設定"]);
-    expect(document.title).toBe("（修理モード）AIcoop 承認");
+    await waitFor(() => expect(document.title).toBe("（修理モード）AIcoop 承認"));
   });
 
   test("拒否：修理モードでは、判断待ち・会話など動かない道を読みに行かない（PC の3列も使わない）", async () => {
