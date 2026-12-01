@@ -3,7 +3,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { describe, expect, test, vi } from "vitest";
 import type { RelayClient } from "../lib/relay.ts";
 import { FakeEventSources } from "../testing/event-source.ts";
-import { createFakeApi, type FakeApi, type FakeHandler, ok } from "../testing/fake-api.ts";
+import { createFakeApi, type FakeApi, type FakeHandler, fail, ok } from "../testing/fake-api.ts";
 import {
   chatMessage,
   chatTurn,
@@ -578,5 +578,88 @@ describe("5.8 の11の7・8、D-124・D-125：振った仕事の行と未読", (
       "li",
     ) as HTMLElement;
     expect(item.textContent).toContain("未読");
+  });
+});
+
+describe("5.8 の11の9・D-168・D-169：会話を消す", () => {
+  const ORPHAN = id("v", 3);
+  const list = () => [
+    conversation(),
+    conversation({ id: ROOM, kind: "room", member_id: null, group_id: "dev", title: "開発の話" }),
+    conversation({
+      id: ORPHAN,
+      member_id: "old-writer",
+      title: "前の記事作成AIとの話",
+      orphaned: true,
+      active_turns: 1,
+    }),
+  ];
+
+  test("会話の一覧で「相手がいません」を出し、相手がいない会話をすべて選んで、確かめの窓のあとに消す", async () => {
+    const api = base({ "GET /conversations": ok({ conversations: list() }) });
+    api.on("POST /conversations/delete", ok({ deleted: [ORPHAN], cancelled: [id("t", 9)] }));
+    renderApp({ api, wide: true, hash: "#/chat" });
+    const item = (await screen.findByRole("link", { name: "前の記事作成AIとの話" })).closest(
+      "li",
+    ) as HTMLElement;
+    expect(item.textContent).toContain("相手がいません");
+    const remove = screen.getByRole("button", { name: /選んだ会話を消す/ }) as HTMLButtonElement;
+    expect(remove.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "相手がいない会話をすべて選ぶ" }));
+    expect(
+      (screen.getByRole("checkbox", { name: "前の記事作成AIとの話 を選ぶ" }) as HTMLInputElement)
+        .checked,
+    ).toBe(true);
+    expect(
+      (screen.getByRole("checkbox", { name: "開発の話 を選ぶ" }) as HTMLInputElement).checked,
+    ).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "選んだ会話を消す（1件）" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog.textContent).toContain("前の記事作成AIとの話");
+    expect(dialog.textContent).toContain("動いている返事 1件を止めます");
+    expect(dialog.textContent).toContain("元には戻せません");
+    expect(dialog.textContent).toContain("仕事（タスク）・記録・社員の記憶は残ります");
+    // はじめのフォーカスは「やめる」
+    expect(document.activeElement?.textContent).toBe("やめる");
+    expect(api.count("POST /conversations/delete")).toBe(0);
+    api.on("GET /conversations", ok({ conversations: list().slice(0, 2) }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "消す" }));
+    await waitFor(() => expect(api.count("POST /conversations/delete")).toBe(1));
+    expect(api.calls.find((c) => c.path === "/conversations/delete")?.body).toEqual({
+      ids: [ORPHAN],
+    });
+    await waitFor(() => expect(screen.queryByText("前の記事作成AIとの話")).toBeNull());
+  });
+
+  test("拒否：「やめる」では消さない", async () => {
+    const api = base({ "GET /conversations": ok({ conversations: list() }) });
+    renderApp({ api, wide: true, hash: "#/chat" });
+    fireEvent.click(await screen.findByRole("checkbox", { name: "開発の話 を選ぶ" }));
+    fireEvent.click(screen.getByRole("button", { name: "選んだ会話を消す（1件）" }));
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "やめる" }),
+    );
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(api.count("POST /conversations/delete")).toBe(0);
+  });
+
+  test("会話の画面の「この会話を消す」で消し、会話の一覧へ移る。失敗したら理由を出す", async () => {
+    const api = base();
+    withConversation(api, [chatMessage(1)], []);
+    api.on(
+      "POST /conversations/delete",
+      fail(409, "invalid_state", "止めきれなかった返事があります"),
+    );
+    renderApp({ api, wide: true, hash: `#/chat/${V}` });
+    fireEvent.click(await screen.findByRole("button", { name: "この会話を消す" }));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "消す" }));
+    expect(await screen.findByText(/止めきれなかった返事があります/)).toBeTruthy();
+    api.on("POST /conversations/delete", ok({ deleted: [V], cancelled: [] }));
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "消す" }));
+    await waitFor(() => expect(window.location.hash).toBe("#/chat"));
+    expect(api.calls.filter((c) => c.path === "/conversations/delete").at(-1)?.body).toEqual({
+      ids: [V],
+    });
   });
 });

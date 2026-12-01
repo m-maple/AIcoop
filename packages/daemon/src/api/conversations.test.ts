@@ -1,6 +1,7 @@
 import type { BoxDriver } from "@aicoop/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CHAT_DONE_WHEN } from "../conversations/service.ts";
+import { browser, sessionFromSetCookie } from "../testing/browser.ts";
 import { withLaterPhaseMembers } from "../testing/company.ts";
 import { startTestDaemon, type TestDaemon, unusedVmDriver } from "../testing/daemon.ts";
 import { fakeStartRun } from "../testing/fake-start-run.ts";
@@ -260,5 +261,69 @@ describe("5.17 の5：止める（D-93）", () => {
     expect((await stop(a.id, { reason: "x" })).status).toBe(400);
     expect((await stop(b.id, { task_id: other })).status).toBe(200);
     expect((await stop(b.id, { task_id: other })).status).toBe(409);
+  });
+});
+
+describe("5.17 の13・D-165〜D-167：会話を消す（POST /conversations/delete）", () => {
+  const del = (body: unknown) => t.api({ method: "POST", path: "/conversations/delete", body });
+
+  it("CLI の Bearer で、順番待ちのターンを止めてから消す。タスクは残り、監査ログに conversation.delete が残る", async () => {
+    const c = (await create({ kind: "direct", member: "dev-reviewer", title: "片付ける話" })).json
+      .conversation;
+    const taskId = (await say(c.id, { text: "見て" })).json.turns[0].task_id as string;
+    const res = await del({ ids: [c.id] });
+    expect(res.status, res.text).toBe(200);
+    expect(res.json).toEqual({ deleted: [c.id], cancelled: [taskId] });
+    expect((await t.api({ path: `/conversations/${c.id}` })).status).toBe(404);
+    const list = await t.api({ path: "/conversations" });
+    expect(list.json.conversations.map((x: { id: string }) => x.id)).not.toContain(c.id);
+    expect((await task(taskId)).status).toBe("cancelled");
+    const audit = await t.api({ path: "/audit?after=0" });
+    const text = audit.text;
+    expect(text).toContain("conversation.delete");
+    expect(text).not.toContain("片付ける話");
+  });
+
+  it("一覧の会話には orphaned が付く（相手がいれば false）", async () => {
+    const c = (await create({ kind: "room", group: "dev" })).json.conversation;
+    expect(c.orphaned).toBe(false);
+  });
+
+  it("拒否：知らない ID が混じれば 404 でほかも消さない。形の違う本文は 400。トークンがなければ 401", async () => {
+    const c = (await create({ kind: "direct", member: "dev-implementer" })).json.conversation;
+    const missing = await del({ ids: [c.id, "v_01J00000000000000000000000"] });
+    expect(missing.status).toBe(404);
+    expect(missing.json.error).toBe("not_found");
+    expect((await del({ ids: [] })).status).toBe(400);
+    expect((await del({ ids: [c.id], all: true })).status).toBe(400);
+    const anon = await apiRequest(t.daemon.port, {
+      method: "POST",
+      path: "/conversations/delete",
+      body: { ids: [c.id] },
+      token: null,
+    });
+    expect(anon.status).toBe(401);
+    expect((await t.api({ path: `/conversations/${c.id}` })).status).toBe(200);
+  });
+
+  it("拒否：Origin が承認アプリでないクッキーからは 403 で消さない。同じ Origin なら消せる", async () => {
+    const c = (await create({ kind: "direct", member: "dev-implementer" })).json.conversation;
+    const token = await t.api({ method: "POST", path: "/auth/local/token", body: {} });
+    expect(token.status, token.text).toBe(201);
+    const b = browser(t.daemon.port);
+    const login = await b.post("/auth/local/login", { token: token.json.token });
+    expect(login.status, login.text).toBe(200);
+    b.session = sessionFromSetCookie(login);
+    const evil = await b.post(
+      "/conversations/delete",
+      { ids: [c.id] },
+      { origin: "http://evil.example" },
+    );
+    expect(evil.status).toBe(403);
+    expect(evil.json.error).toBe("forbidden_origin");
+    expect((await t.api({ path: `/conversations/${c.id}` })).status).toBe(200);
+    const ok = await b.post("/conversations/delete", { ids: [c.id] });
+    expect(ok.status, ok.text).toBe(200);
+    expect((await t.api({ path: `/conversations/${c.id}` })).status).toBe(404);
   });
 });

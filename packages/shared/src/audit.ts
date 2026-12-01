@@ -158,6 +158,25 @@ export interface AuditDataMap {
     readonly before: string | null;
     readonly after: string | null;
   };
+  /**
+   * オーナーが会話を消した（5.17 の13、D-167。subject は会話の ID）。数だけを書き、題・発言の本文・
+   * セッション ID は書かない
+   */
+  "conversation.delete": {
+    readonly kind: "direct" | "room";
+    /** direct の相手の社員（room は null） */
+    readonly member: string | null;
+    /** room の部署（direct は null） */
+    readonly group: string | null;
+    readonly by: string;
+    readonly messages: number;
+    readonly turns: number;
+    readonly assignments: number;
+    /** 消した Claude のセッション（sessions の行とファイルの、セッション ID の数） */
+    readonly sessions: number;
+    /** 消す前に止めたターン */
+    readonly cancelled: number;
+  };
   /** 保存期間で消した範囲（5.10 の5） */
   checkpoint: CheckpointData;
 }

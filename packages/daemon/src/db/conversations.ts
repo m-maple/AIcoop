@@ -9,12 +9,15 @@
  */
 import { isId, isTerminalTaskStatus, newId, type TaskStatus } from "@aicoop/shared";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
-import type { StateDb } from "./open.ts";
+import { type StateDb, writeTransaction } from "./open.ts";
 import {
   conversationAssignments,
   conversationMessages,
   conversations,
   conversationTurns,
+  orgProposals,
+  runs,
+  sessions,
   tasks,
 } from "./schema.ts";
 import { assertGroupId, assertMemberId } from "./validate.ts";
@@ -513,4 +516,72 @@ export function countWakesAfter(
   return listConversationTurns(db, conversationId).filter(
     (t) => wakeIds.has(t.taskId) && (afterMessageId === null || t.messageId > afterMessageId),
   ).length;
+}
+
+// ---- 会話を消す（5.17 の13、D-165） ----
+
+/** 消した会話の行の数と、消したセッション（社員と ID。ファイルを消すのに使う） */
+export interface DeletedConversationRecords {
+  readonly messages: number;
+  readonly turns: number;
+  readonly assignments: number;
+  /** `sessions` の `chat-<会話ID>` の行と、ターンのタスクの実行（runs.session_id）のセッション（重複なし） */
+  readonly sessions: readonly { readonly memberId: string; readonly sessionId: string }[];
+}
+
+/**
+ * 会話と、その発言・ターン・振った仕事の結びつき・`chat-<会話ID>` のセッションの行を消し、
+ * 組織の提案の `conversation_id` を空にする（D-165）。タスク・実行（runs）・監査ログは消さない。
+ * 1つのトランザクションで行う（呼ぶ側のトランザクションの中でもよい）
+ */
+export function deleteConversationRecords(
+  db: StateDb,
+  conversationId: string,
+): DeletedConversationRecords {
+  const thread = conversationThread(conversationId);
+  return writeTransaction(db, () => {
+    const turnTaskIds = db.orm
+      .select({ id: conversationTurns.taskId })
+      .from(conversationTurns)
+      .where(eq(conversationTurns.conversationId, conversationId))
+      .all()
+      .map((r) => r.id);
+    const found = new Map<string, { memberId: string; sessionId: string }>();
+    const add = (memberId: string, sessionId: string | null) => {
+      if (sessionId === null) return;
+      found.set(`${memberId}\u0000${sessionId}`, { memberId, sessionId });
+    };
+    for (const s of db.orm.select().from(sessions).where(eq(sessions.thread, thread)).all()) {
+      add(s.memberId, s.sessionId);
+    }
+    if (turnTaskIds.length > 0) {
+      for (const r of db.orm
+        .select({ memberId: runs.memberId, sessionId: runs.sessionId })
+        .from(runs)
+        .where(inArray(runs.taskId, turnTaskIds))
+        .all()) {
+        add(r.memberId, r.sessionId);
+      }
+    }
+    db.orm.delete(sessions).where(eq(sessions.thread, thread)).run();
+    const assignments = db.orm
+      .delete(conversationAssignments)
+      .where(eq(conversationAssignments.conversationId, conversationId))
+      .run().changes;
+    const turns = db.orm
+      .delete(conversationTurns)
+      .where(eq(conversationTurns.conversationId, conversationId))
+      .run().changes;
+    const messages = db.orm
+      .delete(conversationMessages)
+      .where(eq(conversationMessages.conversationId, conversationId))
+      .run().changes;
+    db.orm
+      .update(orgProposals)
+      .set({ conversationId: null })
+      .where(eq(orgProposals.conversationId, conversationId))
+      .run();
+    db.orm.delete(conversations).where(eq(conversations.id, conversationId)).run();
+    return { messages, turns, assignments, sessions: [...found.values()] };
+  });
 }

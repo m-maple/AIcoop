@@ -54,14 +54,20 @@ const store: Store = {
 const wakeTurns = new Set<string>();
 
 function addConversation(
-  c: Omit<ConversationView, "thread" | "active_turns" | "last_message_id" | "unread">,
+  c: Omit<ConversationView, "thread" | "active_turns" | "last_message_id" | "unread" | "orphaned">,
 ): ConversationView {
+  // D-168：相手（社員・部署）が相手の一覧にいなければ orphaned
+  const orphaned =
+    c.kind === "direct"
+      ? !DIRECTORY.members.some((m) => m.member_id === c.member_id)
+      : !DIRECTORY.groups.some((g) => g.id === c.group_id);
   const view: ConversationView = {
     ...c,
     thread: `chat-${c.id}`,
     active_turns: 0,
     last_message_id: null,
     unread: false,
+    orphaned,
   };
   store.conversations.push(view);
   store.messages.set(c.id, []);
@@ -178,7 +184,63 @@ function seed() {
     reply_to: null,
     task_id: nextId("t"),
   });
+  // D-168：解雇した社員・消した部署との会話（相手がいない）
+  const fired = addConversation({
+    id: nextId("v"),
+    kind: "direct",
+    member_id: "old-writer",
+    group_id: null,
+    title: "前の記事作成AIとの会話",
+    created_at: now(),
+    last_message_at: now(),
+  });
+  addMessage({
+    conversation_id: fired.id,
+    author: "owner",
+    member_id: null,
+    body: "来週の記事の案を出して",
+    to: ["old-writer"],
+    reply_to: null,
+    task_id: null,
+  });
+  addConversation({
+    id: nextId("v"),
+    kind: "room",
+    member_id: null,
+    group_id: "pr",
+    title: "広報部の部屋",
+    created_at: now(),
+    last_message_at: now(),
+  });
   seedOffice();
+}
+
+/** 5.17 の13・D-165〜D-167：会話を消す（動いているターンは止めてから。知らない ID があれば何も消さない） */
+function deleteConversations(body: unknown): Response {
+  const ids = (body as { ids?: unknown }).ids;
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > 100) {
+    return json(400, { error: "invalid_input", message: "ids は1〜100個にしてください" });
+  }
+  const missing = ids.filter((id) => !store.conversations.some((c) => c.id === id));
+  if (missing.length > 0) {
+    return json(404, { error: "not_found", message: `会話「${missing.join("・")}」はありません` });
+  }
+  const cancelled: string[] = [];
+  for (const id of ids as string[]) {
+    for (const t of store.turns.get(id) ?? []) {
+      if (["queued", "starting", "running"].includes(t.status)) {
+        for (const timer of timers.get(t.task_id) ?? []) clearTimeout(timer);
+        Object.assign(t, { status: "cancelled" });
+        cancelled.push(t.task_id);
+      }
+    }
+    for (const s of store.sources.get(id) ?? []) s.close();
+    store.sources.delete(id);
+    store.messages.delete(id);
+    store.turns.delete(id);
+    store.conversations = store.conversations.filter((c) => c.id !== id);
+  }
+  return json(200, { deleted: ids, cancelled });
 }
 
 /** CEO との会話と、その中で CEO が出した組織の提案（D-98・D-116） */
@@ -490,6 +552,7 @@ export function mockChatFetch(
   if (!path.startsWith("/conversations")) return null;
   seed();
   if (method === "GET" && path === "/conversations/directory") return json(200, DIRECTORY);
+  if (method === "POST" && path === "/conversations/delete") return deleteConversations(body);
   if (path === "/conversations") {
     if (method === "GET") {
       const list = [...store.conversations].sort((a, b) =>

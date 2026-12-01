@@ -186,6 +186,7 @@ export const AUDIT_KIND_LABELS: Readonly<Record<string, string>> = {
   "daemon.restart": "制御サーバーの起動し直し",
   "memory.reset": "社員の記憶を消した",
   "memory.restore": "社員の記憶を戻した",
+  "conversation.delete": "会話を消した",
   checkpoint: "古い記録の削除（つながりの印）",
 };
 
