@@ -80,7 +80,7 @@ export function mockFetch(): typeof fetch {
     if (paired !== null) return paired;
     // 5.17・5.8 の10・11：会話
     const chat = mockChatFetch(method, path, url, JSON.parse(String(init?.body ?? "{}")));
-    if (chat !== null && mode === "nologin") return withoutLogin(path, chat);
+    if (chat !== null && mode === "nologin") return withoutLogin(path, await chat);
     if (chat !== null) return chat;
     // 5.15・D-117：組織と CEO の組織の提案
     const org = mockOrgFetch(method, path, url);

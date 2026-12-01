@@ -1,10 +1,12 @@
 /**
  * 5.8 の10・11（D-100〜D-102）：社長室・会話の画面・会話の一覧と新しい会話。
- * API は 5.17（`@aicoop/shared/api` の「会話」）。PC のブラウザだけ（中継からは 404）。
+ * API は 5.17（`@aicoop/shared/api` の「会話」）。スマホ（中継）では会話の一覧と会話の画面だけを使い、
+ * つなぎ方は取りに行き（D-158）、会話を作る・消す・組織の提案のカードは出さない（D-157・D-159・D-162）。
  */
 import {
   CONVERSATION_LIMITS,
   type ConversationAssignmentView,
+  type ConversationEvent,
   type ConversationMessageView,
   type ConversationParticipantView,
   type ConversationTurnView,
@@ -40,6 +42,7 @@ import {
   type StreamItem,
 } from "../lib/chat.ts";
 import {
+  type ChatDataValue,
   findGroup,
   findMember,
   latestConversation,
@@ -48,7 +51,11 @@ import {
   useChatData,
 } from "../lib/chat-data.tsx";
 import { useApp } from "../lib/context.tsx";
-import { connectConversationEvents, type EventsState } from "../lib/conversation-events.ts";
+import {
+  connectConversationEvents,
+  type EventsState,
+  pollConversationEvents,
+} from "../lib/conversation-events.ts";
 import { statusLabel, TASK_STATUS_LABELS } from "../lib/labels.ts";
 import { Markdown, PlainText } from "../lib/markdown.tsx";
 import { isLookingAtTab } from "../lib/notify.ts";
@@ -200,6 +207,8 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
   const [createdId, setCreatedId] = useState<string | null>(null);
   const id = conversationId ?? createdId;
   const [state, dispatch] = useReducer(chatReducer, EMPTY_CHAT);
+  // 5.8 の11の10・D-162：スマホ（中継から開いた承認アプリ）
+  const phone = app.relay !== null;
   const [conversation, setConversation] = useState<ConversationView | null>(null);
   const [participants, setParticipants] = useState<readonly ConversationParticipantView[] | null>(
     null,
@@ -247,28 +256,40 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
         throw e;
       }
     };
-    if (app.openEvents === null) {
+    const onEvent = (event: ConversationEvent) => {
+      dispatch({ type: "event", event });
+      // 会話の一覧（未読・最後の発言）も読み直す（D-124）
+      if (event.event === "message") void reloadList.current?.();
+    };
+    let stop: () => void;
+    if (app.openEvents !== null) {
+      stop = connectConversationEvents({
+        open: app.openEvents,
+        conversationId: id,
+        load,
+        onEvent,
+        onState: setConnection,
+      });
+    } else if (app.relay !== null) {
+      // 5.8 の11の10・D-158：スマホ（中継）は SSE のかわりに取りに行く
+      stop = pollConversationEvents({
+        conversationId: id,
+        updates: (cid, opts) => app.api.conversationUpdates(cid, opts),
+        load,
+        onEvent,
+        onState: setConnection,
+      });
+    } else {
       void load().catch(() => {});
       return () => {
         alive = false;
       };
     }
-    const stop = connectConversationEvents({
-      open: app.openEvents,
-      conversationId: id,
-      load,
-      onEvent: (event) => {
-        dispatch({ type: "event", event });
-        // 会話の一覧（未読・最後の発言）も読み直す（D-124）
-        if (event.event === "message") void reloadList.current?.();
-      },
-      onState: setConnection,
-    });
     return () => {
       alive = false;
       stop();
     };
-  }, [id, app.api, app.openEvents]);
+  }, [id, app.api, app.openEvents, app.relay]);
 
   const resolvedTarget: TalkTarget | null =
     target ?? (conversation !== null ? targetOf(conversation) : null);
@@ -386,7 +407,7 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
   const direct = !isRoom ? people[0] : undefined;
 
   return (
-    <div className="chat">
+    <div className={phone ? "chat chat-phone" : "chat"}>
       <header className="chat-head">
         <div>
           <h1>
@@ -411,10 +432,17 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
               <span aria-hidden="true">⚠</span> つながっていません。つなぎ直しています…
             </span>
           )}
-          <a className="button-link button-small" href={hrefOf({ name: "chats" })}>
-            新しい会話
-          </a>
-          {conversation !== null && (
+          {phone ? (
+            // D-162：スマホでは、会話を作る・消すは出さない（中継からは 404。D-157）
+            <a className="button-link button-small" href={hrefOf({ name: "chats" })}>
+              会話の一覧
+            </a>
+          ) : (
+            <a className="button-link button-small" href={hrefOf({ name: "chats" })}>
+              新しい会話
+            </a>
+          )}
+          {conversation !== null && !phone && (
             <button
               type="button"
               className="button-small button-danger"
@@ -497,6 +525,7 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
                 assignment={
                   m.assigned_task_id != null ? state.assignments[m.assigned_task_id] : undefined
                 }
+                phone={phone}
               />
             ))}
           </ol>
@@ -541,6 +570,7 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
         examples={office && empty}
         onSend={send}
         placeholderName={direct?.name ?? null}
+        enterSends={!phone}
       />
     </div>
   );
@@ -601,6 +631,7 @@ function MessageItem({
   repeat = false,
   onProposal,
   assignment,
+  phone = false,
 }: {
   message: ConversationMessageView;
   names: ReadonlyMap<string, ConversationParticipantView>;
@@ -610,6 +641,8 @@ function MessageItem({
   onProposal: (p: OrgProposalView) => void;
   /** 振った仕事のいまの姿（D-125。`assigned_task_id` の発言だけ） */
   assignment?: ConversationAssignmentView | undefined;
+  /** スマホ（中継）か（D-159・D-162） */
+  phone?: boolean;
 }) {
   const app = useApp();
   const who = m.member_id !== null ? names.get(m.member_id) : undefined;
@@ -647,7 +680,15 @@ function MessageItem({
         </p>
         {/* 結果の要点は外から来た文章なので、ただの文字として出す（D-122） */}
         <PlainText text={m.body} />
-        {proposal !== undefined &&
+        {phone && m.proposal_id !== undefined && m.proposal_id !== null && !repeat && (
+          // D-159：スマホ（中継）には案の中身が来ない。決めるのは PC で
+          <p className="notice notice-info small" role="note">
+            <span aria-hidden="true">ⓘ </span>
+            組織の提案です。中身を見て決めるのは、PC の承認アプリでできます。
+          </p>
+        )}
+        {!phone &&
+          proposal !== undefined &&
           m.proposal_id !== undefined &&
           m.proposal_id !== null &&
           (repeat ? (
@@ -797,6 +838,7 @@ function Composer({
   examples,
   onSend,
   placeholderName,
+  enterSends = true,
 }: {
   room: boolean;
   people: readonly ConversationParticipantView[];
@@ -804,6 +846,8 @@ function Composer({
   examples: boolean;
   onSend: (text: string) => Promise<boolean>;
   placeholderName: string | null;
+  /** Enter で送るか（スマホでは改行。「送る」で送る。D-162） */
+  enterSends?: boolean;
 }) {
   const [text, setText] = useState("");
   const [mention, setMention] = useState<MentionQuery | null>(null);
@@ -882,7 +926,7 @@ function Composer({
         return;
       }
     }
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (enterSends && e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       void submit();
     }
@@ -956,7 +1000,8 @@ function Composer({
       />
       <div className="composer-bar">
         <span className="muted small" id={hintId}>
-          Enter で送る・Shift+Enter で改行{room ? "・@ で社員を呼ぶ" : ""}
+          {enterSends ? "Enter で送る・Shift+Enter で改行" : "「送る」で送る"}
+          {room ? "・@ で社員を呼ぶ" : ""}
         </span>
         {chars > CONVERSATION_LIMITS.ownerMessageChars - 500 && (
           <span
@@ -1034,6 +1079,8 @@ export function ChatsScreen() {
   const chosen = (list ?? []).filter((c) => selected.has(c.id));
   const memberName = (id: string | null) => (id === null ? "" : (findMember(dir, id)?.name ?? id));
   const groupName = (id: string | null) => (id === null ? "" : (findGroup(dir, id)?.name ?? id));
+  // D-162：スマホ（中継）は一覧から開くだけ（作る・選ぶ・消すは PC。D-157）
+  if (app.relay !== null) return <PhoneChatList chat={chat} />;
 
   return (
     <>
@@ -1184,6 +1231,64 @@ export function ChatsScreen() {
             void chat.conversations.reload();
           }}
         />
+      )}
+    </>
+  );
+}
+
+/** 5.8 の11の10・D-162：スマホ（中継）の会話の一覧。開くだけ（作る・選ぶ・消すは PC の承認アプリ） */
+function PhoneChatList({ chat }: { chat: ChatDataValue }) {
+  const list = chat.conversations.data?.conversations;
+  return (
+    <>
+      <h1>会話</h1>
+      <p className="muted small">
+        新しい会話を始める・会話を消すのは、PC の承認アプリでできます。CEO には「CEO
+        に頼む」からも話せます。
+      </p>
+      {list === undefined ? (
+        chat.conversations.error !== undefined ? (
+          <ErrorBox error={chat.conversations.error} title="会話の一覧を読めませんでした" />
+        ) : (
+          <Loading what="会話の一覧" />
+        )
+      ) : list.length === 0 ? (
+        <p className="empty">まだ会話はありません。</p>
+      ) : (
+        <ul className="chat-list chat-list-phone">
+          {list.map((c) => (
+            <li key={c.id}>
+              <a className="chat-list-link" href={hrefOf({ name: "chat", id: c.id })}>
+                <span className="chat-list-title">
+                  {c.unread && (
+                    <span className="badge tone-attention">
+                      <span aria-hidden="true">●</span> 未読
+                    </span>
+                  )}{" "}
+                  <SafeText text={c.title} />
+                </span>
+                <span className="muted small">
+                  {c.kind === "direct" ? "1対1" : "部署の部屋"}・最後の発言{" "}
+                  <TimeText iso={c.last_message_at} />
+                </span>
+                {(c.active_turns > 0 || c.orphaned) && (
+                  <span className="chat-list-badges">
+                    {c.active_turns > 0 && (
+                      <span className="badge tone-active">
+                        <span aria-hidden="true">▶</span> 動いているターン {c.active_turns}
+                      </span>
+                    )}
+                    {c.orphaned && (
+                      <span className="badge tone-wait">
+                        <span aria-hidden="true">⚠</span> 相手がいません
+                      </span>
+                    )}
+                  </span>
+                )}
+              </a>
+            </li>
+          ))}
+        </ul>
       )}
     </>
   );

@@ -191,21 +191,159 @@ describe("5.8 の10・D-100：PC の形（3列）", () => {
     expect(screen.queryByRole("complementary", { name: "サイドバー" })).toBeNull();
   });
 
-  test("拒否：スマホ（中継）は幅が広くても今までの形で、会話を出さず、会話の道を読まない", async () => {
-    const api = base();
-    const relay: RelayClient = {
-      fetch: api.fetch,
-      paired: () => true,
-      beginPairing: () => {},
-      onPaired: () => () => {},
-      subscribePush: async () => {},
-      forget: () => {},
-    };
-    renderApp({ api, relay, wide: true, hash: "#/pending" });
+  test("D-162：スマホ（中継）は幅が広くても今までの形。ナビゲーションに「会話」（未読の数つき）を出し、「組織」と相手の一覧は出さない・読まない", async () => {
+    const api = base({
+      "GET /conversations": ok({ conversations: [conversation({ unread: true })] }),
+    });
+    renderApp({ api, relay: phoneRelay(api), wide: true, hash: "#/pending" });
     const nav = await screen.findByRole("navigation", { name: "画面" });
-    expect(within(nav).queryByRole("link", { name: "会話" })).toBeNull();
+    const chat = within(nav).getByRole("link", { name: /会話/ });
+    expect(chat.getAttribute("href")).toBe("#/chat");
+    await within(chat).findByText("1");
+    expect(within(nav).queryByRole("link", { name: "組織" })).toBeNull();
     expect(screen.queryByRole("complementary", { name: "サイドバー" })).toBeNull();
-    expect(api.routes().some((r) => r.includes("/conversations"))).toBe(false);
+    // D-157：相手の一覧（社員ごとの許可を含む）は中継から 404 なので読まない
+    expect(api.count("GET /conversations/directory")).toBe(0);
+  });
+});
+
+/** 中継から開いたスマホの承認アプリ（D-162） */
+function phoneRelay(api: FakeApi): RelayClient {
+  return {
+    fetch: api.fetch,
+    paired: () => true,
+    beginPairing: () => {},
+    onPaired: () => () => {},
+    subscribePush: async () => {},
+    forget: () => {},
+  };
+}
+
+describe("5.8 の11の10・D-157〜D-162：スマホ（中継）の会話", () => {
+  test("会話の一覧は開くだけ。新しい会話・選ぶ欄・選んだ会話を消すは出さない", async () => {
+    const api = base({
+      "GET /conversations": ok({
+        conversations: [conversation({ unread: true, active_turns: 1 })],
+      }),
+    });
+    renderApp({ api, relay: phoneRelay(api), hash: "#/chat" });
+    const link = await screen.findByRole("link", { name: /CEO AIとの会話/ });
+    expect(link.getAttribute("href")).toBe(`#/chat/${V}`);
+    expect(within(link).getByText(/未読/)).toBeTruthy();
+    expect(within(link).getByText(/動いているターン 1/)).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "新しい会話" })).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: /選んだ会話を消す/ })).toBeNull();
+    expect(screen.getByText(/新しい会話を始める・会話を消すのは、PC の承認アプリ/)).toBeTruthy();
+  });
+
+  test("会話の画面は取りに行き（updates）でつなぎ、届いた返事の文を出す。この会話を消す・新しい会話は出さない", async () => {
+    const api = base();
+    withConversation(api, [chatMessage(1)], [chatTurn(1, { status: "running" })]);
+    const cursors: Array<string | null> = [];
+    api.on(`GET /conversations/${V}/updates`, (req) => {
+      const cursor = req.query.get("cursor");
+      cursors.push(cursor);
+      if (cursor === null) return ok({ cursor: "e.0", reset: false, events: [] });
+      if (cursor === "e.0") {
+        return ok({
+          cursor: "e.1",
+          reset: false,
+          events: [
+            {
+              event: "text",
+              data: {
+                conversation_id: V,
+                task_id: id("t", 101),
+                member_id: "ceo",
+                text: "考え中です",
+              },
+            },
+          ],
+        });
+      }
+      return new Promise(() => {});
+    });
+    renderApp({ api, relay: phoneRelay(api), hash: `#/chat/${V}` });
+    expect(await screen.findByText("考え中です")).toBeTruthy();
+    expect(cursors.slice(0, 2)).toEqual([null, "e.0"]);
+    // SSE は使わない（中継からは 404）
+    expect(api.count(`GET /conversations/${V}/events`)).toBe(0);
+    expect(screen.queryByRole("button", { name: "この会話を消す" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "新しい会話" })).toBeNull();
+    expect(screen.getByRole("link", { name: "会話の一覧" }).getAttribute("href")).toBe("#/chat");
+  });
+
+  test("D-162：スマホでは Enter は改行で送らない。「送る」で送る", async () => {
+    const api = base({
+      [`POST /conversations/${V}/messages`]: {
+        status: 201,
+        body: { message: chatMessage(2, { body: "スマホから" }), turns: [] },
+      },
+    });
+    withConversation(api, [chatMessage(1)]);
+    api.on(`GET /conversations/${V}/updates`, (req) =>
+      req.query.get("cursor") === null
+        ? ok({ cursor: "e.0", reset: false, events: [] })
+        : new Promise(() => {}),
+    );
+    renderApp({ api, relay: phoneRelay(api), hash: `#/chat/${V}` });
+    await screen.findByText("発言1");
+    type("スマホから");
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    expect(api.count(`POST /conversations/${V}/messages`)).toBe(0);
+    expect(screen.getByText(/「送る」で送る/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "送る" }));
+    await waitFor(() => expect(api.count(`POST /conversations/${V}/messages`)).toBe(1));
+  });
+
+  test("D-159：組織の提案を知らせる発言には、カードのかわりに「PC で決める」と出し、案を読みに行かない", async () => {
+    const api = base();
+    withConversation(api, [
+      chatMessage(1),
+      chatMessage(2, {
+        author: "system",
+        member_id: "ceo",
+        to: null,
+        body: "組織の提案 o_1 を出しました",
+        proposal_id: id("o", 1),
+      }),
+    ]);
+    api.on(`GET /conversations/${V}/updates`, (req) =>
+      req.query.get("cursor") === null
+        ? ok({ cursor: "e.0", reset: false, events: [] })
+        : new Promise(() => {}),
+    );
+    renderApp({ api, relay: phoneRelay(api), hash: `#/chat/${V}` });
+    expect(
+      await screen.findByText(/組織の提案です。中身を見て決めるのは、PC の承認アプリでできます/),
+    ).toBeTruthy();
+    expect(api.routes().some((r) => r.startsWith("GET /org/"))).toBe(false);
+    expect(screen.queryByRole("button", { name: /承認/ })).toBeNull();
+  });
+
+  test("D-154・D-162：相手がいま動かせなければ理由を出すが、準備の画面へのリンクはスマホでは出さない", async () => {
+    const message = "AI 社員専用の Claude のログインがありません";
+    const api = base();
+    withConversation(api, [chatMessage(1)]);
+    api.on(
+      `GET /conversations/${V}`,
+      ok({
+        conversation: conversation(),
+        participants: [{ ...participant("ceo"), runnable: false, message, setup_step: "claude" }],
+      }),
+    );
+    api.on(`GET /conversations/${V}/updates`, (req) =>
+      req.query.get("cursor") === null
+        ? ok({ cursor: "e.0", reset: false, events: [] })
+        : new Promise(() => {}),
+    );
+    renderApp({ api, relay: phoneRelay(api), hash: `#/chat/${V}` });
+    const notice = await screen.findByText(/いまこの制御サーバーで動かせません/);
+    expect(notice.textContent).toContain(message);
+    expect(notice.textContent).not.toContain("動かせます");
+    expect(screen.queryByRole("link", { name: /準備の画面/ })).toBeNull();
+    expect(api.count("GET /conversations/directory")).toBe(0);
   });
 });
 

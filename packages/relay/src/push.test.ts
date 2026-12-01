@@ -93,6 +93,27 @@ describe("16章 V-11：Workers で動く Web Push（VAPID、RFC 8291・8292）",
     });
   });
 
+  it("D-161：会話の知らせは承認待ちと別の topic で送る（届いていない承認待ちの知らせを置き換えない）", async () => {
+    const ua = createECDH("prime256v1");
+    ua.generateKeys();
+    const auth = randomBytes(16);
+    const topics: string[] = [];
+    const sender = createWebPushSender({
+      vapid: { subject: "mailto:owner@example.com", ...vapidKeys() },
+      fetch: async (_url, init) => {
+        topics.push(((init?.headers ?? {}) as Record<string, string>).topic ?? "");
+        return new Response(null, { status: 201 });
+      },
+    });
+    const sub = {
+      endpoint: "https://push.example.test/send/abc",
+      keys: { p256dh: ua.getPublicKey().toString("base64url"), auth: auth.toString("base64url") },
+    };
+    await sender.send(sub, "会話に新しい発言が 1 件あります", "conversations");
+    await sender.send(sub, "承認待ちが 1 件あります", "approvals");
+    expect(topics).toEqual(["aicoop-chat", "aicoop-pending"]);
+  });
+
   it("購読がもう使えない（410・404）なら gone を返す", async () => {
     const ua = createECDH("prime256v1");
     ua.generateKeys();

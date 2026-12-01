@@ -9,6 +9,8 @@
  * - 社長室で CEO に話すと、CEO が開発部・営業部に仕事を振り（「頼みました」の行）、仕事の状態が SSE で変わり、
  *   結果の要点が出て、すべて終わると CEO が起きて返事をする（5.17 の11、D-121〜D-123）
  * - 開発部の部屋は、はじめから未読にしておく（サイドバーの印。D-124）
+ * - `?mock&phone` はスマホ（中継）の真似：取りに行き（`/updates`。D-158）で流し、作る・相手の一覧・消すは 404、
+ *   組織の提案の姿は返さない（D-157・D-159・D-162）
  */
 import type {
   ConversationAssignmentView,
@@ -94,6 +96,50 @@ function addMessage(
 
 function emit(conversationId: string, event: ConversationEvent): void {
   for (const s of store.sources.get(conversationId) ?? []) s.dispatch(event.event, event.data);
+  // スマホ（`?mock&phone`）の取りに行き（D-158）のために、出来事を番号つきでためる
+  const log = updatesLog.get(conversationId) ?? [];
+  log.push(event);
+  updatesLog.set(conversationId, log);
+  for (const wake of updatesWaiters) wake();
+}
+
+/** `?mock&phone`：中継から開いたスマホの真似（D-162） */
+export const mockPhone =
+  typeof window !== "undefined" && new URLSearchParams(window.location.search).has("phone");
+
+/** 取りに行き（D-158）のためにためた出来事（会話ごと。番号は配列の位置 + 1） */
+const updatesLog = new Map<string, ConversationEvent[]>();
+const updatesWaiters = new Set<() => void>();
+
+/** `GET /conversations/{id}/updates`（モック。D-158）。中継の真似なので、組織の提案は返さない（D-159） */
+async function mockUpdates(conversationId: string, url: URL): Promise<Response> {
+  const log = () => updatesLog.get(conversationId) ?? [];
+  const cursor = url.searchParams.get("cursor");
+  if (cursor === null)
+    return json(200, { cursor: `mock.${log().length}`, reset: false, events: [] });
+  const n = Number(/^mock\.(\d+)$/.exec(cursor)?.[1] ?? Number.NaN);
+  if (!Number.isFinite(n) || n > log().length) {
+    return json(200, { cursor: `mock.${log().length}`, reset: true, events: [] });
+  }
+  if (log().length === n) {
+    const wait = Math.min(Number(url.searchParams.get("wait") ?? "15"), 15) * 1000;
+    await new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        updatesWaiters.delete(done);
+        resolve();
+      };
+      const timer = setTimeout(done, wait);
+      updatesWaiters.add(done);
+    });
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  const all = log();
+  return json(200, {
+    cursor: `mock.${all.length}`,
+    reset: false,
+    events: all.slice(n).filter((e) => e.event !== "proposal"),
+  });
 }
 
 function setTurn(
@@ -548,9 +594,19 @@ export function mockChatFetch(
   path: string,
   url: URL,
   body: unknown,
-): Response | null {
+): Response | Promise<Response> | null {
   if (!path.startsWith("/conversations")) return null;
   seed();
+  const updates = /^\/conversations\/(v_[0-9A-Z]+)\/updates$/.exec(path);
+  if (method === "GET" && updates !== null) return mockUpdates(updates[1] as string, url);
+  // スマホ（`?mock&phone`）は中継の真似：作る・相手の一覧・消すは 404（D-157）
+  if (
+    mockPhone &&
+    ((method === "POST" && (path === "/conversations" || path === "/conversations/delete")) ||
+      path === "/conversations/directory")
+  ) {
+    return json(404, { error: "not_found", message: "その道はありません" });
+  }
   if (method === "GET" && path === "/conversations/directory") return json(200, DIRECTORY);
   if (method === "POST" && path === "/conversations/delete") return deleteConversations(body);
   if (path === "/conversations") {
@@ -611,7 +667,8 @@ export function mockChatFetch(
     return json(200, {
       messages,
       turns: (store.turns.get(c.id) ?? []).filter((t) => ids.has(t.message_id)),
-      proposals: store.proposals.filter((p) => pids.has(p.id)),
+      // D-159：スマホ（中継）には組織の提案の姿を返さない
+      proposals: mockPhone ? [] : store.proposals.filter((p) => pids.has(p.id)),
       assignments: [...store.assignments.values()].filter((a) => assigned.has(a.task_id)),
     });
   }

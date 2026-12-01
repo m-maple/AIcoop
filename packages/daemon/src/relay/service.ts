@@ -8,6 +8,8 @@
  *   その端末のセッション。D-38）。答えを `rpc_response` にして、その端末の鍵で暗号にして返す
  * - ペアリングの途中の端末（`pair:<id>`）からは、`/pairing/options`・`/pairing/register` だけを受ける（D-37）
  * - オーナーの承認を待つもの（`pending_owner`）が増えたら、スマホに `push_hint`（端末と件数だけ）を送る（D-36）
+ * - 未読の会話の最後の発言が新しくなったら、`push_hint`（`kind: "conversations"`、件数は未読の会話の数）を送る。
+ *   30秒に1回まで（そのあいだに増えたものは、30秒たってからまとめて1回。D-161）
  * - 中継から来た `webhook` は、ヘッダーと本文のバイト列をそのまま github トリガー（`handleGithubWebhook`。
  *   D-40）に渡す。署名・送り直し・イベントは、そちらが確かめる（中継は信じない）
  *
@@ -57,6 +59,15 @@ export type RelayWebhookSink = (request: {
 /** 承認待ちが増えたかを見る間隔（11.2：スマホに通知が出るまで5秒以内） */
 export const PUSH_CHECK_INTERVAL_MS = 2000;
 
+/** 会話の知らせ（D-161）は、この長さに1回まで */
+export const CHAT_PUSH_MIN_INTERVAL_MS = 30_000;
+
+/** 未読の会話と、その最後の発言（D-124。会話の知らせが見る） */
+export type UnreadConversations = () => ReadonlyArray<{
+  readonly conversationId: string;
+  readonly lastMessageId: string;
+}>;
+
 export interface RelayServiceOptions {
   readonly db: StateDb;
   readonly logger: Logger;
@@ -71,6 +82,8 @@ export interface RelayServiceOptions {
   readonly fetch: typeof fetch;
   /** github トリガーの受け口（ヘッダーと本文をそのまま渡す。確かめるのは受け口） */
   readonly onWebhook?: RelayWebhookSink;
+  /** 未読の会話（D-161。なければ会話の知らせを送らない） */
+  readonly unreadConversations?: UnreadConversations;
 }
 
 export interface RelayStatusView {
@@ -127,6 +140,10 @@ export function createRelayService(options: RelayServiceOptions): RelayService {
   let approvals: ApprovalService | null = null;
   let pushTimer: TimerHandle | null = null;
   let lastPending: Set<string> | null = null;
+  /** 前に見た、未読の会話の最後の発言（D-161） */
+  let lastUnread: Set<string> | null = null;
+  let chatPushDue = false;
+  let lastChatPushAt = Number.NEGATIVE_INFINITY;
 
   const endpoint = () => options.endpoint ?? options.relayUrl();
 
@@ -341,9 +358,51 @@ export function createRelayService(options: RelayServiceOptions): RelayService {
     sendControl({ type: "devices_sync", device_ids: activePhones().map((d) => d.id) });
   };
 
+  /**
+   * D-161：未読の会話の最後の発言に、前に見ていなかったものが現れたら、会話の知らせを送る。
+   * 30秒に1回まで（そのあいだに来たものは、30秒たってから1回にまとめる）。起動したときにあったものでは送らない
+   */
+  const checkConversations = () => {
+    if (options.unreadConversations === undefined) return;
+    try {
+      const unread = options.unreadConversations();
+      const heads = new Set(unread.map((c) => c.lastMessageId));
+      const prev = lastUnread;
+      lastUnread = heads;
+      if (prev !== null && [...heads].some((id) => !prev.has(id))) chatPushDue = true;
+      if (unread.length === 0) chatPushDue = false;
+      if (!chatPushDue) return;
+      const at = options.now().getTime();
+      if (at - lastChatPushAt < CHAT_PUSH_MIN_INTERVAL_MS) return;
+      const phones = activePhones()
+        .slice(0, 32)
+        .map((d) => d.id);
+      chatPushDue = false;
+      if (phones.length === 0) return;
+      const sent = sendControl({
+        type: "push_hint",
+        device_ids: phones,
+        count: Math.min(unread.length, 9999),
+        kind: "conversations",
+      });
+      if (sent) {
+        lastChatPushAt = at;
+        logger.info(
+          { count: unread.length, devices: phones.length },
+          "スマホに会話の知らせを頼みました",
+        );
+      } else {
+        chatPushDue = true;
+      }
+    } catch (error) {
+      logger.error({ err: error }, "未読の会話を確かめられませんでした");
+    }
+  };
+
   /** 承認待ちを数え、増えていたらスマホに push_hint（端末と件数だけ） */
   const checkPending = () => {
     pushTimer = options.timers.setTimeout(checkPending, PUSH_CHECK_INTERVAL_MS);
+    checkConversations();
     try {
       const ids = new Set<string>([
         ...db.orm
@@ -384,6 +443,8 @@ export function createRelayService(options: RelayServiceOptions): RelayService {
     if (pushTimer !== null) options.timers.clearTimeout(pushTimer);
     pushTimer = null;
     lastPending = null;
+    lastUnread = null;
+    chatPushDue = false;
   };
 
   const refresh = () => {

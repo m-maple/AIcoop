@@ -63,6 +63,8 @@ export type ApiErrorCode =
   | "unavailable"
   /** 変更を作ったあとで、ファイル・資格が書き換えられた（設定・資格の画面。5.14 の4の4）。何も書いていない */
   | "conflict"
+  /** 短いあいだに多すぎる（スマホからの会話の発言。5.17 の7、D-160）。HTTP 429 */
+  | "rate_limited"
   | "internal"
   /** 承認・ペアリング（P2）のエラー */
   | ApprovalErrorCode;
@@ -317,7 +319,8 @@ export interface CeoMessageResponse {
 // =============================================================================
 //
 // どの道も、CLI の Bearer と PC のブラウザのセッション（パスキーでログインした PC の端末・パスキーなし）から受ける。
-// 中継（スマホ）から来たものは、道がないもの（404）とする（D-93）。
+// 中継（スマホ）からは、一覧・詳細・発言を読む・発言する・止める・既読・取りに行き（`updates`）だけを受け、
+// 会話を作る・相手の一覧・SSE・会話を消すは、道がないもの（404）とする（D-157）。中継には組織の提案の姿を返さない（D-159）。
 //
 // | 道 | 入力 | 出力 |
 // |---|---|---|
@@ -329,6 +332,7 @@ export interface CeoMessageResponse {
 // | `GET /conversations/directory` | — | `ConversationDirectoryResponse`（会話の相手の一覧。5.8 の10、D-103） |
 // | `POST /conversations/{id}/stop` | `StopConversationRequest` | `StopConversationResponse` |
 // | `GET /conversations/{id}/events?after=<m_>` | — | `text/event-stream`（`ConversationEvent`。下の説明） |
+// | `GET /conversations/{id}/updates?cursor=&wait=` | — | `ConversationUpdatesResponse`（取りに行き。スマホの中継用。D-158） |
 // | `POST /conversations/{id}/seen` | `SeenConversationRequest` | `SeenConversationResponse`（オーナーが見た最後の発言。D-124） |
 // | `POST /conversations/delete` | `DeleteConversationsRequest` | `DeleteConversationsResponse`（会話を消す。5.17 の13、D-165〜D-167） |
 //
@@ -381,6 +385,19 @@ export const CONVERSATION_LIMITS = {
   wakesPerOwnerMessage: 3,
   /** 1回の `POST /conversations/delete` で消せる会話の数（D-167） */
   deleteIds: 100,
+  /** 取りに行き（`updates`）で待つ長さの上限と既定（秒。D-158） */
+  updatesWaitSeconds: 15,
+  /** 取りに行きのために、1つの会話でためておく出来事の数（D-158） */
+  updatesBuffer: 500,
+  /** 最後に取りに来てから、ためた出来事を捨てるまで（ミリ秒。D-158） */
+  updatesIdleMs: 60_000,
+  /** 取りに行きの1回の答えの大きさの上限（バイト。D-158） */
+  updatesMaxBytes: 256 * 1024,
+  /** スマホ（中継）からの発言：端末ごとに、この長さ（ミリ秒）で何回まで（D-160） */
+  relayMessagesWindowMs: 10 * 60_000,
+  relayMessagesPerWindow: 20,
+  /** スマホ（中継）の取りに行き：端末ごとに同時に何本まで（D-160） */
+  relayUpdatesPerDevice: 4,
 } as const;
 
 export interface ConversationView {
@@ -658,6 +675,20 @@ export type ConversationEvent =
   | { readonly event: "proposal"; readonly data: OrgProposalView }
   /** この会話から振った仕事の、いまの姿（振ったとき・状態が変わったとき。D-121） */
   | { readonly event: "assignment"; readonly data: ConversationAssignmentView };
+
+/**
+ * `GET /conversations/{id}/updates?cursor=<カーソル>&wait=<0〜15秒、既定15>`（D-158）。
+ * `cursor` がなければ、待たずにいまのカーソルだけを返す（`events` は空）。あれば、それより後の出来事を返し、
+ * まだなければ `wait` 秒まで待つ。カーソルを知らない（起動し直した・捨てた）・ためた分より古いときは
+ * `reset: true`（`events` は空）。画面は発言とターンを読み直してから、返った `cursor` で取りに行き直す
+ */
+export interface ConversationUpdatesResponse {
+  /** 次に付けるカーソル */
+  readonly cursor: string;
+  readonly reset: boolean;
+  /** 古い順。SSE と同じ形（中継から来たものには `proposal` を入れない。D-159） */
+  readonly events: readonly ConversationEvent[];
+}
 
 /**
  * `POST /tasks/{id}/ask-ceo`（「CEOに聞いて自動で進める」。5.8 の7、D-34）。本文は `{}`。

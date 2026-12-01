@@ -472,7 +472,7 @@ describe("5.8 の2（P3：スマホ）・D-37：中継を通した端末の登�
     await api({ method: "POST", path: `/tasks/${created.json.task.id}/cancel` });
   });
 
-  it("5.17 の7・D-93 拒否：スマホ（中継）からは会話の道は道がないもの（404）で、会話は作られない", async () => {
+  it("5.17 の7・D-157 拒否：スマホ（中継）からは、会話を作る・相手の一覧・SSE・会話を消すの道は道がないもの（404）で、会話は作られず消えない", async () => {
     const created = await api({
       method: "POST",
       path: "/conversations",
@@ -480,35 +480,21 @@ describe("5.8 の2（P3：スマホ）・D-37：中継を通した端末の登�
     });
     expect(created.status, created.text).toBe(201);
     const id = created.json.conversation.id as string;
-    for (const path of [
-      "/conversations",
-      "/conversations/directory",
-      `/conversations/${id}`,
-      `/conversations/${id}/messages`,
-      `/conversations/${id}/events`,
-    ]) {
+    const before = (await api({ path: "/conversations" })).json.conversations.length;
+    for (const path of ["/conversations/directory", `/conversations/${id}/events`]) {
       expect((await mobile.get(path)).status, path).toBe(404);
     }
-    const posted = await mobile.post(`/conversations/${id}/messages`, { text: "スマホから" });
-    expect(posted.status).toBe(404);
-    expect(posted.json.error).toBe("not_found");
-    expect((await mobile.post("/conversations", { kind: "room", group: "dev" })).status).toBe(404);
-    expect((await mobile.post(`/conversations/${id}/stop`, {})).status).toBe(404);
-    // 5.17 の12・D-124：見たところを進める道も、中継からは 404
-    expect(
-      (
-        await mobile.post(`/conversations/${id}/seen`, {
-          message_id: "m_01J00000000000000000000000",
-        })
-      ).status,
-    ).toBe(404);
-    const messages = await api({ path: `/conversations/${id}/messages` });
-    expect(messages.json.messages).toEqual([]);
-    // 5.17 の13の4・D-167：会話を消す道も、中継からは 404 で、会話は消えない
+    const create = await mobile.post("/conversations", { kind: "room", group: "dev" });
+    expect(create.status).toBe(404);
+    expect(create.json.error).toBe("not_found");
+    expect((await api({ path: "/conversations" })).json.conversations.length).toBe(before);
+    // 5.17 の13の4・D-167：会話を消す道は、スマホの会話を中継につないだあとも 404 で、会話は消えない
     const deleted = await mobile.post("/conversations/delete", { ids: [id] });
     expect(deleted.status).toBe(404);
     expect(deleted.json.error).toBe("not_found");
     expect((await api({ path: `/conversations/${id}` })).status).toBe(200);
+    // 読む・既読は中継からもできる（D-157。発言はまだない）
+    expect((await mobile.get(`/conversations/${id}/messages`)).json.messages).toEqual([]);
   });
 });
 

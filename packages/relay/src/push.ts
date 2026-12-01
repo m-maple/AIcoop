@@ -4,11 +4,12 @@
  * 実装は `@block65/webcrypto-web-push`（MIT）を使う。Web Crypto だけで暗号（aes128gcm）と VAPID の署名を作るので、
  * Cloudflare Workers でも Node.js でも同じコードで動く（V-11 の結果。12章）。
  *
- * 送る中身は、決まった文と件数だけ（`{"title":"AIcoop","body":"承認待ちが N 件あります"}`）。
+ * 送る中身は、決まった文と件数だけ（`{"title":"AIcoop","body":"承認待ちが N 件あります"}`、会話は
+ * 「会話に新しい発言が N 件あります」。D-161）。
  * 内容は入れない（中継に内容を見せないため）。
  */
 
-import type { PushSubscriptionJson } from "@aicoop/shared/relay";
+import type { PushKind, PushSubscriptionJson } from "@aicoop/shared/relay";
 import { buildPushPayload, type VapidKeys } from "@block65/webcrypto-web-push";
 import type { PushSender } from "./core.ts";
 
@@ -31,11 +32,16 @@ export function createWebPushSender(options: WebPushOptions): PushSender {
   const doFetch = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
   const vapid: VapidKeys = { ...options.vapid };
   return {
-    async send(subscription: PushSubscriptionJson, body: string) {
+    async send(subscription: PushSubscriptionJson, body: string, kind: PushKind = "approvals") {
       const payload = await buildPushPayload(
         {
           data: { title: "AIcoop", body },
-          options: { ttl: options.ttlSeconds ?? 3600, urgency: "high", topic: "aicoop-pending" },
+          // topic は種類ごと（会話の知らせで、まだ届いていない承認待ちの知らせを置き換えない。D-161）
+          options: {
+            ttl: options.ttlSeconds ?? 3600,
+            urgency: "high",
+            topic: kind === "conversations" ? "aicoop-chat" : "aicoop-pending",
+          },
         },
         { endpoint: subscription.endpoint, expirationTime: null, keys: subscription.keys },
         vapid,

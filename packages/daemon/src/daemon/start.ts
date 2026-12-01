@@ -55,6 +55,7 @@ import {
 } from "../claude/login.ts";
 import { type ConversationService, createConversationService } from "../conversations/service.ts";
 import { appendAudit, pruneAuditLog } from "../db/audit.ts";
+import { unreadConversationHeads } from "../db/conversations.ts";
 import { openStateDb, type StateDb } from "../db/open.ts";
 import { recoverAfterRestart } from "../db/restart.ts";
 import { createToolPinTarget } from "../gateway/tool-pin-approvals.ts";
@@ -447,6 +448,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       relayUrl: () => config?.aicoop.relay.url ?? "",
       ...(options.relayEndpoint !== undefined ? { endpoint: options.relayEndpoint } : {}),
       fetch: options.fetch ?? globalThis.fetch,
+      // 未読の会話の最後の発言が新しくなったら、スマホに会話の知らせ（D-161）
+      unreadConversations: () => unreadConversationHeads(db),
       // 中継から来た GitHub の Webhook（5.9 の5）は、そのまま github トリガーへ（D-40。activate で作る）
       onWebhook: (request) => {
         if (handleGithubWebhook === undefined) {
@@ -1033,6 +1036,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         relay,
         conversations: conversationService,
         org,
+        now,
         ...(options.conversationPingMs !== undefined && {
           conversationPingMs: options.conversationPingMs,
         }),

@@ -103,8 +103,13 @@ const MENTION = /(?:^|\s)@([a-z0-9-]{1,40})(?![a-z0-9-])/g;
 /** 会話の失敗（道の側で HTTP の失敗にする） */
 export class ConversationError extends Error {
   override name = "ConversationError";
-  readonly status: 400 | 404 | 409 | 422;
-  readonly code: "invalid_input" | "not_found" | "invalid_state" | "unknown_member";
+  readonly status: 400 | 404 | 409 | 422 | 429;
+  readonly code:
+    | "invalid_input"
+    | "not_found"
+    | "invalid_state"
+    | "unknown_member"
+    | "rate_limited";
   constructor(
     status: ConversationError["status"],
     code: ConversationError["code"],
