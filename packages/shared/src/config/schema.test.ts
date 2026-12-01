@@ -213,8 +213,14 @@ describe("6.3 groups.yaml", () => {
       cpus: 2,
       packages: [],
       can_request: [],
+      require_review: false,
       ceiling: [],
     });
+  });
+
+  it("6.3・D-175：require_review は真偽値（既定 false）", () => {
+    const c = ok("groups.yaml", { groups: { dev: { name: "開発部", require_review: true } } });
+    expect(c.groups.dev?.require_review).toBe(true);
   });
 
   it("6.3・D-53：box を書かなければ srt", () => {

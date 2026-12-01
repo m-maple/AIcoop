@@ -263,6 +263,9 @@ export function mockFetch(): typeof fetch {
           tasks: wanted === undefined ? all : all.filter((t) => wanted.includes(t.status)),
         });
       }
+      // 5.6・D-177：部署間の依頼票（ふつうのレビュー・直接の依頼・指定つきでレビューに回ったもの）
+      case "GET /tickets":
+        return json(200, { tickets: mockTickets() });
       case "GET /usage":
         return json(200, { usage: USAGE });
       case "GET /devices":
@@ -527,6 +530,64 @@ export function mockFetch(): typeof fetch {
         });
     }
   };
+}
+
+/** 5.6・D-177：稼働状況の依頼票の見本 */
+function mockTickets() {
+  const base = {
+    from_group: "dev",
+    from_member: "dev-implementer",
+    from_task_id: "t_01JQ0000000000000000000011",
+    from_thread: "release-1",
+    to_group: "marketing",
+    context: "",
+    done_when: "告知文.md を files で返した",
+    reply_as: "task",
+    depth: 1,
+    manager_comment: null,
+    done_at: null,
+  } as const;
+  return [
+    {
+      ...base,
+      id: "k_01JQ0000000000000000000003",
+      purpose: "v1.2 のリリースの告知文を、前回の続きで2案",
+      thread: "issue-42",
+      status: "accepted",
+      assigned_member: "marketing-sns",
+      direct: true,
+      requested_member: "marketing-sns",
+      requested_thread: "issue-42",
+      created_at: "2026-12-01T03:00:00.000Z",
+    },
+    {
+      ...base,
+      id: "k_01JQ0000000000000000000002",
+      to_group: "design",
+      purpose: "告知のバナーを1枚",
+      thread: "ticket-k_01JQ0000000000000000000002",
+      status: "pending_review",
+      assigned_member: null,
+      direct: false,
+      requested_member: "design-image",
+      requested_thread: "banner-weekly",
+      created_at: "2026-12-01T02:00:00.000Z",
+    },
+    {
+      ...base,
+      id: "k_01JQ0000000000000000000001",
+      purpose: "リリースの告知文を2案",
+      thread: "ticket-k_01JQ0000000000000000000001",
+      status: "done",
+      assigned_member: "marketing-analyst",
+      direct: false,
+      requested_member: null,
+      requested_thread: null,
+      manager_comment: "部署の仕事として受けます",
+      created_at: "2026-11-30T02:00:00.000Z",
+      done_at: "2026-11-30T03:00:00.000Z",
+    },
+  ];
 }
 
 /** D-154：Claude へのログインがないとき、会話の相手は「いま動かせません」（?mock=nologin） */

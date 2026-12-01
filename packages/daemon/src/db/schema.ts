@@ -169,6 +169,11 @@ export const tickets = sqliteTable(
     doneAt: text("done_at"),
     /** 部長のコメント（版6。却下の理由を依頼元に届ける。D-45） */
     managerComment: text("manager_comment"),
+    /** 部長のレビューを飛ばした直接の依頼か（版10。D-177） */
+    direct: integer("direct", { mode: "boolean" }).notNull(),
+    /** 依頼元が指定した受け手の社員とスレッド（版10。D-173・D-174・D-177） */
+    requestedMember: text("requested_member"),
+    requestedThread: text("requested_thread"),
   },
   (t) => [index("tickets_status").on(t.status), index("tickets_from").on(t.fromGroup, t.createdAt)],
 );

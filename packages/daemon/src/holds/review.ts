@@ -25,6 +25,7 @@ import { createTask, type Task } from "../db/tasks.ts";
 import { getTicket, type Ticket, TicketStateError, transitionTicket } from "../db/tickets.ts";
 import { deliverTicketRejection, rejectionReplyContext } from "../tickets/finish.ts";
 import { createTicketReplyTask, createTicketTask } from "../tickets/tasks.ts";
+import { isThreadOf } from "../tickets/threads.ts";
 import type { HoldDeps } from "./deps.ts";
 import { expireGrantIfDue, expireHoldIfDue } from "./expire.ts";
 import type { HoldSummary } from "./prepare.ts";
@@ -191,6 +192,13 @@ function decideTicket(
       message: `社員「${assignee.id}」は、この PC ではまだ動かせません。ほかの社員を選んでください`,
     };
   }
+  // D-175：部長が依頼元の指定の社員を選んだら、指定のスレッドの続き（いまも指定できるときだけ）
+  const thread =
+    ticket.requestedThread !== null &&
+    ticket.requestedMember === assignee.id &&
+    isThreadOf(deps.db, config, ticket.toGroup, assignee.id, ticket.requestedThread)
+      ? ticket.requestedThread
+      : undefined;
   const after = transitionTicket(deps.db, ticket.id, {
     from: ["pending_review"],
     to: "accepted",
@@ -198,6 +206,7 @@ function decideTicket(
     actor,
     managerComment: input.comment,
     assignedMember: assignee.id,
+    ...(thread === undefined ? {} : { thread }),
   });
   createTicketTask(deps, config, after, assignee);
   return { ok: true, ticket: after, taskCreated: true };

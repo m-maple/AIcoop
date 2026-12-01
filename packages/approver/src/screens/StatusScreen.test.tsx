@@ -32,6 +32,9 @@ describe("5.6・9.2：稼働状況の部署間の依頼票", () => {
               status: "rejected",
               assigned_member: null,
               manager_comment: "今週は手が空いていません",
+              direct: false,
+              requested_member: null,
+              requested_thread: null,
               created_at: "2026-11-28T00:00:00.000Z",
               done_at: "2026-11-28T00:10:00.000Z",
             },
@@ -45,6 +48,67 @@ describe("5.6・9.2：稼働状況の部署間の依頼票", () => {
     expect(region.textContent).toContain("部署 dev → marketing");
     expect(region.textContent).toContain("今週は手が空いていません");
     expect(within(region).getByRole("link").getAttribute("href")).toBe(`#/tasks/${id("t", 30)}`);
+    expect(region.textContent).not.toContain("直接の依頼");
+  });
+
+  test("D-177：直接の依頼（部長のレビューなし）と、レビューに回った依頼元の指定が分かる", async () => {
+    const base = {
+      from_group: "dev",
+      from_member: "dev-implementer",
+      from_task_id: id("t", 30),
+      from_thread: "release",
+      to_group: "marketing",
+      context: "",
+      done_when: "md",
+      reply_as: "file",
+      depth: 1,
+      manager_comment: null,
+      created_at: "2026-11-28T00:00:00.000Z",
+      done_at: null,
+    };
+    renderApp({
+      hash: "#/status",
+      routes: {
+        ...PENDING,
+        "GET /status": ok(status()),
+        "GET /tasks": ok({ tasks: [] }),
+        "GET /tickets": ok({
+          tickets: [
+            {
+              ...base,
+              id: id("k", 2),
+              purpose: "直接頼んだ告知文",
+              thread: "issue-42",
+              status: "accepted",
+              assigned_member: "marketing-sns",
+              direct: true,
+              requested_member: "marketing-sns",
+              requested_thread: "issue-42",
+            },
+            {
+              ...base,
+              id: id("k", 3),
+              purpose: "指定つきでレビューに回った依頼",
+              thread: `ticket-${id("k", 3)}`,
+              status: "pending_review",
+              assigned_member: null,
+              direct: false,
+              requested_member: "marketing-analyst",
+              requested_thread: "weekly",
+            },
+          ],
+        }),
+      },
+    });
+    const region = await screen.findByRole("region", { name: "部署間の依頼票" });
+    await waitFor(() => expect(region.textContent).toContain("直接頼んだ告知文"));
+    const items = within(region).getAllByRole("listitem");
+    expect(items[0]?.textContent).toContain("直接の依頼（部長のレビューなし）");
+    expect(items[0]?.textContent).toContain("続きのスレッド issue-42");
+    expect(items[1]?.textContent).not.toContain("直接の依頼");
+    expect(items[1]?.textContent).toContain(
+      "依頼元の指定：社員 marketing-analyst・スレッド weekly",
+    );
   });
 });
 

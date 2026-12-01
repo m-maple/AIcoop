@@ -227,6 +227,8 @@ export const groupSchema = z.strictObject({
   packages: z.array(alpinePackageSchema).default([]),
   intake_member: memberIdSchema.optional(),
   can_request: z.array(groupIdSchema).default([]),
+  // true なら、社員・スレッドを指定した依頼票も必ず部長のレビューを通す（5.6 の2の3、D-175）
+  require_review: z.boolean().default(false),
   ceiling: z.array(permissionItemSchema).default([]),
 });
 export type GroupConfig = z.output<typeof groupSchema>;
