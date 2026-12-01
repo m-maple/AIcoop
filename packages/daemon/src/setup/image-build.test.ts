@@ -6,7 +6,7 @@ import { createImageBuilds, type ImageBuildRunner } from "./image-build.ts";
 
 interface Controlled {
   readonly runner: ImageBuildRunner;
-  readonly calls: Array<{ home: string }>;
+  readonly calls: Array<{ home: string; group?: string; claudeVersion?: string }>;
   line(text: string): void;
   finish(code: number | null): void;
   aborted(): boolean;
@@ -16,11 +16,15 @@ function controlled(): Controlled {
   let onLine: (line: string) => void = () => {};
   let resolve: (v: { exitCode: number | null }) => void = () => {};
   let signal: AbortSignal | undefined;
-  const calls: Array<{ home: string }> = [];
+  const calls: Controlled["calls"] = [];
   return {
     calls,
     runner: (input) => {
-      calls.push({ home: input.home });
+      calls.push({
+        home: input.home,
+        ...(input.group !== undefined && { group: input.group }),
+        ...(input.claudeVersion !== undefined && { claudeVersion: input.claudeVersion }),
+      });
       onLine = input.onLine;
       signal = input.signal;
       return new Promise((r) => {
@@ -41,6 +45,11 @@ function make(runner: ImageBuildRunner | undefined, platform: NodeJS.Platform = 
     home: "/home/a/.aicoop",
     platform,
     ...(runner !== undefined && { runner }),
+    groups: () => [
+      { id: "dev", box: "vm", packages: ["nodejs"] },
+      { id: "plain", box: "vm", packages: [] },
+      { id: "design", box: "srt", packages: [] },
+    ],
     now: () => new Date("2026-11-29T00:00:00Z"),
     logger: pino({ level: "silent" }),
   });
@@ -131,5 +140,51 @@ describe("5.14 の3の4：箱のイメージを作る（aicoop image build と�
 
   it("まだ作っていなければ null", () => {
     expect(make(controlled().runner).current()).toBeNull();
+  });
+});
+
+describe("5.16 の7・D-150：部署と Claude Code の版を選んで作る", () => {
+  it("packages のある vm の部署と版を、そのまま作る部品に渡し、進み具合に出す", () => {
+    const c = controlled();
+    const builds = make(c.runner);
+    const started = builds.start({ group: "dev", claude_version: "2.1.3" });
+    expect(c.calls).toEqual([{ home: "/home/a/.aicoop", group: "dev", claudeVersion: "2.1.3" }]);
+    expect(started).toMatchObject({ group: "dev", claude_version: "2.1.3" });
+  });
+
+  it("本文が空・{}・latest なら、ベースとすべての部署を最新で作る", () => {
+    for (const body of [undefined, {}, { claude_version: "latest" }]) {
+      const c = controlled();
+      const started = make(c.runner).start(body);
+      expect(c.calls).toEqual([{ home: "/home/a/.aicoop" }]);
+      expect(started).toMatchObject({ group: null, claude_version: null });
+    }
+  });
+
+  it.each([
+    [{ group: "plain" }, "packages"],
+    [{ group: "design" }, "vm"],
+    [{ group: "nope" }, "ありません"],
+    [{ group: "--home=/etc" }, "部署"],
+    [{ group: 1 }, "部署"],
+    [{ claude_version: "2.1" }, "版"],
+    [{ claude_version: "2.1.3; rm -rf /" }, "版"],
+    [{ claude_version: "--help" }, "版"],
+    [{ claude_version: "" }, "版"],
+  ])("拒否：%j では作り始めない（%s）", (body, word) => {
+    const c = controlled();
+    const e = failureOf(() => make(c.runner).start(body));
+    expect(e.status === 400 || e.status === 422).toBe(true);
+    expect(e.message).toContain(word);
+    expect(c.calls).toHaveLength(0);
+  });
+
+  it("拒否：知らないキー・オブジェクトでない本文は 400", () => {
+    const c = controlled();
+    for (const body of [{ group: "dev", packages: ["x"] }, [], "dev", null]) {
+      const e = failureOf(() => make(c.runner).start(body));
+      expect(e.status, JSON.stringify(body)).toBe(400);
+    }
+    expect(c.calls).toHaveLength(0);
   });
 });

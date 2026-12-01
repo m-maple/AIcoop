@@ -4,6 +4,7 @@
  * `import.meta.env.DEV` のときだけ読む）。
  * `?mock=local` なら、PC のパスキーなしのセッション（5.8 の9）として振る舞う（承認は確かめの窓で確定）。
  * `?mock=repair` なら、それに加えて修理モード（5.16 の3、D-139。`mock-repair.ts`）から始める。
+ * `?mock=nologin` なら、Claude へのログインがない会社として振る舞う（社員は「いま動かせません」。D-154）。
  */
 import { canonicalJson, sha256Base64Url, sha256Hex } from "../lib/canonical.ts";
 import type { Passkeys } from "../lib/passkeys.ts";
@@ -50,6 +51,8 @@ export function mockFetch(): typeof fetch {
   /** 作った設定・資格の変更の要約（承認の payload の summary_sha256 のもと） */
   const changes = new Map<string, unknown>();
   const repair = createMockRepair(mode === "repair", changes);
+  /** 箱のイメージを作る進み具合（D-150） */
+  let imageBuild: unknown = null;
   const holds = [
     {
       ...MAIL_HOLD,
@@ -77,6 +80,7 @@ export function mockFetch(): typeof fetch {
     if (paired !== null) return paired;
     // 5.17・5.8 の10・11：会話
     const chat = mockChatFetch(method, path, url, JSON.parse(String(init?.body ?? "{}")));
+    if (chat !== null && mode === "nologin") return withoutLogin(path, chat);
     if (chat !== null) return chat;
     // 5.15・D-117：組織と CEO の組織の提案
     const org = mockOrgFetch(method, path, url);
@@ -281,7 +285,26 @@ export function mockFetch(): typeof fetch {
               sha256: "c".repeat(64),
               modified_at: ME.expires_at,
             },
+            // D-151：スキルとプリセット
+            {
+              path: "skills/code-review/SKILL.md",
+              size: 40,
+              sha256: "e".repeat(64),
+              modified_at: ME.expires_at,
+            },
+            {
+              path: "host_tools/comfyui/presets/portrait.json",
+              size: 20,
+              sha256: "f".repeat(64),
+              modified_at: ME.expires_at,
+            },
           ],
+        });
+      case "GET /config/files/skills/code-review/SKILL.md":
+        return json(200, {
+          path: "skills/code-review/SKILL.md",
+          content: "# コードレビューのやり方\n\n- 差分を読む\n",
+          sha256: "e".repeat(64),
         });
       case "GET /config/files/groups.yaml":
         return json(200, {
@@ -291,17 +314,30 @@ export function mockFetch(): typeof fetch {
         });
       case "POST /config/changes": {
         const body = JSON.parse(String(init?.body ?? "{}")) as {
-          files: Array<{ path: string; content: string; base_sha256: string | null }>;
+          files: Array<{
+            path: string;
+            content?: string;
+            delete?: true;
+            base_sha256: string | null;
+          }>;
         };
         const file = body.files[0];
         const summary = {
           files: [
-            {
-              path: file?.path ?? "",
-              before_sha256: file?.base_sha256 ?? null,
-              after_sha256: "d".repeat(64),
-              diff: `--- a/${file?.path}\n+++ b/${file?.path}\n@@ -1,4 +1,4 @@\n groups:\n   dev:\n-    name: 開発部\n+    name: 開発本部\n     box: vm\n`,
-            },
+            file?.delete === true
+              ? {
+                  // D-152：消す変更
+                  path: file.path,
+                  before_sha256: file.base_sha256,
+                  after_sha256: null,
+                  diff: `--- a/${file.path}\n+++ /dev/null\n@@ -1,3 +0,0 @@\n-# コードレビューのやり方\n-\n-- 差分を読む\n`,
+                }
+              : {
+                  path: file?.path ?? "",
+                  before_sha256: file?.base_sha256 ?? null,
+                  after_sha256: "d".repeat(64),
+                  diff: `--- a/${file?.path}\n+++ b/${file?.path}\n@@ -1,4 +1,4 @@\n groups:\n   dev:\n-    name: 開発部\n+    name: 開発本部\n     box: vm\n`,
+                },
           ],
         };
         changes.set("x_01JQ0000000000000000000009", summary);
@@ -457,9 +493,33 @@ export function mockFetch(): typeof fetch {
             legacy_secret: true,
           },
           image_build: null,
+          // D-150：イメージを作る部署として選べるもの
+          image_groups: [{ id: "dev", name: "開発部", packages: ["nodejs", "npm"] }],
         });
       case "GET /images/build":
-        return json(200, { build: null });
+        return json(200, { build: imageBuild });
+      case "POST /images/build": {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          group?: string;
+          claude_version?: string;
+        };
+        imageBuild = {
+          id: "b_mock",
+          state: "running",
+          stage: {
+            index: 1,
+            total: 1,
+            label: `${body.group ?? "ベース"} のイメージを作っています`,
+          },
+          lines: ["Building guest assets for x86_64 (alpine)"],
+          started_at: new Date().toISOString(),
+          finished_at: null,
+          message: null,
+          group: body.group ?? null,
+          claude_version: body.claude_version ?? null,
+        };
+        return json(202, imageBuild);
+      }
       default:
         return json(404, {
           error: "not_found",
@@ -467,6 +527,26 @@ export function mockFetch(): typeof fetch {
         });
     }
   };
+}
+
+/** D-154：Claude へのログインがないとき、会話の相手は「いま動かせません」（?mock=nologin） */
+async function withoutLogin(path: string, res: Response): Promise<Response> {
+  if (path !== "/conversations/directory" && !/^\/conversations\/v_[0-9A-Z]+$/.test(path)) {
+    return res;
+  }
+  const body = (await res.json()) as {
+    members?: Array<Record<string, unknown>>;
+    participants?: Array<Record<string, unknown>>;
+  };
+  const blocked = (m: Record<string, unknown>) => ({
+    ...m,
+    runnable: false,
+    message: "AI 社員専用の Claude のログインがありません（/home/owner/.aicoop/claude）",
+    setup_step: "claude",
+  });
+  if (body.members !== undefined) body.members = body.members.map(blocked);
+  if (body.participants !== undefined) body.participants = body.participants.map(blocked);
+  return json(res.status, body);
 }
 
 export const mockPasskeys: Passkeys = {

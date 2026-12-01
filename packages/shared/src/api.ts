@@ -422,6 +422,8 @@ export interface ConversationParticipantView {
   readonly runnable: boolean;
   /** 動かせない理由（日本語） */
   readonly message: string | null;
+  /** 準備の画面のこの段で直せる理由なら、その段（Claude へのログインがないなら claude。D-154） */
+  readonly setup_step: SetupStepId | null;
 }
 
 /** `GET /conversations?limit=<1〜500、既定100>` */
@@ -479,10 +481,12 @@ export interface DirectoryMemberView {
   readonly manages: string | null;
   /** CEO（役職 ceo）か */
   readonly ceo: boolean;
-  /** いま、この制御サーバーで動かせるか */
+  /** いま、この制御サーバーで動かせるか（箱のドライバーと Claude へのログイン。D-154） */
   readonly runnable: boolean;
   /** 動かせない理由（日本語） */
   readonly message: string | null;
+  /** 準備の画面のこの段で直せる理由なら、その段（Claude へのログインがないなら claude。D-154） */
+  readonly setup_step: SetupStepId | null;
   readonly permissions: readonly DirectoryPermissionView[];
 }
 
@@ -1278,11 +1282,27 @@ export interface ListToolPinsResponse {
 
 /**
  * 設定の画面で一覧・読み書きできるファイル（`~/.aicoop` からの `/` 区切りの相対パス。5.14 の4の1）：
- * 6.1 の yaml、`services/<名前>.yaml`、`prompts/` の下の md（フォルダは2段まで）。
- * これに合わないパス（`secrets.json`・`state.db`・`..`・`%2e`・`\`・絶対パスなど）は、一覧にも出さず、読み書きもしない
+ * 6.1 の yaml、`services/<名前>.yaml`、`prompts/` の下の md（フォルダは2段まで）、
+ * `skills/<スキル>/` の下のテキストのファイル（フォルダは2段まで。拡張子は md・txt・json・yaml・py・sh・js・ts）、
+ * `host_tools/comfyui/presets/<名前>.json`（D-151）。
+ * これに合わないパス（`secrets.json`・`state.db`・`..`・`%2e`・`\`・絶対パス・`.` で始まる名前など）は、
+ * 一覧にも出さず、読み書きもしない
  */
 export const CONFIG_FILE_PATH_PATTERN =
-  /^(?:(?:aicoop|groups|roles|members|triggers|mcp_servers|host_tools)\.yaml|services\/[a-z0-9][a-z0-9-]{0,39}\.yaml|prompts\/(?:[A-Za-z0-9][A-Za-z0-9_-]{0,63}\/){0,2}[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.md)$/;
+  /^(?:(?:aicoop|groups|roles|members|triggers|mcp_servers|host_tools)\.yaml|services\/[a-z0-9][a-z0-9-]{0,39}\.yaml|prompts\/(?:[A-Za-z0-9][A-Za-z0-9_-]{0,63}\/){0,2}[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.md|skills\/[a-z0-9][a-z0-9-]{0,63}\/(?:[A-Za-z0-9][A-Za-z0-9_-]{0,63}\/){0,2}[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.(?:md|txt|json|yaml|py|sh|js|ts)|host_tools\/comfyui\/presets\/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.json)$/;
+
+/** 設定の画面で、プリセット（JSON として読めるものだけ保存する。D-151）か */
+export const isPresetConfigPath = (path: string): boolean =>
+  path.startsWith("host_tools/comfyui/presets/");
+
+/** 設定の画面で、どのときも消せない必須のファイル（6.1。D-153） */
+export const UNDELETABLE_CONFIG_FILES: readonly string[] = [
+  "aicoop.yaml",
+  "groups.yaml",
+  "roles.yaml",
+  "members.yaml",
+  "prompts/company.md",
+];
 
 /** 設定の画面で読み書きできる、1つのファイルの大きさの上限（バイト） */
 export const MAX_CONFIG_FILE_BYTES = 256 * 1024;
@@ -1315,13 +1335,22 @@ export interface GetConfigFileResponse {
   readonly sha256: string;
 }
 
-export interface ConfigChangeFileInput {
-  readonly path: string;
-  /** 新しい中身（UTF-8） */
-  readonly content: string;
-  /** 変更のもとにした中身の SHA-256。新しいファイルなら null */
-  readonly base_sha256: string | null;
-}
+/** 変更の1つのファイル：書く（`content`）か、消す（`delete: true`。D-152） */
+export type ConfigChangeFileInput =
+  | {
+      readonly path: string;
+      /** 新しい中身（UTF-8） */
+      readonly content: string;
+      /** 変更のもとにした中身の SHA-256。新しいファイルなら null */
+      readonly base_sha256: string | null;
+    }
+  | {
+      readonly path: string;
+      /** このファイルを消す（D-152） */
+      readonly delete: true;
+      /** 消す前の中身の SHA-256（必ず書く） */
+      readonly base_sha256: string;
+    };
 
 /** `POST /config/changes` */
 export interface CreateConfigChangeRequest {
@@ -1441,6 +1470,28 @@ export interface ImageBuildView {
   readonly started_at: string;
   readonly finished_at: string | null;
   readonly message: string | null;
+  /** 頼んだ部署（null はベースと、packages のある部署のすべて。D-150） */
+  readonly group: string | null;
+  /** 頼んだ Claude Code の版（null は最新。D-150） */
+  readonly claude_version: string | null;
+}
+
+/** `aicoop image build --claude-version` と同じ版の形（D-150）。`latest` は書かないのと同じ */
+export const CLAUDE_VERSION_PATTERN = /^\d{1,4}\.\d{1,4}\.\d{1,6}(?:-[0-9A-Za-z.-]{1,40})?$/;
+
+/** `POST /images/build` の本文（空・`{}` でもよい。D-150） */
+export interface ImageBuildRequest {
+  /** 部署（box: vm で packages のある部署だけ） */
+  readonly group?: string;
+  /** Claude Code の版（`2.1.3` の形か `latest`） */
+  readonly claude_version?: string;
+}
+
+/** 準備の画面で選べる、イメージを作る部署（box: vm で packages のある部署。D-150） */
+export interface ImageGroupView {
+  readonly id: string;
+  readonly name: string;
+  readonly packages: readonly string[];
 }
 
 /** `GET /images/build` */
@@ -1499,6 +1550,8 @@ export interface SetupResponse {
   /** Claude へのログイン（オーナーが公式の Claude Code に自分でログインしたか。5.14 の3の2、D-77） */
   readonly claude: SetupClaudeView;
   readonly image_build: ImageBuildView | null;
+  /** イメージを作る部署として選べるもの（D-150） */
+  readonly image_groups: readonly ImageGroupView[];
 }
 
 /** `POST /setup/company` */

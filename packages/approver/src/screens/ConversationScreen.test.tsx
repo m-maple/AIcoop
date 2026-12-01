@@ -131,6 +131,41 @@ describe("5.8 の10・D-100：PC の形（3列）", () => {
     expect(within(side).getByRole("link", { name: "記憶" }).getAttribute("href")).toBe("#/memory");
   });
 
+  test("D-154：Claude へのログインがなければ、CEO を「動かせます」と出さず、準備の画面へ案内する", async () => {
+    const message = "AI 社員専用の Claude のログインがありません";
+    const api = base({
+      "GET /conversations/directory": ok({
+        ...DIRECTORY,
+        members: DIRECTORY.members.map((m) => ({
+          ...m,
+          runnable: false,
+          message,
+          setup_step: "claude" as const,
+        })),
+      }),
+    });
+    withConversation(api, []);
+    api.on(
+      `GET /conversations/${V}`,
+      ok({
+        conversation: conversation(),
+        participants: [{ ...participant("ceo"), runnable: false, message, setup_step: "claude" }],
+      }),
+    );
+    renderApp({ api, wide: true, hash: `#/chat/${V}` });
+    const details = await screen.findByRole("complementary", { name: "詳細" });
+    await within(details).findByText(/いま動かせません/);
+    expect(details.textContent).not.toContain("動かせます");
+    expect(details.textContent).toContain(message);
+    const link = within(details).getByRole("link", { name: /準備の画面/ });
+    expect(link.getAttribute("href")).toBe("#/setup");
+    // 真ん中の会話の知らせにも、準備の画面への案内を出す
+    const main = screen.getByRole("main");
+    expect(
+      (await within(main).findByRole("link", { name: /準備の画面/ })).getAttribute("href"),
+    ).toBe("#/setup");
+  });
+
   test("部署の部屋の詳細：箱・受け手・社員", async () => {
     renderApp({ api: base(), wide: true, hash: "#/talk/group/dev" });
     const details = await screen.findByRole("complementary", { name: "詳細" });

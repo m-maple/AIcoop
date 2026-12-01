@@ -233,3 +233,71 @@ describe("5.8 の4 (10)・5.14 の4：設定の画面", () => {
     );
   });
 });
+
+describe("5.14 の4の1・D-152・D-153：ファイルを消す", () => {
+  const SKILL = "# スキル\n";
+  const SKILL_SHA = "e".repeat(64);
+  const DELETE: CreateConfigChangeResponse = {
+    id: CHANGE_ID,
+    summary: {
+      files: [
+        {
+          path: "skills/notes/SKILL.md",
+          before_sha256: SKILL_SHA,
+          after_sha256: null,
+          diff: "--- a/skills/notes/SKILL.md\n+++ /dev/null\n@@ -1 +0,0 @@\n-# スキル\n",
+        },
+      ],
+    },
+    warnings: [],
+    expires_at: iso(NOW + 10 * 60_000),
+  };
+
+  function setupDelete() {
+    installFakeWebAuthn();
+    const api = createFakeApi({
+      "GET /holds": ok({ holds: [] }),
+      "GET /grants": ok({ grants: [] }),
+      "GET /config/files": ok({
+        files: [
+          ...FILES,
+          { path: "skills/notes/SKILL.md", size: 10, sha256: SKILL_SHA, modified_at: iso(NOW) },
+        ],
+      }),
+      "GET /config/files/skills/notes/SKILL.md": ok({
+        path: "skills/notes/SKILL.md",
+        content: SKILL,
+        sha256: SKILL_SHA,
+      }),
+      "GET /config/files/groups.yaml": ok({
+        path: "groups.yaml",
+        content: GROUPS,
+        sha256: GROUPS_SHA,
+      }),
+      "POST /config/changes": { status: 201, body: DELETE },
+    });
+    fakeIntent(api, { summaryOf: () => DELETE.summary });
+    renderApp({ api, hash: "#/settings" });
+    return api;
+  }
+
+  test("開いたファイルを消す変更を作り、消すことと前の中身を差分で見せる", async () => {
+    const api = setupDelete();
+    fireEvent.click(await screen.findByRole("button", { name: "skills/notes/SKILL.md" }));
+    fireEvent.click(await screen.findByRole("button", { name: "このファイルを消す変更を作る" }));
+    await waitFor(() => expect(api.count("POST /config/changes")).toBe(1));
+    expect(api.calls.find((c) => c.path === "/config/changes")?.body).toEqual({
+      files: [{ path: "skills/notes/SKILL.md", delete: true, base_sha256: SKILL_SHA }],
+    });
+    expect(await screen.findByText("（消します）")).toBeTruthy();
+    expect(screen.getByText("-# スキル")).toBeTruthy();
+  });
+
+  test("拒否側：必須のファイルには消すボタンを出さない", async () => {
+    setupDelete();
+    fireEvent.click(await screen.findByRole("button", { name: "groups.yaml" }));
+    await screen.findByRole("textbox", { name: /groups\.yaml の中身/ });
+    expect(screen.queryByRole("button", { name: "このファイルを消す変更を作る" })).toBeNull();
+    expect(screen.getByText(/必須のファイルなので消せません/)).toBeTruthy();
+  });
+});

@@ -1,5 +1,6 @@
 /**
- * 5.8 の4 (10) 設定・5.14 の4：設定のファイル（6.1 の yaml と prompts の md）を一覧し、中身を書き換える。
+ * 5.8 の4 (10) 設定・5.14 の4：設定のファイル（6.1 の yaml・prompts の md・スキル・プリセット。D-151）を一覧し、
+ * 中身を書き換える・新しく作る・消す（D-152。必須のファイルは消すボタンを出さない。D-153）。
  *
  * 流れ：ファイルを開く → テキストで編集 → 「確かめる」（daemon が、変えたファイルを重ねた設定の全体を検証する。
  * エラーなら保存できない、警告は見せてそのまま保存できる）→ 差分を見て、パスキーで署名して保存する。
@@ -13,6 +14,7 @@ import {
   CONFIG_FILE_PATH_PATTERN,
   type ConfigIssue,
   type CreateConfigChangeResponse,
+  UNDELETABLE_CONFIG_FILES,
 } from "@aicoop/shared/api";
 import { useId, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
@@ -74,7 +76,7 @@ export function SettingsScreen() {
     const path = newPath.trim();
     if (!CONFIG_FILE_PATH_PATTERN.test(path)) {
       setNewPathError(
-        "このパスは、設定の画面では作れません（6.1 の yaml・services/<名前>.yaml・prompts/ の下の .md だけ。secrets.json・state.db・.. を含むパスは扱えません）",
+        "このパスは、設定の画面では作れません（6.1 の yaml・services/<名前>.yaml・prompts/ の下の .md・skills/<スキル>/ の下のテキストのファイル（.md・.txt・.json・.yaml・.py・.sh・.js・.ts）・host_tools/comfyui/presets/<名前>.json だけ。secrets.json・state.db・.. を含むパスは扱えません）",
       );
       return;
     }
@@ -95,6 +97,25 @@ export function SettingsScreen() {
     try {
       const change = await app.api.createConfigChange({
         files: [{ path: editing.path, content: editing.draft, base_sha256: editing.base }],
+      });
+      setCheck({ kind: "change", change });
+    } catch (e) {
+      const failure = toFailure(e);
+      if (failure.code === "config_invalid") {
+        setCheck({ kind: "invalid", message: failure.message, issues: failure.issues ?? [] });
+      } else {
+        setCheck({ kind: "failed", error: failure });
+      }
+    }
+  };
+
+  // D-152：開いているファイルを消す変更を作る（いまの中身の SHA-256 を送る）
+  const runDelete = async () => {
+    if (editing === null || editing.base === null) return;
+    setCheck({ kind: "checking" });
+    try {
+      const change = await app.api.createConfigChange({
+        files: [{ path: editing.path, delete: true, base_sha256: editing.base }],
       });
       setCheck({ kind: "change", change });
     } catch (e) {
@@ -135,8 +156,9 @@ export function SettingsScreen() {
         </>
       )}
       <p>
-        設定のファイル（<code>~/.aicoop</code> の yaml と <code>prompts/</code> の
-        md）を書き換えます。保存の前に設定の全体を確かめ、差分を見てから、
+        設定のファイル（<code>~/.aicoop</code> の yaml、<code>prompts/</code> の md、
+        <code>skills/</code> のスキル、ComfyUI のプリセット）を書き換え・作り・消します。
+        保存の前に設定の全体を確かめ、差分を見てから、
         {signPhrase(app.passkeyless)}して保存します。 保存したら、設定を読み直します（
         <code>aicoop reload</code> と同じ）。
       </p>
@@ -234,6 +256,19 @@ export function SettingsScreen() {
             >
               確かめる
             </button>
+            {editing.base !== null &&
+              !UNDELETABLE_CONFIG_FILES.includes(editing.path) &&
+              check.kind !== "change" && (
+                <button
+                  type="button"
+                  className="button-danger"
+                  disabled={changed || locked}
+                  title={changed ? "編集を戻してから消してください" : undefined}
+                  onClick={() => void runDelete()}
+                >
+                  このファイルを消す変更を作る
+                </button>
+              )}
             {check.kind === "change" && !saved && (
               <button
                 type="button"
@@ -244,6 +279,9 @@ export function SettingsScreen() {
               </button>
             )}
           </div>
+          {editing.base !== null && UNDELETABLE_CONFIG_FILES.includes(editing.path) && (
+            <p className="muted small">このファイルは必須のファイルなので消せません（6.1）。</p>
+          )}
           {check.kind === "checking" && (
             <p className="muted" role="status">
               設定の全体を確かめています…
