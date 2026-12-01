@@ -760,6 +760,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       conversations: () => conversations,
       canRun: (memberId) => canRun(memberId).ok,
       taskCreated: () => scheduler.kick(),
+      holdDeps,
     });
     approvalTargets = {
       ...approvalTargets,

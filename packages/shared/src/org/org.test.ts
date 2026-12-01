@@ -344,7 +344,37 @@ describe("D-96・5.15 の2：CEO の提案で断るもの（拒否側）", () =>
       /can_request_humans/,
     ],
     ["manages を書く", [{ type: "update", member: "dev-a", manages: "dev" }], /manages/],
-    ["トリガーの変更", [{ type: "trigger_create", id: "x" }], /type は/],
+    [
+      "トリガーを作る（D-126）",
+      [{ type: "trigger_create", trigger: "x", trigger_type: "on_hold_resolved", member: "dev-a" }],
+      /トリガーは、CEO の提案では変えられません/,
+    ],
+    [
+      "トリガーを無効にする（D-126）",
+      [{ type: "trigger_update", trigger: "t1", enabled: false }],
+      /トリガーは、CEO の提案では変えられません/,
+    ],
+    ["トリガーを消す（D-126）", [{ type: "trigger_delete", trigger: "t1" }], /CEO の提案/],
+    [
+      "部長を雇う（D-126）",
+      [
+        {
+          type: "hire",
+          member: "mgr-x",
+          name: "x",
+          group: "executives",
+          role: "manager",
+          manages: "dev",
+        },
+      ],
+      /CEO の提案/,
+    ],
+    ["部長を解雇する（D-126）", [{ type: "fire", member: "mgr-dev" }], /CEO の提案では扱えません/],
+    [
+      "部長の担当を変える（D-126）",
+      [{ type: "update", member: "mgr-dev", manages: "dev" }],
+      /CEO の提案では扱えません/,
+    ],
     [
       "名前に文字の向きを変える文字",
       [{ type: "update", member: "dev-a", name: "A‮B" }],
@@ -406,12 +436,6 @@ describe("D-73・D-97：オーナーのフォームの範囲", () => {
     );
     expect(scope([{ type: "role_delete", role: "ceo" }], "owner").join("")).toMatch(/消せません/);
   });
-
-  it("部長の採用・解雇は、まだ作らないので断る（D-97 の3）", () => {
-    expect(scope([{ type: "fire", member: "mgr-dev" }], "owner").join("")).toMatch(
-      /まだ組織の画面ではできません/,
-    );
-  });
 });
 
 describe("5.15 の1：組織図", () => {
@@ -430,7 +454,8 @@ describe("5.15 の1：組織図", () => {
     ]);
     expect(devA?.ceo_can_change).toBe(true);
     expect(view.members.find((m) => m.id === "ceo")?.ceo_can_change).toBe(false);
-    expect(view.members.find((m) => m.id === "mgr-dev")?.owner_can_change).toBe(false);
+    expect(view.members.find((m) => m.id === "mgr-dev")?.owner_can_change).toBe(true);
+    expect(view.members.find((m) => m.id === "mgr-dev")?.ceo_can_change).toBe(false);
     expect(view.groups.find((g) => g.id === "dev")?.manager).toBe("mgr-dev");
     expect(view.catalog.operations.find((o) => o.op === "github.repo.read")?.path_params).toEqual([
       "repo",
@@ -438,5 +463,395 @@ describe("5.15 の1：組織図", () => {
     expect(view.catalog.skills).toEqual(["git-workflow"]);
     expect(view.pending_proposals).toBe(2);
     expect(JSON.stringify(view)).not.toMatch(/GITHUB_TOKEN|authorization/);
+  });
+});
+
+function summaryOf(changes: OrgChange[]) {
+  const { before, after, writes } = overlay(changes);
+  if (!after.ok) throw new Error(JSON.stringify(after.issues));
+  const summary = summarizeOrgChanges({
+    before: before.config,
+    beforeWarnings: before.warnings,
+    after: after.config,
+    afterWarnings: after.warnings,
+    changes,
+  });
+  return { summary, writes, after };
+}
+
+describe("D-127：トリガーを作る・変える・消す（オーナーのフォーム）", () => {
+  const cron: OrgChange = {
+    type: "trigger_create",
+    trigger: "weekly",
+    trigger_type: "cron",
+    member: "dev-a",
+    schedule: "0 9 * * 1",
+    thread: "weekly",
+    task: { purpose: "週の計画を立てる", done_when: "md がある" },
+  };
+
+  it("作ると triggers.yaml の並びの最後に足し、設定として読め、要約にトリガーの項目が出る", () => {
+    expect(scope([cron], "owner")).toEqual([]);
+    const { summary, writes, after } = summaryOf([cron]);
+    const text = writes.get("triggers.yaml") ?? "";
+    expect(text.startsWith(TEXTS["triggers.yaml"])).toBe(true);
+    expect(after.ok && after.config.triggers.map((t) => t.id)).toEqual(["t1", "weekly"]);
+    expect(summary.changes[0]).toMatchObject({ type: "trigger_create", target_kind: "trigger" });
+    expect(summary.changes[0]?.fields).toEqual(
+      expect.arrayContaining([
+        { key: "type", before: null, after: "cron" },
+        { key: "schedule", before: null, after: "0 9 * * 1" },
+        { key: "member", before: null, after: "dev-a" },
+      ]),
+    );
+  });
+
+  it("無効にする（enabled だけの trigger_update）と、その行だけが足される", () => {
+    const changes: OrgChange[] = [{ type: "trigger_update", trigger: "t1", enabled: false }];
+    expect(scope(changes, "owner")).toEqual([]);
+    const { summary, writes, after } = summaryOf(changes);
+    expect(writes.get("triggers.yaml")).toBe(`${TEXTS["triggers.yaml"]}    enabled: false\n`);
+    expect(after.ok && after.config.triggers[0]?.enabled).toBe(false);
+    expect(summary.changes[0]?.fields).toEqual([{ key: "enabled", before: true, after: false }]);
+  });
+
+  it("同じ組でトリガーを消せば、そのトリガーが使っていた社員を解雇できる（D-127 の5）", () => {
+    const changes: OrgChange[] = [
+      { type: "trigger_delete", trigger: "t1" },
+      { type: "fire", member: "dev-a" },
+    ];
+    expect(scope(changes, "owner")).toEqual([]);
+    const { writes, after } = summaryOf(changes);
+    expect(parse(writes.get("triggers.yaml") ?? "")).toEqual({ triggers: [] });
+    expect(after.ok).toBe(true);
+  });
+
+  it("同じ組でトリガーをほかの社員に付け替えれば、その社員を解雇できる", () => {
+    expect(
+      scope(
+        [
+          { type: "hire", member: "dev-b", name: "B", group: "dev", role: "implementer" },
+          { type: "trigger_update", trigger: "t1", member: "dev-b" },
+          { type: "fire", member: "dev-a" },
+        ],
+        "owner",
+      ),
+    ).toEqual([]);
+  });
+
+  const rejects: Array<[string, unknown, RegExp]> = [
+    ["同じ ID のトリガーを作る", [{ ...cron, trigger: "t1" }], /もうあります/],
+    [
+      "ないトリガーを変える",
+      [{ type: "trigger_update", trigger: "no", enabled: true }],
+      /ありません/,
+    ],
+    ["ないトリガーを消す", [{ type: "trigger_delete", trigger: "no" }], /ありません/],
+    ["人間の社員を使う", [{ ...cron, member: "peer" }], /人間の社員/],
+    ["いない社員を使う", [{ ...cron, member: "nobody" }], /いません/],
+    [
+      "同じ組で解雇する社員を使う",
+      [
+        { type: "trigger_delete", trigger: "t1" },
+        { type: "fire", member: "dev-a" },
+        { ...cron, member: "dev-a" },
+      ],
+      /解雇するので/,
+    ],
+    ["cron に schedule がない", [{ ...cron, schedule: undefined }], /schedule を書いて/],
+    [
+      "on_hold_resolved に task を書く",
+      [
+        {
+          type: "trigger_create",
+          trigger: "h",
+          trigger_type: "on_hold_resolved",
+          member: "dev-a",
+          task: { purpose: "p", done_when: "d" },
+        },
+      ],
+      /task を書けません/,
+    ],
+    [
+      "github に events がない",
+      [{ ...cron, trigger_type: "github", schedule: undefined }],
+      /events/,
+    ],
+    [
+      "目的に文字の向きを変える文字",
+      [{ ...cron, task: { purpose: "a‮b", done_when: "d" } }],
+      /文字の向き/,
+    ],
+    ["スレッドに改行", [{ ...cron, thread: "a\nb" }], /スレッド/],
+    [
+      "同じトリガーを2回扱う",
+      [
+        { type: "trigger_update", trigger: "t1", enabled: false },
+        { type: "trigger_delete", trigger: "t1" },
+      ],
+      /2回/,
+    ],
+    ["変える項目のないトリガーの更新", [{ type: "trigger_update", trigger: "t1" }], /1つ以上/],
+    ["トリガーの知らないキー", [{ type: "trigger_update", trigger: "t1", prompt: "x" }], /prompt/],
+  ];
+  for (const [name, changes, message] of rejects) {
+    it(`拒否：${name}`, () => {
+      const errors = scope(changes, "owner");
+      expect(errors.length, JSON.stringify(errors)).toBeGreaterThan(0);
+      expect(errors.join("\n")).toMatch(message);
+    });
+  }
+
+  it("拒否：読めない cron 式（E-007）は、重ねた設定の検証に通らない", () => {
+    const changes: OrgChange[] = [{ ...cron, schedule: "61 * * * *" } as OrgChange];
+    expect(scope(changes, "owner")).toEqual([]);
+    const { after } = overlay(changes);
+    expect(after.ok).toBe(false);
+    if (!after.ok) expect(after.issues.some((i) => i.code === "E-007")).toBe(true);
+  });
+
+  it("拒否：外の人が書いた文章の変数（*）を目的に書く（E-013）は、検証に通らない", () => {
+    const changes: OrgChange[] = [
+      {
+        type: "trigger_create",
+        trigger: "issue",
+        trigger_type: "github",
+        member: "dev-a",
+        events: ["issues.opened"],
+        task: { purpose: "{{issue.title}} を直す", done_when: "PR を出した" },
+      },
+    ];
+    const { after } = overlay(changes);
+    expect(after.ok).toBe(false);
+    if (!after.ok) expect(after.issues.some((i) => i.code === "E-013")).toBe(true);
+  });
+
+  it("拒否：種類に合わないキーを trigger_update で書くと、検証に通らない", () => {
+    const { after } = overlay([{ type: "trigger_update", trigger: "t1", events: ["push"] }]);
+    expect(after.ok).toBe(false);
+  });
+
+  it("中継（relay.url）がないとき、github のトリガーを作ると ⚠ で知らせる（D-40）", () => {
+    const { summary } = summaryOf([
+      {
+        type: "trigger_create",
+        trigger: "issue",
+        trigger_type: "github",
+        member: "dev-a",
+        events: ["issues.opened"],
+        task: {
+          purpose: "Issue #{{issue.number}} を直す",
+          context: "{{issue.body}}",
+          done_when: "PR",
+        },
+      },
+    ]);
+    expect(summary.alerts.some((a) => a.includes("relay.url") && a.includes("issue"))).toBe(true);
+  });
+});
+
+describe("D-128：部長の採用・解雇・担当の変更（オーナーのフォーム）", () => {
+  const qa: OrgChange = { type: "group_create", group: "qa", name: "品質部", ceiling: [] };
+
+  it("部長を雇うと members.yaml に manages つきで足し、要約に manages が出る", () => {
+    const changes: OrgChange[] = [
+      qa,
+      {
+        type: "hire",
+        member: "mgr-qa",
+        name: "品質部長",
+        group: "executives",
+        role: "manager",
+        manages: "qa",
+      },
+    ];
+    expect(scope(changes, "owner")).toEqual([]);
+    const { summary, writes, after } = summaryOf(changes);
+    expect(parse(writes.get("members.yaml") ?? "").members["mgr-qa"]).toEqual({
+      name: "品質部長",
+      group: "executives",
+      role: "manager",
+      manages: "qa",
+    });
+    expect(after.ok).toBe(true);
+    const item = summary.changes.find((c) => c.target === "mgr-qa");
+    expect(item?.fields).toEqual(
+      expect.arrayContaining([{ key: "manages", before: null, after: "qa" }]),
+    );
+  });
+
+  it("部長の担当を変えると、members.yaml のその社員の manages だけが変わる", () => {
+    const changes: OrgChange[] = [qa, { type: "update", member: "mgr-dev", manages: "qa" }];
+    expect(scope(changes, "owner")).toEqual([]);
+    const { writes, summary } = summaryOf(changes);
+    const members = writes.get("members.yaml") ?? "";
+    expect(members).toContain(
+      'mgr-dev: { name: "部長", group: "executives", role: "manager", manages: "qa" }',
+    );
+    expect(members).toContain('  dev-a: { name: "A", group: "dev", role: "implementer" }\n');
+    expect(summary.changes.find((c) => c.target === "mgr-dev")?.fields).toEqual([
+      { key: "manages", before: "dev", after: "qa" },
+    ]);
+  });
+
+  it("部長を解雇できる（トリガーから参照されていなければ）", () => {
+    expect(scope([{ type: "fire", member: "mgr-dev" }], "owner")).toEqual([]);
+    const { writes } = summaryOf([{ type: "fire", member: "mgr-dev" }]);
+    expect(parse(writes.get("members.yaml") ?? "").members["mgr-dev"]).toBeUndefined();
+  });
+
+  it("部署を消すとき、同じ組で付け替えた部長と解雇した社員は参照に数えない（D-128 の5）", () => {
+    expect(scope([{ type: "group_delete", group: "dev" }], "owner").join("")).toMatch(
+      /部長 mgr-dev の担当/,
+    );
+    expect(
+      scope(
+        [
+          qa,
+          { type: "update", member: "mgr-dev", manages: "qa" },
+          { type: "trigger_delete", trigger: "t1" },
+          { type: "fire", member: "dev-a" },
+          { type: "group_delete", group: "dev" },
+        ],
+        "owner",
+      ),
+    ).toEqual([]);
+  });
+
+  const rejects: Array<[string, unknown, RegExp]> = [
+    [
+      "manages のない部長",
+      [{ type: "hire", member: "m", name: "m", group: "executives", role: "manager" }],
+      /そろえて/,
+    ],
+    [
+      "役員室に部長でない社員",
+      [
+        {
+          type: "hire",
+          member: "m",
+          name: "m",
+          group: "executives",
+          role: "implementer",
+          manages: "dev",
+        },
+      ],
+      /そろえて/,
+    ],
+    [
+      "部長でない社員に manages",
+      [{ type: "hire", member: "m", name: "m", group: "dev", role: "implementer", manages: "dev" }],
+      /そろえて/,
+    ],
+    [
+      "部長を受け手にする",
+      [
+        {
+          type: "hire",
+          member: "m",
+          name: "m",
+          group: "executives",
+          role: "manager",
+          manages: "dev",
+          intake: true,
+        },
+      ],
+      /受け手/,
+    ],
+    [
+      "manages に executives",
+      [{ type: "update", member: "mgr-dev", manages: "executives" }],
+      /manages に「executives」/,
+    ],
+    ["ない部署の担当", [{ type: "update", member: "mgr-dev", manages: "nope" }], /ありません/],
+    [
+      "部長の部署を変える",
+      [{ type: "update", member: "mgr-dev", group: "dev" }],
+      /name・instructions・manages だけ/,
+    ],
+    [
+      "部長の役職を変える",
+      [{ type: "update", member: "mgr-dev", role: "implementer" }],
+      /name・instructions・manages だけ/,
+    ],
+    ["部員に manages を足す", [{ type: "update", member: "dev-a", manages: "dev" }], /部長だけ/],
+    ["CEO を解雇する", [{ type: "fire", member: "ceo" }], /CEO は組織の変更で扱いません/],
+    ["人間の社員を変える", [{ type: "update", member: "peer", name: "x" }], /人間の社員/],
+  ];
+  for (const [name, changes, message] of rejects) {
+    it(`拒否：${name}`, () => {
+      const errors = scope(changes, "owner");
+      expect(errors.length, JSON.stringify(errors)).toBeGreaterThan(0);
+      expect(errors.join("\n")).toMatch(message);
+    });
+  }
+
+  it("拒否：1つの部署に部長を2人（E-004）は、重ねた設定の検証に通らない", () => {
+    const changes: OrgChange[] = [
+      {
+        type: "hire",
+        member: "mgr-2",
+        name: "2",
+        group: "executives",
+        role: "manager",
+        manages: "dev",
+      },
+    ];
+    expect(scope(changes, "owner")).toEqual([]);
+    const { after } = overlay(changes);
+    expect(after.ok).toBe(false);
+    if (!after.ok) expect(after.issues.some((i) => i.code === "E-004")).toBe(true);
+  });
+});
+
+describe("D-130：部署の部屋の会話は、部署を消すのを止めずに案内する", () => {
+  const del: OrgChange[] = [
+    { type: "trigger_delete", trigger: "t1" },
+    { type: "fire", member: "dev-a" },
+    { type: "fire", member: "mgr-dev" },
+    { type: "group_delete", group: "dev" },
+  ];
+
+  it("部屋の会話があっても範囲の確かめは通り、要約の alerts に会話が残ることを出す", () => {
+    expect(scope(del, "owner")).toEqual([]);
+    const { before, after } = overlay(del);
+    if (!after.ok) throw new Error(JSON.stringify(after.issues));
+    const summary = summarizeOrgChanges({
+      before: before.config,
+      beforeWarnings: before.warnings,
+      after: after.config,
+      afterWarnings: after.warnings,
+      changes: del,
+      groupRooms: (g) => (g === "dev" ? 2 : 0),
+    });
+    expect(summary.alerts.some((a) => a.includes("部署「dev」の部屋の会話（2件）は残り"))).toBe(
+      true,
+    );
+  });
+
+  it("部屋の会話がなければ、案内は出さない", () => {
+    const { summary } = summaryOf(del);
+    expect(summary.alerts.some((a) => a.includes("部屋の会話"))).toBe(false);
+  });
+});
+
+describe("D-133：vm の packages を変えたら、イメージの作り直しを案内する", () => {
+  it("vm で packages が変わる部署を image_rebuild に入れる", () => {
+    const { summary } = summaryOf([
+      {
+        type: "group_create",
+        group: "lab",
+        name: "研究",
+        box: "vm",
+        packages: ["python3"],
+        ceiling: [],
+      },
+    ]);
+    expect(summary.image_rebuild).toEqual(["lab"]);
+  });
+
+  it("packages も箱も変わらなければ、image_rebuild は書かない", () => {
+    const { summary } = summaryOf([{ type: "group_update", group: "dev", name: "開発本部" }]);
+    expect("image_rebuild" in summary).toBe(false);
   });
 });

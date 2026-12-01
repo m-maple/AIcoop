@@ -18,5 +18,12 @@ export {
   PROTECTED_ROLES,
 } from "./scope.ts";
 export { permissionView, type SummarizeOrgInput, summarizeOrgChanges } from "./summary.ts";
-export { buildOrgView, type OrgViewOptions, orgCatalog, warningsForMember } from "./view.ts";
+export {
+  buildOrgView,
+  nextCronRuns,
+  type OrgViewOptions,
+  orgCatalog,
+  triggerView,
+  warningsForMember,
+} from "./view.ts";
 export { OrgYamlError } from "./yaml-edit.ts";

@@ -1,7 +1,8 @@
 /**
  * 組織の変更の YAML の書き換え（5.15 の4・7の7、D-97 の4）。
  *
- * `members.yaml`・`groups.yaml`・`roles.yaml` の、いちばん上の表（`members:` など）の1項目について、
+ * `members.yaml`・`groups.yaml`・`roles.yaml` の、いちばん上の表（`members:` など）の1項目と、
+ * `triggers.yaml` の並び（`triggers:`）の、`id` が同じ1項目（D-131）について、
  * 変えるキーの文字の範囲だけを置き換える。コメント・空行・並び・ほかの項目の行は1文字も変えない。
  * - 新しい項目は、その表の最後の項目のあとに足す（表のあとのコメントより前）
  * - 消す項目は、その項目の行だけを消す
@@ -69,13 +70,36 @@ function isObjectList(value: YamlValue): value is readonly { readonly [k: string
   );
 }
 
-/** `key: value` の行（ブロックの並びなら複数行）。最後に改行を付ける */
+/** 中身のあるオブジェクト（トリガーの task など）なら、ブロックの表で書く */
+function isPlainObject(value: YamlValue): value is { readonly [k: string]: YamlValue } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.values(value).some((v) => v !== undefined)
+  );
+}
+
+/** `key: value` の行（ブロックの並び・表なら複数行）。最後に改行を付ける */
 function fieldLines(key: string, value: YamlValue, indent: number): string {
   const pad = " ".repeat(indent);
   if (isObjectList(value)) {
     return `${pad}${key}:\n${value.map((v) => `${pad}  - ${flowValue(v)}\n`).join("")}`;
   }
+  if (isPlainObject(value)) {
+    return `${pad}${key}:\n${blockLines(value, indent + 2)}`;
+  }
   return `${pad}${key}: ${flowValue(value)}\n`;
+}
+
+function blockLines(
+  value: { readonly [k: string]: YamlValue | undefined },
+  indent: number,
+): string {
+  return Object.entries(value)
+    .filter((e): e is [string, YamlValue] => e[1] !== undefined)
+    .map(([k, v]) => fieldLines(KEY_TEXT.test(k) ? k : JSON.stringify(k), v, indent))
+    .join("");
 }
 
 const lineStart = (text: string, pos: number) => text.lastIndexOf("\n", pos - 1) + 1;
@@ -283,7 +307,15 @@ function patchBlockMap(text: string, map: YAMLMap, patch: YamlPatch): string {
     const [start, end] = rangeOf(value);
     const original = text.slice(start, end);
     const trailing = /\s*$/.exec(original)?.[0] ?? "";
-    if ((isSeq(value) || isMap(value)) && !value.flow && isObjectList(v)) {
+    if (isMap(value) && !value.flow && isPlainObject(v)) {
+      // ブロックの表（task など）は、同じ下げ幅のブロックで丸ごと書き直す
+      const col = columnOf(text, start);
+      edits.push({
+        start: lineStart(text, start),
+        end: valueEndLine(text, value),
+        text: blockLines(v, col),
+      });
+    } else if ((isSeq(value) || isMap(value)) && !value.flow && isObjectList(v)) {
       const col = columnOf(text, start);
       const lines = v.map((item) => `- ${flowValue(item)}`).join(`\n${" ".repeat(col)}`);
       edits.push({ start, end, text: `${lines}${trailing}` });
@@ -321,4 +353,139 @@ export function entriesAreFlow(text: string, top: string, whenEmpty = false): bo
   if (!isMap(topNode) || topNode.items.length === 0) return whenEmpty;
   const value = (topNode.items[0] as Pair<Node, Node>).value;
   return isMap(value) && value.flow === true;
+}
+
+/** 値のノードの終わり（後ろのコメントを含めない。行の終わりまで） */
+function valueEndLine(text: string, node: Node): number {
+  const end = node.range?.[1];
+  if (end === undefined) throw new OrgYamlError("書き換える場所が分かりません");
+  if (end > 0 && text[end - 1] === "\n") return end;
+  const nl = text.indexOf("\n", end);
+  return nl === -1 ? text.length : nl + 1;
+}
+
+function idOfItem(item: unknown): string | undefined {
+  if (!isMap(item)) return undefined;
+  const v = item.get("id");
+  return typeof v === "string" ? v : undefined;
+}
+
+function verifySeq(
+  text: string,
+  file: string,
+  top: string,
+  id: string,
+  expected: Record<string, unknown> | undefined,
+): void {
+  const doc = parseDocument(text);
+  if (doc.errors.length > 0)
+    throw new OrgYamlError(`${file} を書き換えると yaml として読めなくなるので、書きません`);
+  const js = doc.toJS() as Record<string, unknown> | null;
+  const list = js?.[top];
+  if (!Array.isArray(list)) {
+    throw new OrgYamlError(
+      `${file} の ${top} を、意図した値に書き換えられませんでした（書きません）`,
+    );
+  }
+  const got = list.filter(
+    (x) => typeof x === "object" && x !== null && (x as Record<string, unknown>).id === id,
+  );
+  const ok = expected === undefined ? got.length === 0 : got.length === 1 && same(got[0], expected);
+  if (!ok) {
+    throw new OrgYamlError(
+      `${file} の ${top} の ${id} を、意図した値に書き換えられませんでした（書きません）`,
+    );
+  }
+}
+
+/** 並びのいちばん上の値が1行（`[]`）か、ないとき：Document で書き直す */
+function rewriteSeqWithDocument(
+  text: string,
+  file: string,
+  top: string,
+  id: string,
+  next: Record<string, unknown> | undefined,
+): string {
+  const doc = parse(text, file);
+  const topNode = doc.get(top, true);
+  const items = isSeq(topNode)
+    ? (topNode.toJSON() as unknown[]).filter((x) => (x as { id?: unknown })?.id !== id)
+    : [];
+  if (next !== undefined) items.push(next);
+  const node = doc.createNode(items);
+  if (isSeq(node)) node.flow = items.length === 0;
+  doc.set(top, node);
+  return doc.toString({ lineWidth: 0 });
+}
+
+/**
+ * 並びのいちばん上 `top`（`triggers`）の、`id` が同じ項目を足す・変える（D-131）。
+ * `patch` の `undefined` は変えない、`DELETE_KEY` は消す。新しい項目は最後の項目のあとにブロックで書く
+ */
+export function upsertYamlSeqEntry(
+  text: string,
+  file: string,
+  top: string,
+  id: string,
+  patch: YamlPatch,
+): string {
+  const doc = parse(text, file);
+  const topNode = doc.get(top, true);
+  const seq = isSeq(topNode) && !topNode.flow && topNode.items.length > 0 ? topNode : undefined;
+  const item = seq?.items.find((x) => idOfItem(x) === id);
+  const before =
+    item === undefined ? undefined : ((item as YAMLMap).toJSON() as Record<string, unknown>);
+  const expected = expectedEntry(before ?? { id }, patch);
+  let out: string;
+  if (seq === undefined) {
+    out = rewriteSeqWithDocument(text, file, top, id, expected);
+  } else if (item === undefined) {
+    const first = seq.items[0] as Node;
+    const last = seq.items[seq.items.length - 1] as Node;
+    const firstStart = rangeOf(first)[0];
+    const dash = text.lastIndexOf("-", firstStart);
+    const indent = columnOf(text, dash < lineStart(text, firstStart) ? firstStart : dash);
+    let at = valueEndLine(text, last);
+    const prefix = at === text.length && !text.endsWith("\n") ? "\n" : "";
+    at = Math.min(at, text.length);
+    const { id: _id, ...rest } = expected;
+    const body = `${" ".repeat(indent)}- id: ${flowValue(id)}\n${blockLines(rest as Record<string, YamlValue>, indent + 2)}`;
+    out = text.slice(0, at) + prefix + body + text.slice(at);
+  } else if (!isMap(item) || item.flow) {
+    const [start, end] = rangeOf(item as Node);
+    const original = text.slice(start, end);
+    const trailing = /\s*$/.exec(original)?.[0] ?? "";
+    out = applyEdits(text, [
+      { start, end, text: `${flowValue(expected as YamlValue)}${trailing}` },
+    ]);
+  } else {
+    out = patchBlockMap(text, item, patch);
+  }
+  verifySeq(out, file, top, id, expected);
+  return out;
+}
+
+/** 並びのいちばん上 `top` の、`id` が同じ項目を消す（その項目の行だけ。最後の1つなら `[]`）。なければそのまま */
+export function deleteYamlSeqEntry(text: string, file: string, top: string, id: string): string {
+  const doc = parse(text, file);
+  const topNode = doc.get(top, true);
+  if (!isSeq(topNode)) return text;
+  const item = topNode.items.find((x) => idOfItem(x) === id) as Node | undefined;
+  if (item === undefined) return text;
+  let out: string;
+  if (topNode.flow) out = rewriteSeqWithDocument(text, file, top, id, undefined);
+  else {
+    const start = lineStart(text, rangeOf(item)[0]);
+    const end = valueEndLine(text, item);
+    const edits: Edit[] = [{ start, end, text: "" }];
+    if (topNode.items.length === 1) {
+      const pair = findPair(doc.contents as YAMLMap, top);
+      if (pair === undefined) throw new OrgYamlError("書き換える場所が分かりません");
+      const colon = text.indexOf(":", rangeOf(pair.key)[1]);
+      edits.push({ start: colon + 1, end: colon + 1, text: " []" });
+    }
+    out = applyEdits(text, edits);
+  }
+  verifySeq(out, file, top, id, undefined);
+  return out;
 }
