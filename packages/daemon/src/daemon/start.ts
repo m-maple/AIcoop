@@ -922,6 +922,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         conversations: () => conversations,
         canRun: (memberId) => canRun(memberId).ok,
         taskCreated: () => tasks.kick(),
+        holdDeps,
       });
       orgService = org;
       // 承認の対象：保留・一時権限（holds/targets.ts）・上流MCPの道具・設定・資格・組織。

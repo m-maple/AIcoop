@@ -171,7 +171,15 @@ describe("5.16 の3・D-135：設定にエラーがあっても、修理モー�
       expect(res.status, `${method} ${path}`).toBe(503);
       expect(res.json.error, `${method} ${path}`).toBe("repair_mode");
     }
-    for (const path of ["/org", "/setup", "/secrets", "/org/proposals", "/conversations"]) {
+    for (const path of [
+      "/org",
+      "/org/cron?schedule=0%208%20*%20*%201-5",
+      "/org/proposals/op_01JQ0000000000000000000001",
+      "/setup",
+      "/secrets",
+      "/org/proposals",
+      "/conversations",
+    ]) {
       const res = await b.get(path);
       expect(res.status, path).toBe(503);
       expect(res.json.error).toBe("repair_mode");

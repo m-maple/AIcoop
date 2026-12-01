@@ -7,6 +7,7 @@
  * | `POST /org/changes` | オーナーのフォームの変更（`{ changes }`）。設定の変更 `config_change` を作り、署名を待つ |
  * | `GET /org/proposals?status=` | CEO の組織の提案の一覧（`ListOrgProposalsResponse`） |
  * | `GET /org/proposals/{id}` | 提案の詳細（`OrgProposalView`） |
+ * | `GET /org/cron?schedule=` | cron 式の次の3回の時刻（`OrgCronPreviewResponse`。D-132） |
  *
  * どれも PC のブラウザのセッションだけ（`requireLocalSession`。Bearer は 401、中継から来たものは 404）。
  * 提案の承認・却下は `POST /approvals/intent`（`type: "org_change"`）から。
@@ -32,6 +33,7 @@ export function orgRoutes(options: OrgRoutesOptions): Hono {
   app.post("/org/changes", async (c) => c.json(org.createOwnerChange(await jsonBody(c)), 201));
   app.get("/org/proposals", (c) => c.json(org.listProposals(c.req.query("status"))));
   app.get("/org/proposals/:id", (c) => c.json(org.getProposal(c.req.param("id"))));
+  app.get("/org/cron", (c) => c.json(org.cronPreview(c.req.query("schedule"))));
 
   return withErrors(app, options.logger);
 }

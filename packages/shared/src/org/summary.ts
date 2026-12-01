@@ -5,7 +5,9 @@
  * - 変更ごとに、変える項目の前後と、指示書・やり方の md の前後（全文）
  * - 社員ごとの有効な許可（5.2.4 の E(m)。一時権限は含めない）の前後：増える・変わる・減る操作
  * - ⚠ の文（`alerts`）：増える操作（制限のないもの・外へ送るものは強く）、制限がなくなる操作、
- *   上限・許可に足す制限のない項目、新しく出る W-002
+ *   上限・許可に足す制限のない項目、新しく出る W-002、中継のない github のトリガー（D-127 の6）
+ * - トリガーの変更（D-127）は、変える項目の前後。部長の `manages` の前後（D-128 の6）
+ * - `image_rebuild`：箱のイメージを作り直す部署（D-133。なければ書かない）
  */
 import type {
   OrgChange,
@@ -33,6 +35,17 @@ const GROUP_KEYS = [
   "ceiling",
 ] as const;
 const ROLE_KEYS = ["name", "model", "max_turns", "allow", "tools", "skills"] as const;
+const TRIGGER_KEYS = [
+  "type",
+  "enabled",
+  "member",
+  "schedule",
+  "events",
+  "filter",
+  "thread",
+  "task",
+  "timeout_minutes",
+] as const;
 
 export interface SummarizeOrgInput {
   readonly before: CompanyConfig;
@@ -40,6 +53,8 @@ export interface SummarizeOrgInput {
   readonly after: CompanyConfig;
   readonly afterWarnings: readonly ConfigIssue[];
   readonly changes: readonly OrgChange[];
+  /** 部署の部屋の会話の数（部署を消すときに、残ることを案内する。D-130）。なければ0 */
+  readonly groupRooms?: (groupId: string) => number;
 }
 
 const json = (v: unknown): unknown => (v === undefined ? null : JSON.parse(JSON.stringify(v)));
@@ -188,8 +203,47 @@ export function summarizeOrgChanges(input: SummarizeOrgInput): OrgChangeSummary 
   for (const w of newWarnings) {
     if (w.code === "W-002") alerts.push(`⚠ 持ち出しの危険（W-002）：${w.message}`);
   }
+  if (after.aicoop.relay.url === "") {
+    for (const c of changes) {
+      if (c.type !== "trigger_create" && c.type !== "trigger_update") continue;
+      const t = after.triggers.find((x) => x.id === c.trigger);
+      if (t?.type === "github" && t.enabled) {
+        alerts.push(
+          `⚠ 中継（aicoop.yaml の relay.url）がないので、github のトリガー「${t.id}」は動きません`,
+        );
+      }
+    }
+  }
 
-  return { alerts, changes: items, permissions: deltas, new_warnings: newWarnings };
+  for (const c of changes) {
+    if (c.type !== "group_delete") continue;
+    const rooms = input.groupRooms?.(c.group) ?? 0;
+    if (rooms > 0) {
+      alerts.push(
+        `⚠ 部署「${c.group}」の部屋の会話（${rooms}件）は残り、相手のいない会話になります。会話の画面で消せます`,
+      );
+    }
+  }
+
+  const imageRebuild = changes.flatMap((c) => {
+    if (c.type !== "group_create" && c.type !== "group_update") return [];
+    const was = Object.hasOwn(before.groups, c.group) ? before.groups[c.group] : undefined;
+    const now = Object.hasOwn(after.groups, c.group) ? after.groups[c.group] : undefined;
+    if (now === undefined || now.box !== "vm" || now.packages.length === 0) return [];
+    const changed =
+      was === undefined ||
+      was.box !== now.box ||
+      canonicalJson([...was.packages]) !== canonicalJson([...now.packages]);
+    return changed ? [c.group] : [];
+  });
+
+  return {
+    alerts,
+    changes: items,
+    permissions: deltas,
+    new_warnings: newWarnings,
+    ...(imageRebuild.length > 0 && { image_rebuild: imageRebuild }),
+  };
 }
 
 function fieldDeltas(
@@ -226,6 +280,7 @@ function summarizeChange(
           group: m.group,
           role: m.role,
           intake: g?.intake_member === c.member,
+          manages: m.manages,
         };
       };
       const path = memberPromptPath(c.member);
@@ -236,7 +291,7 @@ function summarizeChange(
         target_kind: "member",
         target: c.member,
         fields: fieldDeltas(
-          ["name", "group", "role", "intake"],
+          ["name", "group", "role", "intake", "manages"],
           view(before, was),
           view(after, now),
         ),
@@ -279,6 +334,23 @@ function summarizeChange(
         target: c.role,
         fields: fieldDeltas(ROLE_KEYS, was, c.type === "role_delete" ? undefined : now),
         ...(instructions !== undefined && { instructions }),
+      };
+    }
+    case "trigger_create":
+    case "trigger_update":
+    case "trigger_delete": {
+      const was = before.triggers.find((t) => t.id === c.trigger);
+      const now =
+        c.type === "trigger_delete" ? undefined : after.triggers.find((t) => t.id === c.trigger);
+      return {
+        type: c.type,
+        target_kind: "trigger",
+        target: c.trigger,
+        fields: fieldDeltas(
+          TRIGGER_KEYS,
+          was as Readonly<Record<string, unknown>> | undefined,
+          now as Readonly<Record<string, unknown>> | undefined,
+        ),
       };
     }
   }

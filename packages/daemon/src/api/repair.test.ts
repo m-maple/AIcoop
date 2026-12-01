@@ -127,6 +127,8 @@ describe("D-135 の3：修理モードで受ける道", () => {
       ["GET", "/conversations"],
       ["GET", "/org"],
       ["POST", "/org/changes"],
+      ["GET", "/org/cron"],
+      ["GET", "/org/proposals"],
       ["GET", "/secrets"],
       ["POST", "/secrets/changes"],
       ["GET", "/setup"],

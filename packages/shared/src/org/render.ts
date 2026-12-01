@@ -2,18 +2,27 @@
  * 組織の変更から、書き換えるファイルの中身を作る（5.15 の4・7の7、D-97 の4）。純粋な関数で、ファイルは読み書きしない。
  *
  * - members.yaml・groups.yaml・roles.yaml は、yaml-edit.ts で変える項目だけを書き換える
+ * - triggers.yaml は、並びの `id` が同じ項目だけを書き換える（D-131）
  * - 指示書は `prompts/members/<member>.md`、役職のやり方の md は役職の `prompt`（なければ `prompts/roles/<role>.md`）
  * - 消すファイルは null（解雇・`instructions: null`・部署と役職を消す）
  *
  * 部署・役職の変更を先に、社員の変更をあとに書く（同じ組で作った部署の受け手にできるように）。
  */
-import type { OrgChange, OrgGroupFields, OrgRoleFields } from "../api-org.ts";
+import type {
+  OrgChange,
+  OrgGroupFields,
+  OrgRoleFields,
+  OrgTriggerCreateChange,
+  OrgTriggerUpdateChange,
+} from "../api-org.ts";
 import type { CompanyConfig } from "../config/company.ts";
 import {
   DELETE_KEY,
   deleteYamlEntry,
+  deleteYamlSeqEntry,
   entriesAreFlow,
   upsertYamlEntry,
+  upsertYamlSeqEntry,
   type YamlPatch,
   type YamlValue,
 } from "./yaml-edit.ts";
@@ -22,6 +31,7 @@ export interface OrgFileTexts {
   readonly "members.yaml": string;
   readonly "groups.yaml": string;
   readonly "roles.yaml": string;
+  readonly "triggers.yaml": string;
 }
 
 /** home からの相対パス（`/` 区切り）→ 新しい中身（null は消す）。変わるものだけ */
@@ -76,6 +86,28 @@ function rolePatch(c: OrgRoleFields): YamlPatch {
   return patch;
 }
 
+/** トリガーの変更の、triggers.yaml に書くキー（D-127。`trigger_type` は `type`） */
+function triggerPatch(c: OrgTriggerCreateChange | OrgTriggerUpdateChange): YamlPatch {
+  const patch: Record<string, YamlValue | typeof DELETE_KEY | undefined> = {};
+  if (c.type === "trigger_create") patch.type = c.trigger_type;
+  const keys = [
+    "enabled",
+    "schedule",
+    "events",
+    "filter",
+    "member",
+    "thread",
+    "timeout_minutes",
+    "task",
+  ] as const;
+  for (const key of keys) {
+    const v = (c as unknown as Record<string, unknown>)[key];
+    if (v === undefined) continue;
+    patch[key] = v === null ? DELETE_KEY : (v as YamlValue);
+  }
+  return patch;
+}
+
 /**
  * 変更を重ねたファイルの中身を作る。yaml を書き換えられなければ OrgYamlError を投げる。
  * `texts` はいまのファイルの中身、`config` はいまの設定（プロンプトの中身と、受け手・役職の md の場所）
@@ -88,6 +120,7 @@ export function renderOrgChanges(
   let groups = texts["groups.yaml"];
   let roles = texts["roles.yaml"];
   let members = texts["members.yaml"];
+  let triggers = texts["triggers.yaml"];
   const prompts = new Map<string, string | null>();
   // 最後に、いまの中身と同じもの（ないファイルを消すことを含む）は外す
   const setPrompt = (relative: string, content: string | null) => {
@@ -156,6 +189,19 @@ export function renderOrgChanges(
         if (path === `roles/${c.role}.md`) setPrompt(path, null);
         break;
       }
+      case "trigger_create":
+      case "trigger_update":
+        triggers = upsertYamlSeqEntry(
+          triggers,
+          "triggers.yaml",
+          "triggers",
+          c.trigger,
+          triggerPatch(c),
+        );
+        break;
+      case "trigger_delete":
+        triggers = deleteYamlSeqEntry(triggers, "triggers.yaml", "triggers", c.trigger);
+        break;
       default:
         break;
     }
@@ -172,7 +218,7 @@ export function renderOrgChanges(
           "members.yaml",
           "members",
           c.member,
-          { name: c.name, group: c.group, role: c.role },
+          { name: c.name, group: c.group, role: c.role, manages: c.manages },
           { flowEntry: flow },
         );
         if (c.instructions !== undefined) setPrompt(memberPromptPath(c.member), c.instructions);
@@ -197,8 +243,14 @@ export function renderOrgChanges(
           name: c.name,
           group: c.group,
           role: c.role,
+          manages: c.manages,
         };
-        if (c.name !== undefined || c.group !== undefined || c.role !== undefined) {
+        if (
+          c.name !== undefined ||
+          c.group !== undefined ||
+          c.role !== undefined ||
+          c.manages !== undefined
+        ) {
           members = upsertYamlEntry(members, "members.yaml", "members", c.member, patch, {
             flowEntry: flow,
           });
@@ -232,6 +284,7 @@ export function renderOrgChanges(
   if (groups !== texts["groups.yaml"]) out.set("groups.yaml", groups);
   if (roles !== texts["roles.yaml"]) out.set("roles.yaml", roles);
   if (members !== texts["members.yaml"]) out.set("members.yaml", members);
+  if (triggers !== texts["triggers.yaml"]) out.set("triggers.yaml", triggers);
   for (const [path, content] of prompts) {
     const relative = path.slice("prompts/".length);
     const before = config.prompts.get(relative) ?? null;

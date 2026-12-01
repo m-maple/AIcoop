@@ -78,7 +78,7 @@ describe("5.16 の3・D-139：修理モードの承認アプリ", () => {
     renderApp({ api: repairApi([E013]), hash: "#/settings", me: LOCAL_ME });
     expect(await screen.findByRole("heading", { level: 1, name: "設定" })).toBeTruthy();
     expect(await screen.findByText(/エラーが残っていても保存できます/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "aicoop.yaml" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "aicoop.yaml" })).toBeTruthy();
   });
 
   test("D-136：保存してもエラーが残る変更なら、そう出す", async () => {

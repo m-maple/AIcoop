@@ -155,6 +155,13 @@ export function OrgSummaryView({
   return (
     <div className="org-summary">
       <Alerts alerts={summary.alerts} />
+      {summary.image_rebuild !== undefined && summary.image_rebuild.length > 0 && (
+        <p className="notice notice-warn">
+          <span aria-hidden="true">⚠ </span>
+          部署 {summary.image_rebuild.join("・")} の箱のパッケージが変わります。効いたら、
+          <a href="#/setup">準備の画面</a>で、この部署の箱のイメージを作り直してください。
+        </p>
+      )}
       {reason !== undefined && (
         <Untrusted label="CEO の書いた理由" source="CEO（AI）" text={reason} />
       )}

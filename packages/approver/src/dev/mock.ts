@@ -310,10 +310,16 @@ export function mockFetch(): typeof fetch {
           changes?: Array<Record<string, unknown> & { type: string }>;
         };
         const c = body.changes?.[0];
-        const target = String(c?.member ?? c?.group ?? c?.role ?? "");
-        const kind = c?.member !== undefined ? "member" : c?.group !== undefined ? "group" : "role";
-        const file =
-          kind === "member" ? "members.yaml" : kind === "group" ? "groups.yaml" : "roles.yaml";
+        const target = String(c?.trigger ?? c?.member ?? c?.group ?? c?.role ?? "");
+        const kind =
+          c?.trigger !== undefined
+            ? "trigger"
+            : c?.member !== undefined
+              ? "member"
+              : c?.group !== undefined
+                ? "group"
+                : "role";
+        const file = `${kind}s.yaml`;
         const summary = {
           files: [
             {
@@ -340,12 +346,18 @@ export function mockFetch(): typeof fetch {
                 target_kind: kind,
                 target,
                 fields: Object.entries(c ?? {})
-                  .filter(([k]) => !["type", "member", "group", "role", "instructions"].includes(k))
+                  .filter(
+                    ([k]) =>
+                      !["type", "member", "group", "role", "trigger", "instructions"].includes(k),
+                  )
                   .map(([key, after]) => ({ key, before: null, after })),
               },
             ],
             permissions: [],
             new_warnings: [],
+            ...(Array.isArray(c?.packages) && c.packages.length > 0
+              ? { image_rebuild: [target] }
+              : {}),
           },
         };
         changes.set("x_01JQ0000000000000000000007", summary);
