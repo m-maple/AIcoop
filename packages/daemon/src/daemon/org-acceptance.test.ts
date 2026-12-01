@@ -674,8 +674,8 @@ describe("D-128・D-129：部長の解雇と、レビュー待ちの回し直し
   }, 30_000);
 });
 
-describe("D-130：部署の部屋の会話がある部署は消せない", () => {
-  it("部屋の会話があれば 422 で、その理由を出す", async () => {
+describe("D-130：部署の部屋の会話は、部署を消すのを止めずに案内する", () => {
+  it("部屋の会話があっても変更は作れ、要約の alerts に会話が残ることを出す", async () => {
     const db = openStateDb(aicoopPaths(t.company.home).stateDb);
     try {
       createConversation(db, { kind: "room", groupId: "design", title: "デザイン部" });
@@ -687,7 +687,11 @@ describe("D-130：部署の部屋の会話がある部署は消せない", () =>
     const res = await owner.post("/org/changes", {
       changes: [{ type: "group_delete", group: "design" }],
     });
-    expect(res.status, res.text).toBe(422);
-    expect(res.text).toContain("部署の部屋の会話（1件");
+    expect(res.status, res.text).toBe(201);
+    expect(
+      res.json.summary.org.alerts.some((a: string) =>
+        a.includes("部署「design」の部屋の会話（1件）は残り"),
+      ),
+    ).toBe(true);
   });
 });

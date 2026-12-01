@@ -804,28 +804,34 @@ describe("D-128：部長の採用・解雇・担当の変更（オーナーの�
   });
 });
 
-describe("D-130：部署の部屋の会話がある部署は消せない", () => {
-  it("部屋の会話の数を参照として出し、なければ消せる", () => {
-    const { config } = base();
-    const del: OrgChange[] = [
-      { type: "trigger_delete", trigger: "t1" },
-      { type: "fire", member: "dev-a" },
-      { type: "fire", member: "mgr-dev" },
-      { type: "group_delete", group: "dev" },
-    ];
-    const errors = checkOrgScope(config, del, {
-      actor: "owner",
-      formerMember: () => false,
+describe("D-130：部署の部屋の会話は、部署を消すのを止めずに案内する", () => {
+  const del: OrgChange[] = [
+    { type: "trigger_delete", trigger: "t1" },
+    { type: "fire", member: "dev-a" },
+    { type: "fire", member: "mgr-dev" },
+    { type: "group_delete", group: "dev" },
+  ];
+
+  it("部屋の会話があっても範囲の確かめは通り、要約の alerts に会話が残ることを出す", () => {
+    expect(scope(del, "owner")).toEqual([]);
+    const { before, after } = overlay(del);
+    if (!after.ok) throw new Error(JSON.stringify(after.issues));
+    const summary = summarizeOrgChanges({
+      before: before.config,
+      beforeWarnings: before.warnings,
+      after: after.config,
+      afterWarnings: after.warnings,
+      changes: del,
       groupRooms: (g) => (g === "dev" ? 2 : 0),
     });
-    expect(errors.join("")).toMatch(/部署の部屋の会話（2件/);
-    expect(
-      checkOrgScope(config, del, {
-        actor: "owner",
-        formerMember: () => false,
-        groupRooms: () => 0,
-      }),
-    ).toEqual([]);
+    expect(summary.alerts.some((a) => a.includes("部署「dev」の部屋の会話（2件）は残り"))).toBe(
+      true,
+    );
+  });
+
+  it("部屋の会話がなければ、案内は出さない", () => {
+    const { summary } = summaryOf(del);
+    expect(summary.alerts.some((a) => a.includes("部屋の会話"))).toBe(false);
   });
 });
 

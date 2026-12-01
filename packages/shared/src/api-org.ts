@@ -341,7 +341,7 @@ export interface OrgGroupView {
   readonly members: readonly string[];
   /** ceo・executives（消せない。名前などだけ変えられる） */
   readonly protected: boolean;
-  /** 部署の部屋の会話の数（あれば部署を消せない。D-130） */
+  /** 部署の部屋の会話の数（部署を消しても残り、相手のいない会話になる。D-130） */
   readonly rooms: number;
 }
 

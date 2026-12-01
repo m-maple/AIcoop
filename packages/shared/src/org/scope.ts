@@ -32,8 +32,6 @@ export interface OrgScopeContext {
   readonly actor: OrgActor;
   /** 前にいた社員か（`data/members/<id>/` がある。雇えない。5.15 の2） */
   formerMember(id: string): boolean;
-  /** その部署の部屋の会話の数（あれば部署を消せない。D-130）。渡さなければ0 */
-  groupRooms?(groupId: string): number;
 }
 
 /** 同じ組のトリガーの変更を重ねたあとの、トリガーごとの社員（D-127 の5） */
@@ -328,10 +326,6 @@ export function checkOrgScope(
           return;
         }
         const refs = groupReferences(config, c.group, changes);
-        const rooms = ctx.groupRooms?.(c.group) ?? 0;
-        if (rooms > 0) {
-          refs.push(`部署の部屋の会話（${rooms}件。会話の画面で消してから、部署を消してください）`);
-        }
         if (refs.length > 0) {
           errors.push(
             `${at}：部署「${c.group}」は参照されているので消せません（${refs.join("、")}）`,

@@ -211,9 +211,9 @@ describe("5.15 の5・7、D-118：オーナーのフォーム", () => {
     const form = screen.getByRole("region", { name: "部署「dev」を消す" });
     expect(form.textContent).toContain("実装AI");
     expect(form.textContent).toContain("開発部長AI");
-    // D-130：部署の部屋の会話と、その部署の社員を使うトリガー
-    expect(form.textContent).toContain("部署の部屋の会話（1件");
+    // その部署の社員を使うトリガー。部署の部屋の会話は止めずに案内する（D-130）
     expect(form.textContent).toContain("トリガー daily-review");
+    expect(form.textContent).toContain("部署の部屋の会話（1件）は残り");
     expect(
       (within(form).getByRole("button", { name: "消す変更を作る" }) as HTMLButtonElement).disabled,
     ).toBe(true);

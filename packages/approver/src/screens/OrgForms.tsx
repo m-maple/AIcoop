@@ -844,6 +844,7 @@ export function DeleteForm({
   what,
   id,
   usedBy,
+  notes = [],
   busy,
   onSubmit,
   onCancel,
@@ -852,6 +853,8 @@ export function DeleteForm({
   readonly id: string;
   /** 参照しているもの（社員・トリガーなど）。あれば消せない（5.15 の7の5） */
   readonly usedBy: readonly string[];
+  /** 消すのは止めないが、知らせておくこと（部署の部屋の会話など） */
+  readonly notes?: readonly string[];
   readonly busy: boolean;
   readonly onSubmit: (change: OrgChange) => void;
   readonly onCancel: () => void;
@@ -895,6 +898,12 @@ export function DeleteForm({
           の項目だけを消します（コメントとほかの項目は残します）。
         </p>
       )}
+      {notes.map((n) => (
+        <p key={n} className="notice notice-warn">
+          <span aria-hidden="true">⚠ </span>
+          <SafeText text={n} />
+        </p>
+      ))}
     </FormShell>
   );
 }

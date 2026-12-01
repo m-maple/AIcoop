@@ -253,7 +253,7 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
       };
     }
     const before = current.config;
-    const scope = checkOrgScope(before, changes, { actor, formerMember, groupRooms });
+    const scope = checkOrgScope(before, changes, { actor, formerMember });
     if (scope.length > 0) return { ok: false, errors: scope };
     const texts: Record<string, string> = {};
     const bases = new Map<string, string | null>();
@@ -288,6 +288,7 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
       after: after.config,
       afterWarnings: after.warnings,
       changes,
+      groupRooms,
     });
     return {
       ok: true,

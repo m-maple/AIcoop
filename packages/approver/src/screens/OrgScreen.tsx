@@ -512,7 +512,7 @@ function ChangeCheck({
   );
 }
 
-/** 消せない理由になる参照（5.15 の7の5、D-130）。最後の判定は daemon */
+/** 消せない理由になる参照（5.15 の7の5）。最後の判定は daemon */
 function usedBy(org: OrgResponse, kind: "group" | "role", id: string): string[] {
   const out: string[] = [];
   const users = org.members.filter((m) =>
@@ -529,12 +529,16 @@ function usedBy(org: OrgResponse, kind: "group" | "role", id: string): string[] 
     for (const g of org.groups) {
       if (g.id !== id && g.can_request.includes(id)) out.push(`部署 ${g.name} の依頼できる部署`);
     }
-    const rooms = org.groups.find((g) => g.id === id)?.rooms ?? 0;
-    if (rooms > 0) {
-      out.push(`部署の部屋の会話（${rooms}件。会話の画面で消してから、部署を消してください）`);
-    }
   }
   return out;
+}
+
+/** 消しても止めないが、知らせておくこと（部署の部屋の会話。D-130） */
+function deleteNotes(org: OrgResponse, id: string): string[] {
+  const rooms = org.groups.find((g) => g.id === id)?.rooms ?? 0;
+  return rooms > 0
+    ? [`部署の部屋の会話（${rooms}件）は残り、相手のいない会話になります。会話の画面で消せます。`]
+    : [];
 }
 
 /** 箱のイメージの作り直しの案内（D-133） */
@@ -647,6 +651,7 @@ function OrgScreenPc() {
             what="group"
             id={form.group}
             usedBy={usedBy(data, "group", form.group)}
+            notes={deleteNotes(data, form.group)}
             busy={busy}
             onSubmit={(c) => void submit(c)}
             onCancel={() => setForm(null)}

@@ -53,6 +53,8 @@ export interface SummarizeOrgInput {
   readonly after: CompanyConfig;
   readonly afterWarnings: readonly ConfigIssue[];
   readonly changes: readonly OrgChange[];
+  /** 部署の部屋の会話の数（部署を消すときに、残ることを案内する。D-130）。なければ0 */
+  readonly groupRooms?: (groupId: string) => number;
 }
 
 const json = (v: unknown): unknown => (v === undefined ? null : JSON.parse(JSON.stringify(v)));
@@ -210,6 +212,16 @@ export function summarizeOrgChanges(input: SummarizeOrgInput): OrgChangeSummary 
           `⚠ 中継（aicoop.yaml の relay.url）がないので、github のトリガー「${t.id}」は動きません`,
         );
       }
+    }
+  }
+
+  for (const c of changes) {
+    if (c.type !== "group_delete") continue;
+    const rooms = input.groupRooms?.(c.group) ?? 0;
+    if (rooms > 0) {
+      alerts.push(
+        `⚠ 部署「${c.group}」の部屋の会話（${rooms}件）は残り、相手のいない会話になります。会話の画面で消せます`,
+      );
     }
   }
 
