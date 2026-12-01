@@ -136,7 +136,7 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
   - [x] 箱のイメージの部署と版（5.16 の7、D-71・D-150）：`POST /images/build` の `{group?, claude_version?}`（packages のある vm の部署と、`2.1.3` の形の版だけ）、`GET /setup` の `image_groups`、準備の画面の「作るイメージ」と「Claude Code の版」。CLI の子のプロセスに `--group`・`--claude-version` を渡す
     - [ ] オーナーの PC（WSL2）で、準備の画面から部署を選んでイメージを作り直すことを確かめる（UI2-6）
   - [x] 設定の画面のスキル・プリセット・ファイルの削除（5.14 の4、D-72・D-151〜D-153）：`CONFIG_FILE_PATH_PATTERN` を広げる（`skills/<スキル>/` のテキストのファイル・`host_tools/comfyui/presets/*.json`）、変更の `{ path, delete: true, base_sha256 }`、要約の `after_sha256: null` と `+++ /dev/null` の差分、`loadConfig` の `removed`、必須のファイルは修理モードでも消せない、プリセットは JSON だけ。画面の「このファイルを消す変更を作る」
-  - [x] 9.1 の表の「承認アプリでの同じ操作」がすべてあることを、コマンドの一覧（`cli/src/registry.ts`）から確かめるテスト（5.16 の受け入れ条件、D-155。`cli/src/approver-parity.test.ts`）。D-69・D-70 の行（`logs`・`audit verify`・`pair`・`relay register`・`relay status`）は「作っている途中」（`IN_PROGRESS`）として todo にしてある。できたら APPROVER へ移す
+  - [x] 9.1 の表の「承認アプリでの同じ操作」がすべてあることを、コマンドの一覧（`cli/src/registry.ts`）から確かめるテスト（5.16 の受け入れ条件、D-155。`cli/src/approver-parity.test.ts`）。D-69・D-70 の行（`logs`・`audit verify`・`pair`・`relay register`・`relay status`）も、マージ済みの画面（#87・#88）を実物どおりに確かめる。9.1 の表で承認アプリの同じ操作が足りないコマンドは見つからなかった
   - [x] 不具合：Claude にログインしていないのに、右の詳細で CEO が「動かせます」と出る（D-154）。会話の相手の一覧と参加者の `runnable` に Claude のログインを入れ、`setup_step: "claude"` で準備の画面へ案内する。モックは `?mock=nologin`
 - [ ] 本物のログインで仕事をさせての確かめ：V-1 の3、V-4 の仕事中のメモリ、V-7、V-8 のプラグイン・フックの禁止
 

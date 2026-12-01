@@ -6,7 +6,6 @@
  *   書かないとこのテストが落ちる（D-63「CLI のコマンドを足すときは、承認アプリの同じ操作も一緒に作る」）
  * - 承認アプリの画面の道は `approver/src/lib/router.ts` の `name: "<道>"`、API の呼び出しは
  *   `approver/src/api/client.ts` の `<名前>:` を、ファイルの文字として確かめる（承認アプリを import しない）
- * - IN_PROGRESS は、別の PR で作っている画面。できたら、その行を IN_PROGRESS から APPROVER に移す
  */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -54,23 +53,20 @@ const APPROVER: Readonly<Record<string, Equivalent>> = {
   grants: { routes: ["pending", "grant"], api: ["listGrants"] },
   devices: { routes: ["devices"], api: ["devices"] },
   "devices revoke": { routes: ["devices"], api: ["revokeDevice"] },
-};
-
-/**
- * 作っている途中（別の PR）。できたら、ここから外して APPROVER に書く。
- * - D-69：実行の記録（タスクの詳細）と監査ログの確かめ（記録の画面）
- * - D-70：端末の画面の、スマホの登録・このPCのパスキーの登録・中継
- */
-const IN_PROGRESS: Readonly<Record<string, string>> = {
-  logs: "D-69（タスクの詳細の実行の記録）",
-  "audit verify": "D-69（記録の画面の「つながりを確かめる」）",
-  pair: "D-70（端末の画面のスマホ・このPCの登録）",
-  "relay register": "D-70（端末の画面の中継）",
-  "relay status": "D-70（端末の画面の中継）",
+  // D-69：タスクの詳細の実行の記録・記録の画面の「つながりを確かめる」
+  logs: { routes: ["task"], api: ["taskLog"] },
+  "audit verify": { routes: ["audit"], api: ["verifyAudit"] },
+  // D-70：端末の画面のスマホ・このPCの登録と中継
+  pair: {
+    routes: ["devices"],
+    api: ["startPairing", "pairingStatus", "activatePairing", "cancelPairing"],
+  },
+  "relay register": { routes: ["devices"], api: ["registerRelay"] },
+  "relay status": { routes: ["devices"], api: ["relay"] },
 };
 
 /** セルの中の `\|` を、区切りと分けるための置き換え（私用の文字） */
-const PIPE = "";
+const PIPE = "\uE000";
 
 /** 9.1 の表の行：最初の列（コマンド）と、3つ目の列（承認アプリでの同じ操作） */
 function table91(): Array<{ readonly commands: string; readonly approver: string }> {
@@ -120,16 +116,12 @@ describe("5.16 の受け入れ条件・D-155：9.1 の表と承認アプリの�
     expect(rowOf("start")?.approver).toMatch(/^起動は —/);
   });
 
-  it("起動するもの以外のコマンドは、どれも承認アプリの対応（か、作っている途中）を書いてある", () => {
-    const unmapped = names.filter(
-      (n) => !LAUNCHERS.has(n) && APPROVER[n] === undefined && IN_PROGRESS[n] === undefined,
-    );
+  it("起動するもの以外のコマンドは、どれも承認アプリの対応を書いてある", () => {
+    const unmapped = names.filter((n) => !LAUNCHERS.has(n) && APPROVER[n] === undefined);
     expect(unmapped).toEqual([]);
     // 知らないコマンドを書いていない（消したコマンドの対応は、ここからも消す）
     const known = new Set(names);
-    expect(
-      [...Object.keys(APPROVER), ...Object.keys(IN_PROGRESS)].filter((n) => !known.has(n)),
-    ).toEqual([]);
+    expect(Object.keys(APPROVER).filter((n) => !known.has(n))).toEqual([]);
   });
 
   const router = read("packages/approver/src/lib/router.ts");
@@ -145,8 +137,4 @@ describe("5.16 の受け入れ条件・D-155：9.1 の表と承認アプリの�
       );
     }
   });
-
-  for (const [name, why] of Object.entries(IN_PROGRESS)) {
-    it.todo(`aicoop ${name} の同じ操作（作っている途中：${why}）`);
-  }
 });
