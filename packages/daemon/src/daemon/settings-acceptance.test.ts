@@ -643,3 +643,39 @@ describe("5.14 の5：資格の画面", () => {
     expect(listSecrets(aicoopPaths(home).secrets).map((s) => s.id)).toEqual(["github"]);
   });
 });
+
+describe("5.14 の4の1・D-151〜D-153：スキル・プリセットと、消す変更（本物の検証）", () => {
+  const remove = (path: string) =>
+    owner.post("/config/changes", {
+      files: [{ path, delete: true, base_sha256: sha(read(path)) }],
+    });
+
+  it("スキルのファイルを作り、一覧に出し、消せる（差分は +++ /dev/null）", async () => {
+    const made = await createChange([
+      { path: "skills/notes/SKILL.md", content: "# メモの取り方\n", base_sha256: null },
+    ]);
+    expect(made.status, made.text).toBe(201);
+    expect((await signAndSend("config_change", made.json.id)).status).toBe(200);
+    const list = await owner.get("/config/files");
+    expect(list.json.files.map((f: { path: string }) => f.path)).toContain("skills/notes/SKILL.md");
+
+    const del = await remove("skills/notes/SKILL.md");
+    expect(del.status, del.text).toBe(201);
+    expect(del.json.summary.files[0]).toMatchObject({ after_sha256: null });
+    expect(del.json.summary.files[0].diff).toContain("+++ /dev/null");
+    expect(existsSync(join(home, "skills/notes/SKILL.md"))).toBe(true);
+    expect((await signAndSend("config_change", del.json.id)).status).toBe(200);
+    expect(existsSync(join(home, "skills/notes/SKILL.md"))).toBe(false);
+  });
+
+  it.each(["groups.yaml", "members.yaml", "prompts/company.md", "prompts/roles/implementer.md"])(
+    "5.14 の受け入れ条件・拒否側：必須の %s を消す変更は作れない",
+    async (path) => {
+      const before = read(path);
+      const res = await remove(path);
+      expect(res.status, res.text).toBe(422);
+      expect(res.json.error).toBe("config_invalid");
+      expect(read(path)).toBe(before);
+    },
+  );
+});

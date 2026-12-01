@@ -131,6 +131,41 @@ describe("5.8 の10・D-100：PC の形（3列）", () => {
     expect(within(side).getByRole("link", { name: "記憶" }).getAttribute("href")).toBe("#/memory");
   });
 
+  test("D-154：Claude へのログインがなければ、CEO を「動かせます」と出さず、準備の画面へ案内する", async () => {
+    const message = "AI 社員専用の Claude のログインがありません";
+    const api = base({
+      "GET /conversations/directory": ok({
+        ...DIRECTORY,
+        members: DIRECTORY.members.map((m) => ({
+          ...m,
+          runnable: false,
+          message,
+          setup_step: "claude" as const,
+        })),
+      }),
+    });
+    withConversation(api, []);
+    api.on(
+      `GET /conversations/${V}`,
+      ok({
+        conversation: conversation(),
+        participants: [{ ...participant("ceo"), runnable: false, message, setup_step: "claude" }],
+      }),
+    );
+    renderApp({ api, wide: true, hash: `#/chat/${V}` });
+    const details = await screen.findByRole("complementary", { name: "詳細" });
+    await within(details).findByText(/いま動かせません/);
+    expect(details.textContent).not.toContain("動かせます");
+    expect(details.textContent).toContain(message);
+    const link = within(details).getByRole("link", { name: /準備の画面/ });
+    expect(link.getAttribute("href")).toBe("#/setup");
+    // 真ん中の会話の知らせにも、準備の画面への案内を出す
+    const main = screen.getByRole("main");
+    expect(
+      (await within(main).findByRole("link", { name: /準備の画面/ })).getAttribute("href"),
+    ).toBe("#/setup");
+  });
+
   test("部署の部屋の詳細：箱・受け手・社員", async () => {
     renderApp({ api: base(), wide: true, hash: "#/talk/group/dev" });
     const details = await screen.findByRole("complementary", { name: "詳細" });
@@ -285,6 +320,30 @@ describe("5.8 の11の10・D-157〜D-162：スマホ（中継）の会話", () =
     ).toBeTruthy();
     expect(api.routes().some((r) => r.startsWith("GET /org/"))).toBe(false);
     expect(screen.queryByRole("button", { name: /承認/ })).toBeNull();
+  });
+
+  test("D-154・D-162：相手がいま動かせなければ理由を出すが、準備の画面へのリンクはスマホでは出さない", async () => {
+    const message = "AI 社員専用の Claude のログインがありません";
+    const api = base();
+    withConversation(api, [chatMessage(1)]);
+    api.on(
+      `GET /conversations/${V}`,
+      ok({
+        conversation: conversation(),
+        participants: [{ ...participant("ceo"), runnable: false, message, setup_step: "claude" }],
+      }),
+    );
+    api.on(`GET /conversations/${V}/updates`, (req) =>
+      req.query.get("cursor") === null
+        ? ok({ cursor: "e.0", reset: false, events: [] })
+        : new Promise(() => {}),
+    );
+    renderApp({ api, relay: phoneRelay(api), hash: `#/chat/${V}` });
+    const notice = await screen.findByText(/いまこの制御サーバーで動かせません/);
+    expect(notice.textContent).toContain(message);
+    expect(notice.textContent).not.toContain("動かせます");
+    expect(screen.queryByRole("link", { name: /準備の画面/ })).toBeNull();
+    expect(api.count("GET /conversations/directory")).toBe(0);
   });
 });
 

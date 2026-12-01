@@ -28,6 +28,7 @@ import {
 import type { ApiFailure } from "../api/client.ts";
 import { DeleteConversationsDialog } from "../components/DeleteConversations.tsx";
 import { OrgProposalCard } from "../components/OrgProposalCard.tsx";
+import { SetupHint } from "../components/SetupHint.tsx";
 import { SafeText } from "../components/text.tsx";
 import { Badge, ErrorBox, Loading, TimeText } from "../components/ui.tsx";
 import {
@@ -167,6 +168,7 @@ function participantFromMember(
     intake,
     runnable: m.runnable,
     message: m.message,
+    setup_step: m.setup_step,
   };
 }
 
@@ -479,6 +481,7 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
               ：<SafeText text={direct.message} />
             </>
           )}
+          <SetupHint step={direct.setup_step} />
         </p>
       )}
       {loadError !== null && <ErrorBox error={loadError} title="会話を読めませんでした" />}

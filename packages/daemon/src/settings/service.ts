@@ -34,6 +34,7 @@ import {
   type CreateConfigChangeResponse,
   type CreateSecretChangeResponse,
   type GetConfigFileResponse,
+  isPresetConfigPath,
   type ListConfigFilesResponse,
   type ListSecretsResponse,
   MAX_CONFIG_CHANGE_FILES,
@@ -41,6 +42,7 @@ import {
   type OrgChangeSummary,
   SETTINGS_CHANGE_TTL_MS,
   type SecretChangeSummary,
+  UNDELETABLE_CONFIG_FILES,
 } from "@aicoop/shared/api";
 import type { Logger } from "pino";
 import { isRecord } from "../approvals/context.ts";
@@ -93,8 +95,11 @@ export interface SettingsDeps {
    * なければ false
    */
   repairMode?(): boolean;
-  /** 変えたファイルを重ねた設定の全体を、daemon の起動・読み直しと同じ条件で検証する（6.10） */
-  validate(overrides: ReadonlyMap<string, string>): ConfigResult;
+  /**
+   * 変えたファイルを重ねた設定の全体を、daemon の起動・読み直しと同じ条件で検証する（6.10）。
+   * `removed` は消すファイル（ないものとして読む。D-152）
+   */
+  validate(overrides: ReadonlyMap<string, string>, removed?: ReadonlySet<string>): ConfigResult;
   /** 書いたあとに読み直す（`aicoop reload` と同じ。actor は監査ログ `config.load` の者） */
   reload(actor: AuditActor): ReloadOutcome;
 }
@@ -167,7 +172,7 @@ type Pending = PendingConfig | PendingSecret;
 
 const HEX64 = /^[0-9a-f]{64}$/;
 
-/** 検証に重ねる中身（消すファイルは重ねない：消しても設定の検証は変わらない md だけを消す） */
+/** 検証に重ねる中身（消すファイルは重ねない） */
 function contentOverrides(
   files: ReadonlyArray<{ readonly path: string; readonly content: string | null }>,
 ): Map<string, string> {
@@ -176,12 +181,25 @@ function contentOverrides(
   return out;
 }
 
+/** 検証で、ないものとして読むファイル（消すファイル。D-152） */
+function removedPaths(
+  files: ReadonlyArray<{ readonly path: string; readonly content: string | null }>,
+): Set<string> {
+  return new Set(files.filter((f) => f.content === null).map((f) => f.path));
+}
+
+const issueKey = (i: ConfigIssue) =>
+  `${i.code}\u0000${i.source}\u0000${i.path ?? ""}\u0000${i.message}`;
+
 const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 
 const conflict = (message: string) => new ApprovalFailure(409, "conflict", message);
 
-const FILE_NOT_FOUND =
-  "そのファイルはありません（設定の画面で扱えるのは、6.1 の yaml・services/*.yaml・prompts/ の md だけです）";
+/** 設定の画面で扱えるファイル（利用者に見せる。D-151） */
+const ALLOWED_FILES =
+  "6.1 の yaml・services/*.yaml・prompts/ の md・skills/ のテキストのファイル・ComfyUI のプリセットだけ";
+
+const FILE_NOT_FOUND = `そのファイルはありません（設定の画面で扱えるのは、${ALLOWED_FILES}です）`;
 
 /** パスの誤り（POST の本文のとき） */
 function fileFailure(error: ConfigFileError, path: string): ApprovalFailure {
@@ -196,7 +214,7 @@ function fileFailure(error: ConfigFileError, path: string): ApprovalFailure {
       return invalidInput(
         isConfigFilePath(path)
           ? error.message
-          : "設定の画面で扱えないファイルです（6.1 の yaml・services/*.yaml・prompts/ の md だけ。secrets.json・state.db・.. を含むパスは扱えません）",
+          : `設定の画面で扱えないファイルです（${ALLOWED_FILES}。secrets.json・state.db・.. を含むパスは扱えません）`,
       );
   }
 }
@@ -229,6 +247,7 @@ export function createSettings(deps: SettingsDeps): Settings {
    */
   const checkOverlay = (
     overrides: ReadonlyMap<string, string>,
+    removed: ReadonlySet<string> = new Set(),
   ):
     | {
         readonly ok: true;
@@ -237,11 +256,18 @@ export function createSettings(deps: SettingsDeps): Settings {
         readonly errors?: readonly ConfigIssue[];
       }
     | { readonly ok: false; readonly issues: readonly ConfigIssue[] } => {
-    const result = deps.validate(overrides);
+    const result = deps.validate(overrides, removed);
     if (!result.ok) {
       // D-136 の1：修理モードでは、エラーが残っていても書ける（読み直しが通るまで修理モードのまま）
       if (deps.repairMode?.() === true) {
         const errors = result.issues.filter((i) => i.code.startsWith("E-"));
+        // D-153 の3：ただし、消すことで新しく出るエラーがあれば、消す変更は作らない
+        if (removed.size > 0) {
+          const without = deps.validate(overrides);
+          const before = new Set((without.ok ? [] : without.issues).map(issueKey));
+          const caused = errors.filter((i) => !before.has(issueKey(i)));
+          if (caused.length > 0) return { ok: false, issues: caused };
+        }
         return {
           ok: true,
           warnings: result.issues.filter((i) => !i.code.startsWith("E-")),
@@ -353,8 +379,7 @@ export function createSettings(deps: SettingsDeps): Settings {
       }
     }
     // 2. いまの設定に重ねて、もう一度検証する（変更に入っていないファイルが変わっていることがある）
-    const overrides = contentOverrides(p.files);
-    const checked = checkOverlay(overrides);
+    const checked = checkOverlay(contentOverrides(p.files), removedPaths(p.files));
     if (!checked.ok) {
       pending.delete(p.id);
       throw new ApprovalFailure(
@@ -518,11 +543,25 @@ export function createSettings(deps: SettingsDeps): Settings {
       }
       const inputs = files.map((f, i): ConfigChangeInput => {
         if (!isRecord(f)) throw invalidInput(`files[${i}] は JSON のオブジェクトにしてください`);
-        onlyKeys(f, ["path", "content", "base_sha256"]);
+        const deleting = "delete" in f;
+        onlyKeys(
+          f,
+          deleting ? ["path", "delete", "base_sha256"] : ["path", "content", "base_sha256"],
+        );
         if (typeof f.path !== "string" || !isConfigFilePath(f.path)) {
           throw invalidInput(
-            `files[${i}].path は、設定の画面で扱えるファイルではありません（6.1 の yaml・services/*.yaml・prompts/ の md だけ。secrets.json・state.db・.. を含むパスは扱えません）`,
+            `files[${i}].path は、設定の画面で扱えるファイルではありません（${ALLOWED_FILES}。secrets.json・state.db・.. を含むパスは扱えません）`,
           );
+        }
+        if (deleting) {
+          // D-152：消すときは、いまの中身の SHA-256 を必ず書く
+          if (f.delete !== true) throw invalidInput(`files[${i}].delete は true にしてください`);
+          if (typeof f.base_sha256 !== "string" || !HEX64.test(f.base_sha256)) {
+            throw invalidInput(
+              `files[${i}].base_sha256 に、消すファイルのいまの中身の SHA-256（16進の小文字64文字）を書いてください`,
+            );
+          }
+          return { path: f.path, content: null, base_sha256: f.base_sha256 };
         }
         if (typeof f.content !== "string") {
           throw invalidInput(`files[${i}].content（新しい中身）を文字列で書いてください`);
@@ -555,6 +594,33 @@ export function createSettings(deps: SettingsDeps): Settings {
             `${f.path} の新しい中身が大きすぎます（${MAX_CONFIG_FILE_BYTES / 1024} KiB まで）`,
           );
         }
+        // D-153 の1：必須のファイルは、どのときも消さない（修理モードでも）
+        if (f.content === null && UNDELETABLE_CONFIG_FILES.includes(f.path)) {
+          throw new ApprovalFailure(
+            422,
+            "config_invalid",
+            `${f.path} は必須のファイルなので消せません（中身を直してください）`,
+            [
+              {
+                code: "E-013",
+                source: f.path,
+                message: `${f.path} は必須のファイル（6.1）なので消せません`,
+              },
+            ],
+          );
+        }
+        // D-151：プリセットは JSON として読めるものだけ
+        if (f.content !== null && isPresetConfigPath(f.path)) {
+          try {
+            JSON.parse(f.content);
+          } catch {
+            throw new ApprovalFailure(
+              422,
+              "invalid_input",
+              `${f.path} は JSON として読めません（ComfyUI のプリセットは、API 形式の JSON にしてください）`,
+            );
+          }
+        }
         let before: string | null = null;
         let beforeSha: string | null = null;
         try {
@@ -582,7 +648,7 @@ export function createSettings(deps: SettingsDeps): Settings {
       }
       if (files.length === 0) throw invalidInput("変えるファイルを1つ以上書いてください");
 
-      const checked = checkOverlay(contentOverrides(files));
+      const checked = checkOverlay(contentOverrides(files), removedPaths(files));
       if (!checked.ok) {
         throw new ApprovalFailure(
           422,
@@ -597,7 +663,7 @@ export function createSettings(deps: SettingsDeps): Settings {
           path: f.path,
           before_sha256: f.base,
           after_sha256: f.content === null ? null : sha256(f.content),
-          diff: unifiedDiff(f.path, f.before, f.content ?? ""),
+          diff: unifiedDiff(f.path, f.before, f.content),
         })),
         ...(extra?.org !== undefined && { org: extra.org }),
       };

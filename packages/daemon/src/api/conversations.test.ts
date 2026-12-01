@@ -138,6 +138,57 @@ describe("5.8 の10・D-103：会話の相手の一覧（GET /conversations/dire
   });
 });
 
+describe("5.8 の10・D-154：Claude へのログインがないときは、動かせないと返す", () => {
+  let noLogin: TestDaemon;
+  beforeAll(async () => {
+    noLogin = await startTestDaemon({
+      fake: fakeStartRun(),
+      company: { transform: withLaterPhaseMembers },
+      daemon: {
+        drivers: { vm: unusedVmDriver, none: unusedNoneDriver },
+        // ログインのファイルのない場所（AI 社員専用のログインをしていない）
+        claudeLogin: { platform: "linux", configDir: "/nonexistent/aicoop-claude", uid: null },
+      },
+    });
+  });
+  afterAll(async () => {
+    await noLogin.cleanup();
+  });
+
+  it("拒否側：CEO も社員も runnable が false で、理由と準備の画面の段（claude）を返す", async () => {
+    const res = await noLogin.api({ path: "/conversations/directory" });
+    expect(res.status, res.text).toBe(200);
+    const members = res.json.members as {
+      member_id: string;
+      runnable: boolean;
+      message: string | null;
+      setup_step: string | null;
+    }[];
+    const ceo = members.find((m) => m.member_id === "ceo");
+    expect(ceo).toMatchObject({ runnable: false, setup_step: "claude" });
+    expect(ceo?.message).toContain("Claude のログイン");
+    expect(members.find((m) => m.member_id === "dev-implementer")).toMatchObject({
+      runnable: false,
+      setup_step: "claude",
+    });
+
+    const conv = await noLogin.api({
+      method: "POST",
+      path: "/conversations",
+      body: { kind: "direct", member: "ceo" },
+    });
+    expect(conv.status, conv.text).toBe(201);
+    const detail = await noLogin.api({ path: `/conversations/${conv.json.conversation.id}` });
+    expect(detail.json.participants[0]).toMatchObject({ runnable: false, setup_step: "claude" });
+  });
+
+  it("ログインがあれば runnable は true で、setup_step は null", async () => {
+    const res = await t.api({ path: "/conversations/directory" });
+    const ceo = (res.json.members as { member_id: string }[]).find((m) => m.member_id === "ceo");
+    expect(ceo).toMatchObject({ runnable: true, setup_step: null });
+  });
+});
+
 describe("5.17 の2：発言とターン（D-92）", () => {
   it("direct：発言は相手の社員のターン（chat・優先度0・スレッド chat-<会話ID>）になり、目的は発言そのもの", async () => {
     const c = (await create({ kind: "direct", member: "dev-implementer" })).json.conversation;

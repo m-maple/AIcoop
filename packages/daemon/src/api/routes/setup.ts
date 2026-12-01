@@ -8,7 +8,7 @@
  * | `POST /setup/github/repositories` | `{repositories}`：groups.yaml の your-org を書き換える設定の変更（署名を待つ） |
  * | `POST /setup/claude/login-terminal` | WSL2 なら、Windows の側にターミナルの窓を開き、`aicoop login --pause` を動かす（D-105） |
  * | `POST /setup/github/login-terminal` | 同じく `aicoop login --github --pause`（D-106） |
- * | `POST /images/build` / `GET /images/build` | 箱のイメージを作る（同時に1つ）・進み具合 |
+ * | `POST /images/build` / `GET /images/build` | 箱のイメージを作る（同時に1つ。`{group?, claude_version?}`。D-150）・進み具合 |
  *
  * どれも PC のブラウザのセッションだけ（`requireLocalSession`。Bearer は 401、P3 の中継から来たものは 404）。
  * GitHub の資格は、資格の画面と同じ `POST /secrets/changes` で登録する。
@@ -55,7 +55,12 @@ export function setupRoutes(options: SetupRoutesOptions): Hono {
   app.post("/setup/claude/login-terminal", loginTerminal("claude"));
   app.post("/setup/github/login-terminal", loginTerminal("github"));
 
-  app.post("/images/build", (c) => c.json(setup.images.start(), 202));
+  // D-150：本文は空・{}・{ group?, claude_version? }
+  app.post("/images/build", async (c) => {
+    const raw = await c.req.text();
+    const body = raw.trim() === "" ? undefined : await jsonBody(c);
+    return c.json(setup.images.start(body), 202);
+  });
   app.get("/images/build", (c) => c.json({ build: setup.images.current() }));
 
   return withErrors(app, options.logger);

@@ -9,6 +9,7 @@ import { statusLabel, TASK_STATUS_LABELS } from "../lib/labels.ts";
 import { usePending } from "../lib/pending.tsx";
 import { useResource } from "../lib/resource.ts";
 import { hrefOf, type Route, type TalkTarget } from "../lib/router.ts";
+import { SetupHint } from "./SetupHint.tsx";
 import { SafeText } from "./text.tsx";
 import { Badge, TimeText } from "./ui.tsx";
 
@@ -403,6 +404,7 @@ export function DetailsPane({ route }: { route: Route }) {
                     ：<SafeText text={m.message} />
                   </>
                 )}
+                <SetupHint step={m.setup_step} />
               </>
             )}
           </dd>

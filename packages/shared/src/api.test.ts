@@ -63,7 +63,6 @@ describe("5.14 の4の1：設定の画面で扱えるファイルのパス", () 
     "logs/daemon.log",
     "data/groups/dev/work/a.md",
     "state/holds/h_x.bin",
-    "skills/x/SKILL.md",
     ".gitignore",
     "../secrets.json",
     "prompts/../secrets.json",
@@ -86,6 +85,58 @@ describe("5.14 の4の1：設定の画面で扱えるファイルのパス", () 
     "",
     "groups.yaml\n",
   ])("%j は扱わない", (path) => {
+    expect(CONFIG_FILE_PATH_PATTERN.test(path)).toBe(false);
+  });
+});
+
+describe("5.14 の4の1・D-151：スキルとプリセットのパス", () => {
+  it.each([
+    "skills/x/SKILL.md",
+    "skills/code-review/SKILL.md",
+    "skills/code-review/notes.txt",
+    "skills/code-review/config.json",
+    "skills/code-review/rules.yaml",
+    "skills/code-review/scripts/run.py",
+    "skills/code-review/scripts/run.sh",
+    "skills/code-review/lib/a/b.js",
+    "skills/code-review/lib/a/b.test.ts",
+    "skills/c/README_2.md",
+    "host_tools/comfyui/presets/portrait.json",
+    "host_tools/comfyui/presets/Square_1-2.json",
+  ])("%s は扱える", (path) => {
+    expect(CONFIG_FILE_PATH_PATTERN.test(path)).toBe(true);
+  });
+
+  it.each([
+    "skills/SKILL.md",
+    "skills/x",
+    "skills/x/",
+    "skills/X/SKILL.md",
+    "skills/-x/SKILL.md",
+    "skills/x/.hidden.md",
+    "skills/x/.git/config.json",
+    "skills/x/a/b/c/d.md",
+    "skills/x/../y/SKILL.md",
+    "skills/x/./SKILL.md",
+    "skills/x/a.exe",
+    "skills/x/a.png",
+    "skills/x/a.MD",
+    "skills/x/a.md.bak",
+    "skills/x/a",
+    "skills/x/%2e%2e/a.md",
+    "skills\\x\\SKILL.md",
+    "skills/x/a b.md",
+    "skills/x/a\nb.md",
+    "skills/x/SKILL.md\n",
+    `skills/${"a".repeat(65)}/SKILL.md`,
+    "host_tools/comfyui/presets/a.yaml",
+    "host_tools/comfyui/presets/sub/a.json",
+    "host_tools/comfyui/presets/.a.json",
+    "host_tools/comfyui/presets/../../../secrets.json",
+    "host_tools/comfyui/a.json",
+    "host_tools/other/presets/a.json",
+    "host_tools/comfyui/presets/a.json.bak",
+  ])("%j は扱わない（拒否側）", (path) => {
     expect(CONFIG_FILE_PATH_PATTERN.test(path)).toBe(false);
   });
 });

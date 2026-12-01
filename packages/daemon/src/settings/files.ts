@@ -9,8 +9,9 @@
  * - 1つのファイルは `MAX_CONFIG_FILE_BYTES` まで。UTF-8 として読めないものは扱わない
  * - 書くときは、同じフォルダの一時ファイルに書いてから rename で入れ替える
  *
- * 一覧に出すのは 6.1 の yaml、`services/<名前>.yaml`、`prompts/` の下の md だけ。
- * `secrets.json`・`state.db`・`data/`・`runtime/`・`logs/`・`skills/` などは、一覧にも出さず、読み書きもしない。
+ * 一覧に出すのは 6.1 の yaml、`services/<名前>.yaml`、`prompts/` の下の md、`skills/<スキル>/` の下のテキストの
+ * ファイル、`host_tools/comfyui/presets/<名前>.json` だけ（D-151）。
+ * `secrets.json`・`state.db`・`data/`・`runtime/`・`logs/` などは、一覧にも出さず、読み書きもしない。
  */
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -75,7 +76,7 @@ function lstatOrNull(path: string): Stats | null {
 const notAllowed = () =>
   new ConfigFileError(
     "not_allowed",
-    "このファイルは設定の画面では扱えません（6.1 の yaml・services/*.yaml・prompts/ の md だけ）",
+    "このファイルは設定の画面では扱えません（6.1 の yaml・services/*.yaml・prompts/ の md・skills/ のテキストのファイル・ComfyUI のプリセットだけ）",
   );
 const symlink = (path: string) =>
   new ConfigFileError(
@@ -174,6 +175,17 @@ function entries(dir: string): Dirent[] {
   );
 }
 
+/** home の下のフォルダが、途中にリンクなしで、ふつうのフォルダとしてあるか */
+function resolvesToDirectory(home: string, segments: readonly string[]): boolean {
+  let current = home;
+  for (const segment of segments) {
+    current = join(current, segment);
+    const stat = lstatOrNull(current);
+    if (stat === null || !stat.isDirectory()) return false;
+  }
+  return true;
+}
+
 function view(home: string, path: string): ConfigFileView | null {
   if (!isConfigFilePath(path)) return null;
   try {
@@ -202,15 +214,26 @@ export function listConfigFiles(home: string): ConfigFileView[] {
   for (const e of entries(join(home, "services"))) {
     if (e.isFile()) push(`services/${e.name}`);
   }
-  const walk = (dir: string, prefix: string, depth: number) => {
+  // フォルダを下へ（シンボリックリンクのフォルダは isDirectory にならないので入らない）
+  const walk = (dir: string, prefix: string, depth: number, maxDepth: number) => {
     for (const e of entries(dir)) {
       if (e.isFile()) push(`${prefix}${e.name}`);
-      else if (e.isDirectory() && depth < 2)
-        walk(join(dir, e.name), `${prefix}${e.name}/`, depth + 1);
+      else if (e.isDirectory() && depth < maxDepth)
+        walk(join(dir, e.name), `${prefix}${e.name}/`, depth + 1, maxDepth);
     }
   };
-  const prompts = entries(join(home, "prompts"));
-  if (prompts.length > 0) walk(join(home, "prompts"), "prompts/", 0);
+  walk(join(home, "prompts"), "prompts/", 0, 2);
+  // D-151：スキルのフォルダの下（フォルダは2段まで）
+  for (const e of entries(join(home, "skills"))) {
+    if (e.isDirectory()) walk(join(home, "skills", e.name), `skills/${e.name}/`, 0, 2);
+  }
+  // D-151：ComfyUI のプリセット
+  const presets = join(home, "host_tools", "comfyui", "presets");
+  if (resolvesToDirectory(home, ["host_tools", "comfyui", "presets"])) {
+    for (const e of entries(presets)) {
+      if (e.isFile()) push(`host_tools/comfyui/presets/${e.name}`);
+    }
+  }
   return out;
 }
 

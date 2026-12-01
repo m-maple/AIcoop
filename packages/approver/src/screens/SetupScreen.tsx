@@ -13,9 +13,12 @@
  */
 import {
   type ApprovalAssertResponse,
+  CLAUDE_VERSION_PATTERN,
   type CreateConfigChangeResponse,
   type CreateSecretChangeResponse,
+  type ImageBuildRequest,
   type ImageBuildView,
+  type ImageGroupView,
   isRepositoryPattern,
   type LoginTerminalResponse,
   MAX_COMPANY_NAME_CHARS,
@@ -159,7 +162,7 @@ export function SetupScreen() {
             <GitHubForms data={data} onSaved={reload} />
           </Step>
           <Step n={4} id="image" data={data}>
-            <ImageBuild initial={data.image_build} onFinished={reload} />
+            <ImageBuild initial={data.image_build} groups={data.image_groups} onFinished={reload} />
           </Step>
           {data.others.length > 0 && (
             <section aria-labelledby="setup-others-heading">
@@ -820,16 +823,26 @@ function RepositoriesForm({
 /** 画面に出すログの行の数 */
 const SHOWN_LINES = 30;
 
+/** 「作るイメージ」の既定（ベースと、packages のある部署のすべて。D-150） */
+const ALL_GROUPS = "";
+
 function ImageBuild({
   initial,
+  groups,
   onFinished,
 }: {
   readonly initial: ImageBuildView | null;
+  readonly groups: readonly ImageGroupView[];
   readonly onFinished: () => void;
 }) {
   const app = useApp();
   const [started, setStarted] = useState<ImageBuildView | null>(null);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
+  const [group, setGroup] = useState(ALL_GROUPS);
+  const [version, setVersion] = useState("");
+  const [versionError, setVersionError] = useState<string | null>(null);
+  const groupId = useId();
+  const versionId = useId();
   const [busy, setBusy] = useState(false);
   const running = (started ?? initial)?.state === "running";
   const lastState = useRef<ImageBuildView["state"] | null>(null);
@@ -847,10 +860,21 @@ function ImageBuild({
   const build = progress.data ?? started ?? initial;
 
   const start = async () => {
+    // D-150：版は 2.1.3 の形だけ（空なら最新）。部署は一覧から選んだものだけ
+    const v = version.trim();
+    if (v !== "" && v !== "latest" && !CLAUDE_VERSION_PATTERN.test(v)) {
+      setVersionError("Claude Code の版は 2.1.3 のように書いてください（空なら最新）");
+      return;
+    }
+    setVersionError(null);
+    const req: ImageBuildRequest = {
+      ...(group !== ALL_GROUPS && groups.some((g) => g.id === group) && { group }),
+      ...(v !== "" && v !== "latest" && { claude_version: v }),
+    };
     setBusy(true);
     setFailure(null);
     try {
-      const view = await app.api.startImageBuild();
+      const view = await app.api.startImageBuild(req);
       lastState.current = view.state;
       setStarted(view);
     } catch (e) {
@@ -866,6 +890,44 @@ function ImageBuild({
         AI 社員が仕事をする箱（vm）の中身を作ります（<code>aicoop image build</code>{" "}
         と同じこと。数分かかります）。部署の packages を変えたときも、作り直します。
       </p>
+      <div className="field">
+        <label htmlFor={groupId}>作るイメージ</label>
+        <select
+          id={groupId}
+          value={group}
+          disabled={busy || build?.state === "running"}
+          onChange={(e) => setGroup(e.target.value)}
+        >
+          <option value={ALL_GROUPS}>ベースと、packages のある部署のすべて</option>
+          {groups.map((g) => (
+            <option key={g.id} value={g.id}>
+              {g.name}（{g.id}。{g.packages.join("・")}）
+            </option>
+          ))}
+        </select>
+        <p className="muted small">
+          部署の packages を変えたときは、その部署だけを作り直せます（
+          <code>aicoop image build --group</code> と同じ）。
+        </p>
+      </div>
+      <div className="field">
+        <label htmlFor={versionId}>Claude Code の版（空なら最新）</label>
+        <input
+          id={versionId}
+          type="text"
+          value={version}
+          placeholder="例：2.1.3"
+          spellCheck={false}
+          autoComplete="off"
+          disabled={busy || build?.state === "running"}
+          onChange={(e) => setVersion(e.target.value)}
+        />
+      </div>
+      {versionError !== null && (
+        <p className="notice notice-error" role="alert">
+          {versionError}
+        </p>
+      )}
       <button
         type="button"
         className="button-primary"

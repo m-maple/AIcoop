@@ -106,17 +106,17 @@ function formatLine(op: Op): string {
 }
 
 /**
- * unified diff。`before` が null なら新しいファイル（`--- /dev/null`）。
- * 中身が同じなら、見出しの2行だけ
+ * unified diff。`before` が null なら新しいファイル（`--- /dev/null`）、`after` が null なら消すファイル
+ * （`+++ /dev/null`。D-152）。中身が同じなら、見出しの2行だけ
  */
-export function unifiedDiff(path: string, before: string | null, after: string): string {
+export function unifiedDiff(path: string, before: string | null, after: string | null): string {
   const a = splitLines(before ?? "");
-  const b = splitLines(after);
+  const b = splitLines(after ?? "");
   const ops = myers(a, b) ?? [
     ...a.map((line): Op => ({ kind: "-", line })),
     ...b.map((line): Op => ({ kind: "+", line })),
   ];
-  let out = `--- ${before === null ? "/dev/null" : `a/${path}`}\n+++ b/${path}\n`;
+  let out = `--- ${before === null ? "/dev/null" : `a/${path}`}\n+++ ${after === null ? "/dev/null" : `b/${path}`}\n`;
 
   const changed: number[] = [];
   ops.forEach((op, i) => {

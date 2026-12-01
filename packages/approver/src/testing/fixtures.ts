@@ -364,6 +364,7 @@ export const DIRECTORY: ConversationDirectoryResponse = {
       ceo: true,
       runnable: true,
       message: null,
+      setup_step: null,
       permissions: [],
     },
     {
@@ -376,6 +377,7 @@ export const DIRECTORY: ConversationDirectoryResponse = {
       ceo: false,
       runnable: false,
       message: "vm の箱を動かせません（KVM がありません）",
+      setup_step: null,
       permissions: [],
     },
     {
@@ -388,6 +390,7 @@ export const DIRECTORY: ConversationDirectoryResponse = {
       ceo: false,
       runnable: true,
       message: null,
+      setup_step: null,
       permissions: [
         { op: "github.repo.read", mode: "allow" },
         { op: "github.git.push", mode: "allow" },
@@ -404,6 +407,7 @@ export const DIRECTORY: ConversationDirectoryResponse = {
       ceo: false,
       runnable: true,
       message: null,
+      setup_step: null,
       permissions: [{ op: "github.repo.read", mode: "allow" }],
     },
     {
@@ -416,6 +420,7 @@ export const DIRECTORY: ConversationDirectoryResponse = {
       ceo: false,
       runnable: true,
       message: null,
+      setup_step: null,
       permissions: [{ op: "web.read", mode: "allow" }],
     },
   ],
@@ -434,6 +439,7 @@ export function participant(memberId: string): ConversationParticipantView {
     intake: memberId === "dev-implementer",
     runnable: m.runnable,
     message: m.message,
+    setup_step: m.setup_step,
   };
 }
 
