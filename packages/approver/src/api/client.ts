@@ -15,6 +15,7 @@ import type {
   ApprovalIntentRequest,
   ApprovalIntentResponse,
   AskCeoResponse,
+  AuditVerifyResponse,
   CancelTaskResponse,
   CeoMessageRequest,
   CeoMessageResponse,
@@ -85,6 +86,7 @@ import type {
   StatusResponse,
   StopConversationRequest,
   StopConversationResponse,
+  TaskLogResponse,
   UsageResponse,
 } from "@aicoop/shared/api";
 import type { TaskStatus } from "../lib/labels.ts";
@@ -242,6 +244,9 @@ export function createApiClient(options: ApiClientOptions = {}) {
     listTasks: (opts: { statuses?: readonly TaskStatus[]; limit?: number } = {}) =>
       get<ListTasksResponse>(`/tasks${query({ status: opts.statuses, limit: opts.limit })}`),
     getTask: (id: string) => get<GetTaskResponse>(`/tasks/${seg(id)}`),
+    // 5.16 の4・D-141：実行の記録（aicoop logs と同じ整形）。after は受け取った行の数
+    taskLog: (id: string, after: number) =>
+      get<TaskLogResponse>(`/tasks/${seg(id)}/log${query({ after })}`),
     createTask: (req: CreateTaskRequest) => post<CreateTaskResponse>("/tasks", req),
     cancelTask: (id: string) => post<CancelTaskResponse>(`/tasks/${seg(id)}/cancel`),
     // 5.8 の7・D-34：CEOに聞いて自動で進める
@@ -316,6 +321,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
     usage: () => get<UsageResponse>("/usage"),
     audit: (opts: { after: number; limit: number }) =>
       get<ListAuditResponse>(`/audit${query({ after: opts.after, limit: opts.limit })}`),
+    // 5.16 の5・D-143：監査ログのつながりを確かめる
+    verifyAudit: () => post<AuditVerifyResponse>("/audit/verify", {}),
     devices: () => get<ListDevicesResponse>("/devices"),
     revokeDevice: (id: string) => post<RevokeDeviceResponse>(`/devices/${seg(id)}/revoke`),
 

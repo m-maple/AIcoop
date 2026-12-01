@@ -284,6 +284,9 @@ describe("5.8 の2（P3：スマホ）・D-37：中継を通した端末の登�
 
   it("スマホはパスキーでログインしてから API を使う。ログインの前は 401", async () => {
     expect((await mobile.get("/status")).status).toBe(401);
+    // 5.16 の4・5・D-69 拒否：実行の記録・監査ログの確かめも、ログインの前は 401
+    expect((await mobile.get("/tasks/t_01ARZ3NDEKTSV4RRFFQ69G5FAV/log")).status).toBe(401);
+    expect((await mobile.post("/audit/verify", {})).status).toBe(401);
     const login = await mobile.login();
     expect(login.status, JSON.stringify(login.json)).toBe(200);
     expect(login.json.device.kind).toBe("phone");
@@ -349,6 +352,24 @@ describe("5.8 の2（P3：スマホ）・D-37：中継を通した端末の登�
     }
     expect((await mobile.get("/status")).status).toBe(200);
     expect((await api({ path: "/status" })).status).toBe(200);
+  });
+
+  it("5.16 の4・5・D-69：スマホ（中継）からも、実行の記録を読み、監査ログのつながりを確かめられる（読むだけ）", async () => {
+    const created = await api({
+      method: "POST",
+      path: "/tasks",
+      body: { member: "dev-implementer", purpose: "記録を読む", done_when: "読めた" },
+    });
+    expect(created.status, created.text).toBe(201);
+    const log = await mobile.get(`/tasks/${created.json.task.id}/log`);
+    expect(log.status).toBe(200);
+    expect(Array.isArray(log.json.lines)).toBe(true);
+    expect(typeof log.json.next).toBe("number");
+    const verified = await mobile.post("/audit/verify", {});
+    expect(verified.status).toBe(200);
+    expect(verified.json.ok).toBe(true);
+    // 後のテストに持ち越さない（もう終わっていれば 409 で、それでよい）
+    await api({ method: "POST", path: `/tasks/${created.json.task.id}/cancel` });
   });
 
   it("5.17 の7・D-93 拒否：スマホ（中継）からは会話の道は道がないもの（404）で、会話は作られない", async () => {
