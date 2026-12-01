@@ -63,6 +63,7 @@ import type {
   LogoutResponse,
   MemoryChangeResponse,
   MeResponse,
+  OrgCronPreviewResponse,
   OrgProposalStatus,
   OrgProposalView,
   OrgResponse,
@@ -277,6 +278,9 @@ export function createApiClient(options: ApiClientOptions = {}) {
     listOrgProposals: (statuses?: readonly OrgProposalStatus[]) =>
       get<ListOrgProposalsResponse>(`/org/proposals${query({ status: statuses })}`),
     getOrgProposal: (id: string) => get<OrgProposalView>(`/org/proposals/${seg(id)}`),
+    /** cron 式の次の3回の時刻（D-132） */
+    orgCronPreview: (schedule: string) =>
+      get<OrgCronPreviewResponse>(`/org/cron${query({ schedule })}`),
 
     // ---- 保留・一時権限・承認（5.7、5.8 の3） ----
     listHolds: (statuses?: readonly HoldStatus[]) =>

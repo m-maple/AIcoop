@@ -339,6 +339,20 @@ export function mockOrgFetch(method: string, path: string, url: URL): Response |
       proposals: store.proposals.filter((p) => wanted === undefined || wanted.includes(p.status)),
     });
   }
+  // D-132：cron の次の3回（モックは5項目かどうかだけを見て、明日から3日の 9:00 を返す）
+  if (method === "GET" && path === "/org/cron") {
+    const schedule = url.searchParams.get("schedule") ?? "";
+    if (schedule.trim().split(/\s+/).length !== 5) {
+      return json(200, { ok: false, timezone: "Asia/Tokyo", error: "項目が5個ではありません" });
+    }
+    const day = 24 * 3600_000;
+    const base = Math.floor(Date.now() / day) * day;
+    return json(200, {
+      ok: true,
+      timezone: "Asia/Tokyo",
+      next_runs: [1, 2, 3].map((n) => new Date(base + n * day).toISOString()),
+    });
+  }
   const one = /^\/org\/proposals\/(o_[0-9A-Z]+)$/.exec(path);
   if (method === "GET" && one !== null) {
     const p = store.proposals.find((x) => x.id === one[1]);

@@ -1,8 +1,9 @@
 /**
  * 5.8 の4 (13)・5.15：組織の画面（D-117）と、CEO の組織の提案の詳細（D-116 のカード）。
  *
- * - 組織図（部署ごとに社員と有効な許可・警告）、役職、トリガー（読むだけ）、承認を待つ提案・最近決めた提案
- * - オーナーのフォーム（D-118）：`POST /org/changes` で設定の変更を作り、組織の要約と差分を見て承認する
+ * - 組織図（部署ごとに社員と有効な許可・警告）、役職、トリガー、承認を待つ提案・最近決めた提案
+ * - オーナーのフォーム（D-118・D-134）：社員・部長・部署・役職・トリガー。`POST /org/changes` で設定の変更を作り、
+ *   組織の要約と差分を見て承認する
  * - PC のブラウザだけ（`GET /org` などは中継から 404）。スマホでは API を呼ばずに、そう出す
  */
 import type {
@@ -11,8 +12,9 @@ import type {
   OrgChange,
   OrgMemberView,
   OrgResponse,
+  OrgTriggerView,
 } from "@aicoop/shared/api";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
 import { ConfigChangeReview } from "../components/ChangeReview.tsx";
 import { IssueList } from "../components/IssueList.tsx";
@@ -28,6 +30,7 @@ import {
   permissionItemText,
   proposalStatusAt,
   TAG_LABELS,
+  TRIGGER_TYPE_LABELS,
 } from "../lib/org.ts";
 import { usePending } from "../lib/pending.tsx";
 import { useNow } from "../lib/polling.ts";
@@ -42,6 +45,7 @@ import {
   RoleForm,
   UpdateMemberForm,
 } from "./OrgForms.tsx";
+import { ManagerHireForm, ManagerUpdateForm, TriggerForm } from "./OrgMoreForms.tsx";
 
 function PcOnly() {
   return (
@@ -52,9 +56,9 @@ function PcOnly() {
   );
 }
 
-/** 部長・CEO・人間の社員は、オーナーのフォームでも変えない（部長はまだ。5.15 の7の8） */
+/** CEO・人間の社員は、オーナーのフォームでも変えない。部長は扱える（D-128） */
 function formsFor(m: OrgMemberView): boolean {
-  return m.owner_can_change && m.kind === "ai" && m.role !== "manager" && m.role !== "ceo";
+  return m.owner_can_change && m.kind === "ai" && m.role !== "ceo";
 }
 
 function MemberRow({
@@ -74,7 +78,7 @@ function MemberRow({
       : m.role === "ceo"
         ? "CEO（組織の変更では扱いません）"
         : m.role === "manager"
-          ? "部長（雇う・解雇・担当の変更は、設定の画面で）"
+          ? `部長（担当：${m.manages ?? "なし"}）`
           : null;
   return (
     <li className="org-member">
@@ -130,7 +134,7 @@ function MemberRow({
               className="button-small"
               onClick={() => onForm({ kind: "update", member: m.id })}
             >
-              変える・異動する…
+              {m.role === "manager" ? "名前・担当を変える…" : "変える・異動する…"}
             </button>
             <button
               type="button"
@@ -158,6 +162,9 @@ function OrgChart({ org, onForm }: { org: OrgResponse; onForm: (f: OrgForm) => v
         </button>
         <button type="button" onClick={() => onForm({ kind: "hire" })}>
           ＋ 社員を雇う…
+        </button>
+        <button type="button" onClick={() => onForm({ kind: "manager_hire" })}>
+          ＋ 部長を雇う…
         </button>
       </p>
       <div className="org-groups">
@@ -210,7 +217,11 @@ function OrgChart({ org, onForm }: { org: OrgResponse; onForm: (f: OrgForm) => v
                     className="button-small"
                     onClick={() => onForm({ kind: "group", group: g.id })}
                   >
-                    {g.protected ? "名前を変える…" : "部署を変える…"}
+                    {g.protected
+                      ? g.id === "executives"
+                        ? "名前・メモリを変える…"
+                        : "名前を変える…"
+                      : "部署を変える…"}
                   </button>
                   {!g.protected && (
                     <button
@@ -288,7 +299,7 @@ function Roles({ org, onForm }: { org: OrgResponse; onForm: (f: OrgForm) => void
                     className="button-small"
                     onClick={() => onForm({ kind: "role", role: r.id })}
                   >
-                    {r.protected ? "名前を変える…" : "変える…"}
+                    {r.protected ? "名前・モデルを変える…" : "変える…"}
                   </button>
                 )}
                 {!r.protected && (
@@ -309,24 +320,101 @@ function Roles({ org, onForm }: { org: OrgResponse; onForm: (f: OrgForm) => void
   );
 }
 
-function Triggers({ org }: { org: OrgResponse }) {
+function triggerWhen(t: OrgTriggerView): string {
+  if (t.type === "cron") return `時刻 ${t.schedule ?? ""}`;
+  if (t.type === "github") return `イベント ${(t.events ?? []).join("・")}`;
+  return "保留の結果が出たとき";
+}
+
+function Triggers({
+  org,
+  busy,
+  onForm,
+  onToggle,
+}: {
+  org: OrgResponse;
+  busy: boolean;
+  onForm: (f: OrgForm) => void;
+  onToggle: (t: OrgTriggerView) => void;
+}) {
+  const member = (id: string) => org.members.find((m) => m.id === id);
   return (
     <section className="section" aria-labelledby="org-triggers-heading">
       <h2 id="org-triggers-heading">トリガー</h2>
-      <p className="muted small">
-        トリガーは、この画面ではまだ変えられません。<a href="#/settings">設定の画面</a>で
-        triggers.yaml を直してください。
+      <p className="org-actions">
+        <button type="button" onClick={() => onForm({ kind: "trigger", trigger: null })}>
+          ＋ トリガーを作る…
+        </button>
       </p>
+      {!org.catalog.relay_configured && org.triggers.some((t) => t.type === "github") && (
+        <p className="notice notice-warn">
+          <span aria-hidden="true">⚠ </span>
+          中継（aicoop.yaml の relay.url）がないので、GitHub のトリガーは動きません。
+        </p>
+      )}
       {org.triggers.length === 0 ? (
         <p className="muted">トリガーはありません。</p>
       ) : (
-        <ul>
-          {org.triggers.map((t) => (
-            <li key={t.id}>
-              <code>{t.id}</code>（{t.type}）→ 社員 {t.member}
-              {t.enabled ? "" : "・止めています"}
-            </li>
-          ))}
+        <ul className="org-triggers">
+          {org.triggers.map((t) => {
+            const m = member(t.member);
+            return (
+              <li key={t.id} className="card" aria-label={`トリガー ${t.id}`}>
+                <p>
+                  <code>{t.id}</code>{" "}
+                  <span className="small">
+                    {TRIGGER_TYPE_LABELS[t.type] ?? t.type}・{triggerWhen(t)} → 社員{" "}
+                    {m !== undefined ? <SafeText text={m.name} /> : t.member}
+                  </span>{" "}
+                  {t.enabled ? (
+                    <span className="badge tone-ok">有効</span>
+                  ) : (
+                    <span className="badge tone-muted">止めています</span>
+                  )}
+                </p>
+                {t.task !== undefined && (
+                  <p className="small">
+                    目的：
+                    <SafeText text={Array.from(t.task.purpose).slice(0, 120).join("")} />
+                  </p>
+                )}
+                {t.next_runs !== undefined && t.next_runs.length > 0 && (
+                  <p className="small muted">
+                    次に動く時刻：
+                    {t.next_runs
+                      .map((x) =>
+                        new Date(x).toLocaleString("ja-JP", { timeZone: org.catalog.timezone }),
+                      )
+                      .join("、")}
+                  </p>
+                )}
+                <p className="org-actions">
+                  <button
+                    type="button"
+                    className="button-small"
+                    disabled={busy}
+                    onClick={() => onToggle(t)}
+                  >
+                    {t.enabled ? "止める…" : "有効にする…"}
+                  </button>
+                  <button
+                    type="button"
+                    className="button-small"
+                    onClick={() => onForm({ kind: "trigger", trigger: t.id })}
+                  >
+                    変える…
+                  </button>
+                  <button
+                    type="button"
+                    className="button-small button-danger"
+                    onClick={() => onForm({ kind: "trigger_delete", trigger: t.id })}
+                  >
+                    消す…
+                  </button>
+                </p>
+              </li>
+            );
+          })}
         </ul>
       )}
     </section>
@@ -402,8 +490,15 @@ function ChangeCheck({
   change: CreateConfigChangeResponse;
   onSettled: (r: ApprovalAssertResponse | null) => void;
 }) {
+  const ref = useRef<HTMLElement>(null);
+  // 一覧のボタン（トリガーの「止める…」など）から作っても、上に出る確かめが見えるようにする
+  useEffect(() => {
+    // 押したボタンが押せなくなる（busy）などの描き直しのあとで動かす
+    const timer = setTimeout(() => ref.current?.scrollIntoView?.({ block: "start" }), 50);
+    return () => clearTimeout(timer);
+  }, []);
   return (
-    <section className="card org-review" aria-label="変更の確かめ">
+    <section ref={ref} className="card org-review" aria-label="変更の確かめ">
       <h2>変更の確かめ</h2>
       {change.summary.org !== undefined && <OrgSummaryView summary={change.summary.org} />}
       <ConfigChangeReview
@@ -417,11 +512,17 @@ function ChangeCheck({
   );
 }
 
+/** 消せない理由になる参照（5.15 の7の5）。最後の判定は daemon */
 function usedBy(org: OrgResponse, kind: "group" | "role", id: string): string[] {
   const out: string[] = [];
-  for (const m of org.members) {
-    if (kind === "group" ? m.group === id || m.manages === id : m.role === id) {
-      out.push(`社員 ${m.name}（${m.id}）`);
+  const users = org.members.filter((m) =>
+    kind === "group" ? m.group === id || m.manages === id : m.role === id,
+  );
+  for (const m of users) out.push(`社員 ${m.name}（${m.id}）`);
+  const members = org.members.filter((m) => (kind === "group" ? m.group === id : m.role === id));
+  for (const t of org.triggers) {
+    if (members.some((m) => m.id === t.member)) {
+      out.push(`トリガー ${t.id}（社員 ${t.member} を使う）`);
     }
   }
   if (kind === "group") {
@@ -430,6 +531,26 @@ function usedBy(org: OrgResponse, kind: "group" | "role", id: string): string[] 
     }
   }
   return out;
+}
+
+/** 消しても止めないが、知らせておくこと（部署の部屋の会話。D-130） */
+function deleteNotes(org: OrgResponse, id: string): string[] {
+  const rooms = org.groups.find((g) => g.id === id)?.rooms ?? 0;
+  return rooms > 0
+    ? [`部署の部屋の会話（${rooms}件）は残り、相手のいない会話になります。会話の画面で消せます。`]
+    : [];
+}
+
+/** 箱のイメージの作り直しの案内（D-133） */
+function ImageRebuild({ groups }: { readonly groups: readonly string[] | undefined }) {
+  if (groups === undefined || groups.length === 0) return null;
+  return (
+    <p className="notice notice-warn">
+      <span aria-hidden="true">⚠ </span>
+      部署 {groups.join("・")} の箱のパッケージが変わります。保存したら、
+      <a href="#/setup">準備の画面</a>で、この部署の箱のイメージを作り直してください。
+    </p>
+  );
 }
 
 export function OrgScreen() {
@@ -447,18 +568,21 @@ function OrgScreenPc() {
   const [error, setError] = useState<ApiFailure | null>(null);
   const [change, setChange] = useState<CreateConfigChangeResponse | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
+  const [rebuild, setRebuild] = useState<readonly string[] | undefined>(undefined);
 
   const open = (f: OrgForm) => {
     setForm(f);
     setChange(null);
     setError(null);
     setSaved(null);
+    setRebuild(undefined);
   };
 
   const submit = async (c: OrgChange) => {
     setBusy(true);
     setError(null);
     try {
+      setSaved(null);
       setChange(await app.api.createOrgChange({ changes: [c] }));
       setForm(null);
     } catch (e) {
@@ -488,7 +612,14 @@ function OrgScreenPc() {
         break;
       case "update": {
         const m = member(form.member);
-        if (m !== undefined) formView = <UpdateMemberForm {...props} member={m} />;
+        if (m !== undefined) {
+          formView =
+            m.role === "manager" ? (
+              <ManagerUpdateForm {...props} member={m} />
+            ) : (
+              <UpdateMemberForm {...props} member={m} />
+            );
+        }
         break;
       }
       case "fire": {
@@ -520,6 +651,7 @@ function OrgScreenPc() {
             what="group"
             id={form.group}
             usedBy={usedBy(data, "group", form.group)}
+            notes={deleteNotes(data, form.group)}
             busy={busy}
             onSubmit={(c) => void submit(c)}
             onCancel={() => setForm(null)}
@@ -532,6 +664,31 @@ function OrgScreenPc() {
             what="role"
             id={form.role}
             usedBy={usedBy(data, "role", form.role)}
+            busy={busy}
+            onSubmit={(c) => void submit(c)}
+            onCancel={() => setForm(null)}
+          />
+        );
+        break;
+      case "manager_hire":
+        formView = <ManagerHireForm {...props} />;
+        break;
+      case "trigger":
+        formView = (
+          <TriggerForm
+            key={form.trigger ?? "new"}
+            {...props}
+            trigger={data.triggers.find((t) => t.id === form.trigger) ?? null}
+            cronPreview={app.api.orgCronPreview}
+          />
+        );
+        break;
+      case "trigger_delete":
+        formView = (
+          <DeleteForm
+            what="trigger"
+            id={form.trigger}
+            usedBy={[]}
             busy={busy}
             onSubmit={(c) => void submit(c)}
             onCancel={() => setForm(null)}
@@ -554,10 +711,13 @@ function OrgScreenPc() {
       {data === undefined && org.error === undefined && <Loading what="組織" />}
       <Proposals />
       {saved !== null && (
-        <p className="notice notice-ok" role="status">
-          <span aria-hidden="true">✓ </span>
-          {saved}
-        </p>
+        <>
+          <p className="notice notice-ok" role="status">
+            <span aria-hidden="true">✓ </span>
+            {saved}
+          </p>
+          <ImageRebuild groups={rebuild} />
+        </>
       )}
       {formView}
       {error !== null && <ErrorBox error={error} title="変更を作れませんでした" />}
@@ -570,6 +730,7 @@ function OrgScreenPc() {
             void pending.orgProposals.reload();
             if (r !== null && r.subject_status === "applied") {
               setSaved("保存しました。組織図を読み直しました。");
+              setRebuild(change.summary.org?.image_rebuild);
             }
           }}
         />
@@ -578,7 +739,16 @@ function OrgScreenPc() {
         <>
           <OrgChart org={data} onForm={open} />
           <Roles org={data} onForm={open} />
-          <Triggers org={data} />
+          <Triggers
+            org={data}
+            busy={busy}
+            onForm={open}
+            onToggle={(t) => {
+              setForm(null);
+              setRebuild(undefined);
+              void submit({ type: "trigger_update", trigger: t.id, enabled: !t.enabled });
+            }}
+          />
         </>
       )}
     </>
