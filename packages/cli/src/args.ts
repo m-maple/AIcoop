@@ -26,6 +26,8 @@ export interface PositionalSpec {
   readonly name: string;
   readonly required: boolean;
   readonly description: string;
+  /** 最後の引数だけ：いくつも並べられる（`aicoop chat rm <会話ID>...`） */
+  readonly variadic?: boolean;
 }
 
 export interface ArgSpec {
@@ -125,7 +127,7 @@ export function parseCommandArgs(
       helpFor,
     ]);
   }
-  if (positionals.length > spec.positionals.length) {
+  if (spec.positionals.at(-1)?.variadic !== true && positionals.length > spec.positionals.length) {
     const extra = positionals.slice(spec.positionals.length);
     throw new UsageError(`余分な引数があります：${extra.join(" ")}`, [QUOTE_HINT, helpFor]);
   }

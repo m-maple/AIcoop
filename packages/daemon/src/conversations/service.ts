@@ -29,6 +29,8 @@ import {
   type ConversationTurnView,
   type ConversationView,
   type CreateConversationRequest,
+  type DeleteConversationsRequest,
+  type DeleteConversationsResponse,
   type GetConversationResponse,
   type ListConversationMessagesResponse,
   type OrgProposalView,
@@ -39,6 +41,7 @@ import {
   type StopConversationResponse,
 } from "@aicoop/shared/api";
 import type { Logger } from "pino";
+import { appendAudit } from "../db/audit.ts";
 import {
   activeConversationTurns,
   addConversationAssignment,
@@ -55,6 +58,7 @@ import {
   countConversations,
   countWakesAfter,
   createConversation,
+  deleteConversationRecords,
   getConversation,
   getConversationAssignment,
   getConversationMessage,
@@ -83,6 +87,7 @@ import {
 } from "../db/tasks.ts";
 import type { ChatRunEvent, RunHandle } from "../run/types.ts";
 import type { RunnableCheck } from "../triggers/runnable.ts";
+import { removeSessionFiles } from "./session-files.ts";
 import { cleanDisplayText, oneLine, plainText, truncateChars } from "./text.ts";
 
 /** 会話のターンの完了の条件（決まった文。5.17 の2・D-92） */
@@ -122,6 +127,11 @@ export interface ConversationServiceOptions {
   /** タスクを作ったあと（順番待ちを見直す） */
   taskCreated(): void;
   handleFor(taskId: string): RunHandle | undefined;
+  /**
+   * 社員のホーム（`data/members/<member>/home`）。会話を消すときに、そのセッションのファイルを消す
+   * （D-165）。なければファイルは消さない（state.db の行だけ）
+   */
+  memberHome?(memberId: string): string;
 }
 
 /** SSE のつなぎ（1本） */
@@ -193,13 +203,25 @@ export interface ConversationService {
   syncAssignments(): void;
   /** 5.17 の12・D-124：オーナーが見た最後の発言を進める */
   seen(id: string, req: SeenConversationRequest): SeenConversationResponse;
+  /**
+   * 5.17 の13・D-165〜D-167：会話を消す。終わっていないターンを止めてから、全部を1つのトランザクションで消し、
+   * 会話ごとに監査ログ `conversation.delete` を書く。知らない ID は 404、止めきれなければ 409（どちらも何も消さない）
+   */
+  deleteMany(
+    req: DeleteConversationsRequest,
+    actor: AuditActor,
+  ): Promise<DeleteConversationsResponse>;
   /** つないでいる SSE の数（テスト・状態の表示） */
   streams(): number;
   /** 止めるとき：つなぎをすべて閉じる */
   close(): void;
 }
 
-export function toConversationView(db: StateDb, c: Conversation): ConversationView {
+export function toConversationView(
+  db: StateDb,
+  c: Conversation,
+  config: CompanyConfig,
+): ConversationView {
   return {
     id: c.id,
     kind: c.kind,
@@ -211,7 +233,19 @@ export function toConversationView(db: StateDb, c: Conversation): ConversationVi
     last_message_at: c.lastMessageAt,
     active_turns: activeConversationTurns(db, c.id).length,
     ...unreadOf(db, c),
+    orphaned: isOrphaned(c, config),
   };
+}
+
+/**
+ * D-168：相手がいない会話（direct の社員が members.yaml にいない、room の部署が groups.yaml にない）。
+ * 社員は、いても動かせない（人間・この制御サーバーで動かせない）ことがあるが、それは orphaned にしない
+ */
+export function isOrphaned(c: Conversation, config: CompanyConfig): boolean {
+  if (c.kind === "direct") {
+    return c.memberId === null || !Object.hasOwn(config.members, c.memberId);
+  }
+  return c.groupId === null || !Object.hasOwn(config.groups, c.groupId);
 }
 
 /** D-124：最後の発言と、未読か（最後の発言がオーナーのものでなく、見た発言より後） */
@@ -299,6 +333,29 @@ function checkTitle(title: unknown): string | undefined {
     );
   }
   return title;
+}
+
+/** D-167：`POST /conversations/delete` の本文（`{ ids }`、1〜100個の会話の ID、重複なし） */
+export function checkDeleteIds(req: unknown): string[] {
+  if (typeof req !== "object" || req === null || Array.isArray(req)) {
+    throw invalid("本文は { ids } にしてください");
+  }
+  const r = req as Record<string, unknown>;
+  const unknown = Object.keys(r).filter((k) => k !== "ids");
+  if (unknown.length > 0) throw invalid("書けるのは ids（消す会話の ID の並び）だけです");
+  const max = CONVERSATION_LIMITS.deleteIds;
+  if (!Array.isArray(r.ids) || r.ids.length === 0 || r.ids.length > max) {
+    throw invalid(`ids は、消す会話の ID を1〜${max}個並べてください`);
+  }
+  const ids: string[] = [];
+  for (const id of r.ids) {
+    if (typeof id !== "string" || !isId(id, "conversation")) {
+      throw invalid("ids には会話の ID（v_...）だけを書いてください");
+    }
+    if (ids.includes(id)) throw invalid(`同じ会話の ID が2回あります：${id}`);
+    ids.push(id);
+  }
+  return ids;
 }
 
 const STATUS_TEXT: Readonly<Partial<Record<TaskStatus, string>>> = {
@@ -549,7 +606,7 @@ export function createConversationService(
       throw new ConversationError(
         409,
         "invalid_state",
-        `会話は ${CONVERSATION_LIMITS.conversations} までです（会話を消す道は、まだありません）`,
+        `会話は ${CONVERSATION_LIMITS.conversations} までです。要らない会話を消してから作ってください`,
       );
     }
   };
@@ -769,9 +826,59 @@ export function createConversationService(
     return created;
   };
 
+  /**
+   * 終わっていないターンを止める（5.17 の5）。動いていれば実行を止め（タスクを cancelled にし、onChatEvent の
+   * finished で会話に残る）、順番待ちなどは取り消す。止めたターンのタスクを返す
+   */
+  const cancelTurns = async (
+    active: readonly ConversationTurn[],
+    actor: AuditActor,
+  ): Promise<string[]> => {
+    const cancelled: string[] = [];
+    for (const turn of active) {
+      const handle = options.handleFor(turn.taskId);
+      if (handle !== undefined) {
+        await handle.cancel("cancelled");
+        if (getTask(db, turn.taskId)?.status === "cancelled") cancelled.push(turn.taskId);
+        continue;
+      }
+      try {
+        cancelTask(db, turn.taskId, { actor });
+        cancelled.push(turn.taskId);
+        finished(turn.taskId, {
+          kind: "finished",
+          status: "cancelled",
+          reply: null,
+          error: null,
+        });
+      } catch (error) {
+        if (!(error instanceof InvalidTaskTransitionError)) throw error;
+        // そのあいだに終わった・始まった。次に止めるときに拾う
+      }
+    }
+    return cancelled;
+  };
+
+  /** その会話の SSE のつなぎを閉じる（会話を消したとき。D-166） */
+  const closeListeners = (conversationId: string) => {
+    const set = listeners.get(conversationId);
+    if (set === undefined) return;
+    listeners.delete(conversationId);
+    total -= set.size;
+    const all = [...set];
+    set.clear();
+    for (const listener of all) {
+      try {
+        listener.close();
+      } catch {
+        // 閉じられなくても続ける
+      }
+    }
+  };
+
   return {
     list(limit) {
-      return listConversations(db, limit).map((c) => toConversationView(db, c));
+      return listConversations(db, limit).map((c) => toConversationView(db, c, options.config()));
     },
 
     create(req) {
@@ -834,13 +941,13 @@ export function createConversationService(
         });
       }
       logger.info({ conversation: row.id, kind: row.kind }, "会話を作りました");
-      return toConversationView(db, row);
+      return toConversationView(db, row, options.config());
     },
 
     get(id) {
       const conversation = requireConversation(id);
       return {
-        conversation: toConversationView(db, conversation),
+        conversation: toConversationView(db, conversation, options.config()),
         participants: participants(conversation),
       };
     },
@@ -973,29 +1080,7 @@ export function createConversationService(
           `そのターンは、もう終わっています（状態：${turn.status}）`,
         );
       }
-      const cancelled: string[] = [];
-      for (const turn of active) {
-        const handle = options.handleFor(turn.taskId);
-        if (handle !== undefined) {
-          // 動いている：実行が止まってタスクを cancelled にし、onChatEvent の finished で会話に残す
-          await handle.cancel("cancelled");
-          if (getTask(db, turn.taskId)?.status === "cancelled") cancelled.push(turn.taskId);
-          continue;
-        }
-        try {
-          cancelTask(db, turn.taskId, { actor });
-          cancelled.push(turn.taskId);
-          finished(turn.taskId, {
-            kind: "finished",
-            status: "cancelled",
-            reply: null,
-            error: null,
-          });
-        } catch (error) {
-          if (!(error instanceof InvalidTaskTransitionError)) throw error;
-          // そのあいだに終わった・始まった。次に止めるときに拾う
-        }
-      }
+      const cancelled = await cancelTurns(active, actor);
       if (cancelled.length > 0) {
         logger.info(
           { conversation: conversation.id, tasks: cancelled },
@@ -1003,6 +1088,81 @@ export function createConversationService(
         );
       }
       return { cancelled };
+    },
+
+    async deleteMany(req, actor) {
+      const ids = checkDeleteIds(req);
+      const targets = ids.map((id) => {
+        const conversation = getConversation(db, id);
+        if (conversation === undefined) {
+          throw new ConversationError(
+            404,
+            "not_found",
+            `会話「${id}」はありません（何も消していません）`,
+          );
+        }
+        return conversation;
+      });
+      // D-166：先に、終わっていないターンを止める（5 と同じ）
+      const stopped = new Map<string, string[]>();
+      for (const conversation of targets) {
+        stopped.set(
+          conversation.id,
+          await cancelTurns(activeConversationTurns(db, conversation.id), actor),
+        );
+      }
+      const cancelled = [...stopped.values()].flat();
+      const deleted = writeTransaction(db, () => {
+        // 止めきれなかったターン（そのあいだに始まったものなど）が残れば、何も消さない
+        if (targets.some((c) => activeConversationTurns(db, c.id).length > 0)) {
+          throw new ConversationError(
+            409,
+            "invalid_state",
+            "止めきれなかった返事があります。少し待ってから、もう一度消してください（何も消していません）",
+          );
+        }
+        return targets.map((conversation) => {
+          const stoppedHere = stopped.get(conversation.id)?.length ?? 0;
+          const records = deleteConversationRecords(db, conversation.id);
+          appendAudit(db, {
+            actor,
+            kind: "conversation.delete",
+            subject: conversation.id,
+            data: {
+              kind: conversation.kind,
+              member: conversation.memberId,
+              group: conversation.groupId,
+              by: actor,
+              messages: records.messages,
+              turns: records.turns,
+              assignments: records.assignments,
+              sessions: records.sessions.length,
+              cancelled: stoppedHere,
+            },
+          });
+          return { conversation, records };
+        });
+      });
+      for (const { conversation, records } of deleted) {
+        closeListeners(conversation.id);
+        for (const s of records.sessions) {
+          if (options.memberHome === undefined) break;
+          try {
+            removeSessionFiles(options.memberHome(s.memberId), s.sessionId);
+          } catch (error) {
+            // 行は消えている。ファイルが残っても、続きには使われない（ログに残す）
+            logger.warn(
+              { err: error, conversation: conversation.id, member: s.memberId },
+              "会話のセッションのファイルを消せませんでした",
+            );
+          }
+        }
+      }
+      for (const taskId of [...lastStatus.keys()]) {
+        if (getConversationAssignment(db, taskId) === undefined) lastStatus.delete(taskId);
+      }
+      logger.info({ conversations: ids, cancelled: cancelled.length }, "会話を消しました");
+      return { deleted: ids, cancelled };
     },
 
     subscribe(id, listener) {
@@ -1025,9 +1185,10 @@ export function createConversationService(
       return () => {
         if (removed) return;
         removed = true;
-        set.delete(listener);
+        // 閉じたあと（会話を消した・止めた）は、もう数えていない
+        if (!set.delete(listener)) return;
         total -= 1;
-        if (set.size === 0) listeners.delete(id);
+        if (set.size === 0 && listeners.get(id) === set) listeners.delete(id);
       };
     },
 
@@ -1159,13 +1320,17 @@ export function createConversationService(
         throw invalid("その会話の発言ではありません");
       }
       advanceSeenMessage(db, conversation.id, message.id);
-      return { conversation: toConversationView(db, requireConversation(id)) };
+      return { conversation: toConversationView(db, requireConversation(id), options.config()) };
     },
 
     streams: () => total,
 
     close() {
-      const all = [...listeners.values()].flatMap((set) => [...set]);
+      const all = [...listeners.values()].flatMap((set) => {
+        const list = [...set];
+        set.clear();
+        return list;
+      });
       listeners.clear();
       total = 0;
       for (const listener of all) {

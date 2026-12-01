@@ -11,6 +11,7 @@
  * | `POST /conversations/{id}/messages` | 発言する（宛先ごとにターンを作る） |
  * | `POST /conversations/{id}/stop` | 終わっていないターンを止める |
  * | `POST /conversations/{id}/seen` | オーナーが見た最後の発言を進める（D-124） |
+ * | `POST /conversations/delete` | 会話を消す（`{ ids }`。動いているターンは止めてから。D-165〜D-167） |
  * | `GET /conversations/{id}/events?after=` | Server-Sent Events（message・turn・text・tool・proposal・assignment） |
  *
  * どれも CLI の Bearer と PC のブラウザのセッションだけ（`requirePcOwner`）。中継（スマホ）から来たものは、
@@ -20,6 +21,7 @@ import type {
   ConversationDirectoryResponse,
   ConversationEvent,
   CreateConversationResponse,
+  DeleteConversationsResponse,
   GetConversationResponse,
   ListConversationMessagesResponse,
   ListConversationsResponse,
@@ -146,6 +148,17 @@ export function registerConversationRoutes(api: Hono, options: ConversationRoute
     const body: StopConversationResponse = await conversations.stop(
       c.req.param("id"),
       taskId,
+      actorOf(c),
+    );
+    return c.json(body);
+  });
+
+  // 5.17 の13・D-165〜D-167：会話を消す。スマホの会話を中継につないだあとも、中継からは 404 のまま
+  // （`/conversations/*` の requirePcOwner をゆるめても、ここで弾く）
+  api.post("/conversations/delete", requirePcOwner, async (c) => {
+    const req = await readJson(c);
+    const body: DeleteConversationsResponse = await conversations.deleteMany(
+      req as never,
       actorOf(c),
     );
     return c.json(body);

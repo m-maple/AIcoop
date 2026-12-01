@@ -978,6 +978,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         canRun,
         taskCreated: () => tasks.kick(),
         handleFor: (taskId) => tasks.handleFor(taskId),
+        // D-165：会話を消すとき、そのセッションのファイルを社員のホームから消す
+        memberHome: (memberId) => paths.memberHome(memberId),
       });
       conversations = conversationService;
 
