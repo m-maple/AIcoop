@@ -4,9 +4,9 @@
  * 記録は箱の中（4.5 の Z3）から来るので、どの文字列も無害化してから出す。
  * 形を知らない行・読めない行でも落とさず、分かる範囲で出す。
  */
-import type { Style } from "../ui/style.ts";
-import { cleanBlock, cleanLine, headLines, truncate } from "../ui/text.ts";
-import { formatDuration, formatTime } from "../ui/time.ts";
+import type { LogStyle } from "./style.ts";
+import { cleanBlock, cleanLine, headLines, truncate } from "./text.ts";
+import { formatDuration, formatTime } from "./time.ts";
 
 /** 道具の結果は、先頭のこの行数だけ */
 const RESULT_LINES = 4;
@@ -97,7 +97,7 @@ export interface LogFormatter {
 
 export function createLogFormatter(options: {
   readonly timeZone: string;
-  readonly style: Style;
+  readonly style: LogStyle;
 }): LogFormatter {
   const { style, timeZone } = options;
   /** tool_use の id → 道具の名前（結果の行に名前を出す） */

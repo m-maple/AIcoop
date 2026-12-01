@@ -363,6 +363,22 @@ describe("6.4 roles.yaml", () => {
 
 // 6.5 members.yaml
 describe("6.5 members.yaml", () => {
+  it("D-172：社員ID「rm」は使えない（aicoop chat rm と取り違える）", () => {
+    const found = expectE013(
+      "members.yaml",
+      { members: { rm: { name: "x", group: "dev", role: "implementer" } } },
+      "members.rm",
+    );
+    expect(found.message).toContain("「rm」は使えません");
+  });
+
+  it("D-172：rm を含むだけの ID（rm-bot など）は使える", () => {
+    const c = ok("members.yaml", {
+      members: { "rm-bot": { name: "x", group: "dev", role: "implementer" } },
+    });
+    expect(c.members["rm-bot"]?.name).toBe("x");
+  });
+
   it("6.5：kind を省略すると ai", () => {
     const c = ok("members.yaml", {
       members: { "dev-implementer": { name: "実装AI", group: "dev", role: "implementer" } },

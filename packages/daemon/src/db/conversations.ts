@@ -554,7 +554,14 @@ export interface DeletedConversationRecords {
   readonly assignments: number;
   /** `sessions` の `chat-<会話ID>` の行と、ターンのタスクの実行（runs.session_id）のセッション（重複なし） */
   readonly sessions: readonly { readonly memberId: string; readonly sessionId: string }[];
+  /** 伏せたターンのタスクの数（D-171） */
+  readonly redactedTasks: number;
+  /** ターンのタスクの実行の記録のファイル（D-171。中身を空にするのに使う） */
+  readonly runLogs: readonly string[];
 }
+
+/** 会話を消したときに、ターンのタスクの目的の代わりに置く文（D-171） */
+export const DELETED_TURN_PURPOSE = "（消した会話の発言）";
 
 /**
  * 会話と、その発言・ターン・振った仕事の結びつき・`chat-<会話ID>` のセッションの行を消し、
@@ -590,6 +597,23 @@ export function deleteConversationRecords(
         add(r.memberId, r.sessionId);
       }
     }
+    // D-171：ターンのタスクは残すが、オーナーの発言（目的）と返事の要点は伏せる
+    let redactedTasks = 0;
+    const runLogs: string[] = [];
+    if (turnTaskIds.length > 0) {
+      redactedTasks = db.orm
+        .update(tasks)
+        .set({ purpose: DELETED_TURN_PURPOSE, resultSummary: null })
+        .where(and(inArray(tasks.id, turnTaskIds), eq(tasks.triggerKind, "chat")))
+        .run().changes;
+      for (const r of db.orm
+        .select({ logPath: runs.logPath })
+        .from(runs)
+        .where(inArray(runs.taskId, turnTaskIds))
+        .all()) {
+        runLogs.push(r.logPath);
+      }
+    }
     db.orm.delete(sessions).where(eq(sessions.thread, thread)).run();
     const assignments = db.orm
       .delete(conversationAssignments)
@@ -609,6 +633,6 @@ export function deleteConversationRecords(
       .where(eq(orgProposals.conversationId, conversationId))
       .run();
     db.orm.delete(conversations).where(eq(conversations.id, conversationId)).run();
-    return { messages, turns, assignments, sessions: [...found.values()] };
+    return { messages, turns, assignments, sessions: [...found.values()], redactedTasks, runLogs };
   });
 }
