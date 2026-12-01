@@ -314,6 +314,65 @@ describe("5.8 の5・5.9 の6：push_hint で、件数だけの Web Push を送�
     expect(sent).toHaveLength(2);
   });
 
+  it("D-161：kind が conversations の push_hint は「会話に新しい発言が N 件あります」だけを、会話の topic で送る", async () => {
+    const sent: Array<{ body: string; kind: string | undefined }> = [];
+    const push: PushSender = {
+      async send(_sub, body, kind) {
+        sent.push({ body, kind });
+        return { gone: false };
+      },
+    };
+    const { relay, pc, deviceToken } = await registered({ push });
+    const phone = await connectDevice(relay, PHONE, deviceToken);
+    const subscription = {
+      endpoint: "https://push.example.test/send/abc",
+      keys: { p256dh: "B".repeat(87), auth: "A".repeat(22) },
+    };
+    await relay.message(phone.conn, JSON.stringify({ type: "push_subscribe", subscription }));
+    await relay.message(
+      pc.conn,
+      JSON.stringify({ type: "push_hint", device_ids: [PHONE], count: 2, kind: "conversations" }),
+    );
+    await relay.message(
+      pc.conn,
+      JSON.stringify({ type: "push_hint", device_ids: [PHONE], count: 1 }),
+    );
+    expect(sent).toEqual([
+      { body: "会話に新しい発言が 2 件あります", kind: "conversations" },
+      { body: "承認待ちが 1 件あります", kind: "approvals" },
+    ]);
+  });
+
+  it("D-161 拒否：知らない kind・中身を載せた push_hint は送らない", async () => {
+    const sent: string[] = [];
+    const push: PushSender = {
+      async send(_sub, body) {
+        sent.push(body);
+        return { gone: false };
+      },
+    };
+    const { relay, pc, deviceToken } = await registered({ push });
+    const phone = await connectDevice(relay, PHONE, deviceToken);
+    await relay.message(
+      phone.conn,
+      JSON.stringify({
+        type: "push_subscribe",
+        subscription: {
+          endpoint: "https://push.example.test/send/abc",
+          keys: { p256dh: "B".repeat(87), auth: "A".repeat(22) },
+        },
+      }),
+    );
+    for (const hint of [
+      { type: "push_hint", device_ids: [PHONE], count: 1, kind: "secret" },
+      { type: "push_hint", device_ids: [PHONE], count: 1, kind: "conversations", body: "本文" },
+      { type: "push_hint", device_ids: [PHONE], count: 1, title: "社長室" },
+    ]) {
+      await relay.message(pc.conn, JSON.stringify(hint));
+    }
+    expect(sent).toEqual([]);
+  });
+
   it("拒否：端末からの push_hint・http の購読の宛先は受けない", async () => {
     const sent: string[] = [];
     const push: PushSender = {

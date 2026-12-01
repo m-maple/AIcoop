@@ -90,6 +90,14 @@ export function readRelayInner(value: unknown): RelayInner | null {
   }
 }
 
+/**
+ * プッシュ通知の種類（D-161）：承認待ち（5.8 の5）と、会話の新しい発言（5.17 の7）。
+ * 中継は種類ごとに決まった文と件数だけを送る（内容は入れない）
+ */
+export type PushKind = "approvals" | "conversations";
+
+export const PUSH_KINDS: readonly PushKind[] = ["approvals", "conversations"];
+
 export interface PushSubscriptionJson {
   readonly endpoint: string;
   readonly keys: { readonly p256dh: string; readonly auth: string };
@@ -99,7 +107,13 @@ export type RelayControl =
   | { readonly type: "auth"; readonly token: string }
   | { readonly type: "ready" }
   | { readonly type: "error"; readonly code: string; readonly message: string }
-  | { readonly type: "push_hint"; readonly device_ids: readonly string[]; readonly count: number }
+  | {
+      readonly type: "push_hint";
+      readonly device_ids: readonly string[];
+      readonly count: number;
+      /** 知らせの種類（なければ approvals。D-161） */
+      readonly kind?: PushKind;
+    }
   | { readonly type: "device_add"; readonly device_id: string; readonly token_sha256: string }
   | { readonly type: "device_remove"; readonly device_id: string }
   | { readonly type: "devices_sync"; readonly device_ids: readonly string[] }
@@ -170,7 +184,8 @@ export function readRelayControl(value: unknown): RelayControl | null {
     case "push_hint": {
       const ids = value.device_ids;
       const count = value.count;
-      if (!only("device_ids", "count") || !Array.isArray(ids)) return null;
+      if (!only("device_ids", "count", "kind") || !Array.isArray(ids)) return null;
+      if (value.kind !== undefined && !PUSH_KINDS.includes(value.kind as PushKind)) return null;
       if (ids.length === 0 || ids.length > MAX_PUSH_DEVICES || !ids.every(isDeviceAddress))
         return null;
       if (typeof count !== "number" || !Number.isInteger(count) || count < 1 || count > 9999) {
@@ -227,7 +242,9 @@ export function readRelayControl(value: unknown): RelayControl | null {
   }
 }
 
-/** プッシュ通知の本文（5.8 の5：件数だけ。内容は含めない） */
-export function pushBody(count: number): string {
-  return `承認待ちが ${count} 件あります`;
+/** プッシュ通知の本文（5.8 の5・D-161：種類ごとの決まった文と件数だけ。内容は含めない） */
+export function pushBody(count: number, kind: PushKind = "approvals"): string {
+  return kind === "conversations"
+    ? `会話に新しい発言が ${count} 件あります`
+    : `承認待ちが ${count} 件あります`;
 }

@@ -47,12 +47,26 @@ async function deps(): Promise<AppDeps> {
   if (import.meta.env.DEV && new URLSearchParams(window.location.search).has("mock")) {
     const mock = await import("./dev/mock.ts");
     const chat = await import("./dev/mock-chat.ts");
+    const fetchMock = mock.mockFetch();
     return {
       ...real,
-      fetch: mock.mockFetch(),
+      fetch: fetchMock,
       passkeys: mock.mockPasskeys,
       storage: null,
-      openEvents: chat.mockOpenEvents,
+      // `?mock&phone`：中継から開いたスマホの真似（会話は取りに行き。D-162）
+      ...(chat.mockPhone
+        ? {
+            relay: {
+              fetch: fetchMock,
+              paired: () => true,
+              beginPairing: () => {},
+              onPaired: () => () => {},
+              subscribePush: async () => {},
+              forget: () => {},
+            },
+            openEvents: null,
+          }
+        : { openEvents: chat.mockOpenEvents }),
     };
   }
   return real;

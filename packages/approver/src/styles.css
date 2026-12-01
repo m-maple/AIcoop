@@ -1858,3 +1858,69 @@ main:not(.main-chat) .turn-bar {
   border-color: var(--bad);
   background: var(--bad-bg);
 }
+
+/* ---- スマホ（中継）の会話（5.8 の11の10、D-162） ---- */
+
+/* 発言・ターンは幅いっぱい。長い URL・コードで横にはみ出さない */
+.chat-phone .msg,
+.chat-phone .turn {
+  padding-left: 8px;
+  padding-right: 8px;
+  overflow-wrap: anywhere;
+}
+
+.chat-phone .msg pre,
+.chat-phone .turn pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.chat-phone .chat-head {
+  align-items: flex-start;
+}
+
+/* 入力欄は画面の下に置く（ページごとスクロールしても、いつも書ける） */
+.chat-phone .composer {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  padding: 8px 0 calc(8px + env(safe-area-inset-bottom));
+  background: var(--bg);
+}
+
+.chat-phone .composer textarea {
+  min-height: 48px;
+  font-size: 1rem;
+}
+
+.chat-phone .composer-bar button {
+  min-height: 44px;
+  min-width: 88px;
+}
+
+.chat-list-phone li {
+  display: block;
+  padding: 0;
+}
+
+.chat-list-link {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 4px;
+  min-height: 44px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.chat-list-title {
+  font-weight: 700;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+
+.chat-list-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}

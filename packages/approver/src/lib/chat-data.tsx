@@ -1,6 +1,6 @@
 /**
  * 5.8 の10：サイドバー・会話の画面・右の詳細が共通に使う、会話の相手の一覧（D-103）と会話の一覧。
- * PC のブラウザだけ（スマホは会話の道が 404 なので、読まない）。
+ * スマホ（中継）は会話の一覧だけを読む（相手の一覧は中継から 404。D-157）。
  */
 import type {
   ConversationDirectoryResponse,
@@ -21,13 +21,25 @@ export interface ChatDataValue {
 
 const ChatDataContext = createContext<ChatDataValue | null>(null);
 
+const NO_DIRECTORY: ConversationDirectoryResponse = {
+  groups: [],
+  members: [],
+  ceo_member_id: null,
+};
+
 export function ChatDataProvider({ children }: { readonly children: ReactNode }) {
   const app = useApp();
-  const directory = useResource(() => app.api.conversationDirectory(), { key: "chat:directory" });
-  // 未読と通知のため、見えていないあいだも長い間隔で読み直す（5.8 の8の1・D-124・D-125）
+  const phone = app.relay !== null;
+  // D-157：スマホ（中継）は相手の一覧を読まない（中継からは 404）。空の一覧にする
+  const directory = useResource(
+    () => (phone ? Promise.resolve(NO_DIRECTORY) : app.api.conversationDirectory()),
+    { key: phone ? "chat:directory:phone" : "chat:directory" },
+  );
+  // 未読と通知のため、見えていないあいだも長い間隔で読み直す（5.8 の8の1・D-124・D-125）。
+  // スマホは通知をプッシュで受ける（D-161）ので、見えていないあいだは読まない
   const conversations = useResource(() => app.api.listConversations(), {
     key: "chat:conversations",
-    pollWhenHidden: true,
+    pollWhenHidden: !phone,
   });
   return (
     <ChatDataContext.Provider value={{ directory, conversations }}>

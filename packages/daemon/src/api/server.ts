@@ -174,6 +174,8 @@ export interface ApiControl {
   readonly org?: OrgService;
   /** 会話の SSE のコメントの行の間隔（ミリ秒。テストで短くする） */
   readonly conversationPingMs?: number;
+  /** 時計（スマホからの発言の上限を数える。D-160）。既定は本物の時計 */
+  readonly now?: () => Date;
 }
 
 export function toHostToolView(t: HostToolInfo): HostToolView {
@@ -974,11 +976,12 @@ function registerApiRoutes(api: Hono, control: ApiControl): void {
   // 組織（5.15・5.11 の7、D-97）。PC のブラウザのセッションだけ（requireLocalSession）
   if (control.org !== undefined) api.route("/", orgRoutes({ org: control.org, logger }));
 
-  // 会話（5.17）。CLI の Bearer と PC のブラウザのセッションだけ（中継は 404。D-93）
+  // 会話（5.17）。中継（スマホ）からは、読む・発言・止める・既読・取りに行きだけ（D-157）
   registerConversationRoutes(api, {
     conversations: control.conversations,
     logger,
     readJson,
+    ...(control.now !== undefined && { now: control.now }),
     ...(control.conversationPingMs !== undefined && { pingMs: control.conversationPingMs }),
   });
 }

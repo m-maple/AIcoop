@@ -178,7 +178,7 @@ export function App({ deps, update = NO_UPDATES }: { deps: AppDeps; update?: Upd
       hiddenPollMs: deps.pollMs === null ? null : (deps.hiddenPollMs ?? null),
       notifier: deps.notifier ?? UNSUPPORTED_NOTIFIER,
       relay,
-      // 会話はスマホ（中継）からは使えない（5.17 の7）
+      // スマホ（中継）は SSE を使わず、取りに行く（5.17 の7の1、D-158）
       openEvents: relay === null ? (deps.openEvents ?? null) : null,
       wide,
       cache,
@@ -433,14 +433,11 @@ function Shell({
         ) : (
           <PendingProvider>
             <BoardProvider>
-              {relay === null ? (
-                <ChatDataProvider>
-                  <ConversationNotifications />
-                  {inner}
-                </ChatDataProvider>
-              ) : (
-                inner
-              )}
+              {/* D-162：スマホ（中継）でも会話の一覧と会話の画面を使う。通知はプッシュで受ける（D-161） */}
+              <ChatDataProvider>
+                {relay === null && <ConversationNotifications />}
+                {inner}
+              </ChatDataProvider>
             </BoardProvider>
           </PendingProvider>
         )
@@ -631,7 +628,7 @@ const NAV_ITEMS: ReadonlyArray<{
   { href: "#/devices", label: "端末", match: ["devices"] },
   { href: "#/host-tools", label: "ホストの道具", match: ["host-tools"] },
   { href: "#/ceo", label: "CEO に頼む", match: ["ceo"] },
-  // 5.8 の10の1：狭い PC の画面にも会話を出す（スマホには出さない。会話の道は中継から 404）
+  // 5.8 の10の1：狭い PC の画面とスマホにも会話を出す（スマホは一覧と会話の画面だけ。D-162）
   { href: "#/chat", label: "会話", match: ["chats", "chat", "talk", "office"] },
   // 5.15・D-117：組織（PC のブラウザだけ。中継からは 404）
   { href: "#/org", label: "組織", match: ["org", "org-proposal"] },
@@ -650,6 +647,9 @@ function Nav({ route }: { route: Route }) {
   const count = pending.ownerCount;
   // 5.8 の7：あなたの手が要るもの（判断待ち + 対応待ち）
   const attention = board.loading ? null : board.board.attention;
+  // D-124・D-162：未読の会話の数
+  const chat = useChatData();
+  const unread = chat?.conversations.data?.conversations.filter((c) => c.unread).length ?? 0;
 
   return (
     <nav className="nav" aria-label="画面">
@@ -658,13 +658,20 @@ function Nav({ route }: { route: Route }) {
           // 5.8 の4 (8)：CEO がいない（A-4）・動かせないときは「CEO に頼む」を出さない（D-33）
           (item) =>
             (item.href !== "#/ceo" || (board.status.data?.ceo ?? null) !== null) &&
-            ((item.href !== "#/chat" && item.href !== "#/org") || app.relay === null),
+            // D-162：スマホにも「会話」は出す。「組織」は出さない（中継から 404。D-117）
+            (item.href !== "#/org" || app.relay === null),
         ).map((item) => {
           const current = item.match.includes(route.name);
           return (
             <li key={item.href}>
               <a href={item.href} aria-current={current ? "page" : undefined}>
                 {item.label}
+                {item.href === "#/chat" && unread > 0 && (
+                  <span className="count count-attention">
+                    {unread}
+                    <span className="sr-only">件の会話が未読です</span>
+                  </span>
+                )}
                 {item.href === "#/home" && attention !== null && attention > 0 && (
                   <span className="count count-attention">
                     {attention}

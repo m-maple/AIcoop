@@ -1,7 +1,11 @@
-import type { ConversationEvent } from "@aicoop/shared/api";
+import type { ConversationEvent, ConversationUpdatesResponse } from "@aicoop/shared/api";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { FakeEventSources } from "../testing/event-source.ts";
-import { connectConversationEvents, type EventsState } from "./conversation-events.ts";
+import {
+  connectConversationEvents,
+  type EventsState,
+  pollConversationEvents,
+} from "./conversation-events.ts";
 
 const V = "v_01JQ0000000000000000000001";
 const M1 = "m_01JQ0000000000000000000001";
@@ -102,5 +106,101 @@ describe("5.8 の11の5・D-101：SSE のつなぎ方", () => {
     t.sources.last().emitError();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(t.sources.urls).toHaveLength(1);
+  });
+});
+
+describe("5.8 の11の10・D-158：スマホの取りに行き（中継）", () => {
+  type Poll = { cursor?: string | undefined; wait?: number | undefined };
+  function pollSetup(answers: Array<(p: Poll) => Promise<ConversationUpdatesResponse>>) {
+    const calls: Poll[] = [];
+    const events: ConversationEvent[] = [];
+    const states: EventsState[] = [];
+    let loads = 0;
+    const stop = pollConversationEvents({
+      conversationId: V,
+      updates: (_id, p) => {
+        calls.push(p);
+        const answer = answers[Math.min(calls.length - 1, answers.length - 1)];
+        return answer === undefined ? new Promise(() => {}) : answer(p);
+      },
+      load: async () => {
+        loads++;
+        return M1;
+      },
+      onEvent: (e) => events.push(e),
+      onState: (s) => states.push(s),
+    });
+    return { calls, events, states, stop, loads: () => loads };
+  }
+  const ok =
+    (cursor: string, events: ConversationEvent[] = []) =>
+    async () => ({
+      cursor,
+      reset: false,
+      events,
+    });
+  const tool: ConversationEvent = {
+    event: "tool",
+    data: { conversation_id: V, task_id: "t_1", member_id: "ceo", name: "Read", summary: null },
+  };
+
+  test("カーソルを取ってから発言を読み、カーソルを付けて取りに行く。届いた出来事を渡す", async () => {
+    const t = pollSetup([ok("e.0"), ok("e.1", [tool]), () => new Promise(() => {})]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.calls[0]).toEqual({ cursor: undefined, wait: 0 });
+    expect(t.loads()).toBe(1);
+    expect(t.calls[1]).toEqual({ cursor: "e.0", wait: 15 });
+    expect(t.calls[2]).toEqual({ cursor: "e.1", wait: 15 });
+    expect(t.events).toEqual([tool]);
+    expect(t.states).toContain("open");
+    t.stop();
+  });
+
+  test("reset が来たら、発言を読み直してカーソルを取り直す", async () => {
+    const t = pollSetup([
+      ok("e.0"),
+      async () => ({ cursor: "f.0", reset: true, events: [] }),
+      ok("f.0"),
+      () => new Promise(() => {}),
+    ]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.loads()).toBe(2);
+    expect(t.calls.map((c) => c.cursor)).toEqual([undefined, "e.0", undefined, "f.0"]);
+    t.stop();
+  });
+
+  test("届かなければ、1秒・2秒…待ってからやり直し、そのあいだは retrying", async () => {
+    const t = pollSetup([
+      ok("e.0"),
+      () => Promise.reject(new TypeError("届きません")),
+      ok("e.0"),
+      () => new Promise(() => {}),
+    ]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.states.at(-1)).toBe("retrying");
+    expect(t.calls).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(t.calls).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(t.calls).toHaveLength(4);
+    expect(t.loads()).toBe(2);
+    t.stop();
+  });
+
+  test("止めたら、それ以上取りに行かない", async () => {
+    let release: () => void = () => {};
+    const t = pollSetup([
+      ok("e.0"),
+      () =>
+        new Promise((r) => {
+          release = () => r({ cursor: "e.1", reset: false, events: [tool] });
+        }),
+    ]);
+    await vi.advanceTimersByTimeAsync(0);
+    t.stop();
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.events).toEqual([]);
+    expect(t.calls).toHaveLength(2);
   });
 });

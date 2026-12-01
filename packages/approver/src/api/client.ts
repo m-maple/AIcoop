@@ -22,6 +22,7 @@ import type {
   CeoMessageResponse,
   ConfigIssue,
   ConversationDirectoryResponse,
+  ConversationUpdatesResponse,
   CreateConfigChangeRequest,
   CreateConfigChangeResponse,
   CreateConversationRequest,
@@ -279,6 +280,14 @@ export function createApiClient(options: ApiClientOptions = {}) {
     /** 5.17 の12・D-124：オーナーが見た最後の発言を進める */
     seenConversation: (id: string, messageId: string) =>
       post<SeenConversationResponse>(`/conversations/${seg(id)}/seen`, { message_id: messageId }),
+    /** 5.17 の7の1・D-158：会話の出来事の取りに行き（スマホの中継用） */
+    conversationUpdates: (
+      id: string,
+      opts: { cursor?: string | undefined; wait?: number | undefined } = {},
+    ) =>
+      get<ConversationUpdatesResponse>(
+        `/conversations/${seg(id)}/updates${query({ cursor: opts.cursor, wait: opts.wait })}`,
+      ),
     /** 5.17 の13・D-165〜D-167：会話を消す（まとめて。動いているターンは止めてから） */
     deleteConversations: (ids: readonly string[]) =>
       post<DeleteConversationsResponse>("/conversations/delete", { ids }),

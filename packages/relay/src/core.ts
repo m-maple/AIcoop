@@ -19,6 +19,7 @@ import {
   isPairAddress,
   MAX_FRAME_CHARS,
   PAIR_ID,
+  type PushKind,
   type PushSubscriptionJson,
   parseFrame,
   pushBody,
@@ -49,7 +50,12 @@ export interface RelaySocket {
 
 /** Web Push を送るもの（`push.ts`。テストでは偽物） */
 export interface PushSender {
-  send(subscription: PushSubscriptionJson, body: string): Promise<{ readonly gone: boolean }>;
+  /** `kind` は知らせの種類（D-161。Web Push の topic を分ける） */
+  send(
+    subscription: PushSubscriptionJson,
+    body: string,
+    kind?: PushKind,
+  ): Promise<{ readonly gone: boolean }>;
 }
 
 export type ConnectionKind = "pc" | "device" | "pair";
@@ -346,7 +352,7 @@ export class CompanyRelay {
   private async fromPc(control: RelayControl): Promise<void> {
     switch (control.type) {
       case "push_hint":
-        await this.pushHint(control.device_ids, control.count);
+        await this.pushHint(control.device_ids, control.count, control.kind ?? "approvals");
         return;
       case "device_add": {
         const devices = (await this.storage.get<Record<string, string>>("devices")) ?? {};
@@ -409,17 +415,22 @@ export class CompanyRelay {
     await this.storage.put("devices", devices);
   }
 
-  /** 5.8 の5・5.9 の6：宛先の端末に、件数だけの Web Push を送る */
-  private async pushHint(deviceIds: readonly string[], count: number): Promise<void> {
+  /** 5.8 の5・5.9 の6・D-161：宛先の端末に、種類と件数だけの Web Push を送る */
+  private async pushHint(
+    deviceIds: readonly string[],
+    count: number,
+    kind: PushKind,
+  ): Promise<void> {
     if (this.push === null) return;
     const devices = (await this.storage.get<Record<string, string>>("devices")) ?? {};
-    const body = pushBody(count);
+    // 種類ごとの決まった文と件数だけ（D-161。中身は PC から受け取らない）
+    const body = pushBody(count, kind);
     for (const id of new Set(deviceIds)) {
       if (devices[id] === undefined) continue;
       const sub = await this.storage.get<PushSubscriptionJson>(`sub:${id}`);
       if (sub === undefined) continue;
       try {
-        const { gone } = await this.push.send(sub, body);
+        const { gone } = await this.push.send(sub, body, kind);
         if (gone) await this.storage.delete(`sub:${id}`);
       } catch (error) {
         this.log("プッシュ通知を送れませんでした", {

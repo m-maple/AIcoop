@@ -13,31 +13,38 @@
  * | `POST /conversations/{id}/seen` | オーナーが見た最後の発言を進める（D-124） |
  * | `POST /conversations/delete` | 会話を消す（`{ ids }`。動いているターンは止めてから。D-165〜D-167） |
  * | `GET /conversations/{id}/events?after=` | Server-Sent Events（message・turn・text・tool・proposal・assignment） |
+ * | `GET /conversations/{id}/updates?cursor=&wait=` | 出来事の取りに行き（スマホの中継用。D-158） |
  *
- * どれも CLI の Bearer と PC のブラウザのセッションだけ（`requirePcOwner`）。中継（スマホ）から来たものは、
- * 道がないもの（404）とする（D-93）。
+ * CLI の Bearer と PC のブラウザのセッションからは、すべてを受ける。中継（スマホ）からは、一覧・詳細・発言の一覧・
+ * 発言・止める・既読・取りに行きだけを受け、会話を作る・相手の一覧・SSE・会話を消すは、道がないもの（404。
+ * `requirePcOwner`）とする（D-157）。中継には組織の提案の姿を返さない（D-159）。スマホからの発言と取りに行きには
+ * 上限がある（D-160）。
  */
-import type {
-  ConversationDirectoryResponse,
-  ConversationEvent,
-  CreateConversationResponse,
-  DeleteConversationsResponse,
-  GetConversationResponse,
-  ListConversationMessagesResponse,
-  ListConversationsResponse,
-  PostConversationMessageResponse,
-  SeenConversationResponse,
-  StopConversationResponse,
+import {
+  CONVERSATION_LIMITS,
+  type ConversationDirectoryResponse,
+  type ConversationEvent,
+  type ConversationUpdatesResponse,
+  type CreateConversationResponse,
+  type DeleteConversationsResponse,
+  type GetConversationResponse,
+  type ListConversationMessagesResponse,
+  type ListConversationsResponse,
+  type PostConversationMessageResponse,
+  type SeenConversationResponse,
+  type StopConversationResponse,
 } from "@aicoop/shared/api";
 import type { Context, Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import type { Logger } from "pino";
+import { createRelayChatLimits } from "../../conversations/rate-limit.ts";
 import {
   ConversationError,
   type ConversationListener,
   type ConversationService,
 } from "../../conversations/service.ts";
-import { actorOf, requirePcOwner } from "../auth.ts";
+import { createUpdatesHub } from "../../conversations/updates.ts";
+import { actorOf, callerOf, requirePcOwner } from "../auth.ts";
 
 export interface ConversationRoutesOptions {
   readonly conversations: ConversationService;
@@ -46,7 +53,18 @@ export interface ConversationRoutesOptions {
   readonly readJson: (c: Context) => Promise<unknown>;
   /** SSE のコメントの行を送る間隔（ミリ秒、既定 15000。テストで短くする） */
   readonly pingMs?: number;
+  /** 時計（スマホからの発言の上限。D-160） */
+  readonly now?: () => Date;
 }
+
+/** 中継から来た要求なら、その端末（D-157） */
+function relayDevice(c: Context): string | null {
+  const caller = callerOf(c);
+  return caller?.kind === "relay" ? caller.deviceId : null;
+}
+
+/** 中継には、組織の提案の姿を渡さない（D-159、T-16） */
+const notProposal = (e: ConversationEvent) => e.event !== "proposal";
 
 const ID = /^[a-z]_[0-9A-HJKMNP-TV-Z]{26}$/;
 
@@ -69,9 +87,9 @@ function afterParam(value: string | undefined): string | undefined {
 export function registerConversationRoutes(api: Hono, options: ConversationRoutesOptions): void {
   const { conversations, logger, readJson } = options;
   const pingMs = options.pingMs ?? 15_000;
-
-  api.use("/conversations", requirePcOwner);
-  api.use("/conversations/*", requirePcOwner);
+  const now = options.now ?? (() => new Date());
+  const updates = createUpdatesHub({ conversations });
+  const limits = createRelayChatLimits({ now: () => now().getTime() });
 
   api.get("/conversations", (c) => {
     const limit = intParam(c.req.query("limit"), "limit", 500, 100);
@@ -79,7 +97,8 @@ export function registerConversationRoutes(api: Hono, options: ConversationRoute
     return c.json(body);
   });
 
-  api.post("/conversations", async (c) => {
+  // D-157：会話を作るのは PC だけ（中継は 404）
+  api.post("/conversations", requirePcOwner, async (c) => {
     const req = await readJson(c);
     const body: CreateConversationResponse = {
       conversation: conversations.create(req as never),
@@ -88,7 +107,8 @@ export function registerConversationRoutes(api: Hono, options: ConversationRoute
   });
 
   // `/conversations/:id` より先に置く（directory を会話の ID として読まない）
-  api.get("/conversations/directory", (c) => {
+  // D-157：相手の一覧（社員ごとの有効な許可の要約を含む）は PC だけ（中継は 404）
+  api.get("/conversations/directory", requirePcOwner, (c) => {
     const body: ConversationDirectoryResponse = conversations.directory(new Date());
     return c.json(body);
   });
@@ -104,16 +124,27 @@ export function registerConversationRoutes(api: Hono, options: ConversationRoute
       ...(after !== undefined && { after }),
       limit: intParam(c.req.query("limit"), "limit", 500, 200),
     });
-    return c.json(body);
+    // D-159：中継には組織の提案の姿を返さない（発言の proposal_id は残す）
+    return c.json(relayDevice(c) !== null ? { ...body, proposals: [] } : body);
   });
 
   api.post("/conversations/:id/messages", async (c) => {
     const req = await readJson(c);
+    // D-160：スマホからの発言は、端末ごとに10分で20回まで（受け付けたものだけ数える）
+    const device = relayDevice(c);
+    if (device !== null && !limits.canPost(device)) {
+      throw new ConversationError(
+        429,
+        "rate_limited",
+        "スマホからの発言が多すぎます。少し待ってから送ってください",
+      );
+    }
     const body: PostConversationMessageResponse = conversations.post(
       c.req.param("id"),
       req as never,
       actorOf(c),
     );
+    if (device !== null) limits.posted(device);
     return c.json(body, 201);
   });
 
@@ -171,8 +202,44 @@ export function registerConversationRoutes(api: Hono, options: ConversationRoute
     return c.json(body);
   });
 
-  // 5.17 の4・D-93：Server-Sent Events
-  api.get("/conversations/:id/events", (c) => {
+  // 5.17 の7の1・D-158：出来事の取りに行き（スマホの中継用。PC・CLI からも呼べる）
+  api.get("/conversations/:id/updates", async (c) => {
+    const cursor = c.req.query("cursor");
+    const waitRaw = c.req.query("wait");
+    let wait: number = CONVERSATION_LIMITS.updatesWaitSeconds;
+    if (waitRaw !== undefined && waitRaw !== "") {
+      if (!/^\d{1,2}$/.test(waitRaw) || Number(waitRaw) > CONVERSATION_LIMITS.updatesWaitSeconds) {
+        throw new ConversationError(
+          400,
+          "invalid_input",
+          `wait は0〜${CONVERSATION_LIMITS.updatesWaitSeconds}の整数（秒）にしてください`,
+        );
+      }
+      wait = Number(waitRaw);
+    }
+    const device = relayDevice(c);
+    if (device !== null && !limits.beginPoll(device)) {
+      throw new ConversationError(
+        409,
+        "invalid_state",
+        `取りに行きが多すぎます（1つの端末で同時に ${CONVERSATION_LIMITS.relayUpdatesPerDevice} 本まで）。ほかの画面を閉じてください`,
+      );
+    }
+    try {
+      const body: ConversationUpdatesResponse = await updates.poll(c.req.param("id"), {
+        cursor: cursor === "" ? undefined : cursor,
+        waitMs: wait * 1000,
+        signal: c.req.raw.signal,
+        ...(device !== null && { include: notProposal }),
+      });
+      return c.json(body);
+    } finally {
+      if (device !== null) limits.endPoll(device);
+    }
+  });
+
+  // 5.17 の4・D-93：Server-Sent Events（中継からは 404。D-157）
+  api.get("/conversations/:id/events", requirePcOwner, (c) => {
     const id = c.req.param("id");
     const after = afterParam(c.req.query("after"));
     // 先に、つなぎの上限と会話があることを確かめる（だめなら JSON の失敗を返す）。
