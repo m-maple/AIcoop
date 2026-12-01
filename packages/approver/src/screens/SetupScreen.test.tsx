@@ -111,6 +111,10 @@ function setup(
 const lastBody = (api: FakeApi, path: string) =>
   [...api.calls].reverse().find((c) => c.path === path)?.body;
 
+/** 最後に送った POST /images/build の本文（進み具合の GET と分ける） */
+const postedImageBuild = (api: FakeApi) =>
+  [...api.calls].reverse().find((c) => c.method === "POST" && c.path === "/images/build")?.body;
+
 async function sign(api: FakeApi, type: "config_change" | "secret_change", id: string) {
   api.on("POST /approvals/assert", assertOk(type, id, "approve", "applied"));
   fireEvent.click(await screen.findByRole("button", { name: /保存する…/ }));
@@ -566,7 +570,7 @@ describe("5.14 の3の4：箱のイメージ", () => {
     ]);
     fireEvent.click(screen.getByRole("button", { name: "イメージを作る" }));
     await waitFor(() => expect(api.count("POST /images/build")).toBe(1));
-    expect(lastBody(api, "/images/build")).toEqual({});
+    expect(postedImageBuild(api)).toEqual({});
   });
 
   test("D-150：部署と版を送る。版の形が違えば送らない（拒否側）", async () => {
@@ -589,7 +593,7 @@ describe("5.14 の3の4：箱のイメージ", () => {
     fireEvent.change(version, { target: { value: " 2.1.3 " } });
     fireEvent.click(screen.getByRole("button", { name: "イメージを作る" }));
     await waitFor(() => expect(api.count("POST /images/build")).toBe(1));
-    expect(lastBody(api, "/images/build")).toEqual({ group: "dev", claude_version: "2.1.3" });
+    expect(postedImageBuild(api)).toEqual({ group: "dev", claude_version: "2.1.3" });
   });
 
   test("二重に作ろうとしたとき（409）・Windows（unavailable）は、理由を出す", async () => {
