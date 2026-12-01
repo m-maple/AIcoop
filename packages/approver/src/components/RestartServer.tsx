@@ -17,6 +17,7 @@ import type {
 import { useEffect, useRef, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
 import { useApp } from "../lib/context.tsx";
+import { useRepairRecheck } from "../lib/repair.tsx";
 import { toFailure } from "../lib/resource.ts";
 import { navigate } from "../lib/router.ts";
 import { LocalOpenSteps } from "../screens/LocalLoginScreen.tsx";
@@ -43,12 +44,15 @@ export type ReloadState =
 /** 「読み直す」（D-111）：確かめの窓を出さずに送る。状態と、送る関数 */
 export function useReload(): [ReloadState, () => void] {
   const app = useApp();
+  const recheck = useRepairRecheck();
   const [state, setState] = useState<ReloadState>({ kind: "idle" });
   const reload = async () => {
     setState({ kind: "busy" });
     try {
       const res: ReloadResponse = await app.api.reload();
       setState({ kind: "done", warnings: res.warnings });
+      // D-137：修理モードなら、読み直しが通ったので動き始めた（ふつうの画面に戻る）
+      void recheck();
     } catch (e) {
       setState({ kind: "failed", error: toFailure(e) });
     }

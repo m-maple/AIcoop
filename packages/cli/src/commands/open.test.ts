@@ -36,6 +36,9 @@ const entry: DaemonEntry = {
       token: "t",
       stopped: new Promise(() => undefined),
       stop: async () => undefined,
+      startMode: "normal",
+      configIssues: [],
+      mode: () => "normal",
     };
   },
 };
@@ -531,7 +534,7 @@ describe("5.14 の2の1・2 aicoop open：設定がない・制御サーバー�
     }
   });
 
-  it("5.14 の2の2：設定にエラーがあれば起動せず、--launcher では error にまとめる", async () => {
+  it("5.16 の3・D-139：設定にエラーがあれば、--launcher では progress で修理モードを知らせ、起こして開く", async () => {
     await cli.run(["init", "--template", "sample"]);
     const path = join(cli.home, "aicoop.yaml");
     writeFileSync(
@@ -539,11 +542,13 @@ describe("5.14 の2の1・2 aicoop open：設定がない・制御サーバー�
       readFileSync(path, "utf8").replace("max_concurrent_boxes: 3", "max_concurrent_boxes: 99"),
     );
     const r = await cli.run(["open", "--launcher"]);
-    expect(r.code).toBe(1);
-    expect(spawnCalls).toBe(0);
-    const last = events(r.stdout).at(-1) as { event: string; hints: string[] };
-    expect(last.event).toBe("error");
-    expect(last.hints.join("\n")).toContain("daemon.max_concurrent_boxes");
+    expect(spawnCalls).toBe(1);
+    const progress = events(r.stdout).filter((e) => e.event === "progress") as Array<{
+      message: string;
+    }>;
+    expect(
+      progress.some((e) => e.message.includes("修理モードで起動します（AI社員は動きません）")),
+    ).toBe(true);
     // 色の符号は入れない
     expect(r.stdout).not.toContain("\u001b");
   });

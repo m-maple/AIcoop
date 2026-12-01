@@ -2,7 +2,7 @@
  * `aicoop start`（9.1）：`aicoop daemon --background` を裏で起こし、API が応答するまで待つ。
  *
  * - すでに動いていれば、何もしない（終了コード 0）
- * - 設定にエラーがあれば、起こす前に止める（daemon も起動しないので、先に分かりやすく出す）
+ * - 設定にエラーがあれば、エラーを出してから修理モードで起こす（5.16 の3、D-139。設定の画面で直せる）
  * - 起こした daemon の標準出力・標準エラー（ログが始まる前の失敗）は logs/daemon-console.log に書く
  */
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
@@ -17,6 +17,7 @@ import { EXIT } from "../exit-codes.ts";
 import { isInitialized, requireInitialized, shortPath } from "../home.ts";
 import { renderIssues } from "../ui/issues.ts";
 import { createPrinter, type Printer } from "../ui/printer.ts";
+import type { Style } from "../ui/style.ts";
 import { cleanLine } from "../ui/text.ts";
 import { DAEMON_MISSING, DAEMON_MISSING_HINTS } from "./daemon-entry.ts";
 
@@ -37,14 +38,18 @@ function tailOf(path: string, lines: number): string[] {
   }
 }
 
-/** 設定にエラーがあるので起動しない（start は issues を並べ、open はまとめて見せる） */
-export class ConfigInvalidError extends CliError {
-  override name = "ConfigInvalidError";
-  readonly issues: readonly ConfigIssue[];
-  constructor(issues: readonly ConfigIssue[], hints: readonly string[]) {
-    super(EXIT.failure, "設定にエラーがあるので、制御サーバーを起動しません", hints);
-    this.issues = issues;
-  }
+/** 修理モードの知らせ（5.16 の3、D-139）。aicoop check と同じ形のエラーのあとに、直し方を出す */
+export const REPAIR_MODE_NOTICE =
+  "設定にエラーがあるので、修理モードで起動します（AI社員は動きません）。承認アプリの設定の画面で直してください";
+
+export function repairModeLines(issues: readonly ConfigIssue[], style: Style): string[] {
+  return [
+    style.yellow(REPAIR_MODE_NOTICE),
+    "",
+    ...renderIssues(issues, style),
+    "",
+    "直したら、承認アプリで保存すれば（か、ファイルを直して aicoop reload すれば）、起動し直さずに動き始めます。",
+  ];
 }
 
 export interface LaunchInput {
@@ -54,18 +59,30 @@ export interface LaunchInput {
   readonly err: Printer;
 }
 
+export interface LaunchResult {
+  readonly info: DaemonInfo;
+  /** 設定のエラー（あれば修理モードで起動した。5.16 の3、D-139） */
+  readonly issues: readonly ConfigIssue[];
+}
+
 /**
  * 動いていない制御サーバーを裏で起こし、API が応答するまで待つ（`aicoop start`・`aicoop open`）。
- * 起動できなければ CliError（設定のエラーは ConfigInvalidError）
+ * 設定にエラーがあれば、`onRepair` で知らせてから修理モードで起こす（D-139）。起動できなければ CliError
  */
-export async function launchDaemon({ home, ctx, err }: LaunchInput): Promise<DaemonInfo> {
+export async function launchDaemon({
+  home,
+  ctx,
+  err,
+  onRepair,
+}: LaunchInput & {
+  readonly onRepair?: (issues: readonly ConfigIssue[]) => void;
+}): Promise<LaunchResult> {
   const paths = aicoopPaths(home);
   const config = loadConfig(home, { now: ctx.deps.now() });
+  const issues = config.ok ? [] : config.issues;
   if (!config.ok) {
-    throw new ConfigInvalidError(config.issues, [
-      ...renderIssues(config.issues, err.style),
-      "直したら、aicoop check で確かめてください",
-    ]);
+    if (onRepair !== undefined) onRepair(issues);
+    else err.lines([...repairModeLines(issues, err.style), ""]);
   }
   if ((await ctx.deps.loadDaemonEntry()) === null) {
     throw new CliError(EXIT.failure, DAEMON_MISSING, DAEMON_MISSING_HINTS);
@@ -92,7 +109,7 @@ export async function launchDaemon({ home, ctx, err }: LaunchInput): Promise<Dae
     if (info === null || info.pid !== child.pid) continue;
     const ready = await probeDaemon(ctx, home, 1000);
     if (!ready.running) continue;
-    return info;
+    return { info, issues };
   }
   throw new CliError(
     EXIT.failure,
@@ -154,21 +171,14 @@ async function startOnce(input: CommandInput): Promise<number> {
     return EXIT.ok;
   }
 
-  let info: DaemonInfo;
-  try {
-    info = await launchDaemon({ home, ctx, err });
-  } catch (e) {
-    if (!(e instanceof ConfigInvalidError)) throw e;
-    err.line(`${err.style.red("設定にエラーがあるので、起動しません。")}`);
-    err.line("");
-    err.lines(renderIssues(e.issues, err.style));
-    err.line("");
-    err.line("直したら、aicoop check で確かめてから、もう一度 aicoop start してください。");
-    return EXIT.failure;
-  }
+  const { info, issues } = await launchDaemon({ home, ctx, err });
+  const repair = issues.length > 0;
   out.line(
-    `${style.green("✓")} 制御サーバーを起動しました（http://127.0.0.1:${info.port}、pid ${info.pid}）`,
+    `${style.green("✓")} 制御サーバーを${repair ? "修理モードで" : ""}起動しました（http://127.0.0.1:${info.port}、pid ${info.pid}）`,
   );
+  if (repair) {
+    out.line(`    直す       ${style.cyan("aicoop open")}（承認アプリの設定の画面）`);
+  }
   if (ctx.platform === "win32") {
     out.line(
       `    ${style.yellow("注意：")}Windows では vm の箱が動かないので、vm の部署のタスクは失敗します。WSL2 の中で動かしてください`,

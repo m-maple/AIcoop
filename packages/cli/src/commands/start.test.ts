@@ -19,6 +19,9 @@ const entry: DaemonEntry = {
       token: "t",
       stopped: new Promise(() => undefined),
       stop: async () => undefined,
+      startMode: "normal",
+      configIssues: [],
+      mode: () => "normal",
     };
   },
 };
@@ -83,6 +86,28 @@ describe("5.14 の1 aicoop start --autostart：Windows のログオン時の自�
   });
 
   it("起動できなければ、理由を logs/autostart.log に書いて 1", async () => {
+    const crashing = createTestCli({
+      deps: {
+        loadDaemonEntry: async () => entry,
+        spawnDaemon: (_home, logFile) => {
+          spawnCalls++;
+          writeFileSync(logFile, "Error: listen EADDRINUSE 127.0.0.1:7070\n");
+          return { pid: 9998, exited: Promise.resolve(1) };
+        },
+      },
+    });
+    try {
+      await crashing.run(["init", "--template", "sample"]);
+      const r = await crashing.run(["start", "--autostart"]);
+      expect(r.code).toBe(1);
+      const text = readFileSync(join(crashing.home, "logs", "autostart.log"), "utf8");
+      expect(text).toContain("起動してすぐに終わりました");
+    } finally {
+      crashing.cleanup();
+    }
+  });
+
+  it("5.16 の3・D-139：設定にエラーがあっても、修理モードで起動し、エラーを logs/autostart.log に書く（0）", async () => {
     await cli.run(["init", "--template", "sample"]);
     const path = join(cli.home, "aicoop.yaml");
     writeFileSync(
@@ -90,8 +115,10 @@ describe("5.14 の1 aicoop start --autostart：Windows のログオン時の自�
       readFileSync(path, "utf8").replace("max_concurrent_boxes: 3", "max_concurrent_boxes: 99"),
     );
     const r = await cli.run(["start", "--autostart"]);
-    expect(r.code).toBe(1);
-    expect(spawnCalls).toBe(0);
-    expect(readFileSync(log(), "utf8")).toContain("daemon.max_concurrent_boxes");
+    expect(r.code).toBe(0);
+    expect(spawnCalls).toBe(1);
+    const text = readFileSync(log(), "utf8");
+    expect(text).toContain("daemon.max_concurrent_boxes");
+    expect(text).toContain("修理モードで起動しました");
   });
 });

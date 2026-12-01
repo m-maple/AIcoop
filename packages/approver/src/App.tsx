@@ -14,6 +14,7 @@ import {
 } from "react";
 import { type ApiFailure, createApiClient } from "./api/client.ts";
 import { DetailsPane, Sidebar } from "./components/Desk.tsx";
+import { RepairBanner, RepairScreen } from "./components/Repair.tsx";
 import { ServerRestartingScreen } from "./components/RestartServer.tsx";
 import { type ServerStopped, ServerStoppedScreen } from "./components/StopServer.tsx";
 import { ErrorBox } from "./components/ui.tsx";
@@ -35,6 +36,7 @@ import {
   useConversationNotifications,
 } from "./lib/notify.ts";
 import { PendingProvider, usePending } from "./lib/pending.tsx";
+import { RepairGate, type RepairState } from "./lib/repair.tsx";
 import { toFailure } from "./lib/resource.ts";
 import { navigate, parseRoute, type Route, useRoute } from "./lib/router.ts";
 import { AuditScreen } from "./screens/AuditScreen.tsx";
@@ -381,6 +383,40 @@ function Shell({
   );
 
   if (!signedIn) return content;
+
+  // 5.16 の3・D-139：修理モードでは、知らせ・「修理」「設定」だけのナビゲーション・修理の画面にする
+  // （PC の3列・判断待ち・会話は、動かない道を読むので使わない）
+  const repairContent = (repair: RepairState) => (
+    <>
+      <button
+        type="button"
+        className="skip-link"
+        onClick={() => {
+          mainRef.current?.focus();
+        }}
+      >
+        本文へ移る
+      </button>
+      <RepairTitle />
+      <Header signedIn={signedIn} />
+      <RepairBanner repair={repair} />
+      <Banners update={update} />
+      <RepairNav route={route} />
+      <main id="main" ref={mainRef} tabIndex={-1}>
+        {route.name === "local-login" ? (
+          <LocalLoginScreen token={route.token} />
+        ) : route.name === "pair" ? (
+          <PairScreen code={route.code} relay={route.relay} />
+        ) : route.name === "settings" ? (
+          <SettingsScreen />
+        ) : (
+          <RepairScreen repair={repair} />
+        )}
+      </main>
+      {footer}
+    </>
+  );
+
   const inner = (
     <>
       <SetupGuide />
@@ -390,18 +426,58 @@ function Shell({
     </>
   );
   return (
-    <PendingProvider>
-      <BoardProvider>
-        {relay === null ? (
-          <ChatDataProvider>
-            <ConversationNotifications />
-            {inner}
-          </ChatDataProvider>
+    <RepairGate>
+      {(repair) =>
+        repair !== null ? (
+          repairContent(repair)
         ) : (
-          inner
-        )}
-      </BoardProvider>
-    </PendingProvider>
+          <PendingProvider>
+            <BoardProvider>
+              {relay === null ? (
+                <ChatDataProvider>
+                  <ConversationNotifications />
+                  {inner}
+                </ChatDataProvider>
+              ) : (
+                inner
+              )}
+            </BoardProvider>
+          </PendingProvider>
+        )
+      }
+    </RepairGate>
+  );
+}
+
+/** 修理モードのタブの題名（D-139） */
+function RepairTitle() {
+  useEffect(() => {
+    document.title = "（修理モード）AIcoop 承認";
+    return () => {
+      document.title = "AIcoop 承認";
+    };
+  }, []);
+  return null;
+}
+
+/** 修理モードのナビゲーション（D-139）：修理の画面と設定の画面だけ */
+function RepairNav({ route }: { route: Route }) {
+  const items = [
+    { href: "#/home", label: "修理", current: route.name !== "settings" },
+    { href: "#/settings", label: "設定", current: route.name === "settings" },
+  ];
+  return (
+    <nav className="nav" aria-label="画面">
+      <ul>
+        {items.map((item) => (
+          <li key={item.href}>
+            <a href={item.href} aria-current={item.current ? "page" : undefined}>
+              {item.label}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </nav>
   );
 }
 
