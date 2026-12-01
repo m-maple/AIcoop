@@ -379,7 +379,9 @@ describe("P4 の完了条件：S-6（オーナーが CEO に頼み、CEO が部�
       source_task_id: designId,
       status: "done",
     });
-    const starter = seen.filter((s) => s.member === "ceo").at(-1);
+    // CEO はほかの知らせでも起こされうるので、ComfyUI を起動した実行を探す
+    const starter = seen.filter((s) => s.member === "ceo" && "start" in s.notes).at(-1);
+    expect(starter).toBeDefined();
     expect(textOf(starter?.notes.start)).toMatchObject({
       status: "running",
       started_by: "member:ceo",
