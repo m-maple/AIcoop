@@ -125,9 +125,14 @@ async function dispatch(
   } else if (hasSubcommands(word) && rest[0] !== undefined && !rest[0].startsWith("-")) {
     // コマンドそのものでもあり、続けて書くこともあるもの（aicoop devices・aicoop devices revoke）
     const sub = `${word} ${rest[0]}`;
-    if (findCommand(sub) === undefined) throw unknownCommand(sub, rest[1]);
-    name = sub;
-    rest = rest.slice(1);
+    if (findCommand(sub) !== undefined) {
+      name = sub;
+      rest = rest.slice(1);
+    } else if ((findCommand(word)?.positionals.length ?? 0) === 0) {
+      // 続く語を受けないコマンド（aicoop devices）なら、打ち間違いとして案内する。
+      // 受けるもの（aicoop chat <社員ID>）は、その語をそのまま渡す（aicoop chat rm だけが別のコマンド）
+      throw unknownCommand(sub, rest[1]);
+    }
   }
 
   const command = findCommand(name);

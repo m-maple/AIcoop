@@ -309,6 +309,9 @@ export interface CeoMessageResponse {
 // | `POST /conversations/{id}/stop` | `StopConversationRequest` | `StopConversationResponse` |
 // | `GET /conversations/{id}/events?after=<m_>` | — | `text/event-stream`（`ConversationEvent`。下の説明） |
 // | `POST /conversations/{id}/seen` | `SeenConversationRequest` | `SeenConversationResponse`（オーナーが見た最後の発言。D-124） |
+// | `POST /conversations/delete` | `DeleteConversationsRequest` | `DeleteConversationsResponse`（会話を消す。5.17 の13、D-165〜D-167） |
+//
+// `POST /conversations/delete` は、スマホの会話を中継につないだあとも、中継から来たものは 404 とする（D-167）。
 //
 // SSE（`GET /conversations/{id}/events`）：
 // - 1つのイベントは `event: <名前>` と `data: <JSON>` の2行（と空行）。名前と data の形は `ConversationEvent`
@@ -355,6 +358,8 @@ export const CONVERSATION_LIMITS = {
   assignmentErrorChars: 300,
   /** 自動で CEO を起こすのは、オーナーの最後の発言のあと何回までか（D-123） */
   wakesPerOwnerMessage: 3,
+  /** 1回の `POST /conversations/delete` で消せる会話の数（D-167） */
+  deleteIds: 100,
 } as const;
 
 export interface ConversationView {
@@ -376,6 +381,11 @@ export interface ConversationView {
   readonly last_message_id: string | null;
   /** 最後の発言がオーナーのものでなく、オーナーが見た発言より後（未読。D-124） */
   readonly unread: boolean;
+  /**
+   * 相手がいない（direct の社員が members.yaml にいない、room の部署が groups.yaml にない）。
+   * 発言はできない（422）が、読める・消せる（D-168）
+   */
+  readonly orphaned: boolean;
 }
 
 /** 会話に参加する AI の社員（direct は相手1人、room はその部署の AI の社員。@ の候補） */
@@ -576,6 +586,23 @@ export interface SeenConversationResponse {
 
 export interface StopConversationResponse {
   /** 取り消したターンのタスク */
+  readonly cancelled: readonly string[];
+}
+
+/**
+ * `POST /conversations/delete`（5.17 の13、D-165〜D-167）。1〜100個の会話の ID（重複なし）。
+ * 動いているターンは止めてから消す。止まらなければ 409、知らない ID があれば 404 で、どちらも何も消さない。
+ * 消すのは会話・発言・ターンと振った仕事の結びつき・その会話の Claude のセッションの記録。
+ * タスク・監査ログ・社員の記憶は残す
+ */
+export interface DeleteConversationsRequest {
+  readonly ids: readonly string[];
+}
+
+export interface DeleteConversationsResponse {
+  /** 消した会話 */
+  readonly deleted: readonly string[];
+  /** 消す前に止めたターンのタスク */
   readonly cancelled: readonly string[];
 }
 
