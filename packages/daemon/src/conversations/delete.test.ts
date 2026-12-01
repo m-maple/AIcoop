@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 
 import { join } from "node:path";
 import { type CompanyConfig, resolveMember } from "@aicoop/shared";
 import type { ConversationEvent } from "@aicoop/shared/api";
+import { eq } from "drizzle-orm";
 import pino from "pino";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { listAuditLog } from "../db/audit.ts";
@@ -18,6 +19,7 @@ import {
 import type { StateDb } from "../db/open.ts";
 import { createOrgProposal, getOrgProposal } from "../db/org-proposals.ts";
 import { createRun } from "../db/runs.ts";
+import { tasks } from "../db/schema.ts";
 import { getSession, saveSession } from "../db/sessions.ts";
 import { createTask, getTask, type Task, transitionTask } from "../db/tasks.ts";
 import type { RunHandle } from "../run/types.ts";
@@ -173,6 +175,7 @@ describe("5.17 の13の1・2・D-165：消すもの・消さないもの", () =>
       turns: 1,
       assignments: 0,
       sessions: 1,
+      redacted_tasks: 1,
       cancelled: 0,
     });
     const all = JSON.stringify(listAuditLog(db, { limit: 1000 }));
@@ -223,6 +226,54 @@ describe("5.17 の13の1・2・D-165：消すもの・消さないもの", () =>
       expect(sessionFileExists("ceo", SID_A)).toBe(false);
     },
   );
+});
+
+describe("5.17 の13の2・D-171：ターンのタスクのオーナーの発言と返事を伏せる", () => {
+  it("ターンのタスクの目的は「（消した会話の発言）」に、返事の要点は空になり、実行の記録の中身は空になる", async () => {
+    const turnTask = talkedOnce(ceoConversation, "とても秘密の発言");
+    db.orm
+      .update(tasks)
+      .set({ resultSummary: "秘密の返事" })
+      .where(eq(tasks.id, turnTask.id))
+      .run();
+    const run = createRun(db, {
+      taskId: turnTask.id,
+      groupId: "ceo",
+      memberId: "ceo",
+      boxKind: "none",
+      gatewayPort: 40000,
+      logDir: join(dir.path, "logs"),
+      sessionId: SID_A,
+    });
+    mkdirSync(join(dir.path, "logs"), { recursive: true });
+    writeFileSync(run.logPath, '{"type":"user","text":"とても秘密の発言"}\n');
+    // ほかの仕事の記録は触らない
+    const otherLog = join(dir.path, "logs", "other.jsonl");
+    writeFileSync(otherLog, "ほかの仕事\n");
+
+    await svc.deleteMany({ ids: [ceoConversation.id] }, "owner:cli");
+
+    const after = getTask(db, turnTask.id);
+    expect(after?.purpose).toBe("（消した会話の発言）");
+    expect(after?.resultSummary).toBeNull();
+    expect(after?.status).toBe("done");
+    expect(readFileSync(run.logPath, "utf8")).toBe("");
+    expect(readFileSync(otherLog, "utf8")).toBe("ほかの仕事\n");
+  });
+
+  it("拒否：ターンでないタスク（振った仕事など）の目的は伏せない", async () => {
+    talkedOnce(ceoConversation);
+    const assigned = createTask(db, {
+      memberId: "dev-implementer",
+      groupId: "dev",
+      triggerKind: "ceo",
+      purpose: "告知文を作る",
+      doneWhen: "告知文.md を返した",
+      timeoutMinutes: 30,
+    });
+    await svc.deleteMany({ ids: [ceoConversation.id] }, "owner:cli");
+    expect(getTask(db, assigned.id)?.purpose).toBe("告知文を作る");
+  });
 });
 
 describe("5.17 の13の2・D-165：振った仕事は取り消さず、結びつきだけを消す", () => {

@@ -31,7 +31,15 @@ const idSchema = (what: string) =>
 
 export const groupIdSchema = idSchema("部署ID");
 export const roleIdSchema = idSchema("役職ID");
-export const memberIdSchema = idSchema("社員ID");
+/**
+ * 社員ID に使えない語（D-172）：`aicoop chat <語>` のコマンド名と取り違えるもの。
+ * `aicoop chat rm` があるので、社員 `rm` とは CLI で話せなくなる
+ */
+export const RESERVED_MEMBER_IDS: readonly string[] = ["rm"];
+
+export const memberIdSchema = idSchema("社員ID").refine((id) => !RESERVED_MEMBER_IDS.includes(id), {
+  message: `社員ID に${RESERVED_MEMBER_IDS.map((w) => `「${w}」`).join("・")}は使えません（aicoop chat のコマンドと取り違えるため）`,
+});
 const triggerIdSchema = idSchema("トリガーのID");
 const mcpServerIdSchema = idSchema("上流MCPのID");
 const secretIdSchema = idSchema("資格のID");

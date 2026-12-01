@@ -87,7 +87,7 @@ import {
 } from "../db/tasks.ts";
 import type { ChatRunEvent, RunHandle } from "../run/types.ts";
 import type { RunnableCheck } from "../triggers/runnable.ts";
-import { removeSessionFiles } from "./session-files.ts";
+import { emptyRunLog, removeSessionFiles } from "./session-files.ts";
 import { cleanDisplayText, oneLine, plainText, truncateChars } from "./text.ts";
 
 /** 会話のターンの完了の条件（決まった文。5.17 の2・D-92） */
@@ -1137,6 +1137,7 @@ export function createConversationService(
               turns: records.turns,
               assignments: records.assignments,
               sessions: records.sessions.length,
+              redacted_tasks: records.redactedTasks,
               cancelled: stoppedHere,
             },
           });
@@ -1145,6 +1146,17 @@ export function createConversationService(
       });
       for (const { conversation, records } of deleted) {
         closeListeners(conversation.id);
+        // D-171：ターンの実行の記録には、オーナーの発言と返事がそのまま入っているので、中身を空にする
+        for (const path of records.runLogs) {
+          try {
+            emptyRunLog(path);
+          } catch (error) {
+            logger.warn(
+              { err: error, conversation: conversation.id },
+              "会話のターンの実行の記録を空にできませんでした",
+            );
+          }
+        }
         for (const s of records.sessions) {
           if (options.memberHome === undefined) break;
           try {

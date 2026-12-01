@@ -8,7 +8,7 @@
  * - `.claude`・`projects`・プロジェクトのフォルダは、本物のディレクトリのときだけ中を見る（リンクは辿らない）
  * - 消す対象がリンクなら、リンクそのものを消す（`rmSync` はリンクを辿らない）
  */
-import { lstatSync, readdirSync, rmSync, type Stats } from "node:fs";
+import { lstatSync, readdirSync, rmSync, type Stats, truncateSync } from "node:fs";
 import { join } from "node:path";
 
 /** ファイルを消してよいセッション ID の形 */
@@ -47,4 +47,16 @@ export function removeSessionFiles(homeDir: string, sessionId: string): number {
     }
   }
   return removed;
+}
+
+/**
+ * 会話を消したときに、ターンのタスクの実行の記録の中身を空にする（D-171）。
+ * ファイルは残す（`aicoop logs` は空の記録として読める）。ふつうのファイルだけを扱い、
+ * リンクは辿らない。なければ何もしない。空にしたら true
+ */
+export function emptyRunLog(path: string): boolean {
+  const st = lstatOrNull(path);
+  if (st === null || !st.isFile() || st.isSymbolicLink()) return false;
+  truncateSync(path, 0);
+  return true;
 }

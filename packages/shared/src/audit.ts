@@ -178,6 +178,8 @@ export interface AuditDataMap {
     readonly assignments: number;
     /** 消した Claude のセッション（sessions の行とファイルの、セッション ID の数） */
     readonly sessions: number;
+    /** 目的と返事の要点を伏せたターンのタスクの数（D-171） */
+    readonly redacted_tasks: number;
     /** 消す前に止めたターン */
     readonly cancelled: number;
   };
