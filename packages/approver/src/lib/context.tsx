@@ -33,6 +33,8 @@ export interface AppDeps {
   readonly wideMedia?: (() => WideMedia | null) | null;
   /** 起動し直すあいだに新しい制御サーバーを見に行く間隔（ミリ秒。既定 1000。D-114） */
   readonly restartPollMs?: number;
+  /** 端末の画面で始めた登録の状態を読む間隔（ミリ秒。既定 1000。D-146） */
+  readonly pairingPollMs?: number;
 }
 
 /** `MediaQueryList` のうち使うところ */
@@ -81,6 +83,8 @@ export interface AppContextValue {
   readonly serverRestarting: (restart: RestartResponse) => void;
   /** 起動し直すあいだに新しい制御サーバーを見に行く間隔（ミリ秒。D-114） */
   readonly restartPollMs: number;
+  /** 端末の画面で始めた登録の状態を読む間隔（ミリ秒。D-146） */
+  readonly pairingPollMs: number;
 }
 
 export const AppContext = createContext<AppContextValue | null>(null);

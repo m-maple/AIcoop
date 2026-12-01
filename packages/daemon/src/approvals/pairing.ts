@@ -150,8 +150,11 @@ export interface PairingManager {
   /** `peer`：中継のペアリングのときの、ペアリングの途中の端末（local では渡さない） */
   options(body: unknown, peer?: PairingPeer): Promise<PairingOptionsResponse>;
   register(body: unknown, peer?: PairingPeer): Promise<PairingRegisterResponse>;
-  /** オーナーが y を押した（Bearer） */
-  activate(code: string): DeviceView;
+  /**
+   * オーナーが y（画面では「同じ」）を押した（Bearer か PC のブラウザのセッション。D-145）。
+   * `actor` は監査ログに残す者（既定 `owner:cli`）
+   */
+  activate(code: string, actor?: `owner:${string}`): DeviceView;
   cancel(code: string): void;
 }
 
@@ -372,7 +375,7 @@ export function createPairing(
       return { confirm_code: p.confirmCode };
     },
 
-    activate(value) {
+    activate(value, actor = "owner:cli") {
       const p = forCli(value);
       const status = statusOf(p);
       if (status === "expired" || status === "cancelled") {
@@ -399,7 +402,7 @@ export function createPairing(
             signCount: p.credential.counter,
             ...(relay !== null && p.x25519 !== null ? { x25519PublicKey: p.x25519 } : {}),
           },
-          "owner:cli",
+          actor,
         );
       } catch (error) {
         if (error instanceof DeviceError) {
@@ -413,7 +416,7 @@ export function createPairing(
           relay.onActivated(device, { pairId: p.pairId, x25519: p.x25519 });
         } catch (error) {
           // 中継・スマホに知らせられなければ、有効にしたままにしない（拒否側）
-          revokeDevice(db, device.id, "owner:cli");
+          revokeDevice(db, device.id, actor);
           end(p, "cancelled");
           throw error;
         }

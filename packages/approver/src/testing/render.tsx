@@ -3,6 +3,7 @@
  */
 import type { MeResponse } from "@aicoop/shared/api";
 import { act, cleanup, render } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, vi } from "vitest";
 import { App } from "../App.tsx";
 import type { AppDeps } from "../lib/context.tsx";
@@ -38,6 +39,8 @@ export interface RenderOptions {
   readonly wide?: boolean;
   /** 会話の SSE の偽物（既定：つながない） */
   readonly events?: FakeEventSources;
+  /** React の StrictMode で描く（効果を2回動かす。main.tsx と同じ） */
+  readonly strict?: boolean;
 }
 
 export function renderApp(options: RenderOptions = {}) {
@@ -60,6 +63,8 @@ export function renderApp(options: RenderOptions = {}) {
     pollMs: options.pollMs ?? null,
     // D-114：起動し直すあいだに新しい制御サーバーを見に行く間隔（テストでは短く）
     restartPollMs: 5,
+    // D-146：端末の画面で始めた登録の状態を読む間隔（テストでは短く）
+    pairingPollMs: 5,
     ...(options.hiddenPollMs !== undefined && { hiddenPollMs: options.hiddenPollMs }),
     ...(options.notifier !== undefined && { notifier: options.notifier }),
     ...(options.relay !== undefined && { relay: options.relay }),
@@ -72,7 +77,15 @@ export function renderApp(options: RenderOptions = {}) {
       }),
     }),
   };
-  const view = render(<App deps={deps} />);
+  const view = render(
+    options.strict === true ? (
+      <StrictMode>
+        <App deps={deps} />
+      </StrictMode>
+    ) : (
+      <App deps={deps} />
+    ),
+  );
   return { ...view, api, storage };
 }
 

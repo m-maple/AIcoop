@@ -7,6 +7,7 @@
  * - 401 ならログインへ戻す（`onUnauthorized`）。届かなければ `offline`（`onReachable(false)`）
  */
 import type {
+  ActivatePairingResponse,
   ApiError,
   ApiErrorCode,
   ApprovalAssertRequest,
@@ -15,6 +16,8 @@ import type {
   ApprovalIntentRequest,
   ApprovalIntentResponse,
   AskCeoResponse,
+  AuditVerifyResponse,
+  CancelPairingResponse,
   CancelTaskResponse,
   CeoMessageRequest,
   CeoMessageResponse,
@@ -57,6 +60,7 @@ import type {
   ListToolPinsResponse,
   LocalLoginModeResponse,
   LocalLoginRequest,
+  LocalPairingStatusResponse,
   LoginOptionsResponse,
   LoginTerminalResponse,
   LoginVerifyRequest,
@@ -68,12 +72,15 @@ import type {
   OrgProposalStatus,
   OrgProposalView,
   OrgResponse,
+  PairingKind,
   PairingOptionsRequest,
   PairingOptionsResponse,
   PairingRegisterRequest,
   PairingRegisterResponse,
   PostConversationMessageRequest,
   PostConversationMessageResponse,
+  RegisterRelayRequest,
+  RelayResponse,
   ReloadResponse,
   RepairSecretsPermissionResponse,
   RestartResponse,
@@ -84,9 +91,11 @@ import type {
   SetupResponse,
   ShutdownInfoResponse,
   ShutdownResponse,
+  StartLocalPairingResponse,
   StatusResponse,
   StopConversationRequest,
   StopConversationResponse,
+  TaskLogResponse,
   UsageResponse,
 } from "@aicoop/shared/api";
 import type { TaskStatus } from "../lib/labels.ts";
@@ -134,9 +143,14 @@ export interface ApiClientOptions {
   readonly onReachable?: (reachable: boolean) => void;
 }
 
-/** ログインと端末の登録は、ログインの前に呼ぶ道なので、401 でもログインへ戻さない */
+/**
+ * ログインと端末の登録（パスキーを作る側）は、ログインの前に呼ぶ道なので、401 でもログインへ戻さない。
+ * 端末の画面から始めるペアリング（`/pairing/local`・`/pairing/relay`。D-145）はログインのあとの道
+ */
 function isAuthFree(path: string): boolean {
-  return path.startsWith("/auth/login/") || path.startsWith("/pairing/");
+  return (
+    path.startsWith("/auth/login/") || path === "/pairing/options" || path === "/pairing/register"
+  );
 }
 
 function isApiError(value: unknown): value is ApiError {
@@ -244,6 +258,9 @@ export function createApiClient(options: ApiClientOptions = {}) {
     listTasks: (opts: { statuses?: readonly TaskStatus[]; limit?: number } = {}) =>
       get<ListTasksResponse>(`/tasks${query({ status: opts.statuses, limit: opts.limit })}`),
     getTask: (id: string) => get<GetTaskResponse>(`/tasks/${seg(id)}`),
+    // 5.16 の4・D-141：実行の記録（aicoop logs と同じ整形）。after は受け取った行の数
+    taskLog: (id: string, after: number) =>
+      get<TaskLogResponse>(`/tasks/${seg(id)}/log${query({ after })}`),
     createTask: (req: CreateTaskRequest) => post<CreateTaskResponse>("/tasks", req),
     cancelTask: (id: string) => post<CancelTaskResponse>(`/tasks/${seg(id)}/cancel`),
     // 5.8 の7・D-34：CEOに聞いて自動で進める
@@ -318,8 +335,21 @@ export function createApiClient(options: ApiClientOptions = {}) {
     usage: () => get<UsageResponse>("/usage"),
     audit: (opts: { after: number; limit: number }) =>
       get<ListAuditResponse>(`/audit${query({ after: opts.after, limit: opts.limit })}`),
+    // 5.16 の5・D-143：監査ログのつながりを確かめる
+    verifyAudit: () => post<AuditVerifyResponse>("/audit/verify", {}),
     devices: () => get<ListDevicesResponse>("/devices"),
     revokeDevice: (id: string) => post<RevokeDeviceResponse>(`/devices/${seg(id)}/revoke`),
+
+    // ---- 端末の登録と中継（5.16 の6、D-145〜D-148。PC のブラウザだけ） ----
+    startPairing: (kind: PairingKind) => post<StartLocalPairingResponse>(`/pairing/${kind}`),
+    pairingStatus: (kind: PairingKind, code: string) =>
+      get<LocalPairingStatusResponse>(`/pairing/${kind}/${seg(code)}`),
+    activatePairing: (kind: PairingKind, code: string) =>
+      post<ActivatePairingResponse>(`/pairing/${kind}/${seg(code)}/activate`),
+    cancelPairing: (kind: PairingKind, code: string) =>
+      post<CancelPairingResponse>(`/pairing/${kind}/${seg(code)}/cancel`),
+    relay: () => get<RelayResponse>("/relay"),
+    registerRelay: (req: RegisterRelayRequest) => post<RelayResponse>("/relay/register", req),
 
     // ---- 設定の画面と資格の画面（5.14 の4・5。PC のブラウザだけ） ----
     listConfigFiles: () => get<ListConfigFilesResponse>("/config/files"),

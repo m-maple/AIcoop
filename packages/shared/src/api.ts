@@ -703,6 +703,28 @@ export interface GetTaskResponse {
   readonly runs: readonly RunView[];
 }
 
+/** `GET /tasks/{id}/log` で1回に返す行の上限（5.16 の4、D-69） */
+export const MAX_TASK_LOG_LINES = 1000;
+/** `GET /tasks/{id}/log` で1回に返す行の、UTF-8 で合わせた大きさの上限（256 KiB。D-69） */
+export const MAX_TASK_LOG_BYTES = 256 * 1024;
+/** `after` の上限 */
+export const MAX_TASK_LOG_AFTER = 100_000_000;
+
+/**
+ * `GET /tasks/{id}/log?after=<行>`（5.16 の4、D-69・D-140・D-141）：`aicoop logs` と同じ整形をした行（飾りなし）。
+ * 外から来た文章を含むので、ただの文字として出す（リンクにしない・HTML として読まない）
+ */
+export interface TaskLogResponse {
+  /** `after` 行目（0 から）からの行。改行は含まない */
+  readonly lines: readonly string[];
+  /** 次に送る `after` */
+  readonly next: number;
+  /** 上限（1000行・256 KiB）で切ったので、まだ続きがある */
+  readonly more: boolean;
+  /** タスクが終わっていて、もう行は増えない（`more` が false のときだけ true） */
+  readonly done: boolean;
+}
+
 /** `POST /tasks/{id}/cancel` */
 export interface CancelTaskResponse {
   readonly task: TaskView;
@@ -731,6 +753,27 @@ export interface AuditEntryView {
 export interface ListAuditResponse {
   readonly entries: readonly AuditEntryView[];
 }
+
+/**
+ * `POST /audit/verify`（5.16 の5、D-69・D-143）：`aicoop audit verify --json` と同じ中身
+ */
+export type AuditVerifyResponse =
+  | {
+      readonly ok: true;
+      /** 確かめた行の数 */
+      readonly count: number;
+      readonly first_seq: number | null;
+      readonly last_seq: number | null;
+      readonly last_hash: string;
+    }
+  | {
+      readonly ok: false;
+      /** 最初に切れている行の seq */
+      readonly seq: number;
+      /** 切れている理由のコード（`AuditBreakReason`。audit.ts は node:crypto を使うので、ここでは文字列） */
+      readonly reason: string;
+      readonly message: string;
+    };
 
 export interface HoldView {
   readonly id: string;
@@ -868,7 +911,7 @@ export interface RevokeDeviceResponse {
 // 4. daemon が登録を確かめ、パスキーの公開鍵から6桁の確認コードを作る。ブラウザと CLI の両方に表示する
 // 5. オーナーが一致を確かめて CLI で `y` → `POST /pairing/local/{code}/activate` で端末が有効になる
 
-/** `POST /pairing/local`（Bearer） */
+/** `POST /pairing/local`・`POST /pairing/relay`（Bearer と PC のブラウザのセッション。D-145） */
 export interface StartLocalPairingResponse {
   /** 1回限りのペアリングコード（人が打てる長さ） */
   readonly code: string;
@@ -904,6 +947,33 @@ export interface ActivatePairingResponse {
 /** `POST /pairing/local/{code}/cancel`（Bearer） */
 export interface CancelPairingResponse {
   readonly ok: true;
+}
+
+/** ペアリングの道の頭：この PC のブラウザ（`localhost`）か、スマホ（中継。D-37） */
+export type PairingKind = "local" | "relay";
+
+// ---- 中継（5.9 の2・D-39。`GET /relay`・`POST /relay/register`。Bearer と PC のブラウザ。D-145） ----
+
+export interface RelayView {
+  /** aicoop.yaml の relay.url が書いてあるか */
+  readonly configured: boolean;
+  /** この relay.url で会社を登録してあるか */
+  readonly registered: boolean;
+  /** いま中継につながっているか */
+  readonly connected: boolean;
+  readonly url: string;
+  /** GitHub の Webhook の URL（登録してあれば） */
+  readonly hook_url: string | null;
+}
+
+/** `GET /relay`・`POST /relay/register`（201） */
+export interface RelayResponse {
+  readonly relay: RelayView;
+}
+
+/** `POST /relay/register`。合言葉は中継が求めるときだけ（512文字まで） */
+export interface RegisterRelayRequest {
+  readonly registration_secret?: string;
 }
 
 /** `POST /pairing/options`（認証なし。コードが違う・失効したら 404。何度も間違えたらそのコードは無効） */

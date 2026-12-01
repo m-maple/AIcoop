@@ -200,6 +200,7 @@ export function App({ deps, update = NO_UPDATES }: { deps: AppDeps; update?: Upd
       serverStopped: setStopped,
       serverRestarting: setRestarting,
       restartPollMs: deps.restartPollMs ?? 1000,
+      pairingPollMs: deps.pairingPollMs ?? 1000,
     }),
     [api, deps, cache, reachable, auth, endSession, relay, wide],
   );

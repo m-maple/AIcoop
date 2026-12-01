@@ -34,7 +34,7 @@ import { bodyLimit } from "hono/body-limit";
 import type { Logger } from "pino";
 import type { ApprovalService } from "../approvals/service.ts";
 import { ConversationError, type ConversationService } from "../conversations/service.ts";
-import { listAuditLog } from "../db/audit.ts";
+import { listAuditLog, verifyAuditLog } from "../db/audit.ts";
 import { type StateDb, writeTransaction } from "../db/open.ts";
 import { listRunsForTask } from "../db/runs.ts";
 import { tasks } from "../db/schema.ts";
@@ -49,7 +49,7 @@ import type { RunHandle } from "../run/types.ts";
 import type { Settings } from "../settings/service.ts";
 import type { Setup } from "../setup/service.ts";
 import type { RunnableCheck } from "../triggers/runnable.ts";
-import { actorOf, authenticate, callerOf, requireBearer, requirePcOwner } from "./auth.ts";
+import { actorOf, authenticate, callerOf, requirePcOwner } from "./auth.ts";
 import {
   API_PREFIX,
   type ApiError,
@@ -57,6 +57,7 @@ import {
   ASK_CEO_STATUSES,
   type AskCeoResponse,
   type AuditEntryView,
+  type AuditVerifyResponse,
   type CancelTaskResponse,
   type CeoMessageResponse,
   type CeoView,
@@ -69,12 +70,14 @@ import {
   type ListTasksResponse,
   MAX_CEO_MESSAGE_CHARS,
   MAX_CONFIG_CHANGE_BODY_BYTES,
+  MAX_TASK_LOG_AFTER,
   type ReloadResponse,
   type RestartResponse,
   type RunningBoxView,
   type ShutdownInfoResponse,
   type ShutdownResponse,
   type StatusResponse,
+  type TaskLogResponse,
   type TriggerView,
   toRunView,
   toTaskView,
@@ -89,6 +92,7 @@ import { registerMemoryRoutes } from "./routes/memory.ts";
 import { orgRoutes } from "./routes/org.ts";
 import { settingsRoutes } from "./routes/settings.ts";
 import { setupRoutes } from "./routes/setup.ts";
+import { formatTaskLog, sliceTaskLog } from "./task-log.ts";
 
 /** 本文の上限 */
 export const MAX_BODY_BYTES = 64 * 1024;
@@ -621,6 +625,8 @@ export function createApiApp(control: ApiControl): Hono {
 
 function registerApiRoutes(api: Hono, control: ApiControl): void {
   const { db, logger } = control;
+  /** 監査ログを確かめているあいだ（D-143。同時に1つ） */
+  let verifying = false;
   const approvalRoutes = { approvals: control.approvals, logger, port: control.port };
 
   api.get("/status", (c) => {
@@ -850,6 +856,26 @@ function registerApiRoutes(api: Hono, control: ApiControl): void {
     return c.json(body);
   });
 
+  // 5.16 の4・D-69・D-140〜D-142：実行の記録（aicoop logs と同じ整形）。CLI の Bearer・PC のブラウザ・
+  // スマホ（中継。読むだけ）から受ける
+  api.get("/tasks/:id/log", (c) => {
+    const id = requireTaskId(c.req.param("id"));
+    const after = parseIntParam(c.req.query("after"), "after", {
+      min: 0,
+      max: MAX_TASK_LOG_AFTER,
+      fallback: 0,
+    });
+    const task = getTask(db, id);
+    if (task === undefined) throw new ApiFailure(404, "not_found", "そのタスクはありません");
+    const lines = formatTaskLog({
+      runs: listRunsForTask(db, id).map(toRunView),
+      runLog: (runId) => control.paths.runLog(runId),
+      timeZone: control.config().aicoop.timezone,
+    });
+    const body: TaskLogResponse = sliceTaskLog(lines, after, isTerminalTaskStatus(task.status));
+    return c.json(body);
+  });
+
   api.post("/tasks/:id/cancel", async (c) => {
     const id = requireTaskId(c.req.param("id"));
     const task = getTask(db, id);
@@ -894,6 +920,32 @@ function registerApiRoutes(api: Hono, control: ApiControl): void {
 
   registerServerControlRoutes(api, control);
 
+  // 5.16 の5・D-69・D-143：監査ログのつながりを確かめる（aicoop audit verify と同じ）。読むだけなので、
+  // CLI の Bearer・PC のブラウザ・スマホ（中継）から受ける。同時に1つ
+  api.post("/audit/verify", async (c) => {
+    await requireEmptyBody(c);
+    if (verifying) {
+      throw new ApiFailure(409, "invalid_state", "いま確かめています。終わるまで待ってください");
+    }
+    verifying = true;
+    try {
+      // 一度に（ほかの要求を挟まずに）確かめる
+      const result = verifyAuditLog(db);
+      const body: AuditVerifyResponse = result.ok
+        ? {
+            ok: true,
+            count: result.count,
+            first_seq: result.firstSeq,
+            last_seq: result.lastSeq,
+            last_hash: result.lastHash,
+          }
+        : { ok: false, seq: result.seq, reason: result.reason, message: result.message };
+      return c.json(body);
+    } finally {
+      verifying = false;
+    }
+  });
+
   api.get("/audit", (c) => {
     const after = parseIntParam(c.req.query("after"), "after", {
       min: 0,
@@ -925,12 +977,13 @@ function registerApiRoutes(api: Hono, control: ApiControl): void {
     return c.json(body);
   });
 
-  // 中継（5.9）：状態と、会社の登録（CLI の aicoop relay register・aicoop relay status。D-39）
-  api.get("/relay", requireBearer, (c) => {
+  // 中継（5.9）：状態と、会社の登録（CLI の aicoop relay register・aicoop relay status。D-39）。
+  // PC のブラウザのセッションからも受け、中継からは 404（5.16 の6・D-145）
+  api.get("/relay", requirePcOwner, (c) => {
     if (control.relay === undefined) throw new ApiFailure(404, "not_found", "その道はありません");
     return c.json({ relay: control.relay.status() });
   });
-  api.post("/relay/register", requireBearer, async (c) => {
+  api.post("/relay/register", requirePcOwner, async (c) => {
     if (control.relay === undefined) throw new ApiFailure(404, "not_found", "その道はありません");
     const body = await readJson(c);
     const b = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;

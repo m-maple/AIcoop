@@ -9,7 +9,7 @@
  * | `GET /auth/local`・`POST /auth/local/login`（パスキーなしのログイン。D-61） | なし。`Origin` を確かめる。中継からは 404 |
  * | `POST /auth/local/token`（パスキーなしのログインのトークン。D-61） | Bearer だけ |
  * | `POST /approvals/confirm`（パスキーなしの確定。D-62） | パスキーなしのセッションだけ |
- * | `POST /pairing/local`・`GET /pairing/local/{code}`・`POST /pairing/local/{code}/activate`・`/cancel` | Bearer だけ |
+ * | `/pairing/local`・`/pairing/relay` で始まる道（始める・状態・有効にする・取り消す） | Bearer と PC のブラウザのセッション（5.16 の6、D-145）。中継からは 404 |
  * | `GET /auth/me`・`POST /auth/logout`・`POST /approvals/intent`・`POST /approvals/assert` | クッキーだけ（assert は端末だけ） |
  * | `GET /devices`・`POST /devices/{id}/revoke` | Bearer・クッキー |
  *
@@ -44,6 +44,7 @@ import {
   requireBearer,
   requireCookie,
   requirePasskeylessSession,
+  requirePcOwner,
   requireSameOrigin,
 } from "../auth.ts";
 
@@ -175,18 +176,18 @@ export function protectedApprovalRoutes(options: ApprovalRoutesOptions): Hono {
   const { approvals } = options;
   const app = new Hono();
 
-  // ---- 端末の登録（CLI） ----
-  app.post("/pairing/local", requireBearer, (c) => c.json(approvals.pairing.start(), 201));
-  app.get("/pairing/local/:code", requireBearer, (c) =>
+  // ---- 端末の登録（CLI と PC のブラウザ。中継は 404。5.16 の6・D-145） ----
+  app.post("/pairing/local", requirePcOwner, (c) => c.json(approvals.pairing.start(), 201));
+  app.get("/pairing/local/:code", requirePcOwner, (c) =>
     c.json(approvals.pairing.status(c.req.param("code"))),
   );
-  app.post("/pairing/local/:code/activate", requireBearer, (c) => {
+  app.post("/pairing/local/:code/activate", requirePcOwner, (c) => {
     const body: ActivatePairingResponse = {
-      device: approvals.pairing.activate(c.req.param("code")),
+      device: approvals.pairing.activate(c.req.param("code"), actorOf(c)),
     };
     return c.json(body);
   });
-  app.post("/pairing/local/:code/cancel", requireBearer, (c) => {
+  app.post("/pairing/local/:code/cancel", requirePcOwner, (c) => {
     approvals.pairing.cancel(c.req.param("code"));
     const body: CancelPairingResponse = { ok: true };
     return c.json(body);
@@ -202,7 +203,7 @@ export function protectedApprovalRoutes(options: ApprovalRoutesOptions): Hono {
     return c.json(body, 201);
   });
 
-  // ---- スマホの端末の登録（CLI の aicoop pair。中継を使うとき。D-37） ----
+  // ---- スマホの端末の登録（CLI の aicoop pair と PC のブラウザ。中継を使うとき。D-37・D-145） ----
   const relayPairing = (): PairingManager => {
     if (approvals.relayPairing === null) {
       throw new ApprovalFailure(
@@ -213,15 +214,17 @@ export function protectedApprovalRoutes(options: ApprovalRoutesOptions): Hono {
     }
     return approvals.relayPairing;
   };
-  app.post("/pairing/relay", requireBearer, (c) => c.json(relayPairing().start(), 201));
-  app.get("/pairing/relay/:code", requireBearer, (c) =>
+  app.post("/pairing/relay", requirePcOwner, (c) => c.json(relayPairing().start(), 201));
+  app.get("/pairing/relay/:code", requirePcOwner, (c) =>
     c.json(relayPairing().status(c.req.param("code"))),
   );
-  app.post("/pairing/relay/:code/activate", requireBearer, (c) => {
-    const body: ActivatePairingResponse = { device: relayPairing().activate(c.req.param("code")) };
+  app.post("/pairing/relay/:code/activate", requirePcOwner, (c) => {
+    const body: ActivatePairingResponse = {
+      device: relayPairing().activate(c.req.param("code"), actorOf(c)),
+    };
     return c.json(body);
   });
-  app.post("/pairing/relay/:code/cancel", requireBearer, (c) => {
+  app.post("/pairing/relay/:code/cancel", requirePcOwner, (c) => {
     relayPairing().cancel(c.req.param("code"));
     const body: CancelPairingResponse = { ok: true };
     return c.json(body);
