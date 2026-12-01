@@ -42,6 +42,8 @@ describe("5.8 の2 端末の登録（aicoop pair --local：/pairing/options → 
     expect(screen.getByText(/に出ている数字と同じか確かめて/).textContent).toContain(
       "aicoop pair --local",
     );
+    // D-147：PC の承認アプリの端末の画面から始めたときも、案内に入る
+    expect(screen.getByText(/に出ている数字と同じか確かめて/).textContent).toContain("端末の画面");
     expect(screen.getByText(/数字が違うときは/)).toBeTruthy();
     expect(api.calls.find((c) => c.path === "/pairing/options")?.body).toEqual({
       code: "K7P-2QX",

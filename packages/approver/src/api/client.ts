@@ -7,6 +7,7 @@
  * - 401 ならログインへ戻す（`onUnauthorized`）。届かなければ `offline`（`onReachable(false)`）
  */
 import type {
+  ActivatePairingResponse,
   ApiError,
   ApiErrorCode,
   ApprovalAssertRequest,
@@ -15,6 +16,7 @@ import type {
   ApprovalIntentRequest,
   ApprovalIntentResponse,
   AskCeoResponse,
+  CancelPairingResponse,
   CancelTaskResponse,
   CeoMessageRequest,
   CeoMessageResponse,
@@ -56,6 +58,7 @@ import type {
   ListToolPinsResponse,
   LocalLoginModeResponse,
   LocalLoginRequest,
+  LocalPairingStatusResponse,
   LoginOptionsResponse,
   LoginTerminalResponse,
   LoginVerifyRequest,
@@ -67,12 +70,15 @@ import type {
   OrgProposalStatus,
   OrgProposalView,
   OrgResponse,
+  PairingKind,
   PairingOptionsRequest,
   PairingOptionsResponse,
   PairingRegisterRequest,
   PairingRegisterResponse,
   PostConversationMessageRequest,
   PostConversationMessageResponse,
+  RegisterRelayRequest,
+  RelayResponse,
   ReloadResponse,
   RepairSecretsPermissionResponse,
   RestartResponse,
@@ -83,6 +89,7 @@ import type {
   SetupResponse,
   ShutdownInfoResponse,
   ShutdownResponse,
+  StartLocalPairingResponse,
   StatusResponse,
   StopConversationRequest,
   StopConversationResponse,
@@ -133,9 +140,14 @@ export interface ApiClientOptions {
   readonly onReachable?: (reachable: boolean) => void;
 }
 
-/** ログインと端末の登録は、ログインの前に呼ぶ道なので、401 でもログインへ戻さない */
+/**
+ * ログインと端末の登録（パスキーを作る側）は、ログインの前に呼ぶ道なので、401 でもログインへ戻さない。
+ * 端末の画面から始めるペアリング（`/pairing/local`・`/pairing/relay`。D-145）はログインのあとの道
+ */
 function isAuthFree(path: string): boolean {
-  return path.startsWith("/auth/login/") || path.startsWith("/pairing/");
+  return (
+    path.startsWith("/auth/login/") || path === "/pairing/options" || path === "/pairing/register"
+  );
 }
 
 function isApiError(value: unknown): value is ApiError {
@@ -319,6 +331,17 @@ export function createApiClient(options: ApiClientOptions = {}) {
       get<ListAuditResponse>(`/audit${query({ after: opts.after, limit: opts.limit })}`),
     devices: () => get<ListDevicesResponse>("/devices"),
     revokeDevice: (id: string) => post<RevokeDeviceResponse>(`/devices/${seg(id)}/revoke`),
+
+    // ---- 端末の登録と中継（5.16 の6、D-145〜D-148。PC のブラウザだけ） ----
+    startPairing: (kind: PairingKind) => post<StartLocalPairingResponse>(`/pairing/${kind}`),
+    pairingStatus: (kind: PairingKind, code: string) =>
+      get<LocalPairingStatusResponse>(`/pairing/${kind}/${seg(code)}`),
+    activatePairing: (kind: PairingKind, code: string) =>
+      post<ActivatePairingResponse>(`/pairing/${kind}/${seg(code)}/activate`),
+    cancelPairing: (kind: PairingKind, code: string) =>
+      post<CancelPairingResponse>(`/pairing/${kind}/${seg(code)}/cancel`),
+    relay: () => get<RelayResponse>("/relay"),
+    registerRelay: (req: RegisterRelayRequest) => post<RelayResponse>("/relay/register", req),
 
     // ---- 設定の画面と資格の画面（5.14 の4・5。PC のブラウザだけ） ----
     listConfigFiles: () => get<ListConfigFilesResponse>("/config/files"),
