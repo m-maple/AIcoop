@@ -11,7 +11,12 @@ import { z } from "zod";
 import type { OrgChange } from "../api-org.ts";
 import { ORG_LIMITS } from "../api-org.ts";
 import { configErrorMap, formatPath } from "../config/messages.ts";
-import { githubEventSchema, ID_PATTERN, TOOL_PATTERN } from "../config/schema.ts";
+import {
+  githubEventSchema,
+  ID_PATTERN,
+  RESERVED_MEMBER_IDS,
+  TOOL_PATTERN,
+} from "../config/schema.ts";
 import { permissionItemSchema } from "../permission.ts";
 
 /** 改行とタブ以外の制御文字・書式文字（文字の向きを変える文字を含む）・行と段落の区切り */
@@ -118,7 +123,11 @@ const changeSchema = z.discriminatedUnion(
   [
     z.strictObject({
       type: z.literal("hire"),
-      member: idOf("社員ID"),
+      // D-172：aicoop chat のコマンド名と同じ ID では雇えない
+      member: idOf("社員ID").refine(
+        (id) => !RESERVED_MEMBER_IDS.includes(id),
+        "社員ID に「rm」は使えません（aicoop chat のコマンドと取り違えるため）",
+      ),
       name: nameSchema,
       group: idOf("部署ID"),
       role: idOf("役職ID"),

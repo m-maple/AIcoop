@@ -855,3 +855,13 @@ describe("D-133：vm の packages を変えたら、イメージの作り直し�
     expect("image_rebuild" in summary).toBe(false);
   });
 });
+
+describe("D-172：社員ID「rm」では雇えない（拒否側）", () => {
+  it("hire の member が rm なら読めない", () => {
+    const parsed = parseOrgChanges([
+      { type: "hire", member: "rm", name: "x", group: "dev", role: "implementer" },
+    ]);
+    expect(parsed.ok).toBe(false);
+    if (!parsed.ok) expect(parsed.errors.join(" ")).toContain("「rm」は使えません");
+  });
+});
