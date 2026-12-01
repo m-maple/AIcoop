@@ -503,7 +503,7 @@ export function createRelayService(options: RelayServiceOptions): RelayService {
       if (res.status === 401) {
         throw new RelayError(
           409,
-          "中継が、会社の登録の合言葉を求めています（aicoop relay register --secret）",
+          "中継が、会社の登録の合言葉を求めています（承認アプリでは合言葉の欄に、CLI では aicoop relay register --secret で入れてください）",
         );
       }
       let token: unknown;

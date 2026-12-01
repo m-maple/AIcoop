@@ -1,19 +1,29 @@
 /**
- * 5.8 の4 (6) 端末：一覧・取り消し（確かめてから。T-12）・「この端末」の印・新しい端末の登録の案内。
+ * 5.8 の4 (6) 端末：一覧・取り消し（確かめてから。T-12）・「この端末」の印。
+ * PC のブラウザでは、スマホの登録（QR コード）・このPCのパスキーの登録・中継の状態と登録もする
+ * （5.16 の6、D-145〜D-148）。スマホ（中継から開いたもの）には出さない（D-149）。
  */
-import type { DeviceView } from "@aicoop/shared/api";
+import type { DeviceView, RelayResponse } from "@aicoop/shared/api";
 import { useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
+import { PairingPanel } from "../components/PairingPanel.tsx";
+import { RelayPanel, relayBlocker } from "../components/RelayPanel.tsx";
 import { SafeText } from "../components/text.tsx";
 import { ErrorBox, LoadFailed, Loading, StaleNote, TimeText } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
-import { toFailure, useResource } from "../lib/resource.ts";
+import { type Resource, toFailure, useResource } from "../lib/resource.ts";
 import { revealedString } from "../lib/visible.ts";
 
 export function DevicesScreen() {
   const app = useApp();
   const res = useResource(() => app.api.devices(), { key: "devices" });
+  // スマホ（中継から開いたもの）は、登録と中継の道を使えない（D-149）
+  const pc = app.relay === null;
+  // 中継の状態は、スマホの登録の欄と中継の欄の両方で使う（スマホでは読まない）
+  const relay = useResource(() => (pc ? app.api.relay() : Promise.resolve(null)), {
+    key: "relay",
+  });
   const [target, setTarget] = useState<DeviceView | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiFailure | null>(null);
@@ -44,6 +54,7 @@ export function DevicesScreen() {
       <p>
         承認アプリを使える端末（パスキー）です。なくした端末・使わない端末は取り消してください。
       </p>
+      {pc && <PhonePairing relay={relay} onActivated={() => void res.reload()} />}
       <StaleNote since={res.staleSince} />
       {error !== null && <ErrorBox error={error} title="取り消せませんでした" />}
       {res.data === undefined ? (
@@ -100,25 +111,29 @@ export function DevicesScreen() {
         </ul>
       )}
 
-      <section className="card" aria-labelledby="pair-heading">
-        <h2 id="pair-heading">新しい端末を登録する</h2>
-        <ol>
-          <li>
-            PC のターミナルで <code>aicoop pair --local</code> を実行します。
-          </li>
-          <li>
-            表示された URL（<code>http://localhost:7070/app/#/pair</code>
-            ）を、登録したい端末のブラウザで開きます。
-          </li>
-          <li>
-            コードと端末の名前を入れてパスキーを作り、6桁の数字が同じか確かめて、ターミナルで y
-            を押します。
-          </li>
-        </ol>
-        <p className="muted small">
-          いまは PC のブラウザだけで使えます（スマホからは、中継ができる P3 から）。
+      {pc ? (
+        <>
+          <section className="card" aria-labelledby="local-pair-heading">
+            <h2 id="local-pair-heading">このPCのブラウザを登録する</h2>
+            <PairingPanel kind="local" onActivated={() => void res.reload()}>
+              <p>
+                この PC のブラウザにパスキーを作ります（<code>aicoop pair --local</code>{" "}
+                と同じ）。パスキーがあると、パスキーで承認できます。ほかのブラウザ（Chrome と Edge
+                など）も登録できます。
+              </p>
+            </PairingPanel>
+          </section>
+          <section className="card" aria-labelledby="relay-heading">
+            <h2 id="relay-heading">中継</h2>
+            <RelayPanel res={relay} />
+          </section>
+        </>
+      ) : (
+        <p className="notice notice-info">
+          スマホの登録と中継は、PC の承認アプリの端末の画面でできます（PC のターミナルでは{" "}
+          <code>aicoop pair</code>）。
         </p>
-      </section>
+      )}
 
       {target !== null && (
         <ConfirmDialog
@@ -141,5 +156,45 @@ export function DevicesScreen() {
         </ConfirmDialog>
       )}
     </>
+  );
+}
+
+/** スマホを登録する（5.16 の6の1、D-146・D-148）。いちばん上に置く */
+function PhonePairing({
+  relay,
+  onActivated,
+}: {
+  readonly relay: Resource<RelayResponse | null>;
+  readonly onActivated: () => void;
+}) {
+  const blocker = relayBlocker(relay.data?.relay);
+  const disconnected = relay.data?.relay.registered === true && !relay.data.relay.connected;
+  return (
+    <section className="card" aria-labelledby="phone-pair-heading">
+      <h2 id="phone-pair-heading">スマホを登録する</h2>
+      <PairingPanel
+        kind="relay"
+        onActivated={onActivated}
+        blocked={
+          blocker === null ? null : (
+            <p className="notice notice-warn" role="note">
+              <span aria-hidden="true">⚠ </span>
+              {blocker}
+            </p>
+          )
+        }
+      >
+        <p>
+          スマホから承認・確認ができるようにします（<code>aicoop pair</code>{" "}
+          と同じ）。ボタンを押すと QR コードが出るので、スマホのカメラで読んでください。
+        </p>
+        {disconnected && (
+          <p className="notice notice-warn" role="note">
+            <span aria-hidden="true">⚠ </span>
+            いま中継につながっていません。つながるまで、スマホの登録は進みません。
+          </p>
+        )}
+      </PairingPanel>
+    </section>
   );
 }

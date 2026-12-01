@@ -28,6 +28,7 @@ import {
   mockProposalSummary,
 } from "./mock-chat.ts";
 import { createMockControl } from "./mock-control.ts";
+import { createMockPairing } from "./mock-pairing.ts";
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -39,6 +40,8 @@ function json(status: number, body: unknown): Response {
 export function mockFetch(): typeof fetch {
   const local = new URLSearchParams(window.location.search).get("mock") === "local";
   const control = createMockControl(local);
+  // 5.16 の6・D-145〜D-148：端末の画面のスマホの登録・このPCのパスキーの登録・中継
+  const pairing = createMockPairing();
   /** 作った設定・資格の変更の要約（承認の payload の summary_sha256 のもと） */
   const changes = new Map<string, unknown>();
   const holds = [
@@ -58,6 +61,8 @@ export function mockFetch(): typeof fetch {
     // D-110〜D-114：記憶の消す・戻す、制御サーバーの読み直す・起動し直す・止める
     const controlled = await control(method, path, JSON.parse(String(init?.body ?? "{}")));
     if (controlled !== null) return controlled;
+    const paired = pairing(method, path);
+    if (paired !== null) return paired;
     // 5.17・5.8 の10・11：会話
     const chat = mockChatFetch(method, path, url, JSON.parse(String(init?.body ?? "{}")));
     if (chat !== null) return chat;

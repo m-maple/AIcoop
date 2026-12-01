@@ -115,25 +115,87 @@ describe("9.2：承認アプリのログインとセッションクッキー", (
     );
   });
 
-  it("拒否：Bearer だけの道（ペアリングのコード）は、クッキーでは 401（止める・読み直す・起動し直すは D-67・D-111・D-112 で PC のブラウザからも受ける）", async () => {
+  it("5.16 の6・D-145：PC のブラウザのセッション（パスキーの端末）から、この PC のパスキーの登録を始め、状態を読み、確認コードの「同じ」で有効にできる", async () => {
+    const { b, deviceId } = await loggedIn();
+    const started = await b.post("/pairing/local");
+    expect(started.status, started.text).toBe(201);
+    const code = started.json.code as string;
+    expect(started.json.url).toContain("/app/#/pair");
+    const waiting = await b.get(`/pairing/local/${code}`);
+    expect(waiting.status, waiting.text).toBe(200);
+    expect(waiting.json).toMatchObject({ status: "waiting", confirm_code: null });
+    // 別のブラウザ（同じ PC）で、パスキーを作る
+    const other = browser(port());
+    const opts = await other.post("/pairing/options", { code, device_name: "家のPC（Chrome）" });
+    expect(opts.status, opts.text).toBe(200);
+    const reg = await other.post("/pairing/register", {
+      code,
+      response: other.auth.createCredential(opts.json.options),
+    });
+    expect(reg.status, reg.text).toBe(200);
+    const registered = await b.get(`/pairing/local/${code}`);
+    expect(registered.json).toMatchObject({
+      status: "registered",
+      device_name: "家のPC（Chrome）",
+      confirm_code: reg.json.confirm_code,
+    });
+    const act = await b.post(`/pairing/local/${code}/activate`);
+    expect(act.status, act.text).toBe(200);
+    expect(act.json.device).toMatchObject({ kind: "pc", name: "家のPC（Chrome）" });
+    expect((await other.login()).status).toBe(200);
+    // 監査ログには、有効にした者（画面の端末）が残る
+    const audit = (await t.api({ path: "/audit?limit=1000" })).json.entries as Array<{
+      actor: string;
+      kind: string;
+      subject: string;
+    }>;
+    const added = audit.find((e) => e.kind === "device.state" && e.subject === act.json.device.id);
+    expect(added?.actor).toBe(`owner:${deviceId}`);
+  });
+
+  it("5.16 の6・D-145：PC のブラウザのセッションから取り消すと、そのコードでは有効にできない", async () => {
     const { b } = await loggedIn();
-    const routes: Array<["GET" | "POST", string]> = [
-      ["POST", "/pairing/local"],
-      ["GET", "/pairing/local/ABCDE-FGHJK"],
-      ["POST", "/pairing/local/ABCDE-FGHJK/activate"],
-      ["POST", "/pairing/local/ABCDE-FGHJK/cancel"],
-    ];
-    for (const [method, path] of routes) {
-      const res = method === "GET" ? await b.get(path) : await b.post(path);
-      expect(res.status, path).toBe(401);
-      expect(res.json).toMatchObject({ error: "unauthorized" });
+    const code = (await b.post("/pairing/local")).json.code as string;
+    const cancelled = await b.post(`/pairing/local/${code}/cancel`);
+    expect(cancelled.status, cancelled.text).toBe(200);
+    expect((await b.get(`/pairing/local/${code}`)).json).toMatchObject({
+      status: "cancelled",
+      cancel_reason: "cancelled",
+    });
+    const act = await b.post(`/pairing/local/${code}/activate`);
+    expect(act.status).not.toBe(200);
+  });
+
+  it("D-145 拒否：クッキーの POST で Origin がない・違うと、ペアリングを始められない・有効にできない（403）", async () => {
+    const { b } = await loggedIn();
+    for (const origin of [null, "http://evil.example"]) {
+      for (const path of ["/pairing/local", "/pairing/local/ABCDE-FGHJK/activate"]) {
+        const res = await b.post(path, {}, { origin });
+        expect(res.status, `${path} ${origin}`).toBe(403);
+        expect(res.json.error).toBe("forbidden_origin");
+      }
     }
     await stillRunning();
   });
 
+  it("D-145 拒否：パスキーなしのログインのトークンは、クッキーからは出せない（401）", async () => {
+    const { b } = await loggedIn();
+    const res = await b.post("/auth/local/token");
+    expect(res.status).toBe(401);
+    expect(res.json).toMatchObject({ error: "unauthorized" });
+  });
+
+  it("D-145 拒否：ログインしていないブラウザは、ペアリングを始められない（401）", async () => {
+    const b = browser(port());
+    for (const path of ["/pairing/local", "/pairing/relay"]) {
+      expect((await b.post(path)).status, path).toBe(401);
+    }
+    expect((await b.get("/relay")).status).toBe(401);
+  });
+
   it("拒否：パスの書き方を変えても、Bearer だけの道にクッキーで届かない", async () => {
     const { b } = await loggedIn();
-    for (const path of ["/api/v1/pairing/%6Cocal", "/api/v1/pairing/local/"]) {
+    for (const path of ["/api/v1/auth/local/%74oken", "/api/v1/auth/local/token/"]) {
       const res = await apiRequest(port(), {
         method: "POST",
         path,

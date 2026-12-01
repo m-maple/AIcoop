@@ -49,7 +49,7 @@ import type { RunHandle } from "../run/types.ts";
 import type { Settings } from "../settings/service.ts";
 import type { Setup } from "../setup/service.ts";
 import type { RunnableCheck } from "../triggers/runnable.ts";
-import { actorOf, authenticate, callerOf, requireBearer, requirePcOwner } from "./auth.ts";
+import { actorOf, authenticate, callerOf, requirePcOwner } from "./auth.ts";
 import {
   API_PREFIX,
   type ApiError,
@@ -859,12 +859,13 @@ export function createApiApp(control: ApiControl): Hono {
     return c.json(body);
   });
 
-  // 中継（5.9）：状態と、会社の登録（CLI の aicoop relay register・aicoop relay status。D-39）
-  api.get("/relay", requireBearer, (c) => {
+  // 中継（5.9）：状態と、会社の登録（CLI の aicoop relay register・aicoop relay status。D-39）。
+  // PC のブラウザのセッションからも受け、中継からは 404（5.16 の6・D-145）
+  api.get("/relay", requirePcOwner, (c) => {
     if (control.relay === undefined) throw new ApiFailure(404, "not_found", "その道はありません");
     return c.json({ relay: control.relay.status() });
   });
-  api.post("/relay/register", requireBearer, async (c) => {
+  api.post("/relay/register", requirePcOwner, async (c) => {
     if (control.relay === undefined) throw new ApiFailure(404, "not_found", "その道はありません");
     const body = await readJson(c);
     const b = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;

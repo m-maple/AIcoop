@@ -843,7 +843,7 @@ export interface RevokeDeviceResponse {
 // 4. daemon が登録を確かめ、パスキーの公開鍵から6桁の確認コードを作る。ブラウザと CLI の両方に表示する
 // 5. オーナーが一致を確かめて CLI で `y` → `POST /pairing/local/{code}/activate` で端末が有効になる
 
-/** `POST /pairing/local`（Bearer） */
+/** `POST /pairing/local`・`POST /pairing/relay`（Bearer と PC のブラウザのセッション。D-145） */
 export interface StartLocalPairingResponse {
   /** 1回限りのペアリングコード（人が打てる長さ） */
   readonly code: string;
@@ -879,6 +879,33 @@ export interface ActivatePairingResponse {
 /** `POST /pairing/local/{code}/cancel`（Bearer） */
 export interface CancelPairingResponse {
   readonly ok: true;
+}
+
+/** ペアリングの道の頭：この PC のブラウザ（`localhost`）か、スマホ（中継。D-37） */
+export type PairingKind = "local" | "relay";
+
+// ---- 中継（5.9 の2・D-39。`GET /relay`・`POST /relay/register`。Bearer と PC のブラウザ。D-145） ----
+
+export interface RelayView {
+  /** aicoop.yaml の relay.url が書いてあるか */
+  readonly configured: boolean;
+  /** この relay.url で会社を登録してあるか */
+  readonly registered: boolean;
+  /** いま中継につながっているか */
+  readonly connected: boolean;
+  readonly url: string;
+  /** GitHub の Webhook の URL（登録してあれば） */
+  readonly hook_url: string | null;
+}
+
+/** `GET /relay`・`POST /relay/register`（201） */
+export interface RelayResponse {
+  readonly relay: RelayView;
+}
+
+/** `POST /relay/register`。合言葉は中継が求めるときだけ（512文字まで） */
+export interface RegisterRelayRequest {
+  readonly registration_secret?: string;
 }
 
 /** `POST /pairing/options`（認証なし。コードが違う・失効したら 404。何度も間違えたらそのコードは無効） */
