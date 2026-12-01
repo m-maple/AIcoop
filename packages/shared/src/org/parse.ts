@@ -2,7 +2,8 @@
  * 組織の変更（5.15 の2・7、D-97）の入力を読む。CEO の提案（`propose_org_change`）とオーナーのフォーム
  * （`POST /org/changes`）の両方から来る。CEO は半分だけ信頼する（Z2）ので、形・上限・文字を厳しく確かめる。
  *
- * - キーは strict（知らないキーは誤り）。`manages`・`can_request_humans`・`prompt`・`box: none` は書けない
+ * - キーは strict（知らないキーは誤り）。`can_request_humans`・`prompt`・`box: none` は書けない。
+ *   `manages`（部長）とトリガーの変更は形としては読み、だれが使えるかは scope.ts で見る（D-127・D-128）
  * - 名前は1〜60文字で、制御文字・文字の向きを変える文字を含まない
  * - 指示書・やり方の md は8000文字までで、改行とタブ以外の制御文字・文字の向きを変える文字を含まない
  */
@@ -10,7 +11,7 @@ import { z } from "zod";
 import type { OrgChange } from "../api-org.ts";
 import { ORG_LIMITS } from "../api-org.ts";
 import { configErrorMap, formatPath } from "../config/messages.ts";
-import { ID_PATTERN, TOOL_PATTERN } from "../config/schema.ts";
+import { githubEventSchema, ID_PATTERN, TOOL_PATTERN } from "../config/schema.ts";
 import { permissionItemSchema } from "../permission.ts";
 
 /** 改行とタブ以外の制御文字・書式文字（文字の向きを変える文字を含む）・行と段落の区切り */
@@ -37,6 +38,40 @@ const instructionsSchema = z
     (v) => !UNSAFE_TEXT.test(v),
     "指示書・やり方の md に、改行とタブ以外の制御文字や、文字の向きを変える文字は使えません",
   );
+
+/** トリガーの目的・完了の条件（1行に限らない。空は不可） */
+const triggerTextSchema = instructionsSchema.refine((v) => v.trim() !== "", "空にできません");
+const threadTextSchema = z
+  .string()
+  .refine((v) => v.trim() !== "", "スレッドの名前を書いてください")
+  .refine(
+    (v) => [...v].length <= ORG_LIMITS.threadChars,
+    `スレッドは${ORG_LIMITS.threadChars}文字までです`,
+  )
+  .refine(
+    (v) => !UNSAFE_NAME.test(v),
+    "スレッドに改行・制御文字・文字の向きを変える文字は使えません",
+  );
+const filterValueSchema = z
+  .string()
+  .min(1)
+  .max(200)
+  .refine((v) => !UNSAFE_NAME.test(v), "改行・制御文字・文字の向きを変える文字は使えません");
+const triggerTaskSchema = z.strictObject({
+  purpose: triggerTextSchema,
+  context: instructionsSchema.optional(),
+  done_when: triggerTextSchema,
+  reply_as: z.enum(["file", "task"]).optional(),
+});
+const triggerFilterSchema = z.strictObject({
+  repository: filterValueSchema.optional(),
+  label: filterValueSchema.optional(),
+  branch: filterValueSchema.optional(),
+});
+const scheduleSchema = z
+  .string()
+  .max(200)
+  .refine((v) => !UNSAFE_NAME.test(v), "cron 式に改行・制御文字は使えません");
 
 const packageSchema = z
   .string()
@@ -89,6 +124,7 @@ const changeSchema = z.discriminatedUnion(
       role: idOf("役職ID"),
       instructions: instructionsSchema.optional(),
       intake: z.literal(true).optional(),
+      manages: idOf("担当の部署（manages）").optional(),
     }),
     z.strictObject({ type: z.literal("fire"), member: idOf("社員ID") }),
     z.strictObject({
@@ -99,6 +135,7 @@ const changeSchema = z.discriminatedUnion(
       role: idOf("役職ID").optional(),
       instructions: instructionsSchema.nullable().optional(),
       intake: z.literal(true).optional(),
+      manages: idOf("担当の部署（manages）").optional(),
     }),
     z.strictObject({
       type: z.literal("group_create"),
@@ -117,8 +154,37 @@ const changeSchema = z.discriminatedUnion(
     }),
     z.strictObject({ type: z.literal("role_update"), role: idOf("役職ID"), ...roleFields }),
     z.strictObject({ type: z.literal("role_delete"), role: idOf("役職ID") }),
+    z.strictObject({
+      type: z.literal("trigger_create"),
+      trigger: idOf("トリガーID"),
+      trigger_type: z.enum(
+        ["cron", "github", "on_hold_resolved"],
+        "trigger_type は cron・github・on_hold_resolved のどれかにしてください",
+      ),
+      member: idOf("社員ID"),
+      enabled: z.boolean().optional(),
+      timeout_minutes: z.number().int().min(1).max(55).optional(),
+      schedule: scheduleSchema.optional(),
+      events: z.array(githubEventSchema).min(1).max(6).optional(),
+      filter: triggerFilterSchema.optional(),
+      thread: threadTextSchema.optional(),
+      task: triggerTaskSchema.optional(),
+    }),
+    z.strictObject({
+      type: z.literal("trigger_update"),
+      trigger: idOf("トリガーID"),
+      member: idOf("社員ID").optional(),
+      enabled: z.boolean().optional(),
+      timeout_minutes: z.number().int().min(1).max(55).nullable().optional(),
+      schedule: scheduleSchema.optional(),
+      events: z.array(githubEventSchema).min(1).max(6).optional(),
+      filter: triggerFilterSchema.nullable().optional(),
+      thread: threadTextSchema.nullable().optional(),
+      task: triggerTaskSchema.optional(),
+    }),
+    z.strictObject({ type: z.literal("trigger_delete"), trigger: idOf("トリガーID") }),
   ],
-  "type は hire・fire・update・group_create・group_update・group_delete・role_create・role_update・role_delete のどれかにしてください",
+  "type は hire・fire・update・group_create・group_update・group_delete・role_create・role_update・role_delete・trigger_create・trigger_update・trigger_delete のどれかにしてください",
 );
 
 const changesSchema = z
@@ -137,8 +203,22 @@ export function parseOrgChanges(input: unknown): ParseOrgChangesResult {
     // 更新で何も変えない変更は誤り（書いたキーがない）
     const errors: string[] = [];
     result.data.forEach((c, i) => {
-      const target = c.type === "update" ? "member" : c.type === "group_update" ? "group" : "role";
-      if (c.type !== "update" && c.type !== "group_update" && c.type !== "role_update") return;
+      if (c.type === "trigger_create") errors.push(...triggerShapeErrors(i, c));
+      const target =
+        c.type === "update"
+          ? "member"
+          : c.type === "group_update"
+            ? "group"
+            : c.type === "trigger_update"
+              ? "trigger"
+              : "role";
+      if (
+        c.type !== "update" &&
+        c.type !== "group_update" &&
+        c.type !== "role_update" &&
+        c.type !== "trigger_update"
+      )
+        return;
       const keys = Object.keys(c).filter((k) => k !== "type" && k !== target);
       if (keys.length === 0) {
         errors.push(`changes[${i}]（${c.type}）：変える項目を1つ以上書いてください`);
@@ -154,6 +234,37 @@ export function parseOrgChanges(input: unknown): ParseOrgChangesResult {
       return `${path}：${issue.message}`;
     }),
   };
+}
+
+/** トリガーを作る変更の、種類ごとのキーの組み合わせ（6.6） */
+function triggerShapeErrors(
+  i: number,
+  c: {
+    readonly trigger_type: string;
+    readonly schedule?: unknown;
+    readonly events?: unknown;
+    readonly filter?: unknown;
+    readonly thread?: unknown;
+    readonly task?: unknown;
+  },
+): string[] {
+  const at = `changes[${i}]（trigger_create）`;
+  const errors: string[] = [];
+  const must = (key: string, ok: boolean) => {
+    if (!ok) errors.push(`${at}：${c.trigger_type} のトリガーには ${key} を書いてください`);
+  };
+  const never = (key: string, given: boolean) => {
+    if (given) errors.push(`${at}：${c.trigger_type} のトリガーには ${key} を書けません`);
+  };
+  must("schedule", c.trigger_type !== "cron" || c.schedule !== undefined);
+  never("schedule", c.trigger_type !== "cron" && c.schedule !== undefined);
+  must("events", c.trigger_type !== "github" || c.events !== undefined);
+  never("events", c.trigger_type !== "github" && c.events !== undefined);
+  never("filter", c.trigger_type !== "github" && c.filter !== undefined);
+  must("task", c.trigger_type === "on_hold_resolved" || c.task !== undefined);
+  never("task", c.trigger_type === "on_hold_resolved" && c.task !== undefined);
+  never("thread", c.trigger_type === "on_hold_resolved" && c.thread !== undefined);
+  return errors;
 }
 
 /** `reason`（提案の理由）を確かめる。誤りなら日本語の文、よければ null */

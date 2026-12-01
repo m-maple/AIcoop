@@ -2,8 +2,8 @@
  * 組織の画面のオーナーのフォーム（5.15 の5・7、D-118）。1回の送信で1つの変更（`OrgChange`）を作り、
  * 親が `POST /org/changes` に送る。入力の確かめは承認アプリでもするが、最後の判定は daemon（422 の issues）。
  *
- * - 部長（役職 manager）とトリガーのフォームは出さない（daemon がまだ断る。5.15 の7の8）
- * - 消せない部署・役職（protected）は、名前だけを変える（D-118 の3）
+ * - 部長とトリガーのフォームは OrgMoreForms.tsx（D-134）
+ * - 消せない部署・役職（protected）は、変えられる項目だけのフォーム（5.15 の7の5、D-134 の3）
  */
 import type {
   OrgCatalogView,
@@ -35,7 +35,10 @@ export type OrgForm =
   | { readonly kind: "group"; readonly group: string | null }
   | { readonly kind: "group_delete"; readonly group: string }
   | { readonly kind: "role"; readonly role: string | null }
-  | { readonly kind: "role_delete"; readonly role: string };
+  | { readonly kind: "role_delete"; readonly role: string }
+  | { readonly kind: "manager_hire" }
+  | { readonly kind: "trigger"; readonly trigger: string | null }
+  | { readonly kind: "trigger_delete"; readonly trigger: string };
 
 export interface OrgFormProps {
   readonly org: OrgResponse;
@@ -64,7 +67,7 @@ function Problems({ problems }: { readonly problems: readonly string[] }) {
   );
 }
 
-function FormShell({
+export function FormShell({
   title,
   busy,
   submitLabel,
@@ -300,10 +303,7 @@ export function HireForm({ org, busy, onSubmit, onCancel }: OrgFormProps) {
         <input type="checkbox" checked={intake} onChange={(e) => setIntake(e.target.checked)} />
         この部署の受け手にする（部署の部屋で宛先のない発言・依頼票を受ける）
       </label>
-      <p className="muted small">
-        部長は、このフォームでは雇えません。<a href="#/settings">設定の画面</a>で members.yaml
-        を直してください。
-      </p>
+      <p className="muted small">部長は「＋ 部長を雇う…」から雇います。</p>
     </FormShell>
   );
 }
@@ -449,6 +449,8 @@ export function GroupForm({
   onCancel,
 }: OrgFormProps & { readonly group: OrgGroupView | null }) {
   const nameOnly = g?.protected === true;
+  /** 役員室は、名前とメモリ・CPU を変えられる（5.15 の7の5） */
+  const execVm = g?.id === "executives" && g.box === "vm";
   const [id, setId] = useState("");
   const [name, setName] = useState(g?.name ?? "");
   const [box, setBox] = useState<"srt" | "vm">(g?.box === "vm" ? "vm" : "srt");
@@ -479,7 +481,7 @@ export function GroupForm({
       .filter((s) => s !== "");
     const mem = Number(memory);
     const cpu = Number(cpus);
-    if (!nameOnly && box === "vm") {
+    if ((!nameOnly && box === "vm") || execVm) {
       if (!Number.isInteger(mem) || mem <= 0) p.push("メモリは正の整数（MiB）にしてください");
       if (!Number.isInteger(cpu) || cpu <= 0) p.push("CPU の数は正の整数にしてください");
     }
@@ -498,11 +500,18 @@ export function GroupForm({
       return;
     }
     if (nameOnly) {
-      if (name.trim() === g.name) {
+      const change = {
+        type: "group_update" as const,
+        group: g.id,
+        ...(name.trim() !== g.name ? { name: name.trim() } : {}),
+        ...(execVm && mem !== g.memory_mib ? { memory_mib: mem } : {}),
+        ...(execVm && cpu !== g.cpus ? { cpus: cpu } : {}),
+      };
+      if (Object.keys(change).length <= 2) {
         setProblems(["変えるところがありません"]);
         return;
       }
-      onSubmit({ type: "group_update", group: g.id, name: name.trim() });
+      onSubmit(change);
       return;
     }
     const change = {
@@ -546,10 +555,28 @@ export function GroupForm({
         <input value={name} onChange={(e) => setName(e.target.value)} />
       </label>
       {nameOnly ? (
-        <p className="muted small">
-          この部署（{g?.id}）は消せず、上限の許可は空のままです。名前のほか（メモリ・CPU など）は、
-          <a href="#/settings">設定の画面</a>で groups.yaml を直してください。
-        </p>
+        <>
+          {execVm && (
+            <>
+              <label>
+                メモリ（MiB）
+                <input
+                  value={memory}
+                  onChange={(e) => setMemory(e.target.value)}
+                  inputMode="numeric"
+                />
+              </label>
+              <label>
+                CPU の数
+                <input value={cpus} onChange={(e) => setCpus(e.target.value)} inputMode="numeric" />
+              </label>
+            </>
+          )}
+          <p className="muted small">
+            この部署（{g?.id}）は消せず、上限の許可は空のままです
+            {execVm ? "（名前・メモリ・CPU だけを変えられます）" : "（名前だけを変えられます）"}。
+          </p>
+        </>
       ) : (
         <>
           <label>
@@ -633,6 +660,7 @@ export function RoleForm({
   onSubmit,
   onCancel,
 }: OrgFormProps & { readonly role: OrgRoleView | null }) {
+  /** 役職 ceo・manager：名前・モデル・ターン数・やり方の md だけ（5.15 の7の5） */
   const nameOnly = r?.protected === true;
   const [id, setId] = useState("");
   const [name, setName] = useState(r?.name ?? "");
@@ -668,10 +696,10 @@ export function RoleForm({
       if (ip !== null) p.push(ip);
     }
     const turns = Number(maxTurns);
-    if (!nameOnly && (!Number.isInteger(turns) || turns < 1 || turns > 500)) {
+    if (!Number.isInteger(turns) || turns < 1 || turns > 500) {
       p.push("ターン数の上限は1〜500にしてください");
     }
-    if (!nameOnly && model.trim() === "") p.push("モデルを入れてください");
+    if (model.trim() === "") p.push("モデルを入れてください");
     const al = permissionItems(allow, org.catalog.operations);
     p.push(...al.problems);
     setProblems(p);
@@ -691,11 +719,19 @@ export function RoleForm({
       return;
     }
     if (nameOnly) {
-      if (name.trim() === r.name) {
+      const change = {
+        type: "role_update" as const,
+        role: r.id,
+        ...(name.trim() !== r.name ? { name: name.trim() } : {}),
+        ...(model.trim() !== r.model ? { model: model.trim() } : {}),
+        ...(turns !== r.max_turns ? { max_turns: turns } : {}),
+        ...(instructions.trim() !== "" ? { instructions } : {}),
+      };
+      if (Object.keys(change).length <= 2) {
         setProblems(["変えるところがありません"]);
         return;
       }
-      onSubmit({ type: "role_update", role: r.id, name: name.trim() });
+      onSubmit(change);
       return;
     }
     const change = {
@@ -735,35 +771,27 @@ export function RoleForm({
         名前（60文字まで）
         <input value={name} onChange={(e) => setName(e.target.value)} />
       </label>
+      <label>
+        モデル
+        <input value={model} onChange={(e) => setModel(e.target.value)} spellCheck={false} />
+      </label>
+      <label>
+        ターン数の上限（1〜500）
+        <input value={maxTurns} onChange={(e) => setMaxTurns(e.target.value)} inputMode="numeric" />
+      </label>
+      <label>
+        やり方の md（{r === null ? "必須" : "書き換えるときだけ。全文を書きます"}。8000文字まで
+        {r !== null && `。${r.prompt}`}）
+        <textarea rows={6} value={instructions} onChange={(e) => setInstructions(e.target.value)} />
+      </label>
       {nameOnly ? (
         <p className="muted small">
-          この役職（{r?.id}）は消せず、許可は空のままです。名前のほか（モデル・ターン数・やり方の
-          md）は、
-          <a href="#/settings">設定の画面</a>で直してください。
+          この役職（{r?.id}
+          ）は消せず、許可・道具・スキルは空のままです（名前・モデル・ターン数・やり方の md
+          だけを変えられます）。
         </p>
       ) : (
         <>
-          <label>
-            モデル
-            <input value={model} onChange={(e) => setModel(e.target.value)} spellCheck={false} />
-          </label>
-          <label>
-            ターン数の上限（1〜500）
-            <input
-              value={maxTurns}
-              onChange={(e) => setMaxTurns(e.target.value)}
-              inputMode="numeric"
-            />
-          </label>
-          <label>
-            やり方の md（{r === null ? "必須" : "書き換えるときだけ。全文を書きます"}。8000文字まで
-            {r !== null && `。${r.prompt}`}）
-            <textarea
-              rows={6}
-              value={instructions}
-              onChange={(e) => setInstructions(e.target.value)}
-            />
-          </label>
           <PermissionEditor
             label="許可（allow）：部署の上限の中で、この役職の社員が使える操作"
             drafts={allow}
@@ -813,7 +841,7 @@ export function DeleteForm({
   onSubmit,
   onCancel,
 }: {
-  readonly what: "group" | "role";
+  readonly what: "group" | "role" | "trigger";
   readonly id: string;
   /** 参照しているもの（社員・トリガーなど）。あれば消せない（5.15 の7の5） */
   readonly usedBy: readonly string[];
@@ -821,7 +849,7 @@ export function DeleteForm({
   readonly onSubmit: (change: OrgChange) => void;
   readonly onCancel: () => void;
 }) {
-  const label = what === "group" ? "部署" : "役職";
+  const label = what === "group" ? "部署" : what === "role" ? "役職" : "トリガー";
   return (
     <FormShell
       title={`${label}「${id}」を消す`}
@@ -832,7 +860,9 @@ export function DeleteForm({
         onSubmit(
           what === "group"
             ? { type: "group_delete", group: id }
-            : { type: "role_delete", role: id },
+            : what === "role"
+              ? { type: "role_delete", role: id }
+              : { type: "trigger_delete", trigger: id },
         )
       }
       onCancel={onCancel}
@@ -853,7 +883,8 @@ export function DeleteForm({
         </div>
       ) : (
         <p>
-          {what === "group" ? "groups.yaml" : "roles.yaml"} から、この{label}
+          {what === "group" ? "groups.yaml" : what === "role" ? "roles.yaml" : "triggers.yaml"}{" "}
+          から、この{label}
           の項目だけを消します（コメントとほかの項目は残します）。
         </p>
       )}

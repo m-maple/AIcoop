@@ -11,6 +11,7 @@
  * 3. 決まったら（afterApply）、会話に結果を残し、CEO のターン（会話がなければ CEO のタスク）を作る
  *
  * オーナーのフォーム（`POST /org/changes`）は、同じ確かめのあと、設定の変更（`config_change`）として署名を待つ。
+ * 部長の解雇・担当の変更を書いたら、レビュー待ちを回し直す（D-129。reroute.ts）。
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -21,8 +22,10 @@ import {
   type ConfigIssue,
   type ConfigResult,
   canonicalJson,
+  checkCronSchedule,
   checkOrgReason,
   checkOrgScope,
+  nextCronRuns,
   type OrgActor,
   OrgYamlError,
   parseOrgChanges,
@@ -38,12 +41,13 @@ import {
   ORG_LIMITS,
   type OrgChange,
   type OrgChangeSummary,
+  type OrgCronPreviewResponse,
   type OrgProposalApprovalSummary,
   type OrgProposalStatus,
   type OrgProposalView,
   type OrgResponse,
 } from "@aicoop/shared/api";
-import { eq } from "drizzle-orm";
+import { and, count, eq } from "drizzle-orm";
 import type { Logger } from "pino";
 import { parse as parseYaml } from "yaml";
 import { isRecord } from "../approvals/context.ts";
@@ -66,11 +70,13 @@ import {
   overdueOrgProposals,
   toOrgProposalView,
 } from "../db/org-proposals.ts";
-import { sessions } from "../db/schema.ts";
+import { conversations, sessions } from "../db/schema.ts";
 import { cancelTask, createTask, getTask, listTasks } from "../db/tasks.ts";
+import type { HoldDeps } from "../holds/deps.ts";
 import type { AicoopPaths } from "../paths.ts";
 import { readConfigFile, writeConfigFiles } from "../settings/files.ts";
 import type { ReloadOutcome, Settings } from "../settings/service.ts";
+import { type RerouteTarget, rerouteReviews, rerouteTargets } from "./reroute.ts";
 
 /** 決まった案の、CEO への決まった文（5.11 の7） */
 const RESULT_TEXT: Readonly<Record<"applied" | "rejected" | "stale", string>> = {
@@ -109,6 +115,8 @@ export interface OrgServiceDeps {
   canRun(memberId: string): boolean;
   /** タスクを作ったら順番待ちを見直す */
   taskCreated(): void;
+  /** 保留・申請・依頼票の仕事（部長のレビュー待ちの回し直し。D-129）。なければ回し直さない */
+  readonly holdDeps?: HoldDeps;
 }
 
 /** 会話の側（conversations/service.ts）の、組織の提案に使う部分 */
@@ -161,6 +169,8 @@ export interface OrgService {
   propose(input: ProposeInput): ProposeResult;
   /** `POST /org/changes`（オーナーのフォーム。D-97） */
   createOwnerChange(body: unknown): CreateConfigChangeResponse;
+  /** `GET /org/cron?schedule=`（次の3回の時刻。D-132） */
+  cronPreview(schedule: string | undefined): OrgCronPreviewResponse;
   /** 期限を過ぎた案を expired にする（daemon の見回りから呼ぶ） */
   expireOverdue(): void;
   /** 承認の対象 `org_change` */
@@ -177,6 +187,8 @@ type Prepared =
       readonly bases: ReadonlyMap<string, string | null>;
       readonly summary: OrgChangeSummary;
       readonly warnings: readonly ConfigIssue[];
+      /** 部長が変わる部署（書いたあとで回し直す。D-129） */
+      readonly reroute: readonly RerouteTarget[];
     }
   | {
       readonly ok: false;
@@ -184,7 +196,16 @@ type Prepared =
       readonly issues?: readonly ConfigIssue[];
     };
 
-const ORG_YAMLS = ["members.yaml", "groups.yaml", "roles.yaml"] as const;
+const ORG_YAMLS = ["members.yaml", "groups.yaml", "roles.yaml", "triggers.yaml"] as const;
+/** ファイルがないときの中身 */
+const EMPTY_YAML: Readonly<Record<(typeof ORG_YAMLS)[number], string>> = {
+  "members.yaml": "members: {}\n",
+  "groups.yaml": "groups: {}\n",
+  "roles.yaml": "roles: {}\n",
+  "triggers.yaml": "triggers: []\n",
+};
+/** cron 式の長さの上限（`GET /org/cron`） */
+const MAX_SCHEDULE_CHARS = 200;
 /** get_org で返す、役職のやり方の md の先頭の文字数（D-99） */
 const ROLE_EXCERPT_CHARS = 1000;
 
@@ -205,6 +226,13 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
   const { db, logger, now, home } = deps;
 
   const formerMember = (id: string) => existsSync(join(deps.paths.dataDir, "members", id));
+  /** 部署の部屋の会話の数（D-130） */
+  const groupRooms = (groupId: string): number =>
+    db.orm
+      .select({ n: count() })
+      .from(conversations)
+      .where(and(eq(conversations.kind, "room"), eq(conversations.groupId, groupId)))
+      .get()?.n ?? 0;
 
   const readText = (path: string): { content: string | null; sha256: string | null } => {
     try {
@@ -225,13 +253,13 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
       };
     }
     const before = current.config;
-    const scope = checkOrgScope(before, changes, { actor, formerMember });
+    const scope = checkOrgScope(before, changes, { actor, formerMember, groupRooms });
     if (scope.length > 0) return { ok: false, errors: scope };
     const texts: Record<string, string> = {};
     const bases = new Map<string, string | null>();
     for (const name of ORG_YAMLS) {
       const got = readText(name);
-      texts[name] = got.content ?? `${name.replace(".yaml", "")}: {}\n`;
+      texts[name] = got.content ?? EMPTY_YAML[name];
       bases.set(name, got.sha256);
     }
     let writes: ReadonlyMap<string, string | null>;
@@ -261,7 +289,14 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
       afterWarnings: after.warnings,
       changes,
     });
-    return { ok: true, writes, bases, summary, warnings: after.warnings };
+    return {
+      ok: true,
+      writes,
+      bases,
+      summary,
+      warnings: after.warnings,
+      reroute: rerouteTargets(before, changes),
+    };
   };
 
   /** 解雇・異動（部署か役職を変えた）社員の後始末（5.15 の4の1〜3） */
@@ -484,6 +519,7 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
         skills: service.skills(),
         pendingProposals: countPendingOrgProposals(db),
         grants: (memberId) => activeGrantsFor(db, memberId),
+        rooms: groupRooms,
         now: now(),
       });
     },
@@ -493,6 +529,13 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
       const config = deps.config();
       return {
         ...view,
+        // トリガーの中身（目的・背景など）は CEO に渡さない（D-99・D-132）
+        triggers: view.triggers.map((t) => ({
+          id: t.id,
+          type: t.type,
+          member: t.member,
+          enabled: t.enabled,
+        })),
         roles: view.roles.map((r) => {
           const text = config.prompts.get(r.prompt);
           return {
@@ -625,6 +668,7 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
         );
       }
       const changes = parsed.changes;
+      const reroute = prepared.reroute;
       return deps.settings.proposeConfigChange(
         [...prepared.writes].map(([path, content]) => ({
           path,
@@ -633,9 +677,33 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
         })),
         {
           org: prepared.summary,
-          onApplied: (by) => settleMembers(changes, by),
+          onApplied: (by) => {
+            settleMembers(changes, by);
+            if (reroute.length > 0 && deps.holdDeps !== undefined) {
+              try {
+                rerouteReviews(deps.holdDeps, reroute);
+              } catch (error) {
+                // 書いたあとなので、設定の変更そのものは効いている。回し直せなかったものはログに残す
+                logger.error({ err: error, reroute }, "部長のレビュー待ちを回し直せませんでした");
+              }
+            }
+          },
         },
       );
+    },
+
+    cronPreview(schedule) {
+      const timezone = deps.config().aicoop.timezone;
+      if (schedule === undefined || schedule.trim() === "") {
+        throw invalidInput("schedule（5項目の cron 式）を書いてください");
+      }
+      if ([...schedule].length > MAX_SCHEDULE_CHARS) {
+        throw invalidInput(`schedule は${MAX_SCHEDULE_CHARS}文字までです`);
+      }
+      const at = now();
+      const error = checkCronSchedule(schedule, timezone, at);
+      if (error !== undefined) return { ok: false, timezone, error };
+      return { ok: true, timezone, next_runs: nextCronRuns(schedule, timezone, at) };
     },
 
     expireOverdue() {

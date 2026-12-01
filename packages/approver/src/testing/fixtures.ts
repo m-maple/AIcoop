@@ -596,6 +596,7 @@ export const ORG: OrgResponse = {
       manager: null,
       members: ["ceo"],
       protected: true,
+      rooms: 0,
     },
     {
       id: "executives",
@@ -610,6 +611,7 @@ export const ORG: OrgResponse = {
       manager: null,
       members: ["mgr-dev"],
       protected: true,
+      rooms: 0,
     },
     {
       id: "dev",
@@ -628,6 +630,7 @@ export const ORG: OrgResponse = {
       manager: "mgr-dev",
       members: ["dev-implementer", "dev-reviewer"],
       protected: false,
+      rooms: 1,
     },
   ],
   roles: [
@@ -785,7 +788,26 @@ export const ORG: OrgResponse = {
       warnings: [],
     },
   ],
-  triggers: [{ id: "daily-review", type: "cron", member: "dev-reviewer", enabled: true }],
+  triggers: [
+    {
+      id: "daily-review",
+      type: "cron",
+      member: "dev-reviewer",
+      enabled: true,
+      schedule: "0 9 * * 1-5",
+      task: {
+        purpose: "前の日の PR を見直す",
+        context: "",
+        done_when: "所見を書いた",
+        reply_as: "file",
+      },
+      next_runs: [
+        "2026-11-28T00:00:00.000Z",
+        "2026-12-01T00:00:00.000Z",
+        "2026-12-02T00:00:00.000Z",
+      ],
+    },
+  ],
   catalog: {
     operations: [
       {
@@ -801,6 +823,27 @@ export const ORG: OrgResponse = {
     skills: ["review"],
     upstream: ["notion"],
     host_tools: ["comfyui"],
+    timezone: "Asia/Tokyo",
+    relay_configured: false,
+    github_events: [
+      {
+        event: "issues.opened",
+        variables: [
+          { name: "issue.number", external: false },
+          { name: "issue.title", external: true },
+          { name: "issue.body", external: true },
+          { name: "repository.full_name", external: false },
+        ],
+      },
+      {
+        event: "push",
+        variables: [
+          { name: "ref", external: false },
+          { name: "repository.full_name", external: false },
+          { name: "head_commit.message", external: true },
+        ],
+      },
+    ],
   },
   pending_proposals: 1,
 };

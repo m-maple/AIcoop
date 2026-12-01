@@ -6,12 +6,14 @@
  */
 import type {
   OrgCatalogView,
+  OrgGithubEvent,
   OrgGroupView,
   OrgMemberView,
   OrgOperationTag,
   OrgPermissionItem,
   OrgResponse,
   OrgRoleView,
+  OrgTriggerView,
 } from "../api-org.ts";
 import {
   type CompanyConfig,
@@ -21,6 +23,9 @@ import {
   promptFilesFor,
   resolveMember,
 } from "../config/company.ts";
+import { nextCronRun } from "../config/cron.ts";
+import type { TriggerConfig } from "../config/schema.ts";
+import { GITHUB_TEMPLATE_VARIABLES } from "../config/template.ts";
 import type { ConfigIssue } from "../config-issue.ts";
 import type { GrantInput, PermissionItem } from "../permission.ts";
 import { rolePromptPath } from "./render.ts";
@@ -42,7 +47,50 @@ export interface OrgViewOptions {
   readonly pendingProposals: number;
   /** 社員ごとの一時権限（有効な許可に重ねる。なければ役職の許可だけ） */
   readonly grants?: (memberId: string) => readonly GrantInput[];
+  /** 部署の部屋の会話の数（D-130）。なければ0 */
+  readonly rooms?: (groupId: string) => number;
   readonly now: Date;
+}
+
+/** cron の、`after` より後の次の n 回（読めない・もう起きない式なら空。D-132） */
+export function nextCronRuns(schedule: string, timezone: string, after: Date, count = 3): string[] {
+  const out: string[] = [];
+  let at = after;
+  for (let i = 0; i < count; i++) {
+    const next = nextCronRun(schedule, timezone, at);
+    if (next === null) break;
+    out.push(next.toISOString());
+    at = next;
+  }
+  return out;
+}
+
+/** トリガーの一覧の1行（フォームで直すための中身と、有効な cron の次の3回。D-132） */
+export function triggerView(t: TriggerConfig, timezone: string, now: Date): OrgTriggerView {
+  const base = { id: t.id, type: t.type, member: t.member, enabled: t.enabled };
+  const timeout = t.timeout_minutes !== undefined ? { timeout_minutes: t.timeout_minutes } : {};
+  switch (t.type) {
+    case "cron":
+      return {
+        ...base,
+        schedule: t.schedule,
+        ...(t.thread !== undefined && { thread: t.thread }),
+        task: { ...t.task },
+        ...timeout,
+        next_runs: t.enabled ? nextCronRuns(t.schedule, timezone, now) : [],
+      };
+    case "github":
+      return {
+        ...base,
+        events: [...t.events],
+        ...(t.filter !== undefined && { filter: { ...t.filter } }),
+        ...(t.thread !== undefined && { thread: t.thread }),
+        task: { ...t.task },
+        ...timeout,
+      };
+    default:
+      return { ...base, ...timeout };
+  }
 }
 
 const items = (list: readonly PermissionItem[]): OrgPermissionItem[] =>
@@ -89,6 +137,12 @@ export function orgCatalog(config: CompanyConfig, skills: readonly string[]): Or
     skills: [...skills].sort(),
     upstream: Object.keys(config.mcpServers).sort(),
     host_tools: Object.keys(config.hostTools ?? {}).sort(),
+    timezone: config.aicoop.timezone,
+    relay_configured: config.aicoop.relay.url !== "",
+    github_events: Object.entries(GITHUB_TEMPLATE_VARIABLES).map(([event, vars]) => ({
+      event: event as OrgGithubEvent,
+      variables: vars.map((v) => ({ name: v.name, external: v.external })),
+    })),
   };
 }
 
@@ -111,6 +165,7 @@ export function buildOrgView(config: CompanyConfig, opts: OrgViewOptions): OrgRe
             .map(([mid]) => mid)
         : membersOfGroup(config, id),
     protected: PROTECTED_GROUPS.has(id),
+    rooms: opts.rooms?.(id) ?? 0,
   }));
   const roles: OrgRoleView[] = Object.entries(config.roles).map(([id, r]) => {
     const prompt = rolePromptPath(config, id);
@@ -153,6 +208,11 @@ export function buildOrgView(config: CompanyConfig, opts: OrgViewOptions): OrgRe
       m.group === CEO_GROUP ||
       m.role === MANAGER_ROLE ||
       m.group === EXECUTIVES_GROUP;
+    // オーナーは、役員室の部長も扱える（D-128）
+    const ownerOk =
+      m.role !== CEO_ROLE &&
+      m.group !== CEO_GROUP &&
+      (m.role === MANAGER_ROLE) === (m.group === EXECUTIVES_GROUP);
     return {
       id,
       kind: "ai",
@@ -162,7 +222,7 @@ export function buildOrgView(config: CompanyConfig, opts: OrgViewOptions): OrgRe
       manages: m.manages ?? null,
       has_instructions: files?.member !== undefined,
       ceo_can_change: !special,
-      owner_can_change: !special,
+      owner_can_change: ownerOk,
       permissions:
         resolved === undefined
           ? []
@@ -177,12 +237,7 @@ export function buildOrgView(config: CompanyConfig, opts: OrgViewOptions): OrgRe
     groups,
     roles,
     members,
-    triggers: config.triggers.map((t) => ({
-      id: t.id,
-      type: t.type,
-      member: t.member,
-      enabled: t.enabled,
-    })),
+    triggers: config.triggers.map((t) => triggerView(t, config.aicoop.timezone, opts.now)),
     catalog: orgCatalog(config, opts.skills),
     pending_proposals: opts.pendingProposals,
   };

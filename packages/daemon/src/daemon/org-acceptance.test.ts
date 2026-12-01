@@ -9,6 +9,10 @@ import { canonicalJson } from "@aicoop/shared";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
+import { createConversation } from "../db/conversations.ts";
+import { openStateDb } from "../db/open.ts";
+import { createTicket, getTicket } from "../db/tickets.ts";
+import { aicoopPaths } from "../paths.ts";
 import { createStartRun } from "../run/execute.ts";
 import { type Browser, browser } from "../testing/browser.ts";
 import { withLaterPhaseMembers } from "../testing/company.ts";
@@ -496,4 +500,194 @@ describe("D-120：CEO の get_status に組織の提案", () => {
     // 後のテストに残さない
     expect((await decideProposal(proposed.proposal_id, "reject")).status).toBe(200);
   }, 30_000);
+});
+
+/** オーナーのフォームの変更を作って、その場で承認する */
+async function ownerApply(changes: unknown[]) {
+  const res = await owner.post("/org/changes", { changes });
+  expect(res.status, res.text).toBe(201);
+  const intent = await owner.post("/approvals/intent", {
+    type: "config_change",
+    id: res.json.id,
+    decision: "approve",
+  });
+  expect(intent.status, intent.text).toBe(200);
+  const response = owner.auth.getAssertion(intent.json.options as never);
+  const done = await owner.post("/approvals/assert", { payload: intent.json.payload, response });
+  expect(done.status, done.text).toBe(200);
+  return res.json;
+}
+
+describe("D-126・D-127・D-132：トリガーのフォーム（POST /org/changes・GET /org/cron）", () => {
+  const PURPOSE = "週の計画を立てる（CEO には見せない目的）";
+
+  it("cron のトリガーを作って承認すると triggers.yaml に足し、GET /org に中身と次の3回が出る", async () => {
+    const created = await ownerApply([
+      {
+        type: "trigger_create",
+        trigger: "weekly-plan",
+        trigger_type: "cron",
+        member: "sales-researcher",
+        schedule: "0 9 * * 1",
+        task: { purpose: PURPOSE, done_when: "md がある" },
+      },
+    ]);
+    expect(created.summary.org.changes[0]).toMatchObject({
+      type: "trigger_create",
+      target_kind: "trigger",
+      target: "weekly-plan",
+    });
+    expect(created.summary.files.map((f: { path: string }) => f.path)).toEqual(["triggers.yaml"]);
+    expect(parseYaml(read("triggers.yaml")).triggers.at(-1)).toMatchObject({
+      id: "weekly-plan",
+      type: "cron",
+      schedule: "0 9 * * 1",
+    });
+    const org = await owner.get("/org");
+    const trigger = org.json.triggers.find((x: { id: string }) => x.id === "weekly-plan");
+    expect(trigger.task.purpose).toBe(PURPOSE);
+    expect(trigger.next_runs).toHaveLength(3);
+    expect(org.json.catalog.timezone).toBe("Asia/Tokyo");
+    expect(org.json.catalog.github_events.length).toBe(6);
+  }, 30_000);
+
+  it("enabled だけの trigger_update で無効にできる", async () => {
+    await ownerApply([{ type: "trigger_update", trigger: "weekly-plan", enabled: false }]);
+    const t1 = parseYaml(read("triggers.yaml")).triggers.find(
+      (x: { id: string }) => x.id === "weekly-plan",
+    );
+    expect(t1.enabled).toBe(false);
+    const org = await owner.get("/org");
+    expect(org.json.triggers.find((x: { id: string }) => x.id === "weekly-plan").next_runs).toEqual(
+      [],
+    );
+  }, 30_000);
+
+  it("CEO の get_org には、トリガーの中身（目的など）を含めない（D-99）", async () => {
+    toolResults.length = 0;
+    ceoBehavior = ceoCalls([["get_org", {}]]);
+    await say("会社の形をもう一度見て");
+    const got = toolResults.find((r) => r.name === "get_org");
+    const value = parse(got?.result as CallToolResult);
+    const trigger = value.triggers.find((x: { id: string }) => x.id === "weekly-plan");
+    expect(trigger).toEqual({
+      id: "weekly-plan",
+      type: "cron",
+      member: "sales-researcher",
+      enabled: false,
+    });
+    expect(JSON.stringify(value)).not.toContain(PURPOSE);
+  }, 30_000);
+
+  it("GET /org/cron は次の3回か、読めない理由を返す。schedule がなければ 400、Bearer は 401", async () => {
+    const ok = await owner.get(`/org/cron?schedule=${encodeURIComponent("0 9 * * 1-5")}`);
+    expect(ok.status, ok.text).toBe(200);
+    expect(ok.json.ok).toBe(true);
+    expect(ok.json.next_runs).toHaveLength(3);
+    const bad = await owner.get(`/org/cron?schedule=${encodeURIComponent("61 * * * *")}`);
+    expect(bad.json).toMatchObject({ ok: false, timezone: "Asia/Tokyo" });
+    expect(bad.json.error).toMatch(/分/);
+    expect((await owner.get("/org/cron")).status).toBe(400);
+    expect((await t.api({ path: "/org/cron?schedule=0%209%20*%20*%20*" })).status).toBe(401);
+  });
+
+  it("拒否：読めない cron 式・外の人の変数を目的に書いたトリガーは作れない（422）", async () => {
+    const cron = await owner.post("/org/changes", {
+      changes: [
+        {
+          type: "trigger_create",
+          trigger: "bad-cron",
+          trigger_type: "cron",
+          member: "sales-researcher",
+          schedule: "61 * * * *",
+          task: { purpose: "p", done_when: "d" },
+        },
+      ],
+    });
+    expect(cron.status).toBe(422);
+    expect(cron.text).toContain("E-007");
+    const external = await owner.post("/org/changes", {
+      changes: [
+        {
+          type: "trigger_create",
+          trigger: "bad-github",
+          trigger_type: "github",
+          member: "dev-implementer",
+          events: ["issues.opened"],
+          task: { purpose: "{{issue.body}} をする", done_when: "d" },
+        },
+      ],
+    });
+    expect(external.status).toBe(422);
+    expect(external.text).toContain("E-013");
+  });
+});
+
+describe("D-128・D-129：部長の解雇と、レビュー待ちの回し直し", () => {
+  it("部長を解雇すると、その部長のレビューを待っていた依頼票は受け手に渡る", async () => {
+    const db = openStateDb(aicoopPaths(t.company.home).stateDb);
+    try {
+      const ticket = createTicket(db, {
+        fromGroup: "dev",
+        fromMember: "dev-implementer",
+        fromTaskId: "t_01JD0000000000000000000000",
+        fromThread: "x",
+        toGroup: "sales",
+        purpose: "調べてほしい",
+        context: "",
+        doneWhen: "md がある",
+        replyAs: "file",
+        depth: 1,
+        status: "pending_review",
+      });
+      const res = await ownerApply([{ type: "fire", member: "mgr-sales" }]);
+      expect(res.summary.org.changes[0]).toMatchObject({ type: "fire", target: "mgr-sales" });
+      expect(parseYaml(read("members.yaml")).members["mgr-sales"]).toBeUndefined();
+      expect(getTicket(db, ticket.id)).toMatchObject({
+        status: "accepted",
+        assignedMember: "sales-researcher",
+      });
+    } finally {
+      db.close();
+    }
+  }, 60_000);
+
+  it("部長を雇い直せる（group: executives・role: manager・manages）", async () => {
+    await ownerApply([
+      {
+        type: "hire",
+        member: "mgr-sales2",
+        name: "営業部長AI 2",
+        group: "executives",
+        role: "manager",
+        manages: "sales",
+      },
+    ]);
+    expect(parseYaml(read("members.yaml")).members["mgr-sales2"]).toMatchObject({
+      role: "manager",
+      manages: "sales",
+    });
+    const org = await owner.get("/org");
+    expect(org.json.groups.find((g: { id: string }) => g.id === "sales").manager).toBe(
+      "mgr-sales2",
+    );
+  }, 30_000);
+});
+
+describe("D-130：部署の部屋の会話がある部署は消せない", () => {
+  it("部屋の会話があれば 422 で、その理由を出す", async () => {
+    const db = openStateDb(aicoopPaths(t.company.home).stateDb);
+    try {
+      createConversation(db, { kind: "room", groupId: "design", title: "デザイン部" });
+    } finally {
+      db.close();
+    }
+    const org = await owner.get("/org");
+    expect(org.json.groups.find((g: { id: string }) => g.id === "design").rooms).toBe(1);
+    const res = await owner.post("/org/changes", {
+      changes: [{ type: "group_delete", group: "design" }],
+    });
+    expect(res.status, res.text).toBe(422);
+    expect(res.text).toContain("部署の部屋の会話（1件");
+  });
 });

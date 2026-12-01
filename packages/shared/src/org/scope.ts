@@ -4,8 +4,8 @@
  * 設定の全体の検証（6.10）の前に、変更そのものの範囲を確かめる。迷うものは断る（P-3）。
  * - CEO の提案：AI の社員の採用・解雇・異動と、部署・役職を作る・変える。消す・守られた部署と役職
  *   （ceo・executives・manager）・部長・人間の社員・トリガーは扱えない
- * - オーナーのフォーム：CEO の範囲に加えて、部署・役職を消す、守られた部署・役職の名前などを変える。
- *   部長の採用・解雇・担当の変更は、まだ作らない（D-97 の3）
+ * - オーナーのフォーム：CEO の範囲に加えて、部署・役職を消す、守られた部署・役職の名前などを変える、
+ *   部長の採用・解雇・担当の変更（D-128）、トリガーを作る・変える・消す（D-127）
  */
 import type { OrgChange } from "../api-org.ts";
 import type { CompanyConfig } from "../config/company.ts";
@@ -32,6 +32,23 @@ export interface OrgScopeContext {
   readonly actor: OrgActor;
   /** 前にいた社員か（`data/members/<id>/` がある。雇えない。5.15 の2） */
   formerMember(id: string): boolean;
+  /** その部署の部屋の会話の数（あれば部署を消せない。D-130）。渡さなければ0 */
+  groupRooms?(groupId: string): number;
+}
+
+/** 同じ組のトリガーの変更を重ねたあとの、トリガーごとの社員（D-127 の5） */
+function triggerMembersAfter(
+  config: CompanyConfig,
+  changes: readonly OrgChange[],
+): Map<string, string> {
+  const out = new Map(config.triggers.map((t) => [t.id, t.member] as const));
+  for (const c of changes) {
+    if (c.type === "trigger_create") out.set(c.trigger, c.member);
+    else if (c.type === "trigger_update" && c.member !== undefined && out.has(c.trigger))
+      out.set(c.trigger, c.member);
+    else if (c.type === "trigger_delete") out.delete(c.trigger);
+  }
+  return out;
 }
 
 const has = <T>(record: Readonly<Record<string, T>>, key: string) => Object.hasOwn(record, key);
@@ -54,7 +71,13 @@ export function checkOrgScope(
   const deletedRoles = new Set(changes.filter((c) => c.type === "role_delete").map((c) => c.role));
   const seen = new Set<string>();
   const intakeGroups = new Set<string>();
-  const triggerMembers = new Set(config.triggers.map((t) => t.member));
+  const triggersAfter = triggerMembersAfter(config, changes);
+  const triggerMembers = new Set(triggersAfter.values());
+  const triggersOf = (memberId: string) =>
+    [...triggersAfter].filter(([, m]) => m === memberId).map(([id]) => id);
+  const hiredMembers = new Set(changes.filter((c) => c.type === "hire").map((c) => c.member));
+  const firedMembers = new Set(changes.filter((c) => c.type === "fire").map((c) => c.member));
+  const triggerIds = new Set(config.triggers.map((t) => t.id));
 
   const groupExists = (id: string) =>
     (has(config.groups, id) && !deletedGroups.has(id)) || createdGroups.has(id);
@@ -101,13 +124,54 @@ export function checkOrgScope(
       return false;
     }
     if (m.role === MANAGER_ROLE || m.group === EXECUTIVES_GROUP) {
+      if (ceo) {
+        errors.push(`${at}：部長・役員室の社員は、CEO の提案では扱えません`);
+        return false;
+      }
+      if (m.role !== MANAGER_ROLE || m.group !== EXECUTIVES_GROUP) {
+        errors.push(
+          `${at}：役員室の部長でない社員「${memberId}」は、組織の画面では扱えません（設定の画面で直してください）`,
+        );
+        return false;
+      }
+    }
+    return true;
+  };
+
+  /** 部長の担当（manages）の先（D-128 の4） */
+  const checkManages = (at: string, group: string) => {
+    if (PROTECTED_GROUPS.has(group)) {
       errors.push(
-        ceo
-          ? `${at}：部長・役員室の社員は、CEO の提案では扱えません`
-          : `${at}：部長の解雇・担当の変更は、まだ組織の画面ではできません（設定の画面の members.yaml で直してください）`,
+        `${at}：manages に「${group}」は書けません（部員のいる部署を担当にしてください）`,
       );
+    } else if (!groupExists(group)) {
+      errors.push(`${at}：担当の部署「${group}」はありません`);
+    }
+  };
+
+  /** 部長の採用（D-128 の1）。部長でなければ false（ふつうの採用として確かめる） */
+  const checkManagerHire = (
+    at: string,
+    c: { group: string; role: string; manages?: string; intake?: true },
+  ): boolean => {
+    const managerish =
+      c.group === EXECUTIVES_GROUP || c.role === MANAGER_ROLE || c.manages !== undefined;
+    if (!managerish) return false;
+    if (ceo) {
+      // 役員室・部長の役職は checkPlacement が断る
+      if (c.manages !== undefined) {
+        errors.push(`${at}：manages（部長の担当）は、CEO の提案では書けません`);
+      }
       return false;
     }
+    if (c.group !== EXECUTIVES_GROUP || c.role !== MANAGER_ROLE || c.manages === undefined) {
+      errors.push(
+        `${at}：部長を雇うときは、group: executives・role: manager・manages（担当の部署）をそろえてください（部長でない社員に manages は書けず、役員室には部長だけを雇えます）`,
+      );
+      return true;
+    }
+    if (c.intake === true) errors.push(`${at}：部長は部署の受け手（intake）にできません`);
+    checkManages(at, c.manages);
     return true;
   };
 
@@ -118,14 +182,22 @@ export function checkOrgScope(
         ? `member:${c.member}`
         : c.type.startsWith("group_")
           ? `group:${(c as { group: string }).group}`
-          : `role:${(c as { role: string }).role}`;
+          : c.type.startsWith("trigger_")
+            ? `trigger:${(c as { trigger: string }).trigger}`
+            : `role:${(c as { role: string }).role}`;
     if (seen.has(key)) {
-      errors.push(
-        `${at}：同じ${key.split(":")[0] === "member" ? "社員" : key.startsWith("group") ? "部署" : "役職"}を1組の変更の中で2回扱えません`,
-      );
+      const kind = key.split(":")[0] as "member" | "group" | "trigger" | "role";
+      const label = { member: "社員", group: "部署", trigger: "トリガー", role: "役職" }[kind];
+      errors.push(`${at}：同じ${label}を1組の変更の中で2回扱えません`);
       return;
     }
     seen.add(key);
+    if (ceo && c.type.startsWith("trigger_")) {
+      errors.push(
+        `${at}：トリガーは、CEO の提案では変えられません（オーナーが組織の画面で変えます）`,
+      );
+      return;
+    }
 
     switch (c.type) {
       case "hire": {
@@ -136,6 +208,7 @@ export function checkOrgScope(
             `${at}：社員ID「${c.member}」は前にいた社員の ID なので使えません（前の社員の会話とホームを引き継がないため）。別の ID にしてください`,
           );
         }
+        if (checkManagerHire(at, c)) return;
         checkPlacement(at, c.group, c.role);
         if (c.intake === true) {
           if (intakeGroups.has(c.group))
@@ -148,7 +221,7 @@ export function checkOrgScope(
         if (!checkTarget(at, c.member)) return;
         if (triggerMembers.has(c.member)) {
           errors.push(
-            `${at}：社員「${c.member}」はトリガーから参照されているので、解雇できません（先にトリガーを変えてください）`,
+            `${at}：社員「${c.member}」はトリガー（${triggersOf(c.member).join("・")}）から参照されているので、解雇できません（同じ組でトリガーを消すか、ほかの社員に付け替えてください）`,
           );
         }
         return;
@@ -156,6 +229,30 @@ export function checkOrgScope(
       case "update": {
         if (!checkTarget(at, c.member)) return;
         const m = config.members[c.member];
+        if (m?.kind === "ai" && m.role === MANAGER_ROLE) {
+          // 部長：名前・指示書・担当だけ（D-128 の2）
+          const extra = (["group", "role", "intake"] as const).filter((k) => c[k] !== undefined);
+          if (extra.length > 0) {
+            errors.push(
+              `${at}：部長「${c.member}」で変えられるのは name・instructions・manages だけです（${extra.join("・")} は変えられません。部員にするなら、解雇して雇い直してください）`,
+            );
+          }
+          if (c.manages !== undefined) checkManages(at, c.manages);
+          if (c.instructions !== undefined && m.prompt !== undefined) {
+            errors.push(
+              `${at}：社員「${c.member}」は members.yaml の prompt で指示書を指しているので、組織の変更では指示書を変えられません（設定の画面で直してください）`,
+            );
+          }
+          return;
+        }
+        if (c.manages !== undefined) {
+          errors.push(
+            ceo
+              ? `${at}：manages（部長の担当）は、CEO の提案では書けません`
+              : `${at}：manages を書けるのは部長だけです（部長にするなら、解雇して部長として雇い直してください）`,
+          );
+          return;
+        }
         checkPlacement(at, c.group, c.role);
         if (
           c.group !== undefined &&
@@ -164,7 +261,7 @@ export function checkOrgScope(
           triggerMembers.has(c.member)
         ) {
           errors.push(
-            `${at}：社員「${c.member}」はトリガーから参照されているので、部署を変えられません（先にトリガーを変えてください）`,
+            `${at}：社員「${c.member}」はトリガー（${triggersOf(c.member).join("・")}）から参照されているので、部署を変えられません（同じ組でトリガーを消すか、ほかの社員に付け替えてください）`,
           );
         }
         if (c.instructions !== undefined && m?.kind === "ai" && m.prompt !== undefined) {
@@ -231,6 +328,10 @@ export function checkOrgScope(
           return;
         }
         const refs = groupReferences(config, c.group, changes);
+        const rooms = ctx.groupRooms?.(c.group) ?? 0;
+        if (rooms > 0) {
+          refs.push(`部署の部屋の会話（${rooms}件。会話の画面で消してから、部署を消してください）`);
+        }
         if (refs.length > 0) {
           errors.push(
             `${at}：部署「${c.group}」は参照されているので消せません（${refs.join("、")}）`,
@@ -286,11 +387,38 @@ export function checkOrgScope(
         }
         const users = Object.entries(config.members)
           .filter(([id, m]) => m.kind === "ai" && m.role === c.role && !firedIn(changes, id))
-          .map(([id]) => `社員 ${id}`);
+          .map(([id]) => {
+            const t = triggersOf(id);
+            return t.length > 0 ? `社員 ${id}（トリガー ${t.join("・")} が使う）` : `社員 ${id}`;
+          });
         if (users.length > 0) {
           errors.push(
             `${at}：役職「${c.role}」は使われているので消せません（${users.join("、")}）`,
           );
+        }
+        return;
+      }
+      case "trigger_create":
+      case "trigger_update":
+      case "trigger_delete": {
+        const exists = triggerIds.has(c.trigger);
+        if (c.type === "trigger_create" && exists) {
+          errors.push(`${at}：トリガー「${c.trigger}」はもうあります（変えるなら trigger_update）`);
+          return;
+        }
+        if (c.type !== "trigger_create" && !exists) {
+          errors.push(`${at}：トリガー「${c.trigger}」はありません`);
+          return;
+        }
+        if (c.type === "trigger_delete" || c.member === undefined) return;
+        // 社員は AI の社員（同じ組で雇う社員を含み、解雇する社員を除く。D-127 の4）
+        const m = has(config.members, c.member) ? config.members[c.member] : undefined;
+        if (firedMembers.has(c.member)) {
+          errors.push(`${at}：社員「${c.member}」は同じ組で解雇するので、トリガーに使えません`);
+        } else if (m === undefined && !hiredMembers.has(c.member)) {
+          errors.push(`${at}：社員「${c.member}」はいません`);
+        } else if (m !== undefined && m.kind !== "ai") {
+          errors.push(`${at}：人間の社員「${c.member}」はトリガーに使えません`);
         }
         return;
       }
@@ -319,7 +447,18 @@ function groupReferences(
   for (const [id, m] of Object.entries(config.members)) {
     if (m.kind !== "ai") continue;
     if (m.group === groupId && !firedIn(changes, id)) refs.push(`社員 ${id}`);
-    if (m.manages === groupId) refs.push(`部長 ${id} の担当`);
+    // 同じ組で解雇・付け替えた部長は数えない（D-128 の5）
+    const moved = changes.some(
+      (c) =>
+        (c.type === "fire" && c.member === id) ||
+        (c.type === "update" && c.member === id && c.manages !== undefined),
+    );
+    if (m.manages === groupId && !moved) refs.push(`部長 ${id} の担当`);
+  }
+  for (const c of changes) {
+    if ((c.type === "hire" || c.type === "update") && c.manages === groupId) {
+      refs.push(`部長 ${c.member} の担当（同じ組の変更）`);
+    }
   }
   for (const [id, g] of Object.entries(config.groups)) {
     if (id !== groupId && g.can_request.includes(groupId)) refs.push(`部署 ${id} の can_request`);

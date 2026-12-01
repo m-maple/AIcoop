@@ -32,6 +32,8 @@ export interface OrgHireChange {
   /** 指示書（`prompts/members/<member>.md`。8000文字まで） */
   readonly instructions?: string;
   readonly intake?: true;
+  /** 担当する部署（部長だけ。`group: executives`・`role: manager` とそろえる。オーナーのフォームだけ。D-128） */
+  readonly manages?: string;
 }
 
 /** 解雇（5.15 の2） */
@@ -49,6 +51,8 @@ export interface OrgUpdateChange {
   readonly role?: string;
   readonly instructions?: string | null;
   readonly intake?: true;
+  /** 担当する部署を変える（部長だけ。オーナーのフォームだけ。D-128） */
+  readonly manages?: string;
 }
 
 /** 部署の項目（groups.yaml と同じ名前。6.3）。`box` は srt か vm（none は選べない） */
@@ -114,6 +118,69 @@ export interface OrgRoleDeleteChange {
   readonly role: string;
 }
 
+/** トリガーの種類（6.6） */
+export type OrgTriggerType = "cron" | "github" | "on_hold_resolved";
+
+/** GitHub のイベント（6.6 の表） */
+export type OrgGithubEvent =
+  | "issues.opened"
+  | "issues.labeled"
+  | "issue_comment.created"
+  | "pull_request.opened"
+  | "pull_request.synchronize"
+  | "push";
+
+/** トリガーのタスク（triggers.yaml の `task`） */
+export interface OrgTriggerTask {
+  readonly purpose: string;
+  readonly context?: string;
+  readonly done_when: string;
+  readonly reply_as?: "file" | "task";
+}
+
+export interface OrgTriggerFilter {
+  readonly repository?: string;
+  readonly label?: string;
+  readonly branch?: string;
+}
+
+/** トリガーを作る（オーナーのフォームだけ。D-127）。キーは triggers.yaml と同じ（種類は `trigger_type`） */
+export interface OrgTriggerCreateChange {
+  readonly type: "trigger_create";
+  readonly trigger: string;
+  readonly trigger_type: OrgTriggerType;
+  readonly member: string;
+  readonly enabled?: boolean;
+  readonly timeout_minutes?: number;
+  /** cron だけ */
+  readonly schedule?: string;
+  /** github だけ */
+  readonly events?: readonly OrgGithubEvent[];
+  readonly filter?: OrgTriggerFilter;
+  /** cron・github だけ */
+  readonly thread?: string;
+  readonly task?: OrgTriggerTask;
+}
+
+/** トリガーを変える（書いたキーだけ。`task` は丸ごと、`null` は消す。種類は変えられない。D-127） */
+export interface OrgTriggerUpdateChange {
+  readonly type: "trigger_update";
+  readonly trigger: string;
+  readonly member?: string;
+  readonly enabled?: boolean;
+  readonly timeout_minutes?: number | null;
+  readonly schedule?: string;
+  readonly events?: readonly OrgGithubEvent[];
+  readonly filter?: OrgTriggerFilter | null;
+  readonly thread?: string | null;
+  readonly task?: OrgTriggerTask;
+}
+
+export interface OrgTriggerDeleteChange {
+  readonly type: "trigger_delete";
+  readonly trigger: string;
+}
+
 /** 組織の変更の1つ（D-97）。CEO の提案とオーナーのフォームで同じ形 */
 export type OrgChange =
   | OrgHireChange
@@ -124,7 +191,10 @@ export type OrgChange =
   | OrgGroupDeleteChange
   | OrgRoleCreateChange
   | OrgRoleUpdateChange
-  | OrgRoleDeleteChange;
+  | OrgRoleDeleteChange
+  | OrgTriggerCreateChange
+  | OrgTriggerUpdateChange
+  | OrgTriggerDeleteChange;
 
 export type OrgChangeType = OrgChange["type"];
 
@@ -142,7 +212,18 @@ export const ORG_LIMITS = {
   pendingProposals: 5,
   /** 案の期限（時間） */
   proposalHours: 72,
+  /** トリガーのスレッドの文字数（6.6） */
+  threadChars: 200,
 } as const;
+
+/** cron のよく使う形（5.15 の7の3、D-132） */
+export const CRON_PRESETS: ReadonlyArray<{ readonly label: string; readonly schedule: string }> = [
+  { label: "毎日 9:00", schedule: "0 9 * * *" },
+  { label: "平日 9:00", schedule: "0 9 * * 1-5" },
+  { label: "毎週月曜 9:00", schedule: "0 9 * * 1" },
+  { label: "毎時 0分", schedule: "0 * * * *" },
+  { label: "毎月1日 9:00", schedule: "0 9 1 * *" },
+];
 
 /** 有効な許可の1項目（5.2.4 の E(m)） */
 export interface OrgEffectivePermissionView {
@@ -182,7 +263,7 @@ export interface OrgFieldDelta {
 
 export interface OrgChangeSummaryItem {
   readonly type: OrgChangeType;
-  readonly target_kind: "member" | "group" | "role";
+  readonly target_kind: "member" | "group" | "role" | "trigger";
   readonly target: string;
   readonly fields: readonly OrgFieldDelta[];
   /** 指示書・やり方の md の前後（全文。変えるときだけ） */
@@ -203,6 +284,8 @@ export interface OrgChangeSummary {
   readonly permissions: readonly OrgPermissionDelta[];
   /** 変更で新しく出る警告（W-001〜W-003） */
   readonly new_warnings: readonly ConfigIssue[];
+  /** 箱のイメージを作り直す部署（`vm` の `packages` か箱が変わった。なければ書かない。D-133） */
+  readonly image_rebuild?: readonly string[];
 }
 
 export type OrgProposalStatus = "pending_owner" | "applied" | "rejected" | "expired" | "stale";
@@ -258,6 +341,8 @@ export interface OrgGroupView {
   readonly members: readonly string[];
   /** ceo・executives（消せない。名前などだけ変えられる） */
   readonly protected: boolean;
+  /** 部署の部屋の会話の数（あれば部署を消せない。D-130） */
+  readonly rooms: number;
 }
 
 export interface OrgRoleView {
@@ -301,7 +386,27 @@ export interface OrgTriggerView {
   readonly type: string;
   readonly member: string;
   readonly enabled: boolean;
+  /** 以下はフォームで直すための中身（D-132。CEO の get_org には含めない） */
+  readonly schedule?: string;
+  readonly events?: readonly string[];
+  readonly filter?: OrgTriggerFilter;
+  readonly thread?: string;
+  readonly task?: OrgTriggerTask;
+  readonly timeout_minutes?: number;
+  /** 有効な cron の、次の3回（ISO 時刻） */
+  readonly next_runs?: readonly string[];
 }
+
+/** GitHub のイベントで使えるテンプレート変数（6.6 の表）。`external` は外の人が書いた文章（`*`） */
+export interface OrgGithubEventView {
+  readonly event: OrgGithubEvent;
+  readonly variables: ReadonlyArray<{ readonly name: string; readonly external: boolean }>;
+}
+
+/** `GET /org/cron?schedule=`（D-132） */
+export type OrgCronPreviewResponse =
+  | { readonly ok: true; readonly timezone: string; readonly next_runs: readonly string[] }
+  | { readonly ok: false; readonly timezone: string; readonly error: string };
 
 /** サービスの操作（フォームの選択肢） */
 export interface OrgOperationView {
@@ -321,6 +426,11 @@ export interface OrgCatalogView {
   readonly upstream: readonly string[];
   /** ホストの道具の ID */
   readonly host_tools: readonly string[];
+  /** aicoop.yaml の timezone（cron の時刻。D-132） */
+  readonly timezone: string;
+  /** relay.url があるか（なければ github のトリガーは動かない。D-40） */
+  readonly relay_configured: boolean;
+  readonly github_events: readonly OrgGithubEventView[];
 }
 
 /** `GET /org`（組織図とフォームの選択肢。5.15 の1） */

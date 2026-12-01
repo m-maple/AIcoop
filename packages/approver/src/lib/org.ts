@@ -46,12 +46,16 @@ export const CHANGE_TYPE_LABELS: Readonly<Record<OrgChangeType, string>> = {
   role_create: "役職を作る",
   role_update: "役職を変える",
   role_delete: "役職を消す",
+  trigger_create: "トリガーを作る",
+  trigger_update: "トリガーを変える",
+  trigger_delete: "トリガーを消す",
 };
 
 const TARGET_KIND_LABELS: Readonly<Record<OrgChangeSummaryItem["target_kind"], string>> = {
   member: "社員",
   group: "部署",
   role: "役職",
+  trigger: "トリガー",
 };
 
 /** 「採用：社員 sales-mailer」 */
@@ -81,7 +85,48 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
   skills: "スキル",
   manages: "担当",
   prompt: "指示書のファイル",
+  type: "種類",
+  enabled: "有効",
+  member: "社員",
+  schedule: "時刻（cron）",
+  events: "イベント",
+  filter: "絞り込み",
+  thread: "スレッド",
+  task: "タスク",
+  timeout_minutes: "時間制限（分）",
 };
+
+/** トリガーの種類の呼び名（6.6） */
+export const TRIGGER_TYPE_LABELS: Readonly<Record<string, string>> = {
+  cron: "決まった時刻（cron）",
+  github: "GitHub のイベント",
+  on_hold_resolved: "保留の結果が出たとき",
+};
+
+/** スレッド（1行。200文字まで） */
+export function threadProblem(text: string): string | null {
+  if (Array.from(text).length > ORG_LIMITS.threadChars) {
+    return `スレッドは${ORG_LIMITS.threadChars}文字までにしてください`;
+  }
+  if (BAD_CHARS.test(text) || /[\n\t]/.test(text)) {
+    return "スレッドに、改行・制御文字と文字の向きを変える文字は入れられません";
+  }
+  return null;
+}
+
+/** GitHub のトリガーの、選んだイベントすべてで使える変数（6.6 の表。外の人が書いた文章は external） */
+export function commonVariables(
+  events: readonly string[],
+  table: readonly {
+    readonly event: string;
+    readonly variables: readonly { readonly name: string; readonly external: boolean }[];
+  }[],
+): { readonly name: string; readonly external: boolean }[] {
+  const lists = events.map((e) => table.find((x) => x.event === e)?.variables ?? []);
+  const [first, ...rest] = lists;
+  if (first === undefined) return [];
+  return first.filter((v) => rest.every((l) => l.some((x) => x.name === v.name)));
+}
 
 export function fieldLabel(key: string): string {
   return FIELD_LABELS[key] ?? key;
