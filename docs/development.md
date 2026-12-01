@@ -129,7 +129,8 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
     - [ ] オーナーの PC（WSL2）で、設定の画面の「起動し直す」で新しい制御サーバーが裏で起き、画面がつなぎ直してログインし直すことを確かめる（RS-6）
   - [x] 修理モード（5.16 の3、D-68・D-135〜D-139）：エラーのある設定で起動する（`daemon/repair.ts`・`startDaemon` の `activate`）、受ける道を絞る（`api/repair.ts`。ほかは 503 `repair_mode`）、直して読み直したら起動し直さずに動き始める、修理モードの設定の変更はエラーが残っても書ける、E-008 を直すボタン（`POST /repair/secrets-permission`）、`aicoop daemon`・`start`・`open`・`status` の表示、承認アプリのどの画面にも出す知らせと修理の画面（`components/Repair.tsx`・`lib/repair.tsx`）。モックは `?mock=repair`（`dev/mock-repair.ts`）
     - [ ] オーナーの PC（WSL2）で、設定を壊してランチャー・自動起動から開き、画面から直して動き始めることを確かめる（RM-7）
-  - [ ] 実行の記録と監査ログの確かめ（5.16 の4・5、D-69）：`GET /tasks/{id}/log`（`cli` の `logs/format.ts` を daemon から使えるところへ移す）、`POST /audit/verify`、タスクの詳細と記録の画面
+  - [x] 実行の記録と監査ログの確かめ（5.16 の4・5、D-69・D-140〜D-144。LG-15〜）：`GET /tasks/{id}/log`（整形は `@aicoop/shared/display` に移し、CLI と同じものを使う）、`POST /audit/verify`、タスクの詳細の「実行の記録」（`components/TaskLog.tsx`）と記録の画面の「つながりを確かめる」。スマホ（中継）からも読める（`daemon/p3-acceptance.test.ts`）。モックは `dev/mock-log.ts`
+    - [ ] オーナーの PC の本物の daemon と本物の Claude Code の記録で、タスクの詳細に記録が流れることを確かめる
   - [x] 端末と中継（5.16 の6、D-70・D-145〜D-149。PD-1〜）：`/pairing/local`・`/pairing/relay`・`/relay` の道を PC のブラウザのセッションからも受ける（中継は 404）、承認アプリの中で作る QR コード（`lib/qr.ts`・`components/QrCode.tsx`）、確認コードの「同じ」・「違う」・「やめる」、このPCのパスキーの登録、中継の登録と状態（`components/PairingPanel.tsx`・`RelayPanel.tsx`、端末の画面）。モックは `dev/mock-pairing.ts`
     - [ ] 本物の daemon・本物の中継・本物のスマホで、端末の画面の QR コードを読んで登録できることを確かめる（PD-6）
   - [ ] 箱のイメージの部署と版（5.16 の7、D-71）：`POST /images/build` の `{group?, claude_version?}` と準備の画面
@@ -934,3 +935,15 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | CD-6 | CLI の `chat rm` | `aicoop chat <語>` は、`chat <語>` というコマンドがあればそれ、なければ今までどおり話す相手として読む（`cli.ts`。続く語を受けないコマンド（`devices`）は、今までどおり打ち間違いとして案内）。社員 ID が `rm` の社員とは `aicoop chat rm` で話せない（承認アプリで話す） | 9.1 のとおり `aicoop chat` の下に置く。`rm` という社員 ID はまずない |
 | CD-7 | CLI の確かめ | 一覧（`GET /conversations?limit=500`）で ID があるかを先に確かめ（なければ送らずに 1）、端末なら題・相手・動いている返事の数を出して `[y/N]`。端末でなく `--yes` もなければ 2。引数は可変長（`PositionalSpec.variadic`） | `secret rm`・`devices revoke`（CL-6）と同じ |
 | CD-8 | 承認アプリ | 会話の一覧に、選ぶ欄（`<題> を選ぶ`）・「相手がいない会話をすべて選ぶ」（相手のいない会話があるときだけ）・「選んだ会話を消す（N件）」。会話の画面の見出しに「この会話を消す」、相手がいない会話には「読むことと消すことだけができます」。窓は `ConfirmDialog`（はじめのフォーカスは「やめる」） | D-169 |
+
+### 実行の記録と監査ログの確かめ（D-140〜D-144）
+
+| # | 内容 | いまの実装 | 理由 |
+|---|---|---|---|
+| LG-15 | 決定の番号と表の番号 | D-140〜D-144 を使った（この作業に割り当てられた範囲）。接頭辞 LG- は Claude のログイン（LG-1〜LG-14）と同じなので、15 から続けた | 同時に進むほかの PR と番号を重ねない |
+| LG-16 | 整形を移した先 | `cli` の `logs/format.ts`・`ui/text.ts`・`ui/time.ts` を `@aicoop/shared/display`（`shared/src/display/`）に移し、CLI の `ui/text.ts`・`ui/time.ts` はそこから出し直すだけにした。端末の色は `LogStyle`（CLI の `Style` と同じ形）で渡し、制御サーバーは `PLAIN_STYLE` | 整形と無害化を1つにする（D-140）。CLI の多くのファイルの import を変えずに済む |
+| LG-17 | 記録を毎回最初から整形する | `GET /tasks/{id}/log` は、そのタスクのすべての実行の記録を読み、最初から整形してから `after` で切る（`daemon/src/api/task-log.ts`）。大きな記録（数十 MB）では1回の読み込みが重くなる | 道具の名前を前の行から引くので、途中からは整形できない。記録は30日で消える（DM-21）。重ければ、整形の結果を実行ごとに覚えておく形にする |
+| LG-18 | 確かめの「同時に1つ」 | `POST /audit/verify` は制御サーバーの中で同期に（ほかの要求を挟まずに）確かめるので、2つが重なることは今はない。あとで非同期にしても重ならないよう、確かめているあいだの2つ目は `409 invalid_state` にする印を置いた。承認アプリは、結果が出るまでボタンを押せなくする | D-143。重なる道がないので、409 になることはテストしていない |
+| LG-19 | 失敗のときの「確かめた行の数」 | 切れているときは `seq`・`reason`・`message` だけを返し、行の数は返さない（`aicoop audit verify --json` と同じ） | 5.16 の5 の「確かめた行の数と、切れていれば最初の行の seq」を、つながっているときは数、切れているときは seq と読んだ |
+| LG-20 | 承認アプリの表示 | 記録は `Untrusted`（外から来た文章として囲む。等幅・`pre-wrap`・32rem で巻き取り）に `SafeText` で出す。1回の読み込みで `more` を20回まで続けて読み、残りは次の回に。2秒ごとの読み直しは `usePolling`（見えていないあいだは読まない）。読んでいるあいだは次の読み込みを始めない（StrictMode で効果が2回動くと、同じ `after` で2回読んで行が重なった。モックで見つけた） | D-144 |
+| LG-21 | `runs.log_path` | API の `RunView.log_path` は今までどおり返す（CLI の `aicoop logs` が直接読む）。`GET /tasks/{id}/log` だけが、その値を使わない | D-142 |

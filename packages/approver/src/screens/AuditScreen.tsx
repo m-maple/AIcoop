@@ -4,12 +4,15 @@
  * API は `after` より新しいものを古い順に返すだけなので、いちばん新しい seq を問い合わせで探し
  * （after を倍々にしてから二分探索。数十回で済む）、そこから新しいもの順に読む。seq は保存期間で
  * 先頭が消えるほかは続いているので、古いほうへは after を下げて読む。種類での絞り込みは読み込んだ分の中で。
+ *
+ * 「つながりを確かめる」（5.16 の5、D-69・D-143・D-144）：`aicoop audit verify` と同じ確かめ
+ * （`POST /audit/verify`）。押してから結果が出るまでは押せない（同時に1つ）。
  */
-import type { AuditEntryView } from "@aicoop/shared/api";
+import type { AuditEntryView, AuditVerifyResponse } from "@aicoop/shared/api";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
 import { SafeText } from "../components/text.tsx";
-import { LoadFailed, Loading, TimeText } from "../components/ui.tsx";
+import { ErrorBox, LoadFailed, Loading, TimeText } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
 import { AUDIT_KIND_LABELS, actorLabel } from "../lib/labels.ts";
 import { usePolling } from "../lib/polling.ts";
@@ -40,6 +43,83 @@ export async function findLastSeq(
     else lo = s;
   }
   return lo;
+}
+
+/** 5.16 の5・D-144：監査ログのつながりを確かめる */
+export function VerifyAudit() {
+  const app = useApp();
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<AuditVerifyResponse | null>(null);
+  const [error, setError] = useState<ApiFailure | null>(null);
+  const running = useRef(false);
+
+  const verify = async () => {
+    if (running.current) return;
+    running.current = true;
+    setBusy(true);
+    setError(null);
+    setResult(null);
+    try {
+      setResult(await app.api.verifyAudit());
+    } catch (e) {
+      setError(toFailure(e));
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section aria-labelledby="verify-heading" className="section">
+      <h2 id="verify-heading">つながりの確かめ</h2>
+      <p className="muted small">
+        記録の hash のつながりを最初から確かめ、書き換え・削除がないかを見ます（
+        <code>aicoop audit verify</code> と同じ）。
+      </p>
+      <p>
+        <button type="button" onClick={() => void verify()} disabled={busy || !app.reachable}>
+          つながりを確かめる
+        </button>
+        {busy && <span className="muted small"> 確かめています…</span>}
+      </p>
+      {error !== null && <ErrorBox error={error} title="確かめられませんでした" />}
+      {result?.ok === true && (
+        <div className="notice notice-ok" role="status" aria-label="確かめた結果">
+          <p>
+            <span aria-hidden="true">✓ </span>
+            つながっています（{result.count.toLocaleString("ja-JP")}件
+            {result.first_seq !== null && result.last_seq !== null
+              ? `、seq ${result.first_seq}〜${result.last_seq}`
+              : ""}
+            ）。
+          </p>
+          <p className="small">
+            最後の hash <span className="mono">{result.last_hash}</span>
+          </p>
+          <p className="muted small">
+            この hash を控えておくと、次に確かめたとき、末尾の行が消されていないかも分かります。
+          </p>
+        </div>
+      )}
+      {result?.ok === false && (
+        <div className="notice notice-error" role="alert" aria-label="確かめた結果">
+          <p>
+            <span aria-hidden="true">✕ </span>
+            <strong>監査ログのつながりが壊れています。</strong>最初に切れている行は seq {result.seq}
+            です（これより後ろの記録は信用できません）。
+          </p>
+          <p className="small">
+            理由：
+            <SafeText text={result.message} />（{result.reason}）
+          </p>
+          <p className="small">
+            state.db が書き換えられたか、壊れています。バックアップと見比べてください（設計書
+            11.6）。
+          </p>
+        </div>
+      )}
+    </section>
+  );
 }
 
 function newestFirst(entries: readonly AuditEntryView[]): AuditEntryView[] {
@@ -120,10 +200,8 @@ export function AuditScreen() {
   return (
     <>
       <h1>記録（監査ログ）</h1>
-      <p className="muted">
-        制御サーバーが追記だけで書いている記録です（5.10）。書き換えられていないかは、PC で{" "}
-        <code>aicoop audit verify</code> で確かめられます。
-      </p>
+      <p className="muted">制御サーバーが追記だけで書いている記録です（5.10）。</p>
+      <VerifyAudit />
       {error !== null && <LoadFailed error={error} what="記録" />}
       {entries === null && error === null && <Loading what="記録" />}
       {entries !== null && (
