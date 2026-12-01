@@ -13,7 +13,7 @@ import { IMAGE_METADATA_FILE, imageDir } from "@aicoop/box-gondolin";
 import { canonicalJson, DEFAULT_COMPANY_NAME } from "@aicoop/shared";
 import type { SetupItem } from "@aicoop/shared/api";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { parse } from "yaml";
+import { parse, stringify } from "yaml";
 import { aicoopPaths } from "../paths.ts";
 import type { GhStatus } from "../secrets/gh-cli.ts";
 import { listSecrets, readSecret } from "../secrets/store.ts";
@@ -56,8 +56,13 @@ const read = (relative: string) => readFileSync(join(home, relative), "utf8");
 const bearer = (req: TestRequest) => apiRequest(daemon.port, { token: daemon.token, ...req });
 
 /** 偽の aicoop image build：行を出し、終わるときにイメージの記録（aicoop-image.json）を書く */
-const runImageBuild: ImageBuildRunner = ({ home: h, onLine }) => {
+const buildRequests: Array<{ group?: string; claudeVersion?: string }> = [];
+const runImageBuild: ImageBuildRunner = ({ home: h, onLine, group, claudeVersion }) => {
   builds.push(h);
+  buildRequests.push({
+    ...(group !== undefined && { group }),
+    ...(claudeVersion !== undefined && { claudeVersion }),
+  });
   buildLines = onLine;
   return new Promise((resolve) => {
     finishBuild = (code) => {
@@ -490,5 +495,35 @@ describe("5.14 の3の4：箱のイメージ", () => {
     expect(done.json.image_build.state).toBe("succeeded");
     expect(stepOf(done.json, "image")?.ok).toBe(true);
     expect(done.json.ready).toBe(true);
+  });
+
+  it("5.16 の7・D-150：部署と版を選べる。選べる部署は packages のある vm の部署だけ", async () => {
+    // 開発部に packages を足して読み直す（営業部は vm で packages なし）
+    const groupsFile = parse(read("groups.yaml")) as {
+      groups: Record<string, Record<string, unknown>>;
+    };
+    groupsFile.groups.dev = { ...groupsFile.groups.dev, packages: ["nodejs"] };
+    writeFileSync(join(home, "groups.yaml"), stringify(groupsFile));
+    expect((await owner.post("/reload", {})).status).toBe(200);
+    const status = await owner.get("/setup");
+    expect(status.json.image_groups.map((g: { id: string }) => g.id)).toEqual(["dev"]);
+
+    for (const body of [
+      { group: "sales" },
+      { group: "nope" },
+      { claude_version: "abc" },
+      { group: "dev", extra: true },
+    ]) {
+      const res = await owner.post("/images/build", body);
+      expect([400, 422], JSON.stringify(body)).toContain(res.status);
+    }
+    expect(builds).toHaveLength(1);
+
+    const started = await owner.post("/images/build", { group: "dev", claude_version: "2.1.3" });
+    expect(started.status, started.text).toBe(202);
+    expect(started.json).toMatchObject({ group: "dev", claude_version: "2.1.3" });
+    expect(buildRequests.at(-1)).toEqual({ group: "dev", claudeVersion: "2.1.3" });
+    finishBuild?.(0);
+    await new Promise((r) => setTimeout(r, 20));
   });
 });

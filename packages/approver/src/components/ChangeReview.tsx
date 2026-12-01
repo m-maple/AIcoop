@@ -97,6 +97,7 @@ export function ConfigChangeReview(props: ConfigChangeReviewProps) {
               <SafeText text={f.path} />
             </code>
             {f.before_sha256 === null && <span className="muted">（新しいファイル）</span>}
+            {f.after_sha256 === null && <span className="muted">（消します）</span>}
           </h3>
           <DiffView path={f.path} diff={f.diff} />
         </div>

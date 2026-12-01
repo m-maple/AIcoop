@@ -124,6 +124,11 @@ export interface ConversationServiceOptions {
   readonly logger: Logger;
   config(): CompanyConfig;
   canRun(memberId: string): RunnableCheck;
+  /**
+   * AI 社員専用の Claude のログインがあるか（実行の前の確かめと同じ。D-154）。一覧と参加者の「動かせるか」にだけ
+   * 使う（発言は受ける）。なければ確かめない
+   */
+  claudeLogin?(): { readonly ok: true } | { readonly ok: false; readonly message: string };
   /** タスクを作ったあと（順番待ちを見直す） */
   taskCreated(): void;
   handleFor(taskId: string): RunHandle | undefined;
@@ -421,13 +426,23 @@ export function createConversationService(
     return conversation;
   };
 
+  /** 一覧・参加者に出す「動かせるか」（箱のドライバー、それから Claude へのログイン。D-154） */
+  const runState = (
+    memberId: string,
+  ): { runnable: boolean; message: string | null; setup_step: "claude" | null } => {
+    const check = options.canRun(memberId);
+    if (!check.ok) return { runnable: false, message: check.message, setup_step: null };
+    const login = options.claudeLogin?.() ?? { ok: true };
+    if (!login.ok) return { runnable: false, message: login.message, setup_step: "claude" };
+    return { runnable: true, message: null, setup_step: null };
+  };
+
   /** 会話に参加する AI の社員（direct は相手、room はその部署の AI の社員） */
   const participants = (conversation: Conversation): ConversationParticipantView[] => {
     const config = options.config();
     const view = (memberId: string, intake: boolean): ConversationParticipantView | null => {
       const member = resolveMember(config, memberId);
       if (member === undefined) return null;
-      const check = options.canRun(memberId);
       return {
         member_id: member.id,
         name: member.member.name,
@@ -435,8 +450,7 @@ export function createConversationService(
         role_name: member.role.name,
         group_id: member.group.id,
         intake,
-        runnable: check.ok,
-        message: check.ok ? null : check.message,
+        ...runState(memberId),
       };
     };
     if (conversation.kind === "direct") {
@@ -966,7 +980,6 @@ export function createConversationService(
       for (const id of Object.keys(config.members)) {
         const member = resolveMember(config, id);
         if (member === undefined) continue;
-        const check = options.canRun(id);
         const ceo = member.role.id === "ceo";
         if (ceo && ceoId === null) ceoId = id;
         // 有効な許可の要約：操作と重さだけ（一時権限・params の値は入れない。D-103）
@@ -982,8 +995,7 @@ export function createConversationService(
           group_id: member.group.id,
           manages: member.member.manages ?? null,
           ceo,
-          runnable: check.ok,
-          message: check.ok ? null : check.message,
+          ...runState(id),
           permissions: [...seen].map(([op, mode]) => ({ op, mode })),
         });
       }

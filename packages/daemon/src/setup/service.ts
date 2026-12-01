@@ -201,6 +201,10 @@ export function createSetup(deps: SetupDeps): Setup {
         },
         claude: claudeView(),
         image_build: deps.images.current(),
+        // D-150：イメージを作る部署として選べるもの（packages のある vm の部署）
+        image_groups: Object.entries(config.groups)
+          .filter(([, g]) => g.box === "vm" && g.packages.length > 0)
+          .map(([id, g]) => ({ id, name: g.name, packages: [...g.packages] })),
       };
     },
 

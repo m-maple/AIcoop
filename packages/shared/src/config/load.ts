@@ -30,6 +30,11 @@ export interface LoadConfigOptions {
    * （6.1 の yaml・`services/<名前>.yaml`・`prompts/<...>.md`）。本物のファイルは読み書きしない
    */
   readonly overrides?: ReadonlyMap<string, string>;
+  /**
+   * 本物のファイルがあっても、ないものとして読むパス（home からの `/` 区切りの相対パス。設定の画面で消す変更を
+   * 検証するとき。D-152）。本物のファイルは消さない
+   */
+  readonly removed?: ReadonlySet<string>;
 }
 
 /**
@@ -37,7 +42,7 @@ export interface LoadConfigOptions {
  */
 export function loadConfig(home: string, options: LoadConfigOptions = {}): ConfigResult {
   const root = resolve(home);
-  const reader = new Reader(root, options.overrides);
+  const reader = new Reader(root, options.overrides, options.removed);
 
   const files: Record<string, unknown> = {};
   for (const name of CONFIG_FILE_NAMES) {
@@ -85,6 +90,11 @@ export function loadConfig(home: string, options: LoadConfigOptions = {}): Confi
 
   const prompts = reader.readPrompts(join(root, "prompts"));
   const skills = reader.listDirectories(join(root, "skills"));
+  // D-151：まだないスキルのフォルダも、上書きのファイルがあれば、あるものとして読む
+  for (const key of options.overrides?.keys() ?? []) {
+    const m = /^skills\/([^/]+)\//.exec(key);
+    if (m?.[1] !== undefined) skills.add(m[1]);
+  }
   const checkSecrets = options.checkSecretsMode ?? process.platform !== "win32";
   const secretsMode = checkSecrets ? reader.secretsMode(join(root, "secrets.json")) : undefined;
 
@@ -124,10 +134,16 @@ class Reader {
   readonly hashes: Record<string, string> = {};
   private readonly root: string;
   private readonly overrides: ReadonlyMap<string, string>;
+  private readonly removed: ReadonlySet<string>;
 
-  constructor(root: string, overrides: ReadonlyMap<string, string> = new Map()) {
+  constructor(
+    root: string,
+    overrides: ReadonlyMap<string, string> = new Map(),
+    removed: ReadonlySet<string> = new Set(),
+  ) {
     this.root = root;
     this.overrides = overrides;
+    this.removed = removed;
   }
 
   /** 上書きの中身（home からの相対パス）。なければ undefined */
@@ -167,6 +183,7 @@ class Reader {
 
   /** home の下の YAML のファイル（`relative` は `/` 区切り）を読み、ハッシュを記録する */
   readHomeYaml(relative: string): unknown | typeof ABSENT | typeof FAILED {
+    if (this.removed.has(relative) && !this.overrides.has(relative)) return ABSENT;
     return this.readYaml(join(this.root, relative), relative, relative, this.override(relative));
   }
 
@@ -246,6 +263,9 @@ class Reader {
           continue;
         }
         if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+        if (this.removed.has(`prompts/${relative}`) && !this.overrides.has(`prompts/${relative}`)) {
+          continue;
+        }
         const bytes =
           this.override(`prompts/${relative}`) ?? this.readBytes(path, `prompts/${relative}`);
         if (bytes === ABSENT || bytes === FAILED) continue;

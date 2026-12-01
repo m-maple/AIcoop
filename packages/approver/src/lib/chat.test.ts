@@ -51,6 +51,7 @@ const p = (id: string, name: string): ConversationParticipantView => ({
   intake: false,
   runnable: true,
   message: null,
+  setup_step: null,
 });
 
 describe("5.8 の11の4・D-101：@ の候補", () => {

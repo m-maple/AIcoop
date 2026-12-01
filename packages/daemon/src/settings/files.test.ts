@@ -68,13 +68,19 @@ beforeEach(() => {
   write("runtime/api_token", "tok");
   write("logs/daemon.log", "log");
   write("skills/x/SKILL.md", "skill");
+  write("skills/x/scripts/run.py", "print(1)\n");
+  write("skills/x/image.png", "png");
+  write("skills/x/.hidden.md", "hidden");
+  write("skills/x/a/b/c/deep.md", "deep");
+  write("host_tools/comfyui/presets/portrait.json", "{}");
+  write("host_tools/comfyui/presets/notes.txt", "x");
   write("data/groups/dev/work/a.md", "work");
 });
 
 afterEach(() => dir.cleanup());
 
 describe("5.14 の4の1：設定のファイルの一覧", () => {
-  it("6.1 の yaml・services/*.yaml・prompts/ の md だけを、パス・大きさ・SHA-256・更新日時で出す", () => {
+  it("6.1 の yaml・services/*.yaml・prompts/ の md・スキルのテキスト・プリセット（D-151）だけを、パス・大きさ・SHA-256・更新日時で出す", () => {
     const files = listConfigFiles(home);
     expect(files.map((f) => f.path)).toEqual([
       "aicoop.yaml",
@@ -82,6 +88,9 @@ describe("5.14 の4の1：設定のファイルの一覧", () => {
       "services/my-crm.yaml",
       "prompts/company.md",
       "prompts/roles/implementer.md",
+      "skills/x/SKILL.md",
+      "skills/x/scripts/run.py",
+      "host_tools/comfyui/presets/portrait.json",
     ]);
     const groups = files.find((f) => f.path === "groups.yaml");
     expect(groups).toEqual({
@@ -92,12 +101,27 @@ describe("5.14 の4の1：設定のファイルの一覧", () => {
     });
   });
 
-  it("secrets.json・state.db・runtime・logs・skills・data は一覧に出さない", () => {
+  it("secrets.json・state.db・runtime・logs・data と、スキルの中の扱えないファイルは一覧に出さない", () => {
     const paths = listConfigFiles(home).map((f) => f.path);
-    for (const p of ["secrets.json", "state.db", "runtime/api_token", "logs/daemon.log"]) {
+    for (const p of [
+      "secrets.json",
+      "state.db",
+      "runtime/api_token",
+      "logs/daemon.log",
+      "skills/x/image.png",
+      "skills/x/.hidden.md",
+      "skills/x/a/b/c/deep.md",
+      "host_tools/comfyui/presets/notes.txt",
+    ]) {
       expect(paths).not.toContain(p);
     }
-    expect(paths.some((p) => p.startsWith("skills/") || p.startsWith("data/"))).toBe(false);
+    expect(paths.some((p) => p.startsWith("data/"))).toBe(false);
+  });
+
+  it("D-151：スキルのフォルダがシンボリックリンクなら、その中は出さず読まない", (ctx) => {
+    if (!trySymlink(outside, join(home, "skills", "linked"), "dir")) ctx.skip();
+    expect(listConfigFiles(home).map((f) => f.path)).not.toContain("skills/linked/secret.md");
+    expect(codeOf(() => readConfigFile(home, "skills/linked/secret.md"))).toBe("symlink");
   });
 
   it("シンボリックリンクのファイル・フォルダは一覧に出さない", (ctx) => {
@@ -135,7 +159,11 @@ describe("5.14 の4の1：設定のファイルの中身", () => {
     "/etc/passwd",
     "prompts\\company.md",
     "services/notes.txt",
-    "skills/x/SKILL.md",
+    "skills/x/image.png",
+    "skills/x/.hidden.md",
+    "skills/x/a/b/c/deep.md",
+    "skills/x/../../secrets.json",
+    "host_tools/comfyui/presets/notes.txt",
   ])("5.14 の受け入れ条件：%s は読めない（not_allowed）", (path) => {
     expect(codeOf(() => readConfigFile(home, path))).toBe("not_allowed");
   });

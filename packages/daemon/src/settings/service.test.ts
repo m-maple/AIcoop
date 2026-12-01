@@ -5,7 +5,12 @@ import { pino } from "pino";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ApprovalFailure } from "../approvals/errors.ts";
 import { type FakeClock, memoryDb, type TempDir, tempDir } from "../testing/state-db.ts";
-import { createSettings, MAX_PENDING_CHANGES, type Settings } from "./service.ts";
+import {
+  createSettings,
+  MAX_PENDING_CHANGES,
+  type Settings,
+  type SettingsDeps,
+} from "./service.ts";
 
 const TOKEN = "ghp_SERVICE_TEST_TOKEN_0123456789abcdef";
 
@@ -32,7 +37,10 @@ function fakeValidate(overrides: ReadonlyMap<string, string>) {
   return { ok: true, warnings: [], config: { aicoop: { company: { id } } } } as never;
 }
 
-function make(reload: () => { ok: true } | { ok: false; issues: [] } = () => ({ ok: true })) {
+function make(
+  reload: () => { ok: true } | { ok: false; issues: [] } = () => ({ ok: true }),
+  extra: Partial<SettingsDeps> = {},
+) {
   const mem = memoryDb();
   clock = mem.clock;
   logs = [];
@@ -45,6 +53,7 @@ function make(reload: () => { ok: true } | { ok: false; issues: [] } = () => ({ 
     companyId: () => COMPANY_ID,
     validate: fakeValidate,
     reload,
+    ...extra,
   });
 }
 

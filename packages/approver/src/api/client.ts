@@ -40,6 +40,7 @@ import type {
   GrantStatusView,
   HoldStatus,
   HostToolActionResponse,
+  ImageBuildRequest,
   ImageBuildView,
   ListAuditResponse,
   ListConfigFilesResponse,
@@ -340,7 +341,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
     /** D-105・D-106：WSL2 なら Windows の側にログインの窓を開く（窓の中身は受け取らない） */
     openLoginTerminal: (target: "claude" | "github") =>
       post<LoginTerminalResponse>(`/setup/${target}/login-terminal`, {}),
-    startImageBuild: () => post<ImageBuildView>("/images/build"),
+    startImageBuild: (req: ImageBuildRequest = {}) => post<ImageBuildView>("/images/build", req),
     imageBuild: () => get<GetImageBuildResponse>("/images/build"),
 
     // ---- 読み直す・起動し直す・止める（5.16 の2、D-67・D-74・D-111・D-112。PC のブラウザの設定の画面） ----

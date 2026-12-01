@@ -104,10 +104,14 @@ export const realDeps: CliDeps = {
     const { buildImage } = await import("@aicoop/box-gondolin");
     return buildImage(options);
   },
-  runImageBuild: ({ home, onLine, signal }) =>
+  runImageBuild: ({ home, group, claudeVersion, onLine, signal }) =>
     new Promise((resolve) => {
-      // `aicoop image build` と同じことを、子のプロセスで行う（色なし。Gondolin の進み具合は標準エラー）
-      const child = spawn(process.execPath, [BIN_PATH, "image", "build", "--home", home], {
+      // `aicoop image build` と同じことを、子のプロセスで行う（色なし。Gondolin の進み具合は標準エラー）。
+      // 部署と版は daemon が確かめた値だけ（D-150）。シェルを通さず、引数の1つずつとして渡す
+      const args = [BIN_PATH, "image", "build", "--home", home];
+      if (group !== undefined) args.push(`--group=${group}`);
+      if (claudeVersion !== undefined) args.push(`--claude-version=${claudeVersion}`);
+      const child = spawn(process.execPath, args, {
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
         env: { ...process.env, NO_COLOR: "1" },

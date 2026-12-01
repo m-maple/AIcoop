@@ -8,21 +8,26 @@
  * - 監査ログには書かない（`aicoop image build` も書かない。5.10 の表にない）。daemon のログに始めと終わりを書く
  */
 import { randomUUID } from "node:crypto";
-import { visibleText } from "@aicoop/shared";
+import { ID_PATTERN, visibleText } from "@aicoop/shared";
 import {
+  CLAUDE_VERSION_PATTERN,
   type ImageBuildView,
   MAX_IMAGE_BUILD_LINE_CHARS,
   MAX_IMAGE_BUILD_LINES,
 } from "@aicoop/shared/api";
 import type { Logger } from "pino";
-import { ApprovalFailure } from "../approvals/errors.ts";
+import { isRecord } from "../approvals/context.ts";
+import { ApprovalFailure, invalidInput } from "../approvals/errors.ts";
 
 /**
  * `aicoop image build`（--group なし：ベースと、packages を書いた vm の部署のもの）を動かす。
+ * `group`・`claudeVersion` があれば `--group`・`--claude-version` を付ける（確かめた値だけが来る。D-150）。
  * 出力を1行ずつ `onLine` に渡し、終わったら終了コードで解決する。`signal` が来たら止める
  */
 export type ImageBuildRunner = (input: {
   readonly home: string;
+  readonly group?: string;
+  readonly claudeVersion?: string;
   readonly onLine: (line: string) => void;
   readonly signal: AbortSignal;
 }) => Promise<{ readonly exitCode: number | null }>;
@@ -31,13 +36,19 @@ export interface ImageBuildsDeps {
   readonly home: string;
   readonly platform: NodeJS.Platform;
   readonly runner?: ImageBuildRunner;
+  /** いまの設定の部署（箱の種類と packages。D-150 の確かめに使う） */
+  groups(): ReadonlyArray<{
+    readonly id: string;
+    readonly box: string;
+    readonly packages: readonly string[];
+  }>;
   now(): Date;
   readonly logger: Logger;
 }
 
 export interface ImageBuilds {
-  /** 作り始める（202）。作っているあいだは 409 */
-  start(): ImageBuildView;
+  /** 作り始める（202）。本文は空・`{}`・`{ group?, claude_version? }`（D-150）。作っているあいだは 409 */
+  start(body?: unknown): ImageBuildView;
   current(): ImageBuildView | null;
   /** daemon を止めるとき：作っているものを止めて待つ */
   stop(): Promise<void>;
@@ -58,6 +69,8 @@ interface Build {
   message: string | null;
   readonly abort: AbortController;
   done: Promise<void>;
+  readonly group: string | null;
+  readonly claudeVersion: string | null;
 }
 
 export function createImageBuilds(deps: ImageBuildsDeps): ImageBuilds {
@@ -72,7 +85,60 @@ export function createImageBuilds(deps: ImageBuildsDeps): ImageBuilds {
     started_at: b.startedAt,
     finished_at: b.finishedAt,
     message: b.message,
+    group: b.group,
+    claude_version: b.claudeVersion,
   });
+
+  /** 本文を確かめる（D-150）。部署は、いまの設定の packages のある vm の部署だけ */
+  const parse = (body: unknown): { group: string | null; claudeVersion: string | null } => {
+    if (body === undefined) return { group: null, claudeVersion: null };
+    if (!isRecord(body))
+      throw invalidInput("本文は {} か { group?, claude_version? } にしてください");
+    const extra = Object.keys(body).filter((k) => k !== "group" && k !== "claude_version");
+    if (extra.length > 0) {
+      throw invalidInput(`知らないキーがあります：${extra.slice(0, 3).join("・").slice(0, 80)}`);
+    }
+    let group: string | null = null;
+    if (body.group !== undefined) {
+      if (typeof body.group !== "string" || !ID_PATTERN.test(body.group)) {
+        throw invalidInput("group は部署の ID（英小文字・数字・ハイフン）にしてください");
+      }
+      const found = deps.groups().find((g) => g.id === body.group);
+      if (found === undefined) {
+        throw new ApprovalFailure(
+          422,
+          "invalid_input",
+          `部署 ${body.group} は groups.yaml にありません`,
+        );
+      }
+      if (found.box !== "vm") {
+        throw new ApprovalFailure(
+          422,
+          "invalid_input",
+          `部署 ${found.id} は box: ${found.box} なので、vm のイメージは使いません`,
+        );
+      }
+      if (found.packages.length === 0) {
+        throw new ApprovalFailure(
+          422,
+          "invalid_input",
+          `部署 ${found.id} には packages がないので、ベースのイメージを使います（部署を選ばずに作ってください）`,
+        );
+      }
+      group = found.id;
+    }
+    let claudeVersion: string | null = null;
+    if (body.claude_version !== undefined) {
+      const v = body.claude_version;
+      if (typeof v !== "string" || (v !== "latest" && !CLAUDE_VERSION_PATTERN.test(v))) {
+        throw invalidInput(
+          "claude_version（Claude Code の版）は 2.1.3 のように書いてください（書かなければ最新）",
+        );
+      }
+      claudeVersion = v === "latest" ? null : v;
+    }
+    return { group, claudeVersion };
+  };
 
   const unavailable = (message: string) => new ApprovalFailure(409, "unavailable", message);
 
@@ -92,7 +158,8 @@ export function createImageBuilds(deps: ImageBuildsDeps): ImageBuilds {
   };
 
   return {
-    start() {
+    start(body) {
+      const request = parse(body);
       if (build?.state === "running") {
         throw new ApprovalFailure(
           409,
@@ -121,10 +188,12 @@ export function createImageBuilds(deps: ImageBuildsDeps): ImageBuilds {
         message: null,
         abort: new AbortController(),
         done: Promise.resolve(),
+        group: request.group,
+        claudeVersion: request.claudeVersion,
       };
       build = b;
       logger.info(
-        { build_id: b.id },
+        { build_id: b.id, group: b.group, claude_version: b.claudeVersion },
         "箱のイメージを作り始めました（準備の画面。aicoop image build）",
       );
       const end = (state: "succeeded" | "failed", message: string) => {
@@ -137,6 +206,8 @@ export function createImageBuilds(deps: ImageBuildsDeps): ImageBuilds {
         try {
           const { exitCode } = await runner({
             home: deps.home,
+            ...(b.group !== null && { group: b.group }),
+            ...(b.claudeVersion !== null && { claudeVersion: b.claudeVersion }),
             onLine: (line) => addLine(b, line),
             signal: b.abort.signal,
           });

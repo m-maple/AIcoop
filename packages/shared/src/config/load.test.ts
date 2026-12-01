@@ -298,4 +298,44 @@ describe("loadConfig（6.1）", () => {
       expect(issuesOf(result).map((i) => i.source)).toEqual(["services/github.yaml"]);
     });
   });
+
+  describe("5.14 の4の1・D-152：消すファイルを、ないものとして検証する（removed）", () => {
+    it.each([
+      ["groups.yaml", "groups.yaml"],
+      ["members.yaml", "members.yaml"],
+      ["prompts/company.md", "prompts/company.md"],
+      ["prompts/roles/implementer.md", "roles/implementer.md"],
+    ])("拒否側：必須の %s を消すとエラーになる（本物のファイルは消さない）", (path, source) => {
+      const result = load({ removed: new Set([path]) });
+      expect(result.ok).toBe(false);
+      expect(issuesOf(result).some((i) => `${i.source} ${i.message}`.includes(source))).toBe(true);
+      expect(existsSync(join(home, path))).toBe(true);
+    });
+
+    it("任意のファイル（社員の指示書・services の定義）は、消しても通る", () => {
+      write("prompts/members/dev-implementer.md", "# 個人\n");
+      write("services/my-crm.yaml", "これは: [YAMLではない");
+      expect(load().ok).toBe(false);
+      const result = load({
+        removed: new Set(["prompts/members/dev-implementer.md", "services/my-crm.yaml"]),
+      });
+      expect(issuesOf(result)).toEqual([]);
+      if (!result.ok) return;
+      expect(result.config.prompts.has("members/dev-implementer.md")).toBe(false);
+    });
+
+    it("D-151：まだないスキルのフォルダも、上書きのファイルで、あるものとして読む", () => {
+      const roles = stringify({
+        roles: { ...baseRoles, implementer: { ...baseRoles.implementer, skills: ["new-skill"] } },
+      });
+      expect(load({ overrides: new Map([["roles.yaml", roles]]) }).ok).toBe(false);
+      const result = load({
+        overrides: new Map([
+          ["roles.yaml", roles],
+          ["skills/new-skill/SKILL.md", "# 新しいスキル\n"],
+        ]),
+      });
+      expect(issuesOf(result)).toEqual([]);
+    });
+  });
 });

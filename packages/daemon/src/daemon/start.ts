@@ -47,7 +47,12 @@ import { createApprovalService } from "../approvals/service.ts";
 import type { ApprovalTargets } from "../approvals/types.ts";
 import { createHostDriver } from "../box/host.ts";
 import { createDaemonSrtDriver } from "../box/srt.ts";
-import { type ClaudeLoginHost, claudeLoginItem, findClaudeCommand } from "../claude/login.ts";
+import {
+  type ClaudeLoginHost,
+  checkClaudeLogin,
+  claudeLoginItem,
+  findClaudeCommand,
+} from "../claude/login.ts";
 import { type ConversationService, createConversationService } from "../conversations/service.ts";
 import { appendAudit, pruneAuditLog } from "../db/audit.ts";
 import { openStateDb, type StateDb } from "../db/open.ts";
@@ -640,7 +645,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       companyId: () => config?.aicoop.company.id ?? repairCompanyId,
       // D-136：修理モードでは、エラーが残る変更も書ける
       repairMode: () => config === undefined,
-      validate: (overrides) => loadConfig(home, { now: now(), overrides }),
+      validate: (overrides, removed) =>
+        loadConfig(home, { now: now(), overrides, ...(removed !== undefined && { removed }) }),
       reload: (actor) => reloadConfig(actor),
     });
     // 修理モードの承認の対象は config_change だけ（D-135 の3）。ふつうに動き始めたら、ほかも足す
@@ -963,6 +969,12 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
           ...(options.setup?.runImageBuild !== undefined && {
             runner: options.setup.runImageBuild,
           }),
+          groups: () =>
+            Object.entries(cfg().groups).map(([id, g]) => ({
+              id,
+              box: g.box,
+              packages: g.packages,
+            })),
           now,
           logger,
         }),
@@ -977,6 +989,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         logger,
         config: cfg,
         canRun,
+        // D-154：一覧の「動かせるか」に、AI 社員専用の Claude のログインを入れる
+        claudeLogin: () => checkClaudeLogin(options.claudeLogin),
         taskCreated: () => tasks.kick(),
         handleFor: (taskId) => tasks.handleFor(taskId),
         // D-165：会話を消すとき、そのセッションのファイルを社員のホームから消す
