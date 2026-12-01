@@ -45,19 +45,18 @@ async function expectStartError(p: Promise<unknown>): Promise<DaemonStartError> 
 }
 
 describe("aicoop daemon の起動（startDaemon）", () => {
-  it("6.1・6.10：設定にエラーがあれば起動せず、DaemonStartError の issues に誤りを入れる。何も作らない", async () => {
+  it("6.1・6.10・D-135：設定にエラーがあっても起動を断らず、修理モード（mode repair）で起動し、configIssues に誤りを入れる", async () => {
     const existing = newCompany({
       transform: (target, text) =>
         target === "aicoop.yaml" ? text.replace("port: 7070", "port: 99999") : text,
     });
-    const error = await expectStartError(startTestDaemon({ existing }));
-    expect(error.code).toBe("config_invalid");
-    expect(error.issues.length).toBeGreaterThan(0);
-    expect(error.issues[0]).toMatchObject({ code: "E-013", source: "aicoop.yaml" });
-    expect(error.message).toMatch(/設定/);
+    const t = await startTestDaemon({ existing });
+    cleanups.push(() => t.daemon.stop());
+    expect(t.daemon.startMode).toBe("repair");
+    expect(t.daemon.configIssues[0]).toMatchObject({ code: "E-013", source: "aicoop.yaml" });
     const paths = aicoopPaths(existing.company.home);
-    expect(existsSync(paths.stateDb)).toBe(false);
-    expect(existsSync(paths.runtimeDir)).toBe(false);
+    expect(existsSync(paths.daemonInfo)).toBe(true);
+    expect((await t.api({ path: "/status" })).json.mode).toBe("repair");
   });
 
   it("起動すると runtime/daemon.json（pid・ポート・起動時刻・home・版）を書き、127.0.0.1 で待ち受ける", async () => {
