@@ -1036,7 +1036,6 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         relay,
         conversations: conversationService,
         org,
-        now,
         ...(options.conversationPingMs !== undefined && {
           conversationPingMs: options.conversationPingMs,
         }),

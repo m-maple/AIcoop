@@ -63,8 +63,6 @@ export type ApiErrorCode =
   | "unavailable"
   /** 変更を作ったあとで、ファイル・資格が書き換えられた（設定・資格の画面。5.14 の4の4）。何も書いていない */
   | "conflict"
-  /** 短いあいだに多すぎる（スマホからの会話の発言。5.17 の7、D-160）。HTTP 429 */
-  | "rate_limited"
   | "internal"
   /** 承認・ペアリング（P2）のエラー */
   | ApprovalErrorCode;
@@ -393,9 +391,6 @@ export const CONVERSATION_LIMITS = {
   updatesIdleMs: 60_000,
   /** 取りに行きの1回の答えの大きさの上限（バイト。D-158） */
   updatesMaxBytes: 256 * 1024,
-  /** スマホ（中継）からの発言：端末ごとに、この長さ（ミリ秒）で何回まで（D-160） */
-  relayMessagesWindowMs: 10 * 60_000,
-  relayMessagesPerWindow: 20,
   /** スマホ（中継）の取りに行き：端末ごとに同時に何本まで（D-160） */
   relayUpdatesPerDevice: 4,
 } as const;

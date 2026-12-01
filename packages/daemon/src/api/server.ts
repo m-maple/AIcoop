@@ -178,8 +178,6 @@ export interface ApiControl {
   readonly org?: OrgService;
   /** 会話の SSE のコメントの行の間隔（ミリ秒。テストで短くする） */
   readonly conversationPingMs?: number;
-  /** 時計（スマホからの発言の上限を数える。D-160）。既定は本物の時計 */
-  readonly now?: () => Date;
 }
 
 export function toHostToolView(t: HostToolInfo): HostToolView {
@@ -1033,7 +1031,6 @@ function registerApiRoutes(api: Hono, control: ApiControl): void {
     conversations: control.conversations,
     logger,
     readJson,
-    ...(control.now !== undefined && { now: control.now }),
     ...(control.conversationPingMs !== undefined && { pingMs: control.conversationPingMs }),
   });
 }
