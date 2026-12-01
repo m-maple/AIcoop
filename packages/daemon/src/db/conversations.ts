@@ -345,11 +345,13 @@ export function lastOwnerMessage(
 
 /**
  * 未読の会話（D-124：最後の発言がオーナーのものでなく、見た発言より後）と、その最後の発言。
- * スマホへの会話の知らせ（D-161）が2秒ごとに見る。会話は500まで（D-95）
+ * スマホへの会話の知らせ（D-161・D-180）が2秒ごとに見る。会話は500まで（D-95）
  */
-export function unreadConversationHeads(
-  db: StateDb,
-): Array<{ readonly conversationId: string; readonly lastMessageId: string }> {
+export function unreadConversationHeads(db: StateDb): Array<{
+  readonly conversationId: string;
+  readonly lastMessageId: string;
+  readonly seenMessageId: string | null;
+}> {
   const rows = db.sqlite
     .prepare(
       `SELECT c.id AS conversation_id, m.id AS message_id, m.author AS author, c.seen_message_id AS seen
@@ -367,7 +369,11 @@ export function unreadConversationHeads(
   }>;
   return rows
     .filter((r) => r.author !== "owner" && (r.seen === null || r.message_id > r.seen))
-    .map((r) => ({ conversationId: r.conversation_id, lastMessageId: r.message_id }));
+    .map((r) => ({
+      conversationId: r.conversation_id,
+      lastMessageId: r.message_id,
+      seenMessageId: r.seen,
+    }));
 }
 
 /** オーナーが見た最後の発言を進める（いまより後のときだけ。戻さない）。進めたら true */

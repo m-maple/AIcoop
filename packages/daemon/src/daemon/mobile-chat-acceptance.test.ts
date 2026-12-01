@@ -29,9 +29,8 @@ let dir: TempDir;
 let daemon: DaemonHandle;
 let relay: LocalRelay;
 let mobile: Phone;
-let offset = 0;
 let conversationId: string;
-/** 受け付けたスマホの発言の数（D-160 の上限を数える） */
+/** 受け付けたスマホの発言の数（D-179：上限がないことを確かめる） */
 let phonePosts = 0;
 const pushes: Array<{ endpoint: string; body: string; kind: string; at: number }> = [];
 /** 中継を通ったフレーム（中継が見るもの） */
@@ -142,7 +141,6 @@ beforeAll(async () => {
     },
     port: 0,
     fetch: (input, init) => globalThis.fetch(input, init),
-    now: () => new Date(Date.now() + offset),
     relayEndpoint: relay.url,
   });
   // 中継に登録し、スマホを登録してログインする（P3 と同じ）
@@ -259,22 +257,24 @@ describe("5.17 の7・D-157・D-158：スマホ（中継）から会話を読む
     expect(pc.json.conversation.unread).toBe(false);
   });
 
-  it("D-161：続けて来た返事は30秒に1回にまとめて知らせる", async () => {
+  it("D-180：前の知らせから30秒たっていなくても、オーナーが見たあとに来た返事は知らせる", async () => {
     const count = () => pushes.filter((p) => p.kind === "conversations").length;
     const before = count();
+    const last = pushes.filter((p) => p.kind === "conversations").at(-1);
     const posted = await phoneSay("もう一つ聞きます");
     expect(posted.status).toBe(201);
     await waitTask(posted.json.turns[0].task_id, ["done"]);
-    await new Promise((r) => setTimeout(r, 3000));
-    expect(count()).toBe(before);
-    offset += 31_000;
     const push = await waitFor(
-      "まとめた会話のプッシュ通知",
+      "続けて来た返事のプッシュ通知",
       async () =>
         count() > before ? pushes.filter((p) => p.kind === "conversations").at(-1) : undefined,
       8000,
     );
     expect(push.body).toBe("会話に新しい発言が 1 件あります");
+    expect(push.at - (last?.at ?? 0)).toBeLessThan(30_000);
+    // 未読のまま（オーナーが見ていない）なので、見回りが何度来ても重ねて送らない
+    await new Promise((r) => setTimeout(r, 3000));
+    expect(count()).toBe(before + 1);
   }, 30_000);
 
   it("5.17 の5・D-157：スマホから、動いているターンを止められる", async () => {
@@ -382,7 +382,7 @@ describe("D-157 拒否：スマホ（中継）から PC だけの会話の道は
   });
 });
 
-describe("D-160：スマホからの発言と取りに行きの上限", () => {
+describe("D-160・D-179：スマホからの発言と取りに行きの上限", () => {
   it("取りに行きは、端末ごとに同時に4本まで（5本目は 409）", async () => {
     const cursor = await phoneCursor();
     const polls = Array.from({ length: 5 }, () =>
@@ -392,7 +392,7 @@ describe("D-160：スマホからの発言と取りに行きの上限", () => {
     expect(statuses).toEqual([200, 200, 200, 200, 409]);
   });
 
-  it("拒否：スマホからの発言は端末ごとに10分で20回まで。21回目は 429 でターンはできない（PC からは送れる）", async () => {
+  it("D-179：スマホからの発言に回数の上限はない。10分以内の21回目も受け付けてターンになる", async () => {
     while (phonePosts < 20) {
       const res = await phoneSay(`数える発言 ${phonePosts}`);
       expect(res.status, JSON.stringify(res.json)).toBe(201);
@@ -400,19 +400,11 @@ describe("D-160：スマホからの発言と取りに行きの上限", () => {
     }
     const turnsBefore = (await api({ path: `/conversations/${conversationId}/messages?limit=500` }))
       .json.turns.length;
-    const over = await mobile.post(`/conversations/${conversationId}/messages`, { text: "21回目" });
-    expect(over.status).toBe(429);
-    expect(over.json.error).toBe("rate_limited");
+    const over = await phoneSay("21回目");
+    expect(over.status, JSON.stringify(over.json)).toBe(201);
+    await waitTask(over.json.turns[0].task_id, ["done"]);
     const turnsAfter = (await api({ path: `/conversations/${conversationId}/messages?limit=500` }))
       .json.turns.length;
-    expect(turnsAfter).toBe(turnsBefore);
-    // PC（CLI）からは、この上限はない
-    const pc = await api({
-      method: "POST",
-      path: `/conversations/${conversationId}/messages`,
-      body: { text: "PC から" },
-    });
-    expect(pc.status, pc.text).toBe(201);
-    await waitTask(pc.json.turns[0].task_id, ["done"]);
+    expect(turnsAfter).toBe(turnsBefore + 1);
   }, 120_000);
 });
