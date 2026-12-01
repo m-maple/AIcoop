@@ -200,6 +200,13 @@ describe("5.6 の2の2・D-174：thread の指定", () => {
     expect(ticketTasks()).toMatchObject([{ memberId: "marketing-sns", thread: "issue-42" }]);
   });
 
+  it("D-181：CEO が会話から振った仕事（トリガー ceo）のスレッドも指定できる", () => {
+    taskOf("marketing-sns", "campaign-12", { triggerKind: "ceo", purpose: "春の告知を作る" });
+    const result = devAsks({ to: "marketing", ...basic, thread: "campaign-12" });
+    expect(result).toMatchObject({ ok: true, reviewed: false, ticket: { direct: true } });
+    expect(ticketTasks()).toMatchObject([{ memberId: "marketing-sns", thread: "campaign-12" }]);
+  });
+
   it("thread だけを書いたら、スレッドの持ち主に直接振る", () => {
     taskOf("marketing-analyst", "weekly-report");
     const result = devAsks({ to: "marketing", ...basic, thread: "weekly-report" });
