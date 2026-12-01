@@ -3,6 +3,7 @@
  * 制御サーバーなしで画面を見るための偽の API とパスキー。本番のビルドには入らない（main.tsx が
  * `import.meta.env.DEV` のときだけ読む）。
  * `?mock=local` なら、PC のパスキーなしのセッション（5.8 の9）として振る舞う（承認は確かめの窓で確定）。
+ * `?mock=repair` なら、それに加えて修理モード（5.16 の3、D-139。`mock-repair.ts`）から始める。
  */
 import { canonicalJson, sha256Base64Url, sha256Hex } from "../lib/canonical.ts";
 import type { Passkeys } from "../lib/passkeys.ts";
@@ -29,6 +30,8 @@ import {
 } from "./mock-chat.ts";
 import { createMockControl } from "./mock-control.ts";
 import { createMockLog } from "./mock-log.ts";
+import { createMockPairing } from "./mock-pairing.ts";
+import { createMockRepair } from "./mock-repair.ts";
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -38,11 +41,15 @@ function json(status: number, body: unknown): Response {
 }
 
 export function mockFetch(): typeof fetch {
-  const local = new URLSearchParams(window.location.search).get("mock") === "local";
+  const mode = new URLSearchParams(window.location.search).get("mock");
+  const local = mode === "local" || mode === "repair";
   const control = createMockControl(local);
   const logs = createMockLog();
+  // 5.16 の6・D-145〜D-148：端末の画面のスマホの登録・このPCのパスキーの登録・中継
+  const pairing = createMockPairing();
   /** 作った設定・資格の変更の要約（承認の payload の summary_sha256 のもと） */
   const changes = new Map<string, unknown>();
+  const repair = createMockRepair(mode === "repair", changes);
   const holds = [
     {
       ...MAIL_HOLD,
@@ -57,12 +64,17 @@ export function mockFetch(): typeof fetch {
     const url = new URL(String(input), window.location.origin);
     const path = url.pathname.replace(/^\/api\/v1/, "");
     const method = init?.method ?? "GET";
+    // 5.16 の3・D-139：修理モード（?mock=repair）
+    const repaired = repair(method, path, JSON.parse(String(init?.body ?? "{}")));
+    if (repaired !== null) return repaired;
     // D-110〜D-114：記憶の消す・戻す、制御サーバーの読み直す・起動し直す・止める
     const controlled = await control(method, path, JSON.parse(String(init?.body ?? "{}")));
     if (controlled !== null) return controlled;
     // 5.16 の4・5・D-69：実行の記録と監査ログの確かめ
     const logged = logs(method, path, url);
     if (logged !== null) return logged;
+    const paired = pairing(method, path);
+    if (paired !== null) return paired;
     // 5.17・5.8 の10・11：会話
     const chat = mockChatFetch(method, path, url, JSON.parse(String(init?.body ?? "{}")));
     if (chat !== null) return chat;

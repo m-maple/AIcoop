@@ -646,6 +646,32 @@ main:focus {
   text-align: center;
 }
 
+/* 端末の画面の登録（5.16 の6、D-146・D-147） */
+.pairing-qr {
+  display: grid;
+  gap: 12px;
+  align-items: start;
+}
+
+@media (min-width: 640px) {
+  .pairing-qr {
+    grid-template-columns: max-content 1fr;
+  }
+}
+
+.qr-code {
+  display: block;
+  width: min(280px, 100%);
+  height: auto;
+  border-radius: var(--radius);
+  /* 暗い表示でも白地に黒（読み取れるように） */
+  background: #fff;
+}
+
+.pairing-url code {
+  overflow-wrap: anywhere;
+}
+
 .form-wide {
   max-width: 720px;
 }
@@ -1824,4 +1850,11 @@ main:not(.main-chat) .turn-bar {
 .org-table {
   display: block;
   overflow-x: auto;
+}
+
+/* ---- 修理モード（5.16 の3、D-139） ---- */
+
+.banner-repair {
+  border-color: var(--bad);
+  background: var(--bad-bg);
 }

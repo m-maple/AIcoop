@@ -22,6 +22,7 @@ import { ServerControlSection } from "../components/StopServer.tsx";
 import { SafeText } from "../components/text.tsx";
 import { ErrorBox, LoadFailed, Loading, TimeText } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
+import { useRepair, useRepairRecheck } from "../lib/repair.tsx";
 import { toFailure, useResource } from "../lib/resource.ts";
 import { signPhrase } from "../lib/sign-words.ts";
 import { formatBytes } from "../lib/summary.ts";
@@ -43,6 +44,8 @@ type Check =
 
 export function SettingsScreen() {
   const app = useApp();
+  const repair = useRepair();
+  const recheck = useRepairRecheck();
   const files = useResource(() => app.api.listConfigFiles(), { key: "config-files", poll: false });
   const [editing, setEditing] = useState<Editing | null>(null);
   const [opening, setOpening] = useState<{ path: string; error: ApiFailure | null } | null>(null);
@@ -107,6 +110,8 @@ export function SettingsScreen() {
   const onSettled = (response: ApprovalAssertResponse | null) => {
     if (response?.subject_status === "applied") setSaved(true);
     void files.reload();
+    // D-136・D-137：修理モードなら、エラーが残っているか・動き始めたかを確かめ直す
+    void recheck();
   };
 
   const changed = editing !== null && editing.draft !== editing.original;
@@ -115,6 +120,20 @@ export function SettingsScreen() {
   return (
     <>
       <h1>設定</h1>
+      {repair !== null && (
+        <>
+          <p className="notice notice-warn">
+            <span aria-hidden="true">⚠ </span>
+            修理モードです。エラーが残っていても保存できます（エラーがすべてなくなるまで、AI
+            社員は動きません）。保存して読み直しが通ったら、起動し直さずに動き始めます。
+          </p>
+          <IssueList
+            issues={repair.errors}
+            errorNote="直すまで、AI 社員は動きません"
+            title="いまの設定のエラー"
+          />
+        </>
+      )}
       <p>
         設定のファイル（<code>~/.aicoop</code> の yaml と <code>prompts/</code> の
         md）を書き換えます。保存の前に設定の全体を確かめ、差分を見てから、
@@ -245,6 +264,15 @@ export function SettingsScreen() {
         </section>
       )}
 
+      {check.kind === "change" && (check.change.errors?.length ?? 0) > 0 && (
+        <div className="notice notice-warn" role="status">
+          <p>
+            <span aria-hidden="true">⚠ </span>
+            保存しても、まだエラーが残ります（修理モードのままです）。
+          </p>
+          <IssueList issues={check.change.errors ?? []} errorNote="保存したあとも残ります" />
+        </div>
+      )}
       {check.kind === "change" && (
         <ConfigChangeReview
           key={check.change.id}

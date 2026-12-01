@@ -7,9 +7,12 @@ import { SafeText } from "./text.tsx";
 export function IssueList({
   issues,
   title,
+  errorNote = "直すまで保存できません",
 }: {
   readonly issues: readonly ConfigIssue[];
   readonly title?: string;
+  /** エラーの見出しの後ろに添える文（修理モードでは、保存できるので変える。D-136） */
+  readonly errorNote?: string;
 }) {
   if (issues.length === 0) return null;
   const errors = issues.filter((i) => i.code.startsWith("E-"));
@@ -41,7 +44,7 @@ export function IssueList({
         <div className="notice notice-error" role="alert">
           <p>
             <span aria-hidden="true">✕ </span>
-            <strong>エラー {errors.length}件</strong>（直すまで保存できません）
+            <strong>エラー {errors.length}件</strong>（{errorNote}）
           </p>
           <ul>{errors.map(item)}</ul>
         </div>

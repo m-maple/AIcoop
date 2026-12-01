@@ -19,7 +19,7 @@ import {
   DAEMON_MISSING_HINTS,
   type DaemonHandle,
 } from "./daemon-entry.ts";
-import { CONSOLE_LOG } from "./start.ts";
+import { CONSOLE_LOG, repairModeLines } from "./start.ts";
 
 export async function run(input: CommandInput): Promise<number> {
   const { home, values, err, ctx } = input;
@@ -99,8 +99,13 @@ export async function run(input: CommandInput): Promise<number> {
     );
   }
 
+  // 5.16 の3・D-139：設定にエラーがあれば、エラーを出してから修理モードで動く
+  if (handle.startMode === "repair") {
+    err.lines(repairModeLines(handle.configIssues, style));
+    err.line("");
+  }
   err.line(
-    `${style.green("✓")} 制御サーバーを起動しました（http://127.0.0.1:${handle.port}、pid ${handle.info.pid}）${background ? "" : "。Ctrl+C で止めます"}`,
+    `${style.green("✓")} 制御サーバーを${handle.startMode === "repair" ? "修理モードで" : ""}起動しました（http://127.0.0.1:${handle.port}、pid ${handle.info.pid}）${background ? "" : "。Ctrl+C で止めます"}`,
   );
 
   let presses = 0;

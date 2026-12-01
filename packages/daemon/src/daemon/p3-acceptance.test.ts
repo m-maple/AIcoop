@@ -111,6 +111,17 @@ const claude: FakeClaude = async (c) => {
 
 const api = (req: TestRequest) => apiRequest(daemon.port, { token: daemon.token, ...req });
 
+/** PC のブラウザ（パスキーなしのセッション。aicoop open と同じ）。D-145 */
+async function pcBrowser(): Promise<Browser> {
+  const issued = await api({ method: "POST", path: "/auth/local/token", body: {} });
+  expect(issued.status, issued.text).toBe(201);
+  const b = browser(daemon.port);
+  const login = await b.post("/auth/local/login", { token: issued.json.token });
+  expect(login.status, login.text).toBe(200);
+  b.session = sessionFromSetCookie(login);
+  return b;
+}
+
 async function waitFor<T>(what: string, get: () => Promise<T | undefined>, ms = 20_000) {
   const started = Date.now();
   for (;;) {
@@ -254,8 +265,25 @@ describe("5.9 の2・D-39：aicoop relay register", () => {
     expect((await api({ method: "POST", path: "/relay/register", body: {} })).status).toBe(409);
   });
 
-  it("拒否：承認アプリ（クッキー）・スマホからは、中継の登録・状態の道を使えない", async () => {
+  it("5.16 の6・D-145：PC のブラウザ（パスキーなしのセッション）から、中継の状態を読める。登録の道にも届く（もう登録してあるので 409）", async () => {
+    const pc = await pcBrowser();
+    const res = await pc.get("/relay");
+    expect(res.status, res.text).toBe(200);
+    expect(res.json.relay).toMatchObject({ configured: true, registered: true, url: RELAY_URL });
+    expect(res.json.relay.hook_url).toMatch(/^https:\/\/relay\.example\.test\/v1\/hooks\//);
+    const again = await pc.post("/relay/register", { registration_secret: "合言葉" });
+    expect(again.status, again.text).toBe(409);
+    expect(again.json.message).toContain("すでに登録");
+    // 知らないキーは受けない
+    expect((await pc.post("/relay/register", { secret: "x" })).status).toBe(400);
+  });
+
+  it("D-145 拒否：PC のブラウザでも、Origin が違えば中継の登録の道は 403。ログインしていなければ 401", async () => {
+    const pc = await pcBrowser();
+    const res = await pc.post("/relay/register", {}, { origin: "https://evil.example" });
+    expect(res.status).toBe(403);
     expect((await owner.post("/relay/register", {})).status).toBe(401);
+    expect((await owner.get("/relay")).status).toBe(401);
   });
 });
 
@@ -314,7 +342,79 @@ describe("5.8 の2（P3：スマホ）・D-37：中継を通した端末の登�
     expect((await mobile.post("/pairing/options", { code: "X", device_name: "x" })).status).toBe(
       404,
     );
-    expect((await mobile.post("/relay/register", {})).status).toBe(401);
+    expect((await mobile.post("/relay/register", {})).status).toBe(404);
+  });
+
+  it("5.16 の6・D-145 拒否：スマホ（中継）からは、端末の登録（localhost・スマホ）と中継の道は道がないもの（404）で、PC で始めた登録も有効にできない", async () => {
+    const started = await api({ method: "POST", path: "/pairing/relay", body: {} });
+    expect(started.status, started.text).toBe(201);
+    const code = readPairUrl(started.json.url).code;
+    const routes: Array<["GET" | "POST", string]> = [
+      ["GET", "/relay"],
+      ["POST", "/relay/register"],
+      ["POST", "/pairing/relay"],
+      ["GET", `/pairing/relay/${code}`],
+      ["POST", `/pairing/relay/${code}/activate`],
+      ["POST", `/pairing/relay/${code}/cancel`],
+      ["POST", "/pairing/local"],
+      ["GET", "/pairing/local/ABCDE-FGHJK"],
+      ["POST", "/pairing/local/ABCDE-FGHJK/activate"],
+      ["POST", "/pairing/local/ABCDE-FGHJK/cancel"],
+    ];
+    for (const [method, path] of routes) {
+      const res = method === "GET" ? await mobile.get(path) : await mobile.post(path, {});
+      expect(res.status, path).toBe(404);
+      expect(res.json.error, path).toBe("not_found");
+    }
+    // スマホから始め直したり取り消したりできていない（PC の登録はそのまま待っている）
+    const status = await api({ path: `/pairing/relay/${code}` });
+    expect(status.json.status).toBe("waiting");
+    await api({ method: "POST", path: `/pairing/relay/${code}/cancel`, body: {} });
+  });
+
+  it("5.16 の6・D-145・D-146：PC のブラウザからスマホの登録を始め、2台目のスマホが QR を読むと、画面に同じ確認コードが出る。「違う」で取り消すと有効にならない", async () => {
+    const pc = await pcBrowser();
+    const started = await pc.post("/pairing/relay");
+    expect(started.status, started.text).toBe(201);
+    const qr = readPairUrl(started.json.url);
+    const second = phone({ relayEndpoint: relay.url, relayOrigin: RELAY_URL });
+    try {
+      const { confirm } = await second.register(qr, "妻のスマホ");
+      const status = await pc.get(`/pairing/relay/${qr.code}`);
+      expect(status.json).toMatchObject({
+        status: "registered",
+        device_name: "妻のスマホ",
+        confirm_code: confirm,
+      });
+      expect((await pc.post(`/pairing/relay/${qr.code}/cancel`)).status).toBe(200);
+      expect((await pc.post(`/pairing/relay/${qr.code}/activate`)).status).not.toBe(200);
+      const devices = (await api({ path: "/devices" })).json.devices as Array<{ name: string }>;
+      expect(devices.map((d) => d.name)).not.toContain("妻のスマホ");
+      expect(second.deviceToken).toBeNull();
+    } finally {
+      second.close();
+    }
+  });
+
+  it("5.16 の6・D-145・D-146：PC のブラウザで確認コードの「同じ」を押すと、2台目のスマホが有効になり、端末のトークンが届く", async () => {
+    const pc = await pcBrowser();
+    const started = await pc.post("/pairing/relay");
+    const qr = readPairUrl(started.json.url);
+    const second = phone({ relayEndpoint: relay.url, relayOrigin: RELAY_URL });
+    try {
+      const { confirm, paired } = await second.register(qr, "予備のスマホ");
+      expect((await pc.get(`/pairing/relay/${qr.code}`)).json.confirm_code).toBe(confirm);
+      const act = await pc.post(`/pairing/relay/${qr.code}/activate`);
+      expect(act.status, act.text).toBe(200);
+      expect(act.json.device).toMatchObject({ kind: "phone", name: "予備のスマホ" });
+      const event = await paired;
+      expect(event.device_id).toBe(act.json.device.id);
+      // 後の確かめに残さない
+      const revoked = await pc.post(`/devices/${act.json.device.id}/revoke`);
+      expect(revoked.status, revoked.text).toBe(200);
+    } finally {
+      second.close();
+    }
   });
 
   it("D-105・D-106 拒否：スマホ（中継）からは、ログインの窓を開く道は道がないもの（404）で、窓は開かない", async () => {

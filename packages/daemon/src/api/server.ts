@@ -49,7 +49,7 @@ import type { RunHandle } from "../run/types.ts";
 import type { Settings } from "../settings/service.ts";
 import type { Setup } from "../setup/service.ts";
 import type { RunnableCheck } from "../triggers/runnable.ts";
-import { actorOf, authenticate, callerOf, requireBearer, requirePcOwner } from "./auth.ts";
+import { actorOf, authenticate, callerOf, requirePcOwner } from "./auth.ts";
 import {
   API_PREFIX,
   type ApiError,
@@ -390,7 +390,7 @@ function parseCeoMessage(body: unknown): string {
 }
 
 /** 本文を JSON として読む（Content-Type も確かめる） */
-async function readJson(c: Context): Promise<unknown> {
+export async function readJson(c: Context): Promise<unknown> {
   const type = c.req.header("content-type") ?? "";
   if (!/^application\/json(?:\s*;|$)/i.test(type)) {
     throw new ApiFailure(
@@ -411,7 +411,7 @@ async function readJson(c: Context): Promise<unknown> {
  * 本文は {} か空（止める・起動し直す・読み直す。D-74・D-111・D-112）。今までの CLI・テストは本文なしで送るので、
  * 本文も Content-Type もなければ通す。ほかは 400（JSON でなければ 415）
  */
-async function requireEmptyBody(c: Context): Promise<void> {
+export async function requireEmptyBody(c: Context): Promise<void> {
   if ((c.req.header("content-length") ?? "0") === "0" && !c.req.header("content-type")) return;
   const body = await readJson(c);
   if (
@@ -429,10 +429,24 @@ function requireTaskId(id: string): string {
   return id;
 }
 
-export function createApiApp(control: ApiControl): Hono {
-  const { db, logger } = control;
-  /** 監査ログを確かめているあいだ（D-143。同時に1つ） */
-  let verifying = false;
+/** 道の前の確かめ（Host・本文の上限・認証）と、終わりの形（404・エラー）。ふつうと修理モードで同じもの */
+export interface ApiFrame {
+  readonly logger: Logger;
+  /** ローカルAPI のトークン */
+  readonly token: string;
+  port(): number;
+  readonly approvals: ApprovalService;
+  /** 承認アプリの静的ファイル（packages/approver/dist） */
+  readonly approverDir: string;
+}
+
+/**
+ * 1〜4 の確かめ（Host・本文の上限・認証なしの道・認証）をした app を作り、`register` で道を足した `api` を
+ * `API_PREFIX` の下に置く。ふつう（createApiApp）と修理モード（createRepairApiApp）で同じ確かめを通す
+ */
+export function createApiFrame(frame: ApiFrame, register: (api: Hono) => void): Hono {
+  const control = frame;
+  const { logger } = frame;
   const app = new Hono();
 
   // 1. Host（DNS リバインディング対策）
@@ -490,22 +504,134 @@ export function createApiApp(control: ApiControl): Hono {
   app.use("*", authenticate({ ...approvalRoutes, token: control.token }));
 
   const api = new Hono();
+  register(api);
+  app.route(API_PREFIX, api);
+
+  app.notFound((c) => c.json(errorBody("not_found", "その道はありません"), 404));
+  app.onError((error, c: Context) => {
+    if (error instanceof ApiFailure) {
+      return c.json(errorBody(error.code, error.message, error.issues), error.status);
+    }
+    if (error instanceof ConversationError) {
+      return c.json(errorBody(error.code, error.message), error.status);
+    }
+    logger.error(
+      { err: error, method: c.req.method, path: c.req.path },
+      "API の中でエラーが起きました",
+    );
+    return c.json(
+      errorBody("internal", "制御サーバーの中でエラーが起きました。daemon のログを見てください"),
+      500,
+    );
+  });
+
+  return app;
+}
+
+/** 読み直す・止める・起動し直すの道が使うもの（ふつうと修理モードで同じ。D-111・D-112・D-74） */
+export type ServerControl = Pick<
+  ApiControl,
+  "logger" | "reload" | "shutdown" | "shutdownInfo" | "restart"
+>;
+
+/** 5.16 の2：読み直す・止める・起動し直す（修理モードでも受ける。D-68） */
+export function registerServerControlRoutes(api: Hono, control: ServerControl): void {
+  const { logger } = control;
+  // 5.16 の2・D-111：読み直す。CLI の Bearer と PC のブラウザのセッション（中継は 404。クッキーの POST の
+  // Origin は authenticate が確かめる）
+  api.post("/reload", requirePcOwner, async (c) => {
+    await requireEmptyBody(c);
+    const result = control.reload(actorOf(c));
+    if (!result.ok) {
+      throw new ApiFailure(
+        422,
+        "config_invalid",
+        `設定にエラーがあるので、読み直しませんでした（${result.issues.length}件。前の設定のまま動いています）`,
+        result.issues,
+      );
+    }
+    const body: ReloadResponse = { ok: true, warnings: result.warnings, files: result.files };
+    return c.json(body);
+  });
+
+  // 5.16 の2・D-67・D-74：止める。CLI の Bearer と PC のブラウザのセッション（中継は 404。クッキーの POST の
+  // Origin は authenticate が確かめる）。WSL2 のディストリは、PC のブラウザから止めたときだけ止める（D-75）
+  api.get("/shutdown", requirePcOwner, (c) => {
+    const body: ShutdownInfoResponse = control.shutdownInfo();
+    return c.json(body);
+  });
+  api.post("/shutdown", requirePcOwner, async (c) => {
+    await requireEmptyBody(c);
+    const fromBrowser = callerOf(c)?.kind !== "bearer";
+    logger.info(
+      fromBrowser ? "承認アプリから止めるよう頼まれました" : "API から止めるよう頼まれました",
+    );
+    const result = control.shutdown(actorOf(c), fromBrowser);
+    const body: ShutdownResponse = { ok: true, wsl_distro: result.wsl_distro };
+    return c.json(body);
+  });
+
+  // 5.16 の2・D-112・D-113：起動し直す。受ける者は「止める」と同じ。ログインのトークンは、パスキーなしの
+  // セッションから呼んだときだけ出す（パスキーの端末はパスキーでログインし直す）
+  api.post("/restart", requirePcOwner, async (c) => {
+    await requireEmptyBody(c);
+    const caller = callerOf(c);
+    logger.info(
+      caller?.kind === "bearer"
+        ? "API から起動し直すよう頼まれました"
+        : "承認アプリから起動し直すよう頼まれました",
+    );
+    const result = control.restart(actorOf(c), caller?.kind === "local");
+    if (!result.ok) {
+      if (result.reason === "config_invalid") {
+        throw new ApiFailure(
+          422,
+          "config_invalid",
+          `設定にエラーがあるので、起動し直しません（${result.issues.length}件。いまの制御サーバーはそのまま動いています）`,
+          result.issues,
+        );
+      }
+      throw new ApiFailure(409, "invalid_state", result.message);
+    }
+    const body: RestartResponse = {
+      ok: true,
+      login_token: result.login_token,
+      port: result.port,
+    };
+    return c.json(body);
+  });
+}
+
+/** 状態ごとのタスクの数・判断待ちの保留の数・利用枠（GET /status。ふつうと修理モードで同じ） */
+export function statusCounts(db: StateDb): {
+  readonly tasks: Record<TaskStatus, number>;
+  readonly pendingHolds: number;
+  readonly usage: UsageView | null;
+} {
+  const counts = Object.fromEntries(TASK_STATUSES.map((s) => [s, 0])) as Record<TaskStatus, number>;
+  const rows = db.sqlite
+    .prepare("SELECT status, COUNT(*) AS n FROM tasks GROUP BY status")
+    .all() as Array<{ status: string; n: number }>;
+  for (const row of rows) if (isTaskStatus(row.status)) counts[row.status] = row.n;
+  const pending = db.sqlite
+    .prepare("SELECT COUNT(*) AS n FROM holds WHERE status IN ('pending_manager', 'pending_owner')")
+    .get() as { n: number };
+  return { tasks: counts, pendingHolds: pending.n, usage: usageView(getUsageState(db)) };
+}
+
+export function createApiApp(control: ApiControl): Hono {
+  return createApiFrame(control, (api) => registerApiRoutes(api, control));
+}
+
+function registerApiRoutes(api: Hono, control: ApiControl): void {
+  const { db, logger } = control;
+  /** 監査ログを確かめているあいだ（D-143。同時に1つ） */
+  let verifying = false;
+  const approvalRoutes = { approvals: control.approvals, logger, port: control.port };
 
   api.get("/status", (c) => {
     const config = control.config();
-    const counts = Object.fromEntries(TASK_STATUSES.map((s) => [s, 0])) as Record<
-      TaskStatus,
-      number
-    >;
-    const rows = db.sqlite
-      .prepare("SELECT status, COUNT(*) AS n FROM tasks GROUP BY status")
-      .all() as Array<{ status: string; n: number }>;
-    for (const row of rows) if (isTaskStatus(row.status)) counts[row.status] = row.n;
-    const pending = db.sqlite
-      .prepare(
-        "SELECT COUNT(*) AS n FROM holds WHERE status IN ('pending_manager', 'pending_owner')",
-      )
-      .get() as { n: number };
+    const counts = statusCounts(db);
     const body: StatusResponse = {
       company: { id: config.aicoop.company.id, name: config.aicoop.company.name },
       daemon: control.daemon(),
@@ -513,13 +639,15 @@ export function createApiApp(control: ApiControl): Hono {
         max_concurrent: config.aicoop.daemon.max_concurrent_boxes,
         running: control.runningBoxes(),
       },
-      tasks: counts,
-      usage: usageView(getUsageState(db)),
-      holds: { pending: pending.n },
+      tasks: counts.tasks,
+      usage: counts.usage,
+      holds: { pending: counts.pendingHolds },
       triggers: control.triggers(),
       warnings: control.warnings(),
       ceo: ceoView(config, control),
       host_tools: control.hostTools.list().map(toHostToolView),
+      mode: "normal",
+      config_errors: [],
     };
     return c.json(body);
   });
@@ -790,22 +918,7 @@ export function createApiApp(control: ApiControl): Hono {
     }
   });
 
-  // 5.16 の2・D-111：読み直す。CLI の Bearer と PC のブラウザのセッション（中継は 404。クッキーの POST の
-  // Origin は authenticate が確かめる）
-  api.post("/reload", requirePcOwner, async (c) => {
-    await requireEmptyBody(c);
-    const result = control.reload(actorOf(c));
-    if (!result.ok) {
-      throw new ApiFailure(
-        422,
-        "config_invalid",
-        `設定にエラーがあるので、読み直しませんでした（${result.issues.length}件。前の設定のまま動いています）`,
-        result.issues,
-      );
-    }
-    const body: ReloadResponse = { ok: true, warnings: result.warnings, files: result.files };
-    return c.json(body);
-  });
+  registerServerControlRoutes(api, control);
 
   // 5.16 の5・D-69・D-143：監査ログのつながりを確かめる（aicoop audit verify と同じ）。読むだけなので、
   // CLI の Bearer・PC のブラウザ・スマホ（中継）から受ける。同時に1つ
@@ -864,59 +977,13 @@ export function createApiApp(control: ApiControl): Hono {
     return c.json(body);
   });
 
-  // 5.16 の2・D-67・D-74：止める。CLI の Bearer と PC のブラウザのセッション（中継は 404。クッキーの POST の
-  // Origin は authenticate が確かめる）。WSL2 のディストリは、PC のブラウザから止めたときだけ止める（D-75）
-  api.get("/shutdown", requirePcOwner, (c) => {
-    const body: ShutdownInfoResponse = control.shutdownInfo();
-    return c.json(body);
-  });
-  api.post("/shutdown", requirePcOwner, async (c) => {
-    await requireEmptyBody(c);
-    const fromBrowser = callerOf(c)?.kind !== "bearer";
-    logger.info(
-      fromBrowser ? "承認アプリから止めるよう頼まれました" : "API から止めるよう頼まれました",
-    );
-    const result = control.shutdown(actorOf(c), fromBrowser);
-    const body: ShutdownResponse = { ok: true, wsl_distro: result.wsl_distro };
-    return c.json(body);
-  });
-
-  // 5.16 の2・D-112・D-113：起動し直す。受ける者は「止める」と同じ。ログインのトークンは、パスキーなしの
-  // セッションから呼んだときだけ出す（パスキーの端末はパスキーでログインし直す）
-  api.post("/restart", requirePcOwner, async (c) => {
-    await requireEmptyBody(c);
-    const caller = callerOf(c);
-    logger.info(
-      caller?.kind === "bearer"
-        ? "API から起動し直すよう頼まれました"
-        : "承認アプリから起動し直すよう頼まれました",
-    );
-    const result = control.restart(actorOf(c), caller?.kind === "local");
-    if (!result.ok) {
-      if (result.reason === "config_invalid") {
-        throw new ApiFailure(
-          422,
-          "config_invalid",
-          `設定にエラーがあるので、起動し直しません（${result.issues.length}件。いまの制御サーバーはそのまま動いています）`,
-          result.issues,
-        );
-      }
-      throw new ApiFailure(409, "invalid_state", result.message);
-    }
-    const body: RestartResponse = {
-      ok: true,
-      login_token: result.login_token,
-      port: result.port,
-    };
-    return c.json(body);
-  });
-
-  // 中継（5.9）：状態と、会社の登録（CLI の aicoop relay register・aicoop relay status。D-39）
-  api.get("/relay", requireBearer, (c) => {
+  // 中継（5.9）：状態と、会社の登録（CLI の aicoop relay register・aicoop relay status。D-39）。
+  // PC のブラウザのセッションからも受け、中継からは 404（5.16 の6・D-145）
+  api.get("/relay", requirePcOwner, (c) => {
     if (control.relay === undefined) throw new ApiFailure(404, "not_found", "その道はありません");
     return c.json({ relay: control.relay.status() });
   });
-  api.post("/relay/register", requireBearer, async (c) => {
+  api.post("/relay/register", requirePcOwner, async (c) => {
     if (control.relay === undefined) throw new ApiFailure(404, "not_found", "その道はありません");
     const body = await readJson(c);
     const b = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
@@ -966,32 +1033,10 @@ export function createApiApp(control: ApiControl): Hono {
     readJson,
     ...(control.conversationPingMs !== undefined && { pingMs: control.conversationPingMs }),
   });
-
-  app.route(API_PREFIX, api);
-
-  app.notFound((c) => c.json(errorBody("not_found", "その道はありません"), 404));
-  app.onError((error, c: Context) => {
-    if (error instanceof ApiFailure) {
-      return c.json(errorBody(error.code, error.message, error.issues), error.status);
-    }
-    if (error instanceof ConversationError) {
-      return c.json(errorBody(error.code, error.message), error.status);
-    }
-    logger.error(
-      { err: error, method: c.req.method, path: c.req.path },
-      "API の中でエラーが起きました",
-    );
-    return c.json(
-      errorBody("internal", "制御サーバーの中でエラーが起きました。daemon のログを見てください"),
-      500,
-    );
-  });
-
-  return app;
 }
 
 /** API の HTTP サーバー（まだ待ち受けない） */
-export function createApiServer(app: Hono): Server {
+export function createApiServer(app: Pick<Hono, "fetch">): Server {
   return createAdaptorServer({ fetch: app.fetch }) as Server;
 }
 

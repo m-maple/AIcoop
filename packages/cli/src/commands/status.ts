@@ -74,6 +74,20 @@ export async function run(input: CommandInput): Promise<number> {
     `${label("制御サーバー")}  動いています（ポート ${status.daemon.port}、pid ${status.daemon.pid}、${t(status.daemon.started_at)} から。設定は ${t(status.daemon.config_loaded_at)} に読みました）`,
   );
 
+  // 5.16 の3・D-139：修理モードなら、エラーと直し方を先に出す（ほかの道は 503 なので、ここで終わる）
+  if (status.mode === "repair") {
+    lines.push(
+      "",
+      style.red("修理モード：設定にエラーがあるので、AI社員は動いていません。"),
+      "",
+      ...renderIssues(status.config_errors ?? [], style),
+      "",
+      `直すには：承認アプリの設定の画面（${style.cyan("aicoop open")}）で直すか、設定のファイルを直して ${style.cyan("aicoop reload")}`,
+    );
+    out.lines(lines);
+    return EXIT.ok;
+  }
+
   const running = status.boxes.running;
   lines.push("", `${label("箱")}  ${running.length} / ${status.boxes.max_concurrent} 動いています`);
   if (running.length > 0) {

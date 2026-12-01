@@ -63,6 +63,8 @@ export function renderApp(options: RenderOptions = {}) {
     pollMs: options.pollMs ?? null,
     // D-114：起動し直すあいだに新しい制御サーバーを見に行く間隔（テストでは短く）
     restartPollMs: 5,
+    // D-146：端末の画面で始めた登録の状態を読む間隔（テストでは短く）
+    pairingPollMs: 5,
     ...(options.hiddenPollMs !== undefined && { hiddenPollMs: options.hiddenPollMs }),
     ...(options.notifier !== undefined && { notifier: options.notifier }),
     ...(options.relay !== undefined && { relay: options.relay }),

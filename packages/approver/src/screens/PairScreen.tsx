@@ -55,7 +55,8 @@ export function PairScreen({
       <>
         <h1>このスマホを登録する</h1>
         <p>
-          PC のターミナルで <code>aicoop pair</code> を実行し、出てきた QR
+          PC の承認アプリの端末の画面で「スマホを登録する」を押すか、ターミナルで{" "}
+          <code>aicoop pair</code> を実行し、出てきた QR
           コードをこのスマホのカメラで読んでください（QR コードの URL
           から開くと、登録の画面になります）。
         </p>
@@ -124,12 +125,13 @@ export function PairScreen({
             <span className="sr-only">{confirmCode.split("").join(" ")}</span>
           </p>
           <p>
-            PC のターミナル（<code>aicoop pair</code>）に出ている数字と同じか確かめて、<kbd>y</kbd>
-            を押してください。押すと、この画面が進みます。
+            PC（承認アプリの端末の画面か、ターミナルの <code>aicoop pair</code>
+            ）に出ている数字と同じか確かめて、「スマホと同じ」（ターミナルでは <kbd>y</kbd>
+            ）を押してください。押すと、この画面が進みます。
           </p>
           <p className="notice notice-warn">
             <span aria-hidden="true">⚠ </span>
-            数字が違うときは <kbd>n</kbd>{" "}
+            数字が違うときは「違う（取り消す）」（ターミナルでは <kbd>n</kbd>）
             を押してください（中継かほかの誰かが、入れ替わろうとしているかもしれません）。
           </p>
           <p className="muted" role="status">
@@ -153,9 +155,10 @@ export function PairScreen({
             <span className="sr-only">{confirmCode.split("").join(" ")}</span>
           </p>
           <p>
-            PC の確かめの窓（スタートメニューの「AIcoop」から開いたときはメッセージボックス、
+            PC
+            の確かめの窓（承認アプリの端末の画面、スタートメニューの「AIcoop」から開いたときはメッセージボックス、
             ターミナルでは <code>aicoop pair --local</code>・<code>aicoop open</code>
-            ）に出ている数字と同じか確かめて、「はい」（ターミナルでは <kbd>y</kbd>
+            ）に出ている数字と同じか確かめて、「同じ」「はい」（ターミナルでは <kbd>y</kbd>
             ）を押してください。
           </p>
           <p className="notice notice-warn">
@@ -175,7 +178,8 @@ export function PairScreen({
     <>
       <h1>この端末を登録する</h1>
       <p>
-        PC のターミナルで <code>aicoop pair --local</code>{" "}
+        PC の承認アプリの端末の画面で「このPCのパスキーを登録する」を押すか、ターミナルで{" "}
+        <code>aicoop pair --local</code>{" "}
         を実行すると、1回限りのペアリングのコード（10分で失効）が出ます。
         そのコードと、この端末の名前を入れてください。この端末にパスキーを作ります。
       </p>
