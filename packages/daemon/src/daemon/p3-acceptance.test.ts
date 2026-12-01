@@ -383,6 +383,11 @@ describe("5.8 の2（P3：スマホ）・D-37：中継を通した端末の登�
     ).toBe(404);
     const messages = await api({ path: `/conversations/${id}/messages` });
     expect(messages.json.messages).toEqual([]);
+    // 5.17 の13の4・D-167：会話を消す道も、中継からは 404 で、会話は消えない
+    const deleted = await mobile.post("/conversations/delete", { ids: [id] });
+    expect(deleted.status).toBe(404);
+    expect(deleted.json.error).toBe("not_found");
+    expect((await api({ path: `/conversations/${id}` })).status).toBe(200);
   });
 });
 

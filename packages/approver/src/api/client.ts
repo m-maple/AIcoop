@@ -29,6 +29,7 @@ import type {
   CreateSecretChangeResponse,
   CreateTaskRequest,
   CreateTaskResponse,
+  DeleteConversationsResponse,
   GetConfigFileResponse,
   GetConversationResponse,
   GetHoldResponse,
@@ -264,6 +265,9 @@ export function createApiClient(options: ApiClientOptions = {}) {
     /** 5.17 の12・D-124：オーナーが見た最後の発言を進める */
     seenConversation: (id: string, messageId: string) =>
       post<SeenConversationResponse>(`/conversations/${seg(id)}/seen`, { message_id: messageId }),
+    /** 5.17 の13・D-165〜D-167：会話を消す（まとめて。動いているターンは止めてから） */
+    deleteConversations: (ids: readonly string[]) =>
+      post<DeleteConversationsResponse>("/conversations/delete", { ids }),
 
     // ---- 組織（5.15・5.11 の7、D-97。PC のブラウザだけ。中継からは 404） ----
     org: () => get<OrgResponse>("/org"),

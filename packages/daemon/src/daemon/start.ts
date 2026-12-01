@@ -810,6 +810,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       canRun,
       taskCreated: () => scheduler.kick(),
       handleFor: (taskId) => scheduler.handleFor(taskId),
+      // D-165：会話を消すとき、そのセッションのファイルを社員のホームから消す
+      memberHome: (memberId) => paths.memberHome(memberId),
     });
     conversations = conversationService;
     // D-121〜D-123：会話から振った仕事の状態を3秒ごとに見る（取り消し・起動の失敗・再起動で変わったものも拾う）

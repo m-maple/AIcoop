@@ -15,6 +15,7 @@ import {
   type ConversationTurnView,
   type ConversationView,
   type CreateConversationResponse,
+  type DeleteConversationsResponse,
   type GetConversationResponse,
   type ListConversationMessagesResponse,
   type ListConversationsResponse,
@@ -26,6 +27,7 @@ import type { CliContext } from "../context.ts";
 import { CliError, UsageError } from "../errors.ts";
 import { EXIT } from "../exit-codes.ts";
 import { requireInitialized } from "../home.ts";
+import { readLine } from "../stdin.ts";
 import type { Printer } from "../ui/printer.ts";
 import { cleanBlock, cleanLine } from "../ui/text.ts";
 
@@ -135,8 +137,17 @@ async function listConversations(client: DaemonClient, input: CommandInput): Pro
   }
   for (const c of res.conversations) {
     const active = c.active_turns > 0 ? out.style.yellow(`  返事待ち ${c.active_turns}`) : "";
+    // D-168：解雇した社員・消した部署との会話
+    const orphaned = c.orphaned === true ? out.style.yellow("  相手がいません") : "";
     out.line(
-      `${out.style.bold(cleanLine(targetLabel(c)))}  ${cleanLine(c.title)}  ${out.style.dim(c.last_message_at)}${active}`,
+      `${out.style.bold(cleanLine(targetLabel(c)))}  ${cleanLine(c.title)}  ${out.style.dim(`${c.id}  ${c.last_message_at}`)}${active}${orphaned}`,
+    );
+  }
+  if (res.conversations.some((c) => c.orphaned === true)) {
+    out.line(
+      out.style.dim(
+        `  相手のいない会話は ${out.style.cyan("aicoop chat rm --orphaned")} でまとめて消せます`,
+      ),
     );
   }
   return EXIT.ok;
@@ -302,4 +313,115 @@ async function talk(
     offInterrupt();
     abort.abort();
   }
+}
+
+const CONVERSATION_ID = /^v_[0-9A-HJKMNP-TV-Z]{26}$/;
+
+/**
+ * `aicoop chat rm <会話ID>...`・`aicoop chat rm --orphaned`（9.1、5.17 の13、D-165〜D-169）：会話を消す。
+ * 端末なら、消す会話（題・相手・動いている返事）と戻せないことを出して `[y/N]` で確かめる。
+ * 端末でなければ `--yes` が要る（CL-6 と同じ）
+ */
+export async function runRemove(input: CommandInput): Promise<number> {
+  const { home, values, positionals, out, err, ctx } = input;
+  const orphaned = values.orphaned === true;
+  if (orphaned && positionals.length > 0) {
+    throw new UsageError("会話の ID と --orphaned は、どちらか一方だけを書きます", [
+      "aicoop chat rm <会話ID>...  その会話を消す",
+      "aicoop chat rm --orphaned  相手のいない会話をすべて消す",
+    ]);
+  }
+  if (!orphaned && positionals.length === 0) {
+    throw new UsageError("消す会話の ID を書いてください", [
+      "会話の ID（v_ で始まる）は aicoop chat の一覧に出ます",
+      "相手のいない会話をまとめて消すときは aicoop chat rm --orphaned",
+    ]);
+  }
+  for (const id of positionals) {
+    if (!CONVERSATION_ID.test(id)) {
+      throw new UsageError(`会話の ID「${cleanLine(id)}」の形が違います`, [
+        "会話の ID は v_ で始まります（aicoop chat の一覧に出ます）",
+      ]);
+    }
+  }
+  const unique = [...new Set(positionals)];
+  if (unique.length > CONVERSATION_LIMITS.deleteIds) {
+    throw new UsageError(`一度に消せる会話は ${CONVERSATION_LIMITS.deleteIds} までです`);
+  }
+  requireInitialized(home);
+  const client = DaemonClient.connect(ctx, home);
+  let all: readonly ConversationView[];
+  try {
+    all = (await client.get<ListConversationsResponse>("/conversations?limit=500")).conversations;
+  } catch (e) {
+    throw apiFailure(e, home);
+  }
+  let targets: ConversationView[];
+  if (orphaned) {
+    targets = all.filter((c) => c.orphaned === true);
+    if (targets.length === 0) {
+      if (values.json === true) out.line(JSON.stringify({ deleted: [], cancelled: [] }, null, 2));
+      else out.line("相手のいない会話はありません。");
+      return EXIT.ok;
+    }
+  } else {
+    const missing = unique.filter((id) => !all.some((c) => c.id === id));
+    if (missing.length > 0) {
+      throw new CliError(
+        EXIT.failure,
+        `会話 ${missing.join("・")} はありません（何も消していません）`,
+        ["会話の一覧：aicoop chat"],
+      );
+    }
+    targets = unique.map((id) => all.find((c) => c.id === id) as ConversationView);
+  }
+
+  if (values.yes !== true) {
+    if (!ctx.stdin.isTTY) {
+      throw new UsageError("確かめられないので、消していません", [
+        `消すなら --yes を付けてください：aicoop chat rm ${orphaned ? "--orphaned" : unique.join(" ")} --yes`,
+      ]);
+    }
+    const active = targets.reduce((n, c) => n + c.active_turns, 0);
+    err.line(`次の ${targets.length}件の会話を消します：`);
+    for (const c of targets.slice(0, 20)) {
+      err.line(
+        `  ${cleanLine(c.title)}  ${err.style.dim(`${cleanLine(targetLabel(c))}・${c.id}`)}${c.orphaned === true ? "（相手がいません）" : ""}`,
+      );
+    }
+    if (targets.length > 20) err.line(`  ほか ${targets.length - 20}件`);
+    if (active > 0) err.line(`動いている返事 ${active}件を止めます。`);
+    err.line("発言と、その会話の Claude のセッションの記録を消します。元には戻せません。");
+    err.line("仕事（タスク）・監査ログ・社員の記憶は残ります。");
+    err.write("よろしいですか？ [y/N] ");
+    const answer = (await readLine(ctx.stdin)).trim().toLowerCase();
+    if (!["y", "yes", "はい"].includes(answer)) {
+      err.line("取りやめました（消していません）");
+      return EXIT.failure;
+    }
+  }
+
+  let result: DeleteConversationsResponse;
+  try {
+    result = await client.post<DeleteConversationsResponse>("/conversations/delete", {
+      ids: targets.map((c) => c.id),
+    });
+  } catch (e) {
+    if (e instanceof ApiRequestError && e.body !== null) {
+      const code = e.body.error;
+      if (code === "not_found" || code === "invalid_state" || code === "invalid_input") {
+        throw new CliError(EXIT.failure, e.body.message);
+      }
+    }
+    throw apiFailure(e, home);
+  }
+  if (values.json === true) {
+    out.line(JSON.stringify(result, null, 2));
+    return EXIT.ok;
+  }
+  out.line(`${out.style.green("✓")} ${result.deleted.length}件の会話を消しました`);
+  if (result.cancelled.length > 0) {
+    out.line(out.style.dim(`    動いていた返事 ${result.cancelled.length}件を止めました`));
+  }
+  return EXIT.ok;
 }

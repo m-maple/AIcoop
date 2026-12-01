@@ -1607,6 +1607,15 @@ pre.diff {
   padding: 0;
 }
 
+/* 5.8 の11の9・D-169：会話の一覧の、選んでまとめて消す */
+.chat-list-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+
 .chat-list li {
   display: flex;
   flex-wrap: wrap;

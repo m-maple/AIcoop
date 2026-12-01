@@ -457,8 +457,44 @@ export const COMMANDS: readonly CommandDef[] = [
       { command: "chat ceo", note: "CEO との最近の発言" },
       { command: "chat", note: "会話の一覧" },
     ],
-    related: ["ceo", "tasks", "logs"],
+    related: ["ceo", "chat rm", "tasks", "logs"],
     load: () => import("./commands/chat.ts"),
+  },
+  {
+    name: "chat rm",
+    section: "work",
+    summary: "会話を消す（相手のいない会話をまとめて消すこともできる）",
+    usage: ["chat rm <会話ID>... [--yes] [--json]", "chat rm --orphaned [--yes] [--json]"],
+    description: [
+      "会話と、その発言・ターンと振った仕事の結びつき・その会話の Claude のセッションの記録を消します（設計書 5.17 の13）。",
+      "動いている返事があれば、止めてから消します。元には戻せません。",
+      "仕事（タスク）・監査ログ・社員の記憶は残ります。振った仕事は取り消されず、そのまま進みます。",
+      "--orphaned は、解雇した社員・消した部署との会話（相手がいない会話）をすべて消します。",
+      "会話の ID は aicoop chat の一覧に出ます。端末では [y/N] で確かめ、スクリプトからは --yes を付けます。",
+    ],
+    options: [
+      {
+        name: "orphaned",
+        type: "boolean",
+        description: "相手のいない会話（解雇した社員・消した部署との会話）をすべて消す",
+      },
+      { name: "yes", type: "boolean", description: "確かめずに消す（端末でないときは必要）" },
+      json("結果"),
+    ],
+    positionals: [
+      {
+        name: "ids",
+        required: false,
+        variadic: true,
+        description: "消す会話の ID（v_ で始まる。いくつも並べられる。100個まで）",
+      },
+    ],
+    examples: [
+      { command: "chat rm v_01JD6V8X3S0Q5W7KQ9M2T4R6YB", note: "その会話を消す" },
+      { command: "chat rm --orphaned", note: "相手のいない会話をまとめて消す" },
+    ],
+    related: ["chat"],
+    load: () => import("./commands/chat.ts").then((m) => ({ run: m.runRemove })),
   },
   {
     name: "host-tool",

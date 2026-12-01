@@ -24,6 +24,7 @@ import {
   useState,
 } from "react";
 import type { ApiFailure } from "../api/client.ts";
+import { DeleteConversationsDialog } from "../components/DeleteConversations.tsx";
 import { OrgProposalCard } from "../components/OrgProposalCard.tsx";
 import { SafeText } from "../components/text.tsx";
 import { Badge, ErrorBox, Loading, TimeText } from "../components/ui.tsx";
@@ -300,6 +301,8 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
 
   const active = activeTurns(state);
   const [stopError, setStopError] = useState<ApiFailure | null>(null);
+  // 5.8 の11の9・D-169：この会話を消す
+  const [deleting, setDeleting] = useState(false);
   const stopTurns = async (taskId?: string) => {
     if (id === null) return;
     setStopError(null);
@@ -409,8 +412,35 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
           <a className="button-link button-small" href={hrefOf({ name: "chats" })}>
             新しい会話
           </a>
+          {conversation !== null && (
+            <button
+              type="button"
+              className="button-small button-danger"
+              onClick={() => setDeleting(true)}
+            >
+              この会話を消す
+            </button>
+          )}
         </div>
       </header>
+      {deleting && conversation !== null && (
+        <DeleteConversationsDialog
+          conversations={[{ ...conversation, active_turns: active.length }]}
+          onCancel={() => setDeleting(false)}
+          onDeleted={() => {
+            setDeleting(false);
+            void chat?.conversations.reload();
+            navigate({ name: "chats" });
+          }}
+        />
+      )}
+      {conversation?.orphaned === true && (
+        <p className="notice notice-warn">
+          <span aria-hidden="true">⚠ </span>
+          この会話の相手（{conversation.kind === "direct" ? "社員" : "部署"}
+          ）は、もういません。読むことと消すことだけができます。
+        </p>
+      )}
 
       {direct !== undefined && !direct.runnable && (
         <p className="notice notice-warn">
@@ -958,6 +988,10 @@ export function ChatsScreen() {
   const [error, setError] = useState<ApiFailure | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // 5.8 の11の9・D-169：まとめて消す
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [confirming, setConfirming] = useState(false);
+  const [deletedCount, setDeletedCount] = useState<number | null>(null);
   const create = useCallback(
     async (e: FormEvent) => {
       e.preventDefault();
@@ -993,6 +1027,8 @@ export function ChatsScreen() {
   if (chat === null) return <NoChat />;
   const dir = chat.directory.data;
   const list = chat.conversations.data?.conversations;
+  // 選んだもののうち、いまの一覧にあるもの（ほかの画面で消えたものは外す）
+  const chosen = (list ?? []).filter((c) => selected.has(c.id));
   const memberName = (id: string | null) => (id === null ? "" : (findMember(dir, id)?.name ?? id));
   const groupName = (id: string | null) => (id === null ? "" : (findGroup(dir, id)?.name ?? id));
 
@@ -1061,31 +1097,90 @@ export function ChatsScreen() {
       ) : list.length === 0 ? (
         <p className="empty">まだ会話はありません。</p>
       ) : (
-        <ul className="chat-list">
-          {list.map((c) => (
-            <li key={c.id}>
-              <a href={hrefOf({ name: "chat", id: c.id })}>
-                <SafeText text={c.title} />
-              </a>{" "}
-              <span className="muted small">
-                {c.kind === "direct"
-                  ? `1対1・${memberName(c.member_id)}`
-                  : `部屋・${groupName(c.group_id)}`}
-                ・最後の発言 <TimeText iso={c.last_message_at} />
+        <>
+          <div className="chat-list-actions">
+            {list.some((c) => c.orphaned) && (
+              <button
+                type="button"
+                className="button-small"
+                onClick={() =>
+                  setSelected(new Set(list.filter((c) => c.orphaned).map((c) => c.id)))
+                }
+              >
+                相手がいない会話をすべて選ぶ
+              </button>
+            )}
+            <button
+              type="button"
+              className="button-small button-danger"
+              disabled={chosen.length === 0}
+              onClick={() => setConfirming(true)}
+            >
+              選んだ会話を消す{chosen.length > 0 && `（${chosen.length}件）`}
+            </button>
+            {deletedCount !== null && (
+              <span role="status" className="muted small">
+                {deletedCount}件の会話を消しました
               </span>
-              {c.active_turns > 0 && (
-                <span className="badge tone-active">
-                  <span aria-hidden="true">▶</span> 動いているターン {c.active_turns}
+            )}
+          </div>
+          <ul className="chat-list">
+            {list.map((c) => (
+              <li key={c.id}>
+                <input
+                  type="checkbox"
+                  aria-label={`${c.title} を選ぶ`}
+                  checked={selected.has(c.id)}
+                  onChange={(e) => {
+                    const on = e.currentTarget.checked;
+                    setSelected((prev) => {
+                      const next = new Set(prev);
+                      if (on) next.add(c.id);
+                      else next.delete(c.id);
+                      return next;
+                    });
+                  }}
+                />{" "}
+                <a href={hrefOf({ name: "chat", id: c.id })}>
+                  <SafeText text={c.title} />
+                </a>{" "}
+                <span className="muted small">
+                  {c.kind === "direct"
+                    ? `1対1・${memberName(c.member_id)}`
+                    : `部屋・${groupName(c.group_id)}`}
+                  ・最後の発言 <TimeText iso={c.last_message_at} />
                 </span>
-              )}
-              {c.unread && (
-                <span className="badge tone-attention">
-                  <span aria-hidden="true">●</span> 未読
-                </span>
-              )}
-            </li>
-          ))}
-        </ul>
+                {c.active_turns > 0 && (
+                  <span className="badge tone-active">
+                    <span aria-hidden="true">▶</span> 動いているターン {c.active_turns}
+                  </span>
+                )}
+                {c.unread && (
+                  <span className="badge tone-attention">
+                    <span aria-hidden="true">●</span> 未読
+                  </span>
+                )}
+                {c.orphaned && (
+                  <span className="badge tone-wait">
+                    <span aria-hidden="true">⚠</span> 相手がいません
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {confirming && chosen.length > 0 && (
+        <DeleteConversationsDialog
+          conversations={chosen}
+          onCancel={() => setConfirming(false)}
+          onDeleted={(deleted) => {
+            setConfirming(false);
+            setSelected(new Set());
+            setDeletedCount(deleted.length);
+            void chat.conversations.reload();
+          }}
+        />
       )}
     </>
   );
