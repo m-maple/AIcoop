@@ -161,6 +161,9 @@ export function toTicketView(t: Ticket): TicketView {
     status: t.status,
     assigned_member: t.assignedMember,
     manager_comment: t.managerComment,
+    direct: t.direct,
+    requested_member: t.requestedMember,
+    requested_thread: t.requestedThread,
     created_at: t.createdAt,
     done_at: t.doneAt,
   };

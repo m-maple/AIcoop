@@ -311,4 +311,11 @@ ALTER TABLE conversation_messages ADD COLUMN assigned_task_id TEXT;
 ALTER TABLE conversations ADD COLUMN seen_message_id TEXT;
 ALTER TABLE conversations ADD COLUMN wake_paused_at TEXT;
 `,
+  // 版10（P4）：直接の依頼（部長のレビューを飛ばしたか）と、依頼元が指定した社員・スレッド（5.6 の2、
+  // 7.2・D-173〜D-177）
+  `
+ALTER TABLE tickets ADD COLUMN direct INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tickets ADD COLUMN requested_member TEXT;
+ALTER TABLE tickets ADD COLUMN requested_thread TEXT;
+`,
 ];

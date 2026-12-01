@@ -31,6 +31,26 @@ function renderTicket(ticket: Ticket): string {
   ].join("\n");
 }
 
+/** 目的に書いてよいスレッド名（そうでなければ背景に入れる。スレッド名は AI が決めうる文字なので） */
+const PLAIN_THREAD = /^[A-Za-z0-9._:-]{1,100}$/;
+
+/** D-175：依頼元の指定（必ず部長を通す部署で、指定つきの依頼票をレビューに回したとき） */
+function designationNote(ticket: Ticket): { purpose: string; context: string } {
+  if (ticket.requestedMember === null) return { purpose: "", context: "" };
+  const thread = ticket.requestedThread;
+  const threadText =
+    thread === null
+      ? ""
+      : PLAIN_THREAD.test(thread)
+        ? `のスレッド ${thread} の続き`
+        : "のスレッド（名前は背景の「依頼元の指定のスレッド」）の続き";
+  return {
+    purpose: `。依頼元の指定：社員 ${ticket.requestedMember}${threadText}。この部署は必ず部長を通す設定なので、指定どおりにするかを決める（assign_to に ${ticket.requestedMember} を選べば指定のスレッドの続き、ほかの社員を選べば新しいスレッドで動く）`,
+    context:
+      thread !== null && !PLAIN_THREAD.test(thread) ? `\n\n依頼元の指定のスレッド: ${thread}` : "",
+  };
+}
+
 function groupLabel(config: CompanyConfig, groupId: string): string {
   const name = config.groups[groupId]?.name;
   return name === undefined ? groupId : `${name}（${groupId}）`;
@@ -49,13 +69,14 @@ export function createTicketReviewTask(
       const m = resolveMember(config, id);
       return m === undefined ? id : `${id}（${m.member.name}、役職 ${m.role.id}）`;
     });
+  const note = designationNote(ticket);
   return createTask(deps.db, {
     memberId: manager.id,
     groupId: manager.group.id,
     triggerKind: "review",
     thread: null,
-    purpose: `部署 ${groupLabel(config, ticket.fromGroup)} の社員 ${ticket.fromMember} が、部署 ${groupLabel(config, ticket.toGroup)} に出した依頼票 ${ticket.id} をレビューする。部署の仕事として受けるべきか、中身に危ないところがないかを見て、受けるなら pass と assign_to（受け手の社員ID）を、受けないなら reject を返す。受け手の候補：${candidates.join("、") || "なし"}`,
-    context: renderTicket(ticket),
+    purpose: `部署 ${groupLabel(config, ticket.fromGroup)} の社員 ${ticket.fromMember} が、部署 ${groupLabel(config, ticket.toGroup)} に出した依頼票 ${ticket.id} をレビューする。部署の仕事として受けるべきか、中身に危ないところがないかを見て、受けるなら pass と assign_to（受け手の社員ID）を、受けないなら reject を返す。受け手の候補：${candidates.join("、") || "なし"}${note.purpose}`,
+    context: renderTicket(ticket) + note.context,
     // 中身は AI社員が書いたもの（5.4.3 の4）
     contextUntrusted: true,
     doneWhen: `review_decision（item_id: ${ticket.id}）で pass（assign_to つき）か reject を、理由のコメントを添えて返し、report_result で報告した`,

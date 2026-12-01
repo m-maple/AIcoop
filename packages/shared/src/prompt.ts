@@ -247,7 +247,9 @@ const BUILTIN_TOOL_TEXT: Readonly<Record<string, (workDir: string) => string>> =
   request_access: () =>
     "一時権限を申請します（`service`・`operation`・`params`・`reason`・`duration_hours`）。すぐには効かず、部長とオーナーの承認のあとで使えるようになります。",
   request_department: () =>
-    "ほかの部署に依頼票を出します（`to`・`purpose`・`context`・`done_when`・`reply_as`・`thread`）。",
+    "ほかの部署に依頼票を出します（`to`・`purpose`・`context`・`done_when`・`reply_as`・`member`・`thread`）。`member`・`thread` を書けば、受け手の社員やそのスレッドに直接頼めます。",
+  list_request_targets: () =>
+    "依頼票を出せる部署の社員と、`request_department` の `member`・`thread` に書ける最近のスレッドを見ます（`to`）。",
   review_decision: () =>
     "保留・一時権限の申請・依頼票のレビュー結果を返します（`item_id`・`decision`（`pass` か `reject`）・`comment`・`assign_to`）。`pass` は承認ではなく、オーナーの承認に進めることです。",
   assign_task: () =>

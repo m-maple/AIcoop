@@ -858,6 +858,11 @@ export interface TicketView {
   readonly assigned_member: string | null;
   /** 部長のコメント（レビューしたとき。D-45） */
   readonly manager_comment: string | null;
+  /** 部長のレビューを飛ばした直接の依頼（D-173・D-177） */
+  readonly direct: boolean;
+  /** 依頼元が指定した受け手の社員とスレッド（D-173〜D-175・D-177） */
+  readonly requested_member: string | null;
+  readonly requested_thread: string | null;
   readonly created_at: string;
   readonly done_at: string | null;
 }

@@ -9,6 +9,10 @@
  * - 受け手の部署に部長がいれば、部長へのレビューのタスク（`review`、役員室）を作る。いなければ
  *   `intake_member` にトリガー `ticket` のタスクを作る（5.6 の2・4）
  * - 数を数えるのと作るのは、1つのトランザクションで行う（同時に来ても上限を超えない）
+ * - 直接の依頼（D-173〜D-175）：`member`・`thread` で受け手の社員（スレッドの持ち主）が決まれば、部長の
+ *   レビューを飛ばしてその社員に `ticket` のタスクを作る。受け手の部署が `require_review` なら、指定を添えて
+ *   レビューに回す。スレッドは、その社員がその部署で動いたもの（会話のスレッドを除く）か、D-46 の前の
+ *   依頼票のスレッドだけ
  */
 import {
   type CompanyConfig,
@@ -31,14 +35,29 @@ import type { GatewayToolResult } from "../gateway/server.ts";
 import type { HoldDeps } from "../holds/deps.ts";
 import { startOfDayIn } from "./day.ts";
 import { createTicketReviewTask, createTicketTask } from "./tasks.ts";
+import { threadOwners } from "./threads.ts";
 
 export const MAX_TICKET_PURPOSE_CHARS = 2000;
 export const MAX_TICKET_DONE_WHEN_CHARS = 2000;
 export const MAX_TICKET_CONTEXT_CHARS = 32_000;
 const THREAD = /^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]{1,200}$/u;
-const KEYS = ["to", "purpose", "context", "done_when", "reply_as", "thread"] as const;
+const KEYS = ["to", "purpose", "context", "done_when", "reply_as", "member", "thread"] as const;
 /** 依頼票を受けない部署（部長はレビューだけ、CEO は道具ゲートの道具だけ。TK-2） */
-const NOT_RECEIVERS = new Set(["executives", "ceo"]);
+export const NOT_RECEIVERS: ReadonlySet<string> = new Set(["executives", "ceo"]);
+
+/** D-174：指定できないスレッド（知らない・ほかの社員の・会話の）。あるかどうかを探らせないよう、同じ文 */
+export const THREAD_NOT_ALLOWED =
+  "そのスレッドは指定できません。指定できるのは、受け手の社員がその部署で動いたスレッド（オーナーとの会話のスレッドを除く）と、前の依頼票のスレッドだけです。list_request_targets で確かめてください。新しい依頼なら thread を書かないでください";
+
+/** 依頼先として受け付ける部署か（5.6 の1、D-46） */
+export function isRequestTarget(config: CompanyConfig, from: ResolvedMember, to: string): boolean {
+  return (
+    from.group.can_request.includes(to) &&
+    to !== from.group.id &&
+    !NOT_RECEIVERS.has(to) &&
+    Object.hasOwn(config.groups, to)
+  );
+}
 
 /** 依頼票を出せる社員か（部署の can_request が空でない。CEO は除く。5.3.3） */
 export function canRequestDepartment(config: CompanyConfig, memberId: string): boolean {
@@ -64,10 +83,15 @@ export const REQUEST_DEPARTMENT_INPUT_SCHEMA = {
       description:
         "file（既定）：結果のファイルが /work/inbox/<ticket_id>/ に届くだけ。task：届いたら、あなたに続きのタスクが作られる",
     },
+    member: {
+      type: "string",
+      description:
+        "受け手の社員ID（任意。書けば部長のレビューを飛ばして、その社員に直接頼みます。受け手の部署が必ず部長を通す設定なら、指定を添えてレビューに回ります）。list_request_targets で確かめられます",
+    },
     thread: {
       type: "string",
       description:
-        "前の依頼票のスレッド（同じ依頼の続きを頼むときだけ。受け手は前の会話の続きから始めます）",
+        "受け手の社員のスレッド（任意。その続きとして頼みます）。前の依頼票のスレッドか、list_request_targets に出るスレッドだけ。member を書かなければ、スレッドの持ち主に頼みます",
     },
   },
   required: ["to", "purpose", "done_when"],
@@ -156,14 +180,16 @@ export function requestDepartment(
     }
     thread = a.thread;
   }
+  let memberArg: string | null = null;
+  if (a.member !== undefined) {
+    if (typeof a.member !== "string" || !ID_PATTERN.test(a.member)) {
+      return fail("invalid_input", "member は社員ID（英小文字・数字・ハイフン）で書いてください");
+    }
+    memberArg = a.member;
+  }
 
   // 5.6 の1：can_request（知らない部署・自分の部署・役員室・CEO も not_allowed。TK-2）
-  if (
-    !from.group.can_request.includes(to) ||
-    to === from.group.id ||
-    NOT_RECEIVERS.has(to) ||
-    !Object.hasOwn(config.groups, to)
-  ) {
+  if (!isRequestTarget(config, from, to)) {
     return fail(
       "not_allowed",
       `部署「${to}」には依頼票を出せません（出せる相手：${from.group.can_request.join("・") || "なし"}）`,
@@ -179,7 +205,27 @@ export function requestDepartment(
     );
   }
 
-  const receiver = receiverOf(deps, config, to);
+  // D-173・D-174：指定の社員とスレッド
+  const designation = designationOf(deps, config, to, memberArg, thread);
+  if (!designation.ok) return designation;
+  const requestedMember = designation.member;
+  const direct =
+    requestedMember !== null &&
+    (managerOf(config, to) === undefined || config.groups[to]?.require_review !== true);
+  let receiver: Receiver;
+  if (requestedMember !== null && direct) {
+    receiver = deps.canRun(config, requestedMember.id)
+      ? { ok: true, intake: requestedMember }
+      : {
+          ok: false,
+          code: "not_allowed",
+          message: `社員「${requestedMember.id}」は、この PC ではまだ動かせないので、依頼票を受け付けられません`,
+        };
+  } else {
+    receiver = receiverOf(deps, config, to);
+  }
+  // レビューに回すとき、指定の社員がいれば、スレッドは部長が指定の社員を選んだときだけ使う（D-175）
+  const ticketThread = direct || requestedMember === null ? thread : null;
   const outcome = writeTransaction(deps.db, (): RequestOutcome => {
     const since = startOfDayIn(deps.now(), config.aicoop.timezone).toISOString();
     const limit = config.aicoop.tickets.daily_limit;
@@ -189,15 +235,13 @@ export function requestDepartment(
         `あなたの部署が今日出せる依頼票の数（${limit}件）に達しました。続きは明日にするか、report_result に書いてください`,
       );
     }
-    // 5.6 の8：続きを頼むときは、同じ部署どうしの前の依頼票のスレッドだけ（TK-6）
+    // 5.6 の8・D-174：持ち主のいないスレッドは、同じ部署どうしの前の依頼票のスレッドだけ（TK-6）
     if (
       thread !== null &&
+      requestedMember === null &&
       !hasTicketThread(deps.db, { fromGroup: from.group.id, toGroup: to, thread })
     ) {
-      return fail(
-        "invalid_input",
-        `スレッド「${thread}」は、部署「${to}」への前の依頼票のスレッドではありません。新しい依頼なら thread を書かないでください`,
-      );
+      return fail("invalid_input", THREAD_NOT_ALLOWED);
     }
     if (!receiver.ok) return receiver;
     const ticket = createTicket(deps.db, {
@@ -211,9 +255,12 @@ export function requestDepartment(
       doneWhen,
       replyAs,
       depth,
-      thread,
+      thread: ticketThread,
       status: receiver.manager !== undefined ? "pending_review" : "accepted",
       assignedMember: receiver.manager !== undefined ? null : receiver.intake.id,
+      direct,
+      requestedMember: requestedMember?.id ?? null,
+      requestedThread: requestedMember === null ? null : thread,
     });
     if (receiver.manager !== undefined) {
       createTicketReviewTask(deps, config, receiver.manager, ticket);
@@ -224,12 +271,58 @@ export function requestDepartment(
   });
   if (outcome.ok) {
     deps.logger?.info(
-      { ticket: outcome.ticket.id, from: from.group.id, to, depth },
+      { ticket: outcome.ticket.id, from: from.group.id, to, depth, direct },
       "依頼票を受け付けました",
     );
     deps.onTaskCreated?.();
   }
   return outcome;
+}
+
+type Designation =
+  | { readonly ok: true; readonly member: ResolvedMember | null }
+  | Extract<GatewayToolResult, { ok: false }>;
+
+/**
+ * D-173・D-174：指定の社員（`member`、または `thread` の持ち主）。どちらも書かなければ null。
+ * 持ち主のいないスレッドは null のまま返し、前の依頼票のスレッドかを呼ぶ側が確かめる（D-46）
+ */
+function designationOf(
+  deps: HoldDeps,
+  config: CompanyConfig,
+  to: string,
+  memberArg: string | null,
+  thread: string | null,
+): Designation {
+  let member: ResolvedMember | null = null;
+  if (memberArg !== null) {
+    const resolved = resolveMember(config, memberArg);
+    if (resolved === undefined || resolved.group.id !== to) {
+      return {
+        ok: false,
+        code: "invalid_input",
+        message: `社員「${memberArg}」は、部署「${to}」の AI の社員ではありません。list_request_targets で確かめてください`,
+      };
+    }
+    member = resolved;
+  }
+  if (thread === null) return { ok: true, member };
+  const found = threadOwners(deps.db, config, to, thread);
+  if (found.chat) return { ok: false, code: "invalid_input", message: THREAD_NOT_ALLOWED };
+  if (member !== null) {
+    return found.owners.includes(member.id)
+      ? { ok: true, member }
+      : { ok: false, code: "invalid_input", message: THREAD_NOT_ALLOWED };
+  }
+  if (found.owners.length > 1) {
+    return {
+      ok: false,
+      code: "invalid_input",
+      message: `そのスレッドを持つ社員が ${found.owners.length} 人います。member に受け手の社員ID（${found.owners.join("・")}）を書いてください`,
+    };
+  }
+  const [owner] = found.owners;
+  return { ok: true, member: owner === undefined ? null : (resolveMember(config, owner) ?? null) };
 }
 
 type Receiver =

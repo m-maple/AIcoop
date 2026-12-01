@@ -81,6 +81,13 @@ function TaskList({ filter }: { readonly filter: TaskStatus | "all" }) {
   );
 }
 
+/** D-177：部長のレビューを飛ばした直接の依頼の印 */
+const DIRECT_TICKET_LABEL = {
+  label: "直接の依頼（部長のレビューなし）",
+  symbol: "→",
+  tone: "attention",
+} as const;
+
 /** 5.6：部署間の依頼票（新しい順に50件）。依頼の中身は AI社員が書いたもの */
 function TicketList() {
   const app = useApp();
@@ -101,6 +108,11 @@ function TicketList() {
           <p className="task-head">
             <Badge status={statusLabel(TICKET_STATUS_LABELS, k.status)} />{" "}
             <span className="mono">{k.id}</span>{" "}
+            {k.direct && (
+              <>
+                <Badge status={DIRECT_TICKET_LABEL} />{" "}
+              </>
+            )}
             <span className="muted small">
               部署 {k.from_group} → {k.to_group}・深さ {k.depth}・
               <TimeText iso={k.created_at} />
@@ -115,6 +127,22 @@ function TicketList() {
             {k.assigned_member !== null && <>・受け手 {k.assigned_member}</>}・返し方{" "}
             {k.reply_as === "task" ? "タスク" : "ファイル"}
           </p>
+          {!k.direct && k.requested_member !== null && (
+            <p className="small muted">
+              依頼元の指定：社員 {k.requested_member}
+              {k.requested_thread !== null && (
+                <>
+                  ・スレッド <SafeText text={clip(k.requested_thread, 80)} />
+                </>
+              )}
+              （受け手の部署は必ず部長を通す設定）
+            </p>
+          )}
+          {k.direct && k.requested_thread !== null && (
+            <p className="small muted">
+              続きのスレッド <SafeText text={clip(k.requested_thread, 80)} />
+            </p>
+          )}
           {k.manager_comment !== null && (
             <p className="small muted">
               部長のコメント：

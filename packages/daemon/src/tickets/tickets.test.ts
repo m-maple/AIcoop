@@ -82,12 +82,15 @@ describe("5.3.1・5.3.3：request_department を見せる社員", () => {
       task: dev,
       active: () => true,
     });
-    expect(tools.map((x) => x.name)).toEqual(["request_department"]);
+    expect(tools.map((x) => x.name)).toEqual(["request_department", "list_request_targets"]);
     const [tool] = tools;
     if (tool === undefined) throw new Error("道具がありません");
     const to = (tool.inputSchema.properties as Record<string, { enum?: string[] }>).to;
     expect(to?.enum).toEqual(["marketing", "solo"]);
-    expect(ticketToolNamesFor(t.config, "dev-implementer")).toEqual(["request_department"]);
+    expect(ticketToolNamesFor(t.config, "dev-implementer")).toEqual([
+      "request_department",
+      "list_request_targets",
+    ]);
   });
 
   it("拒否：can_request が空の部署の社員・部長には見せない（道具ゲートの一覧に出ず、呼べない）", () => {

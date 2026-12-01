@@ -58,6 +58,11 @@ export interface NewTicketInput {
   /** 部長がいれば pending_review、いなければ accepted（assignedMember が要る） */
   readonly status: "pending_review" | "accepted";
   readonly assignedMember?: string | null;
+  /** 部長のレビューを飛ばした直接の依頼（D-173）。accepted のときだけ */
+  readonly direct?: boolean;
+  /** 依頼元が指定した受け手の社員とスレッド（D-173・D-174・D-177） */
+  readonly requestedMember?: string | null;
+  readonly requestedThread?: string | null;
 }
 
 /** その状態ではできない（もう決まったなど）。状態も監査ログも変えていない */
@@ -86,6 +91,15 @@ export function createTicket(db: StateDb, input: NewTicketInput): Ticket {
     throw new TypeError("返し方は file か task です");
   }
   if (input.status === "accepted") assertMemberId(input.assignedMember, "受け手の社員ID");
+  if (input.direct === true && input.status !== "accepted") {
+    throw new TypeError("直接の依頼は、作ったときから accepted です");
+  }
+  if (input.requestedMember !== undefined && input.requestedMember !== null) {
+    assertMemberId(input.requestedMember, "指定の社員ID");
+  }
+  if (input.requestedThread !== undefined && input.requestedThread !== null) {
+    assertThread(input.requestedThread);
+  }
   return writeTransaction(db, () => {
     const id = newId("ticket", db.now().getTime());
     const row: Ticket = {
@@ -106,13 +120,22 @@ export function createTicket(db: StateDb, input: NewTicketInput): Ticket {
       createdAt: db.now().toISOString(),
       doneAt: null,
       managerComment: null,
+      direct: input.direct === true,
+      requestedMember: input.requestedMember ?? null,
+      requestedThread: input.requestedThread ?? null,
     };
     db.orm.insert(tickets).values(row).run();
+    // D-177：直接の依頼・依頼元の指定は、監査ログにも残す
+    const designation = row.direct
+      ? { direct: true, member: row.requestedMember, thread: row.requestedThread }
+      : row.requestedMember !== null || row.requestedThread !== null
+        ? { requested_member: row.requestedMember, requested_thread: row.requestedThread }
+        : {};
     appendAudit(db, {
       actor: `member:${input.fromMember}`,
       kind: "ticket.state",
       subject: id,
-      data: { from: null, to: input.status, by: "system" },
+      data: { from: null, to: input.status, by: "system", ...designation },
     });
     return row;
   });
@@ -129,6 +152,8 @@ export interface TransitionTicketOptions {
   readonly actor: AuditActor;
   readonly managerComment?: string;
   readonly assignedMember?: string;
+  /** 受け手側のスレッドを替える（D-175：部長が指定の社員を選んだとき） */
+  readonly thread?: string;
 }
 
 /** 依頼票の状態を変える。いまの状態が `from` になければ TicketStateError（何も変えない） */
@@ -148,6 +173,10 @@ export function transitionTicket(db: StateDb, id: string, opts: TransitionTicket
     if (opts.assignedMember !== undefined) {
       assertMemberId(opts.assignedMember, "受け手の社員ID");
       patch.assignedMember = opts.assignedMember;
+    }
+    if (opts.thread !== undefined) {
+      assertThread(opts.thread);
+      patch.thread = opts.thread;
     }
     const changed = db.orm
       .update(tickets)
