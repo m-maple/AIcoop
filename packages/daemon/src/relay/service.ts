@@ -9,7 +9,7 @@
  * - ペアリングの途中の端末（`pair:<id>`）からは、`/pairing/options`・`/pairing/register` だけを受ける（D-37）
  * - オーナーの承認を待つもの（`pending_owner`）が増えたら、スマホに `push_hint`（端末と件数だけ）を送る（D-36）
  * - 未読の会話の最後の発言が新しくなったら、`push_hint`（`kind: "conversations"`、件数は未読の会話の数）を送る。
- *   30秒に1回まで（そのあいだに増えたものは、30秒たってからまとめて1回。D-161）
+ *   間隔の上限は置かず、同じ会話はオーナーが見る（発言する）まで重ねて送らない（D-161・D-180。`chat-push.ts`）
  * - 中継から来た `webhook` は、ヘッダーと本文のバイト列をそのまま github トリガー（`handleGithubWebhook`。
  *   D-40）に渡す。署名・送り直し・イベントは、そちらが確かめる（中継は信じない）
  *
@@ -47,6 +47,7 @@ import type { ApprovalService } from "../approvals/service.ts";
 import type { StateDb } from "../db/open.ts";
 import { devices, grants, holds } from "../db/schema.ts";
 import type { TimerHandle, Timers } from "../timers.ts";
+import { createChatPushGate, type UnreadConversationHead } from "./chat-push.ts";
 import { connectRelay, type RelayConnection } from "./connection.ts";
 import { type RelayState, readRelayState, writeRelayState } from "./state.ts";
 
@@ -59,14 +60,8 @@ export type RelayWebhookSink = (request: {
 /** 承認待ちが増えたかを見る間隔（11.2：スマホに通知が出るまで5秒以内） */
 export const PUSH_CHECK_INTERVAL_MS = 2000;
 
-/** 会話の知らせ（D-161）は、この長さに1回まで */
-export const CHAT_PUSH_MIN_INTERVAL_MS = 30_000;
-
-/** 未読の会話と、その最後の発言（D-124。会話の知らせが見る） */
-export type UnreadConversations = () => ReadonlyArray<{
-  readonly conversationId: string;
-  readonly lastMessageId: string;
-}>;
+/** 未読の会話と、その最後の発言・オーナーが見たところ（D-124。会話の知らせが見る） */
+export type UnreadConversations = () => ReadonlyArray<UnreadConversationHead>;
 
 export interface RelayServiceOptions {
   readonly db: StateDb;
@@ -140,10 +135,8 @@ export function createRelayService(options: RelayServiceOptions): RelayService {
   let approvals: ApprovalService | null = null;
   let pushTimer: TimerHandle | null = null;
   let lastPending: Set<string> | null = null;
-  /** 前に見た、未読の会話の最後の発言（D-161） */
-  let lastUnread: Set<string> | null = null;
-  let chatPushDue = false;
-  let lastChatPushAt = Number.NEGATIVE_INFINITY;
+  /** 会話の知らせを重ねずに送る（D-161・D-180） */
+  let chatPush = createChatPushGate();
 
   const endpoint = () => options.endpoint ?? options.relayUrl();
 
@@ -359,25 +352,17 @@ export function createRelayService(options: RelayServiceOptions): RelayService {
   };
 
   /**
-   * D-161：未読の会話の最後の発言に、前に見ていなかったものが現れたら、会話の知らせを送る。
-   * 30秒に1回まで（そのあいだに来たものは、30秒たってから1回にまとめる）。起動したときにあったものでは送らない
+   * D-161・D-180：新しく未読になった会話（知らせたあとにオーナーが見た・発言したものを含む）が現れたら、
+   * 待たずに会話の知らせを送る。同じ会話の続きの発言では重ねて送らない。起動したときにあったものでは送らない
    */
   const checkConversations = () => {
     if (options.unreadConversations === undefined) return;
     try {
       const unread = options.unreadConversations();
-      const heads = new Set(unread.map((c) => c.lastMessageId));
-      const prev = lastUnread;
-      lastUnread = heads;
-      if (prev !== null && [...heads].some((id) => !prev.has(id))) chatPushDue = true;
-      if (unread.length === 0) chatPushDue = false;
-      if (!chatPushDue) return;
-      const at = options.now().getTime();
-      if (at - lastChatPushAt < CHAT_PUSH_MIN_INTERVAL_MS) return;
+      if (!chatPush.observe(unread)) return;
       const phones = activePhones()
         .slice(0, 32)
         .map((d) => d.id);
-      chatPushDue = false;
       if (phones.length === 0) return;
       const sent = sendControl({
         type: "push_hint",
@@ -386,13 +371,12 @@ export function createRelayService(options: RelayServiceOptions): RelayService {
         kind: "conversations",
       });
       if (sent) {
-        lastChatPushAt = at;
         logger.info(
           { count: unread.length, devices: phones.length },
           "スマホに会話の知らせを頼みました",
         );
       } else {
-        chatPushDue = true;
+        chatPush.retry();
       }
     } catch (error) {
       logger.error({ err: error }, "未読の会話を確かめられませんでした");
@@ -443,8 +427,7 @@ export function createRelayService(options: RelayServiceOptions): RelayService {
     if (pushTimer !== null) options.timers.clearTimeout(pushTimer);
     pushTimer = null;
     lastPending = null;
-    lastUnread = null;
-    chatPushDue = false;
+    chatPush = createChatPushGate();
   };
 
   const refresh = () => {

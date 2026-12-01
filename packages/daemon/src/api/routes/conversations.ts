@@ -17,8 +17,8 @@
  *
  * CLI の Bearer と PC のブラウザのセッションからは、すべてを受ける。中継（スマホ）からは、一覧・詳細・発言の一覧・
  * 発言・止める・既読・取りに行きだけを受け、会話を作る・相手の一覧・SSE・会話を消すは、道がないもの（404。
- * `requirePcOwner`）とする（D-157）。中継には組織の提案の姿を返さない（D-159）。スマホからの発言と取りに行きには
- * 上限がある（D-160）。
+ * `requirePcOwner`）とする（D-157）。中継には組織の提案の姿を返さない（D-159）。スマホからの取りに行きは
+ * 端末ごとに同時に4本まで（D-160）。発言の回数の上限は PC と同じ（D-179）。
  */
 import {
   CONVERSATION_LIMITS,
@@ -53,8 +53,6 @@ export interface ConversationRoutesOptions {
   readonly readJson: (c: Context) => Promise<unknown>;
   /** SSE のコメントの行を送る間隔（ミリ秒、既定 15000。テストで短くする） */
   readonly pingMs?: number;
-  /** 時計（スマホからの発言の上限。D-160） */
-  readonly now?: () => Date;
 }
 
 /** 中継から来た要求なら、その端末（D-157） */
@@ -87,9 +85,8 @@ function afterParam(value: string | undefined): string | undefined {
 export function registerConversationRoutes(api: Hono, options: ConversationRoutesOptions): void {
   const { conversations, logger, readJson } = options;
   const pingMs = options.pingMs ?? 15_000;
-  const now = options.now ?? (() => new Date());
   const updates = createUpdatesHub({ conversations });
-  const limits = createRelayChatLimits({ now: () => now().getTime() });
+  const limits = createRelayChatLimits();
 
   api.get("/conversations", (c) => {
     const limit = intParam(c.req.query("limit"), "limit", 500, 100);
@@ -130,21 +127,12 @@ export function registerConversationRoutes(api: Hono, options: ConversationRoute
 
   api.post("/conversations/:id/messages", async (c) => {
     const req = await readJson(c);
-    // D-160：スマホからの発言は、端末ごとに10分で20回まで（受け付けたものだけ数える）
-    const device = relayDevice(c);
-    if (device !== null && !limits.canPost(device)) {
-      throw new ConversationError(
-        429,
-        "rate_limited",
-        "スマホからの発言が多すぎます。少し待ってから送ってください",
-      );
-    }
+    // D-179：スマホからの発言にも、PC と同じ上限だけ（回数の上限は置かない）
     const body: PostConversationMessageResponse = conversations.post(
       c.req.param("id"),
       req as never,
       actorOf(c),
     );
-    if (device !== null) limits.posted(device);
     return c.json(body, 201);
   });
 
