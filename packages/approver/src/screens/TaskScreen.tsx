@@ -1,11 +1,13 @@
 /**
- * 5.8 の4 (3) タスクの詳細（9.2 の `GET /tasks/{id}`）と取り消し（`POST /tasks/{id}/cancel`）。
+ * 5.8 の4 (3) タスクの詳細（9.2 の `GET /tasks/{id}`）と取り消し（`POST /tasks/{id}/cancel`）、
+ * 実行の記録（`GET /tasks/{id}/log`。5.16 の4、D-69・D-144）。
  */
 import { ASK_CEO_STATUSES, type CancelTaskResponse, type RunView } from "@aicoop/shared/api";
 import { useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
 import { AskCeoButton, AskedForNote } from "../components/AskCeo.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
+import { TaskLog } from "../components/TaskLog.tsx";
 import { SafeText, Untrusted } from "../components/text.tsx";
 import { Badge, ErrorBox, LoadFailed, Loading, StaleNote, TimeText } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
@@ -216,11 +218,9 @@ export function TaskScreen({ id }: { readonly id: string }) {
             </table>
           </div>
         )}
-        <p className="muted small">
-          実行の記録（Claude Code の出力）は、PC のターミナルで <code>aicoop logs {task.id}</code>{" "}
-          で見られます。
-        </p>
       </section>
+
+      <TaskLog key={task.id} taskId={task.id} />
 
       {isTerminalTask(task.status) && (
         <p>

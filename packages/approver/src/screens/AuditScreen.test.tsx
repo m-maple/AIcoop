@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
-import { createFakeApi, ok } from "../testing/fake-api.ts";
+import { createFakeApi, type FakeHandler, fail, ok } from "../testing/fake-api.ts";
 import { auditEntry } from "../testing/fixtures.ts";
 import { renderApp } from "../testing/render.tsx";
 import { findLastSeq } from "./AuditScreen.tsx";
@@ -72,5 +72,77 @@ describe("5.8 の4 (5) 記録（監査ログ：新しいものから、種類で
     const data = document.querySelector("pre.data")?.textContent ?? "";
     expect(data).toContain("report_result[U+202E]");
     expect(data).not.toContain("\u{202E}");
+  });
+});
+
+describe("5.16 の5・D-69・D-143・D-144：記録の画面の「つながりを確かめる」", () => {
+  function setup(verify: FakeHandler) {
+    const api = createFakeApi({
+      "GET /holds": ok({ holds: [] }),
+      "GET /grants": ok({ grants: [] }),
+      "POST /audit/verify": verify,
+    });
+    const log = auditLog(3);
+    api.on("GET /audit", (req) =>
+      ok({
+        entries: log(Number(req.query.get("after") ?? 0), Number(req.query.get("limit") ?? 200)),
+      }),
+    );
+    renderApp({ api, hash: "#/audit" });
+    return api;
+  }
+
+  test("押すと POST /audit/verify（本文 {}）を1回送り、確かめた件数・範囲・最後の hash を出す", async () => {
+    let release: () => void = () => {};
+    const api = setup(
+      () =>
+        new Promise((resolve) => {
+          release = () =>
+            resolve(
+              ok({
+                ok: true,
+                count: 1234,
+                first_seq: 1,
+                last_seq: 1234,
+                last_hash: "a".repeat(64),
+              }),
+            );
+        }),
+    );
+    const button = await screen.findByRole("button", { name: "つながりを確かめる" });
+    fireEvent.click(button);
+    // 確かめているあいだは押せない（同時に1つ）
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(true));
+    fireEvent.click(button);
+    release();
+    const result = await screen.findByRole("status", { name: "確かめた結果" });
+    expect(result.textContent).toContain("つながっています");
+    expect(result.textContent).toContain("1,234件");
+    expect(result.textContent).toContain("seq 1〜1234");
+    expect(result.textContent).toContain("a".repeat(64));
+    expect(api.count("POST /audit/verify")).toBe(1);
+    expect(api.calls.find((c) => c.path === "/audit/verify")?.body).toEqual({});
+  });
+
+  test("切れていれば、最初に切れている行の seq と理由を、警告として出す", async () => {
+    setup(
+      ok({
+        ok: false,
+        seq: 42,
+        reason: "hash_mismatch",
+        message: "seq 42：hash が行の内容と合いません（書き換えられています）",
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "つながりを確かめる" }));
+    const result = await screen.findByRole("alert", { name: "確かめた結果" });
+    expect(result.textContent).toContain("つながりが壊れています");
+    expect(result.textContent).toContain("seq 42");
+    expect(result.textContent).toContain("hash が行の内容と合いません");
+  });
+
+  test("確かめられなければ、制御サーバーの日本語のメッセージを出す", async () => {
+    setup(fail(409, "invalid_state", "いま確かめています。終わるまで待ってください"));
+    fireEvent.click(await screen.findByRole("button", { name: "つながりを確かめる" }));
+    expect(await screen.findByText("いま確かめています。終わるまで待ってください")).toBeTruthy();
   });
 });

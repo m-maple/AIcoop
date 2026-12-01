@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { createStyle } from "../ui/style.ts";
 import { createLogFormatter } from "./format.ts";
+import { PLAIN_STYLE } from "./style.ts";
 
-const plain = createStyle(false);
+const plain = PLAIN_STYLE;
 
 function format(events: unknown[]): string {
   const f = createLogFormatter({ timeZone: "Asia/Tokyo", style: plain });
