@@ -72,6 +72,7 @@ import type {
   PostConversationMessageRequest,
   PostConversationMessageResponse,
   ReloadResponse,
+  RepairSecretsPermissionResponse,
   RestartResponse,
   RevokeDeviceResponse,
   SeenConversationResponse,
@@ -339,5 +340,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
     restart: () => post<RestartResponse>("/restart", {}),
     shutdownInfo: () => get<ShutdownInfoResponse>("/shutdown"),
     shutdown: () => post<ShutdownResponse>("/shutdown", {}),
+    /** 5.16 の3・D-138：修理モードで、secrets.json の権限を 0600 に直して読み直す */
+    fixSecretsPermission: () =>
+      post<RepairSecretsPermissionResponse>("/repair/secrets-permission", {}),
   };
 }

@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BuildImageOptions } from "@aicoop/box-gondolin";
 import type { DaemonInfo, StartRun } from "@aicoop/daemon";
+import type { ConfigIssue } from "@aicoop/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type FakeDaemon, startFakeDaemon } from "../testing/fake-daemon.ts";
 import { statusResponse } from "../testing/fixtures.ts";
@@ -22,7 +23,12 @@ interface FakeEntry {
 }
 
 function fakeEntry(
-  options: { readonly fail?: unknown; readonly slowStop?: boolean } = {},
+  options: {
+    readonly fail?: unknown;
+    readonly slowStop?: boolean;
+    /** 修理モードで起動したことにする（D-139） */
+    readonly repairIssues?: readonly ConfigIssue[];
+  } = {},
 ): FakeEntry {
   let resolveStopped: () => void = () => undefined;
   const stopped = new Promise<void>((r) => {
@@ -49,6 +55,9 @@ function fakeEntry(
           info,
           token: "test-token",
           stopped,
+          startMode: options.repairIssues === undefined ? "normal" : "repair",
+          configIssues: options.repairIssues ?? [],
+          mode: () => (options.repairIssues === undefined ? "normal" : "repair"),
           stop: async () => {
             result.stopCalls++;
             if (options.slowStop) await new Promise(() => undefined);
@@ -207,6 +216,26 @@ describe("9.1 aicoop daemon：前面で動かし、Ctrl+C で止める", () => {
     expect(r.stderr).toContain("triggers.0.schedule");
   });
 
+  it("5.16 の3・D-139：設定にエラーがあれば、check と同じ形でエラーを出し、修理モードで起動したと出す", async () => {
+    fake = fakeEntry({
+      repairIssues: [
+        {
+          code: "E-007",
+          message: "triggers.yaml の triggers.0.schedule：cron式が読めません",
+          source: "triggers.yaml",
+          path: "triggers.0.schedule",
+        },
+      ],
+    });
+    const running = cli.start(["daemon"]);
+    await waitFor(() => running.stderr.text.includes("起動しました"));
+    expect(running.stderr.text).toContain("E-007");
+    expect(running.stderr.text).toContain("修理モードで起動します（AI社員は動きません）");
+    expect(running.stderr.text).toContain("修理モードで起動しました");
+    fake.shutdown();
+    expect((await running.done).code).toBe(0);
+  });
+
   it("すでに動いていれば 1", async () => {
     const other = await startFakeDaemon(cli.home);
     other.on("GET /status", { body: statusResponse() });
@@ -334,16 +363,34 @@ describe("9.1 aicoop start：裏で起動し、API が応答するまで待つ",
     }
   });
 
-  it("設定にエラーがあれば、起こさずに issues を出す（1）", async () => {
+  it("5.16 の3・D-139：設定にエラーがあれば、issues と修理モードの知らせを出してから起こす（0）", async () => {
     const path = join(cli.home, "aicoop.yaml");
     writeFileSync(
       path,
       readFileSync(path, "utf8").replace("max_concurrent_boxes: 3", "max_concurrent_boxes: 99"),
     );
     const r = await cli.run(["start"]);
-    expect(r.code).toBe(1);
+    expect(r.code, r.stderr).toBe(0);
     expect(r.stderr).toContain("daemon.max_concurrent_boxes");
-    expect(spawnCalls).toHaveLength(0);
+    expect(r.stderr).toContain("修理モードで起動します（AI社員は動きません）");
+    expect(r.stdout).toContain("修理モードで起動しました");
+    expect(r.stdout).toContain("aicoop open");
+    expect(spawnCalls).toHaveLength(1);
+  });
+
+  it("5.16 の3・D-139：ログオン時の自動起動（--autostart）でも、修理モードで起こし、logs/autostart.log に書く", async () => {
+    const path = join(cli.home, "aicoop.yaml");
+    writeFileSync(
+      path,
+      readFileSync(path, "utf8").replace("max_concurrent_boxes: 3", "max_concurrent_boxes: 99"),
+    );
+    const r = await cli.run(["start", "--autostart"]);
+    expect(r.code, r.stdout).toBe(0);
+    expect(spawnCalls).toHaveLength(1);
+    const log = readFileSync(join(cli.home, "logs", "autostart.log"), "utf8");
+    expect(log).toContain("修理モードで起動します");
+    expect(log).toContain("daemon.max_concurrent_boxes");
+    expect(log).toContain("修理モードで起動しました");
   });
 
   it("起こした daemon がすぐ終わったら、ログの最後を見せる（1）", async () => {

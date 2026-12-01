@@ -158,6 +158,39 @@ describe("9.1 aicoop status：GET /status", () => {
     expect(past).toContain("2020-01-01 09:00 に戻る予定");
   });
 
+  it("5.16 の3・D-139：修理モードなら、エラーと直し方を先に出す（箱・トリガーは出さない）", async () => {
+    daemon.on("GET /status", {
+      body: statusResponse({
+        mode: "repair",
+        config_errors: [
+          {
+            code: "E-013",
+            message: "aicoop.yaml の not_a_key：知らないキーです",
+            source: "aicoop.yaml",
+            path: "not_a_key",
+          },
+        ],
+      }),
+    });
+    const r = await cli.run(["status"]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("修理モード：設定にエラーがあるので、AI社員は動いていません。");
+    expect(r.stdout).toContain("E-013");
+    expect(r.stdout).toContain("aicoop reload");
+    expect(r.stdout).not.toContain("動いています（1 / 3");
+  });
+
+  it("5.16 の3・D-139：修理モードで受けない道（503 repair_mode）は、修理モードと直し方を出す", async () => {
+    daemon.on("GET /tasks", {
+      status: 503,
+      body: { error: "repair_mode", message: "修理モードです" },
+    });
+    const r = await cli.run(["tasks"]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("修理モードで動いています");
+    expect(r.stderr).toContain("aicoop open");
+  });
+
   it("--json は応答をそのまま出す", async () => {
     daemon.on("GET /status", { body: statusResponse() });
     const r = await cli.run(["status", "--json"]);

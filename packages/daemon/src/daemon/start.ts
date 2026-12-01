@@ -2,7 +2,8 @@
  * 制御サーバー本体（`aicoop daemon`。4.3、6.1、8.6、9.2、11.5）。
  *
  * 起動の順：
- * 1. 設定を読む（エラーなら起動しない。`DaemonStartError` の `issues` に誤りを入れる。6.1・6.10）
+ * 1. 設定を読む。エラーがあれば修理モード（5.16 の3、D-68・D-135）：設定の画面・読み直す・止める・起動し直すだけを
+ *    受け、5 で待ち受けたあとも 6 を動かさない。読み直しが通ったら（D-137）、3 の後始末からあとを動かし始める
  * 2. すでに同じ home で daemon が動いていれば起動しない（`runtime/daemon.json` の pid と `runtime/daemon.lock`）
  * 3. ログ（11.5）と state.db を開く → 監査ログ `config.load`（5.10）→ 再起動の後始末（8.6）
  *    → 保存期間を過ぎた監査ログ・ログ・決まった保留のファイルを消す（5.10 の5、11.5、`holds/prune.ts`。
@@ -23,13 +24,16 @@ import { resolve } from "node:path";
 import { createGondolinDriver } from "@aicoop/box-gondolin";
 import {
   type AuditActor,
+  COMPANY_ID_PATTERN,
   type CompanyConfig,
   type ConfigIssue,
   type CronTriggerConfig,
   loadConfig,
 } from "@aicoop/shared";
+import type { Hono } from "hono";
 import type { Logger } from "pino";
-import type { DaemonInfo, RunningBoxView, TriggerView } from "../api/contract.ts";
+import type { DaemonInfo, DaemonMode, RunningBoxView, TriggerView } from "../api/contract.ts";
+import { createRepairApiApp } from "../api/repair.ts";
 import { defaultApproverDir } from "../api/routes/app.ts";
 import {
   type ApiControl,
@@ -38,6 +42,7 @@ import {
   createApiServer,
   listenApi,
 } from "../api/server.ts";
+import { activeDevices } from "../approvals/devices.ts";
 import { createApprovalService } from "../approvals/service.ts";
 import type { ApprovalTargets } from "../approvals/types.ts";
 import { createHostDriver } from "../box/host.ts";
@@ -85,6 +90,15 @@ import {
 } from "../triggers/github.ts";
 import { checkRunnableMember } from "../triggers/runnable.ts";
 import { createCronTask, startTriggers, type TriggerSet } from "../triggers/triggers.ts";
+import {
+  fixSecretsPermission,
+  REPAIR_DEFAULT_PORT,
+  REPAIR_DEFAULT_TIMEZONE,
+  REPAIR_UNKNOWN_COMPANY_ID,
+  REPAIR_UNKNOWN_COMPANY_NAME,
+  type RepairBasics,
+  readRepairBasics,
+} from "./repair.ts";
 import { consumeRestartLogin, writeRestartLogin } from "./restart-login.ts";
 import {
   acquireDaemonLock,
@@ -102,8 +116,6 @@ const HOLD_EXPIRY_INTERVAL_MS = 60 * 1000;
 const ASSIGNMENT_SYNC_INTERVAL_MS = 3 * 1000;
 
 export type DaemonStartErrorCode =
-  /** 設定にエラーがある（issues に誤り） */
-  | "config_invalid"
   /** 同じ home で daemon が動いている */
   | "already_running"
   /** daemon.port が使われている */
@@ -115,7 +127,7 @@ export type DaemonStartErrorCode =
 export class DaemonStartError extends Error {
   override name = "DaemonStartError";
   readonly code: DaemonStartErrorCode;
-  /** 設定の誤り（config_invalid のとき。CLI が並べて見せる） */
+  /** 設定の誤り（CLI が並べて見せる。設定のエラーでは起動を断らないので、ふつうは空。D-135） */
   readonly issues: readonly ConfigIssue[];
   constructor(
     code: DaemonStartErrorCode,
@@ -228,6 +240,12 @@ export interface DaemonHandle {
   stop(): Promise<void>;
   /** 止まったら解決する（stop・POST /shutdown・シグナルのどれでも） */
   readonly stopped: Promise<void>;
+  /** 起動したときの動き方（設定にエラーがあれば repair。5.16 の3、D-135） */
+  readonly startMode: DaemonMode;
+  /** 起動したときの設定のエラー（修理モードのとき。CLI が並べて見せる） */
+  readonly configIssues: readonly ConfigIssue[];
+  /** いまの動き方（修理モードで読み直しが通ったら normal。D-137） */
+  mode(): DaemonMode;
   /**
    * オーナーの承認の対象（P2：保留 hold・一時権限 grant。`holds/targets.ts`）。
    * 承認の署名を確かめる側（approvals/）に渡す。startDaemon は必ず入れる（偽の daemon では無くてよい）
@@ -277,18 +295,17 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
   const paths = aicoopPaths(home);
   const lockPath = resolve(paths.runtimeDir, LOCK_FILE);
 
-  // 1. 設定
+  // 1. 設定（エラーがあれば修理モード。5.16 の3、D-68・D-135）
   const loaded = loadConfig(home, { now: now() });
-  if (!loaded.ok) {
-    throw new DaemonStartError(
-      "config_invalid",
-      `設定にエラーがあるので、制御サーバーを起動しません（${loaded.issues.length}件。aicoop check で確かめられます）`,
-      loaded.issues,
-    );
-  }
-  let config: CompanyConfig = loaded.config;
-  let warnings: readonly ConfigIssue[] = loaded.warnings;
+  /** いまの設定。修理モードのあいだは undefined */
+  let config: CompanyConfig | undefined = loaded.ok ? loaded.config : undefined;
+  let warnings: readonly ConfigIssue[] = loaded.ok ? loaded.warnings : [];
+  /** 修理モードの設定のエラー（ふつうは空） */
+  let repairIssues: readonly ConfigIssue[] = loaded.ok ? [] : loaded.issues;
+  const startIssues = repairIssues;
   let configLoadedAt = now().toISOString();
+  /** 修理モードで使う会社の基本（D-135 の2）。ふつうに起動したら null */
+  const basics: RepairBasics | null = loaded.ok ? null : readRepairBasics(home);
 
   // 2. 二重起動
   const previous = readDaemonInfo(paths.daemonInfo);
@@ -316,26 +333,33 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
   let token: string;
   let server: Server;
   let port: number;
-  let scheduler: TaskScheduler;
-  let triggers: TriggerSet;
+  let info: DaemonInfo;
+  let drivers: BoxDrivers;
+  let approvalTargets: ApprovalTargets;
+  // ここから下は、ふつうに動き始めたら（activate）作る。修理モードのあいだは無い（D-135 の4）
+  let scheduler: TaskScheduler | undefined;
+  let triggers: TriggerSet = { views: () => [], githubTriggers: () => [], stop: () => {} };
+  let buildTriggers: (() => TriggerSet) | undefined;
   let maintenanceTimer: TimerHandle | undefined;
   let holdTimer: TimerHandle | undefined;
   let assignmentTimer: TimerHandle | undefined;
   let stopNotifications: () => void = () => {};
-  let info: DaemonInfo;
-  let drivers: BoxDrivers;
-  let approvalTargets: ApprovalTargets;
   let stopSetup: () => Promise<void> = async () => {};
-  let hostTools: HostToolManager;
+  let hostTools: HostToolManager | undefined;
   let conversations: ConversationService | undefined;
   let orgService: OrgService | undefined;
+  let handleGithubWebhook: GithubWebhookHandler | undefined;
+  /** 待ち受けたあとで動かし始めるもの（activate が作る） */
+  let runActive: (() => void) | undefined;
+  /** いま API が使う道（修理モードの道か、ふつうの道） */
+  let currentApp: Pick<Hono, "fetch">;
 
   try {
     // 3. ログ・state.db
     rmSync(paths.daemonInfo, { force: true });
     const log = createDaemonLogger({
       logsDir: paths.logsDir,
-      timezone: config.aicoop.timezone,
+      timezone: config?.aicoop.timezone ?? basics?.timezone ?? REPAIR_DEFAULT_TIMEZONE,
       now,
       ...(options.logToStdout !== undefined && { stdout: options.logToStdout }),
     });
@@ -345,74 +369,41 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
     for (const w of warnings) {
       logger.warn({ code: w.code, source: w.source, path: w.path }, w.message);
     }
+    if (config === undefined) {
+      for (const issue of repairIssues) {
+        logger.error({ code: issue.code, source: issue.source, path: issue.path }, issue.message);
+      }
+      logger.warn(
+        { errors: repairIssues.length },
+        "設定にエラーがあるので、修理モードで起動します（AI社員は動きません。5.16 の3）",
+      );
+    }
 
     db = openStateDb(paths.stateDb, { now });
     undo.push(() => db.close());
-    appendAudit(db, {
-      actor: "system",
-      kind: "config.load",
-      subject: config.aicoop.company.id,
-      data: { files: config.fileHashes },
-    });
-
-    // 8.6：再起動の後始末（箱そのものを壊すのは、実行の側の仕事）
-    const recovery = recoverAfterRestart(db);
-    if (recovery.failed.length + recovery.requeued.length + recovery.endedRuns.length > 0) {
-      logger.warn(
-        { failed: recovery.failed, requeued: recovery.requeued, ended_runs: recovery.endedRuns },
-        "前回の制御サーバーが止まったときに動いていたタスクを片付けました（8.6）",
-      );
+    if (config === undefined) {
+      appendAudit(db, {
+        actor: "system",
+        kind: "daemon.repair",
+        subject: "daemon",
+        data: { errors: repairIssues.length, codes: [...new Set(repairIssues.map((i) => i.code))] },
+      });
     }
-    // 前の制御サーバーが落ちて残した runtime/<run_id>/（mcp.json のゲートのトークンなど）を消す
-    const staleRuns = removeStaleRuntimeDirs(paths);
-    if (staleRuns.length > 0) {
-      logger.warn({ runs: staleRuns }, "残っていた実行のフォルダ（runtime/<run_id>/）を消しました");
-    }
-
-    const maintenance = () => {
-      try {
-        const result = pruneAuditLog(db, { retentionDays: config.aicoop.audit.retention_days });
-        if (result.deleted > 0) {
-          logger.info({ deleted: result.deleted }, "保存期間を過ぎた監査ログを消しました（5.10）");
-        }
-      } catch (error) {
-        logger.error(
-          { err: error },
-          "監査ログの古い行を消せませんでした（aicoop audit verify で確かめてください）",
-        );
+    /** 修理モードの会社（D-135 の2）：aicoop.yaml の値、なければ監査ログの最後の config.load の対象 */
+    const repairCompanyId: string | null =
+      basics === null ? null : (basics.companyId ?? lastLoadedCompanyId(db));
+    const company = (): { readonly id: string; readonly name: string } =>
+      config?.aicoop.company ?? {
+        id: repairCompanyId ?? REPAIR_UNKNOWN_COMPANY_ID,
+        name: basics?.companyName ?? REPAIR_UNKNOWN_COMPANY_NAME,
+      };
+    /** D-68：aicoop.yaml から読めなければ、localhost のパスキーの端末が有効なら要る */
+    const localPasskey = (): boolean => {
+      if (config !== undefined) return config.aicoop.approver.local_passkey;
+      if (basics?.localPasskey !== null && basics?.localPasskey !== undefined) {
+        return basics.localPasskey;
       }
-      try {
-        const result = pruneOldLogs({
-          logsDir: paths.logsDir,
-          runLogsDir: paths.runLogsDir,
-          timezone: config.aicoop.timezone,
-          now: now(),
-        });
-        if (result.deleted.length > 0) {
-          logger.info({ count: result.deleted.length }, "30日を過ぎたログを消しました（11.5）");
-        }
-      } catch (error) {
-        logger.error({ err: error }, "古いログを消せませんでした");
-      }
-      // 決まった保留の state/holds/<id>.bin・再送の結果のファイル（state.db の記録は残す）
-      try {
-        pruneResolvedHoldFiles({ db, paths, now, logger });
-      } catch (error) {
-        logger.error({ err: error }, "決まった保留のファイルを消せませんでした");
-      }
-      // 受けた GitHub の Webhook の配達ID（7.2。監査ログと同じ保存期間）
-      try {
-        pruneGithubDeliveries(db, { retentionDays: config.aicoop.audit.retention_days });
-      } catch (error) {
-        logger.error({ err: error }, "古い GitHub の配達IDを消せませんでした");
-      }
-    };
-    maintenance();
-    const scheduleMaintenance = () => {
-      maintenanceTimer = timers.setTimeout(() => {
-        maintenance();
-        scheduleMaintenance();
-      }, DAY_MS);
+      return activeDevices(db).some((d) => d.kind === "pc");
     };
 
     // 4. トークン
@@ -439,97 +430,25 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
               ),
             }),
       } satisfies BoxDrivers);
-    // 5.12：ホストの道具。起動したら、道具待ちのタスクを順番待ちに戻す
-    hostTools = createHostToolManager({
-      db,
-      paths,
-      config: () => config,
-      logger,
-      now,
-      onRunning: (id) => requeueBlocked(holdDeps, id),
-      ...(options.windowsHost !== undefined && { windows: options.windowsHost }),
-      ...(options.hostToolPollMs !== undefined && { externalPollMs: options.hostToolPollMs }),
-    });
-    // SEC-1：その部署のタスクを順番待ちから取り出してから、実行が終わって外すまでを「箱が動いている」とする
-    // （CEO の none は数えない）。そのあいだ、制御サーバーはその部署の作業フォルダを読み書きしない
-    // D-87：社員の記憶の履歴（実行と API で同じものを使い、同じ社員の記録・消す・戻すを1つずつにする）
-    const memoryHistory = new MemoryHistory(paths);
-    const groupBusy = (groupId: string): boolean =>
-      scheduler === undefined ||
-      scheduler.active().some((h) => h.groupId === groupId && h.boxKind !== "none");
-    const env: RunEnvironment = {
-      db,
-      paths,
-      drivers,
-      memoryHistory,
-      claudeLogin: options.claudeLogin,
-      groupBusy,
-      hostTools,
-      logger,
-      now,
-      ...(options.fetch !== undefined && { fetch: options.fetch }),
-      ...(options.ghCli !== undefined && { ghCli: options.ghCli }),
-      // 実行の中で作ったタスク（部長のレビュー・on_hold_resolved）を、すぐ順番待ちに乗せる
-      onTaskCreated: () => scheduler.kick(),
-      // 5.17：会話のターンの出来事（返事の文・道具・終わり）を、会話と SSE に渡す
-      onChatEvent: (taskId, event) => conversations?.runEvent(taskId, event),
-      // 5.11 の7・D-99：CEO の組織の提案と get_org
-      org: () => orgService,
-      // D-121：CEO が会話のターンで振った仕事を、その会話に出す
-      onTaskAssigned: (sourceTaskId, task) => {
-        conversations?.noticeAssignment(sourceTaskId, task);
-      },
-      // 5.6 の5・6：受け手のタスクが終わったら、依頼票を終える。5.12 の6：道具待ちなら CEO に頼む
-      onTaskFinished: (taskId) => {
-        settleTicketForTask(holdDeps, taskId);
-        handleBlockedTask({ ...holdDeps, hostTools }, taskId);
-        // D-122・D-123：会話から振った仕事なら、結果を会話に出し、すべて終わっていれば CEO を起こす
-        conversations?.syncAssignments();
-      },
-    };
-    // 保留・一時権限（P2）：オーナーの承認の対象・再送・期限
-    const holdDeps: HoldDeps = {
-      db,
-      paths,
-      config: () => config,
-      fetch: options.fetch ?? globalThis.fetch,
-      now,
-      logger,
-      onTaskCreated: () => scheduler.kick(),
-      canRun: (cfg, memberId) => checkRunnableMember(cfg, memberId, drivers).ok,
-      groupBusy,
-      ...(options.ghCli !== undefined && { ghCli: options.ghCli }),
-    };
-    // 承認の対象：保留・一時権限（holds/targets.ts）。options で渡したものが同じ種類なら、そちらを使う
-    approvalTargets = {
-      ...createHoldTargets(holdDeps),
-      // 5.3.5・D-42：説明文が変わった上流MCPの道具
-      tool_pin: createToolPinTarget({ db }),
-      ...options.approvalTargets,
-    };
-    scheduler = createTaskScheduler({
-      db,
-      env,
-      startRun: options.startRun,
-      config: () => config,
-      timers,
-      now,
-      logger,
-    });
 
-    // 中継（5.9）：スマホの端末・プッシュ通知・GitHub の Webhook
+    // 中継（5.9）：スマホの端末・プッシュ通知・GitHub の Webhook。修理モードではつながない（D-135 の4）
     const relay: RelayService = createRelayService({
       db,
       logger,
       now,
       timers,
       statePath: paths.relayState,
-      companyId: () => config.aicoop.company.id,
-      relayUrl: () => config.aicoop.relay.url,
+      companyId: () => company().id,
+      relayUrl: () => config?.aicoop.relay.url ?? "",
       ...(options.relayEndpoint !== undefined ? { endpoint: options.relayEndpoint } : {}),
       fetch: options.fetch ?? globalThis.fetch,
-      // 中継から来た GitHub の Webhook（5.9 の5）は、そのまま github トリガーへ（D-40。下で作る）
-      onWebhook: (request) => handleGithubWebhook(request),
+      // 中継から来た GitHub の Webhook（5.9 の5）は、そのまま github トリガーへ（D-40。activate で作る）
+      onWebhook: (request) => {
+        if (handleGithubWebhook === undefined) {
+          throw new Error("修理モードでは、GitHub の Webhook を受けません（D-135）");
+        }
+        return handleGithubWebhook(request);
+      },
     });
     undo.push(() => relay.stop());
 
@@ -539,13 +458,13 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       logger,
       now,
       port: () => port,
-      company: () => config.aicoop.company,
-      relayUrl: () => config.aicoop.relay.url,
+      company,
+      relayUrl: () => config?.aicoop.relay.url ?? "",
       targets: () => approvalTargets,
       relayPairing: relay.pairingMode,
       onDeviceRevoked: (device) => relay.deviceRevoked(device),
-      // 5.8 の9・D-60：PC のブラウザでパスキーが要るか（読み直しのたびに変わる）
-      localPasskey: () => config.aicoop.approver.local_passkey,
+      // 5.8 の9・D-60：PC のブラウザでパスキーが要るか（読み直しのたびに変わる。修理モードは D-68）
+      localPasskey,
     });
     relay.setPairing(approvals.relayPairing, approvals);
     // D-113：起動し直す前の制御サーバーが残したログインのトークン。待ち受ける前に読んで、すぐに消す
@@ -557,52 +476,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       logger.info("起動し直す前に出したログインのトークンを受けました（D-113）");
     }
 
-    const canRun = (memberId: string) => checkRunnableMember(config, memberId, drivers);
-    const buildTriggers = (): TriggerSet =>
-      startTriggers({
-        config,
-        timers,
-        now,
-        logger,
-        canRun,
-        onCron: (trigger: CronTriggerConfig) => {
-          const check = canRun(trigger.member);
-          if (!check.ok) {
-            logger.warn({ trigger: trigger.id }, check.message);
-            return;
-          }
-          const task = createCronTask(db, config, trigger, check.member);
-          logger.info({ task_id: task.id, trigger: trigger.id }, "cron のタスクを作りました");
-          scheduler.kick();
-        },
-      });
-    triggers = { views: () => [], githubTriggers: () => [], stop: () => {} };
-
-    // github トリガー（5.5.2・D-40）：中継の受け口が呼ぶ。トリガーは読み直しのたびに作り直すので、そのつど読む
-    const handleGithubWebhook = createGithubWebhookHandler({
-      db,
-      config: () => config,
-      triggers: () => triggers.githubTriggers(),
-      canRun,
-      webhookSecret: () => {
-        try {
-          const stored = readSecret(paths.secrets, GITHUB_WEBHOOK_SECRET_ID);
-          return stored?.kind === "static_token" && "token" in stored.value
-            ? stored.value.token
-            : undefined;
-        } catch (error) {
-          logger.error(
-            { err: errorName(error) },
-            "secrets.json を読めないので、GitHub の Webhook を確かめられません",
-          );
-          return undefined;
-        }
-      },
-      logger,
-      onTaskCreated: () => scheduler.kick(),
-    });
-
-    // 5. API
+    // 5. 止める
     let stopPromise: Promise<void> | undefined;
     let resolveStopped: () => void = () => {};
     const stopped = new Promise<void>((r) => {
@@ -630,11 +504,11 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
           stopNotifications();
           relay.stop();
           triggers.stop();
-          await scheduler.stop(
+          await scheduler?.stop(
             options.stopTimeoutMs === undefined ? {} : { timeoutMs: options.stopTimeoutMs },
           );
           // 5.12：制御サーバーが起こしたホストの道具も止める（HT-5）
-          await hostTools.stopAll();
+          await hostTools?.stopAll();
           // 5.17：会話の SSE のつなぎを閉じてから、API のサーバーを閉じる
           conversations?.close();
           await closeApiServer(server);
@@ -685,51 +559,75 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       void stop();
     };
 
-    // 設定を読み直す（aicoop reload・設定の画面の保存。actor は監査ログ config.load の者）
+    // 設定を読み直す（aicoop reload・設定の画面の保存・修理モードの画面。actor は監査ログ config.load の者）
     const reloadConfig = (actor: AuditActor): ReturnType<ApiControl["reload"]> => {
       const result = loadConfig(home, { now: now() });
       if (!result.ok) {
+        // D-136 の2：修理モードなら、エラーの一覧を新しくする（修理モードのまま）
+        if (config === undefined) repairIssues = result.issues;
         logger.warn(
           { count: result.issues.length },
-          "設定にエラーがあるので、読み直しませんでした",
+          config === undefined
+            ? "設定にまだエラーがあるので、修理モードのままです"
+            : "設定にエラーがあるので、読み直しませんでした",
         );
         return { ok: false, issues: result.issues };
       }
       const next = result.config;
-      if (next.aicoop.company.id !== config.aicoop.company.id) {
+      const knownId = config?.aicoop.company.id ?? repairCompanyId;
+      if (knownId !== null && next.aicoop.company.id !== knownId) {
         const issue: ConfigIssue = {
           code: "E-013",
           source: "aicoop.yaml",
           path: "company.id",
-          message: `company.id は変えられません（起動したときは ${config.aicoop.company.id}）。もとに戻してください`,
+          message: `company.id は変えられません（起動したときは ${knownId}）。もとに戻してください`,
         };
+        if (config === undefined) repairIssues = [issue];
         logger.warn("company.id が変わっているので、読み直しませんでした");
         return { ok: false, issues: [issue] };
       }
-      if (next.aicoop.daemon.port !== config.aicoop.daemon.port) {
+      const configuredPort = config?.aicoop.daemon.port ?? basics?.port;
+      if (next.aicoop.daemon.port !== configuredPort) {
         logger.warn(
           { port, configured: next.aicoop.daemon.port },
           "daemon.port の変更は、制御サーバーを起動し直すまで効きません",
         );
       }
+      const repairing = config === undefined;
       config = next;
       warnings = result.warnings;
       configLoadedAt = now().toISOString();
+      if (repairing) {
+        // D-137：起動し直さずに、ふつうの起動と同じものを動かし始める
+        try {
+          activate(actor);
+        } catch (error) {
+          config = undefined;
+          throw error;
+        }
+        repairIssues = [];
+        runActive?.();
+        for (const w of warnings) {
+          logger.warn({ code: w.code, source: w.source, path: w.path }, w.message);
+        }
+        logger.info("設定のエラーが直ったので、修理モードを終えて動き始めました（D-137）");
+        return { ok: true, warnings, files: next.fileHashes };
+      }
       relay.refresh();
       appendAudit(db, {
         actor,
         kind: "config.load",
-        subject: config.aicoop.company.id,
-        data: { files: config.fileHashes },
+        subject: next.aicoop.company.id,
+        data: { files: next.fileHashes },
       });
       for (const w of warnings) {
         logger.warn({ code: w.code, source: w.source, path: w.path }, w.message);
       }
       triggers.stop();
-      triggers = buildTriggers();
-      scheduler.kick();
+      if (buildTriggers !== undefined) triggers = buildTriggers();
+      scheduler?.kick();
       logger.info("設定を読み直しました");
-      return { ok: true, warnings, files: config.fileHashes };
+      return { ok: true, warnings, files: next.fileHashes };
     };
 
     // 設定の画面と資格の画面（5.14 の4・5）。署名を待つ変更は、このプロセスのメモリの中だけ
@@ -739,183 +637,502 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       db,
       logger,
       now,
-      companyId: () => config.aicoop.company.id,
+      companyId: () => config?.aicoop.company.id ?? repairCompanyId,
+      // D-136：修理モードでは、エラーが残る変更も書ける
+      repairMode: () => config === undefined,
       validate: (overrides) => loadConfig(home, { now: now(), overrides }),
       reload: (actor) => reloadConfig(actor),
     });
-    approvalTargets = { ...approvalTargets, ...settings.targets(), ...options.approvalTargets };
+    // 修理モードの承認の対象は config_change だけ（D-135 の3）。ふつうに動き始めたら、ほかも足す
+    const settingsTargets = settings.targets();
+    approvalTargets =
+      settingsTargets.config_change === undefined
+        ? {}
+        : { config_change: settingsTargets.config_change };
 
-    // 組織（5.15・5.11 の7、D-96〜D-98）：組織図・オーナーのフォーム・CEO の組織の提案と承認の対象 org_change
-    orgService = createOrgService({
-      home,
-      paths,
-      db,
-      logger,
-      now,
-      config: () => config,
-      warnings: () => warnings,
-      validate: (overrides) => loadConfig(home, { now: now(), overrides }),
-      reload: (actor) => reloadConfig(actor),
-      settings,
-      conversations: () => conversations,
-      canRun: (memberId) => canRun(memberId).ok,
-      taskCreated: () => scheduler.kick(),
-    });
-    approvalTargets = {
-      ...approvalTargets,
-      org_change: orgService.target(),
-      ...options.approvalTargets,
+    const shutdown: ApiControl["shutdown"] = (actor, terminateDistro) => {
+      // 止める途中なら、何も変えない（はじめに頼んだものの決め方のまま）
+      if (stopRequested) return { wsl_distro: null };
+      stopRequested = true;
+      const terminate = terminateDistro && distroTerminator.distro !== null;
+      appendAudit(db, {
+        actor,
+        kind: "daemon.stop",
+        subject: "daemon",
+        data: { by: actor, wsl_distro_terminate: terminate },
+      });
+      terminateDistroAfterStop = terminate;
+      // 応答を返し終えてから止め始める
+      setTimeout(() => void stop(), 0);
+      return { wsl_distro: terminate ? distroTerminator.distro : null };
     };
+    const restart: ApiControl["restart"] = (actor, issueLoginToken) => {
+      if (stopRequested) {
+        return {
+          ok: false,
+          reason: "invalid_state",
+          message:
+            "制御サーバーは止まるところです。起動するときは、ランチャーか aicoop start を使ってください",
+        };
+      }
+      if (options.relauncher === undefined) {
+        return {
+          ok: false,
+          reason: "invalid_state",
+          message:
+            "この制御サーバーは、画面から起動し直せない起動のしかたで動いています。aicoop stop のあとで aicoop start してください",
+        };
+      }
+      // D-112：新しい制御サーバーが起動できるかを先に確かめる（エラーがあれば止めない）
+      const next = loadConfig(home, { now: now() });
+      if (!next.ok) return { ok: false, reason: "config_invalid", issues: next.issues };
+      // D-113：パスキーなしのセッションで、パスキーなしの設定のときだけ、新しい制御サーバーで使うトークンを出す
+      const loginToken =
+        issueLoginToken && !next.config.aicoop.approver.local_passkey
+          ? writeRestartLogin(paths.restartLogin, now())
+          : null;
+      stopRequested = true;
+      appendAudit(db, {
+        actor,
+        kind: "daemon.restart",
+        subject: "daemon",
+        data: { by: actor, login_token: loginToken !== null },
+      });
+      relaunchAfterStop = true;
+      // 応答を返し終えてから止め始める
+      setTimeout(() => void stop(), 0);
+      return { ok: true, login_token: loginToken, port: next.config.aicoop.daemon.port };
+    };
+    const shutdownInfo = () => ({ wsl: distroTerminator.wsl, wsl_distro: distroTerminator.distro });
+    const daemonView = () => ({ ...info, config_loaded_at: configLoadedAt });
+    const approverDir = options.approverDir ?? defaultApproverDir();
 
-    // 準備の画面（5.14 の3）。ログインの状態・イメージの進み具合は、このプロセスのメモリの中だけ
-    const baseHost = defaultReadinessHost(now, home);
-    const host: ReadinessHost = {
-      ...baseHost,
-      ...(options.ghCli !== undefined && { gh: options.ghCli }),
-      // D-77・D-89：準備の確認の Claude へのログインは、実行と同じログインの場所を見る
-      claudeLogin: () =>
-        claudeLoginItem({
-          host: options.claudeLogin,
-          claude: findClaudeCommand((command) => baseHost.which(command), homedir()),
-          env: process.env,
-        }),
-      ...options.setup?.host,
-    };
-    const setup = createSetup({
-      home,
-      secretsPath: paths.secrets,
-      host,
-      settings,
-      config: () => config,
-      loginTerminal: options.loginTerminal ?? NO_LOGIN_TERMINAL,
-      images: createImageBuilds({
-        home,
-        platform: host.platform,
-        ...(options.setup?.runImageBuild !== undefined && {
-          runner: options.setup.runImageBuild,
-        }),
+    /**
+     * ふつうに動き始めるものを作る（起動のときと、修理モードで読み直しが通ったとき。D-137）。
+     * 作り終えたら、API の道をふつうのものにする。待ち受けたあとで動かし始めるものは runActive に置く
+     */
+    const activate = (actor: AuditActor): void => {
+      const cfg = (): CompanyConfig => {
+        if (config === undefined) throw new Error("設定が読めていません（修理モード）");
+        return config;
+      };
+      const loadedConfig = cfg();
+      appendAudit(db, {
+        actor,
+        kind: "config.load",
+        subject: loadedConfig.aicoop.company.id,
+        data: { files: loadedConfig.fileHashes },
+      });
+
+      // 8.6：再起動の後始末（箱そのものを壊すのは、実行の側の仕事）
+      const recovery = recoverAfterRestart(db);
+      if (recovery.failed.length + recovery.requeued.length + recovery.endedRuns.length > 0) {
+        logger.warn(
+          { failed: recovery.failed, requeued: recovery.requeued, ended_runs: recovery.endedRuns },
+          "前回の制御サーバーが止まったときに動いていたタスクを片付けました（8.6）",
+        );
+      }
+      // 前の制御サーバーが落ちて残した runtime/<run_id>/（mcp.json のゲートのトークンなど）を消す
+      const staleRuns = removeStaleRuntimeDirs(paths);
+      if (staleRuns.length > 0) {
+        logger.warn(
+          { runs: staleRuns },
+          "残っていた実行のフォルダ（runtime/<run_id>/）を消しました",
+        );
+      }
+
+      const maintenance = () => {
+        try {
+          const result = pruneAuditLog(db, { retentionDays: cfg().aicoop.audit.retention_days });
+          if (result.deleted > 0) {
+            logger.info(
+              { deleted: result.deleted },
+              "保存期間を過ぎた監査ログを消しました（5.10）",
+            );
+          }
+        } catch (error) {
+          logger.error(
+            { err: error },
+            "監査ログの古い行を消せませんでした（aicoop audit verify で確かめてください）",
+          );
+        }
+        try {
+          const result = pruneOldLogs({
+            logsDir: paths.logsDir,
+            runLogsDir: paths.runLogsDir,
+            timezone: cfg().aicoop.timezone,
+            now: now(),
+          });
+          if (result.deleted.length > 0) {
+            logger.info({ count: result.deleted.length }, "30日を過ぎたログを消しました（11.5）");
+          }
+        } catch (error) {
+          logger.error({ err: error }, "古いログを消せませんでした");
+        }
+        // 決まった保留の state/holds/<id>.bin・再送の結果のファイル（state.db の記録は残す）
+        try {
+          pruneResolvedHoldFiles({ db, paths, now, logger });
+        } catch (error) {
+          logger.error({ err: error }, "決まった保留のファイルを消せませんでした");
+        }
+        // 受けた GitHub の Webhook の配達ID（7.2。監査ログと同じ保存期間）
+        try {
+          pruneGithubDeliveries(db, { retentionDays: cfg().aicoop.audit.retention_days });
+        } catch (error) {
+          logger.error({ err: error }, "古い GitHub の配達IDを消せませんでした");
+        }
+      };
+      maintenance();
+      const scheduleMaintenance = () => {
+        maintenanceTimer = timers.setTimeout(() => {
+          maintenance();
+          scheduleMaintenance();
+        }, DAY_MS);
+      };
+
+      // 5.12：ホストの道具。起動したら、道具待ちのタスクを順番待ちに戻す
+      const tools = createHostToolManager({
+        db,
+        paths,
+        config: cfg,
+        logger,
+        now,
+        onRunning: (id) => requeueBlocked(holdDeps, id),
+        ...(options.windowsHost !== undefined && { windows: options.windowsHost }),
+        ...(options.hostToolPollMs !== undefined && { externalPollMs: options.hostToolPollMs }),
+      });
+      hostTools = tools;
+      // SEC-1：その部署のタスクを順番待ちから取り出してから、実行が終わって外すまでを「箱が動いている」とする
+      // （CEO の none は数えない）。そのあいだ、制御サーバーはその部署の作業フォルダを読み書きしない
+      // D-87：社員の記憶の履歴（実行と API で同じものを使い、同じ社員の記録・消す・戻すを1つずつにする）
+      const memoryHistory = new MemoryHistory(paths);
+      const groupBusy = (groupId: string): boolean =>
+        scheduler === undefined ||
+        scheduler.active().some((h) => h.groupId === groupId && h.boxKind !== "none");
+      const env: RunEnvironment = {
+        db,
+        paths,
+        drivers,
+        memoryHistory,
+        claudeLogin: options.claudeLogin,
+        groupBusy,
+        hostTools: tools,
+        logger,
+        now,
+        ...(options.fetch !== undefined && { fetch: options.fetch }),
+        ...(options.ghCli !== undefined && { ghCli: options.ghCli }),
+        // 実行の中で作ったタスク（部長のレビュー・on_hold_resolved）を、すぐ順番待ちに乗せる
+        onTaskCreated: () => scheduler?.kick(),
+        // 5.17：会話のターンの出来事（返事の文・道具・終わり）を、会話と SSE に渡す
+        onChatEvent: (taskId, event) => conversations?.runEvent(taskId, event),
+        // 5.11 の7・D-99：CEO の組織の提案と get_org
+        org: () => orgService,
+        // D-121：CEO が会話のターンで振った仕事を、その会話に出す
+        onTaskAssigned: (sourceTaskId, task) => {
+          conversations?.noticeAssignment(sourceTaskId, task);
+        },
+        // 5.6 の5・6：受け手のタスクが終わったら、依頼票を終える。5.12 の6：道具待ちなら CEO に頼む
+        onTaskFinished: (taskId) => {
+          settleTicketForTask(holdDeps, taskId);
+          handleBlockedTask({ ...holdDeps, hostTools: tools }, taskId);
+          // D-122・D-123：会話から振った仕事なら、結果を会話に出し、すべて終わっていれば CEO を起こす
+          conversations?.syncAssignments();
+        },
+      };
+      // 保留・一時権限（P2）：オーナーの承認の対象・再送・期限
+      const holdDeps: HoldDeps = {
+        db,
+        paths,
+        config: cfg,
+        fetch: options.fetch ?? globalThis.fetch,
         now,
         logger,
-      }),
-    });
-    stopSetup = async () => {
-      await setup.images.stop();
+        onTaskCreated: () => scheduler?.kick(),
+        canRun: (c, memberId) => checkRunnableMember(c, memberId, drivers).ok,
+        groupBusy,
+        ...(options.ghCli !== undefined && { ghCli: options.ghCli }),
+      };
+      const tasks = createTaskScheduler({
+        db,
+        env,
+        startRun: options.startRun,
+        config: cfg,
+        timers,
+        now,
+        logger,
+      });
+      scheduler = tasks;
+
+      const canRun = (memberId: string) => checkRunnableMember(cfg(), memberId, drivers);
+      buildTriggers = (): TriggerSet =>
+        startTriggers({
+          config: cfg(),
+          timers,
+          now,
+          logger,
+          canRun,
+          onCron: (trigger: CronTriggerConfig) => {
+            const check = canRun(trigger.member);
+            if (!check.ok) {
+              logger.warn({ trigger: trigger.id }, check.message);
+              return;
+            }
+            const task = createCronTask(db, cfg(), trigger, check.member);
+            logger.info({ task_id: task.id, trigger: trigger.id }, "cron のタスクを作りました");
+            tasks.kick();
+          },
+        });
+
+      // github トリガー（5.5.2・D-40）：中継の受け口が呼ぶ。トリガーは読み直しのたびに作り直すので、そのつど読む
+      handleGithubWebhook = createGithubWebhookHandler({
+        db,
+        config: cfg,
+        triggers: () => triggers.githubTriggers(),
+        canRun,
+        webhookSecret: () => {
+          try {
+            const stored = readSecret(paths.secrets, GITHUB_WEBHOOK_SECRET_ID);
+            return stored?.kind === "static_token" && "token" in stored.value
+              ? stored.value.token
+              : undefined;
+          } catch (error) {
+            logger.error(
+              { err: errorName(error) },
+              "secrets.json を読めないので、GitHub の Webhook を確かめられません",
+            );
+            return undefined;
+          }
+        },
+        logger,
+        onTaskCreated: () => tasks.kick(),
+      });
+
+      // 組織（5.15・5.11 の7、D-96〜D-98）：組織図・オーナーのフォーム・CEO の組織の提案と承認の対象 org_change
+      const org = createOrgService({
+        home,
+        paths,
+        db,
+        logger,
+        now,
+        config: cfg,
+        warnings: () => warnings,
+        validate: (overrides) => loadConfig(home, { now: now(), overrides }),
+        reload: (by) => reloadConfig(by),
+        settings,
+        conversations: () => conversations,
+        canRun: (memberId) => canRun(memberId).ok,
+        taskCreated: () => tasks.kick(),
+      });
+      orgService = org;
+      // 承認の対象：保留・一時権限（holds/targets.ts）・上流MCPの道具・設定・資格・組織。
+      // options で渡したものが同じ種類なら、そちらを使う
+      approvalTargets = {
+        ...createHoldTargets(holdDeps),
+        // 5.3.5・D-42：説明文が変わった上流MCPの道具
+        tool_pin: createToolPinTarget({ db }),
+        ...settings.targets(),
+        org_change: org.target(),
+        ...options.approvalTargets,
+      };
+
+      // 準備の画面（5.14 の3）。ログインの状態・イメージの進み具合は、このプロセスのメモリの中だけ
+      const baseHost = defaultReadinessHost(now, home);
+      const host: ReadinessHost = {
+        ...baseHost,
+        ...(options.ghCli !== undefined && { gh: options.ghCli }),
+        // D-77・D-89：準備の確認の Claude へのログインは、実行と同じログインの場所を見る
+        claudeLogin: () =>
+          claudeLoginItem({
+            host: options.claudeLogin,
+            claude: findClaudeCommand((command) => baseHost.which(command), homedir()),
+            env: process.env,
+          }),
+        ...options.setup?.host,
+      };
+      const setup = createSetup({
+        home,
+        secretsPath: paths.secrets,
+        host,
+        settings,
+        config: cfg,
+        loginTerminal: options.loginTerminal ?? NO_LOGIN_TERMINAL,
+        images: createImageBuilds({
+          home,
+          platform: host.platform,
+          ...(options.setup?.runImageBuild !== undefined && {
+            runner: options.setup.runImageBuild,
+          }),
+          now,
+          logger,
+        }),
+      });
+      stopSetup = async () => {
+        await setup.images.stop();
+      };
+
+      // 5.17：会話（会話・発言・ターンと、SSE のつなぎ）
+      const conversationService = createConversationService({
+        db,
+        logger,
+        config: cfg,
+        canRun,
+        taskCreated: () => tasks.kick(),
+        handleFor: (taskId) => tasks.handleFor(taskId),
+      });
+      conversations = conversationService;
+
+      const control: ApiControl = {
+        db,
+        paths,
+        logger,
+        token,
+        port: () => port,
+        config: cfg,
+        warnings: () => warnings,
+        daemon: daemonView,
+        runningBoxes: (): RunningBoxView[] =>
+          tasks.active().map((h) => ({
+            group_id: h.groupId,
+            member_id: h.memberId,
+            task_id: h.taskId,
+            run_id: h.runId(),
+            box_kind: h.boxKind,
+            started_at: h.startedAt,
+          })),
+        triggers: (): TriggerView[] => triggers.views(),
+        canRun,
+        taskCreated: () => tasks.kick(),
+        handleFor: (taskId) => tasks.handleFor(taskId),
+        reload: (by) => reloadConfig(by),
+        shutdown,
+        shutdownInfo,
+        restart,
+        approvals,
+        hostTools: tools,
+        memoryHistory,
+        approverDir,
+        settings,
+        setup,
+        relay,
+        conversations: conversationService,
+        org,
+        ...(options.conversationPingMs !== undefined && {
+          conversationPingMs: options.conversationPingMs,
+        }),
+      };
+      const apiApp = createApiApp(control);
+      relay.setDispatcher(
+        async (request, env) => apiApp.fetch(request, env),
+        () => port,
+      );
+      currentApp = apiApp;
+
+      // 待ち受けたあとで動かし始めるもの（6. トリガー・順番待ちなど）
+      runActive = () => {
+        // 中継につなぐ（relay.url と登録がそろっていれば）
+        relay.refresh();
+        triggers.stop();
+        triggers = buildTriggers?.() ?? triggers;
+        tasks.start();
+        tasks.kick();
+        scheduleMaintenance();
+        // D-121〜D-123：会話から振った仕事の状態を3秒ごとに見る（取り消し・起動の失敗・再起動で変わったものも拾う）
+        const syncAssignments = () => {
+          conversationService.syncAssignments();
+          assignmentTimer = timers.setTimeout(syncAssignments, ASSIGNMENT_SYNC_INTERVAL_MS);
+        };
+        syncAssignments();
+        // 保留：送っている途中で落ちたものの後始末と、承認の直後に落ちたものの再送（5.2.6 の2）。
+        // 期限（5.2.6 の5・5.7.3 の3）は、いま1回と、そのあと1分ごとに見る
+        void recoverReplays(holdDeps).catch((error: unknown) =>
+          logger.error({ err: error }, "保留の再送の後始末に失敗しました"),
+        );
+        const checkHoldExpiry = () => {
+          try {
+            expireDue(holdDeps);
+          } catch (error) {
+            logger.error({ err: error }, "保留・一時権限の期限を確かめられませんでした");
+          }
+          // 取り消し・再起動で終わった受け手のタスクの依頼票を終える（5.6 の5・6）
+          try {
+            settleOpenTickets(holdDeps);
+          } catch (error) {
+            logger.error({ err: error }, "依頼票を終えられませんでした");
+          }
+          // CEO の組織の提案の期限（72時間。5.11 の7）
+          try {
+            org.expireOverdue();
+          } catch (error) {
+            logger.error({ err: error }, "組織の提案の期限を確かめられませんでした");
+          }
+          holdTimer = timers.setTimeout(checkHoldExpiry, HOLD_EXPIRY_INTERVAL_MS);
+        };
+        checkHoldExpiry();
+        // PC への通知（5.8 の8の2）：判断待ちと、うまく終わらなかったタスクが増えたら知らせる
+        const notifier = options.desktopNotifier ?? NO_DESKTOP_NOTIFIER;
+        if (notifier.kind !== "none") {
+          const notifications = startDesktopNotifications({
+            db,
+            timers,
+            now,
+            enabled: () => cfg().aicoop.notifications.desktop,
+            notify: (message) => notifier.notify(message),
+            // パスキーは localhost でしか使えないので、127.0.0.1 ではなく localhost（OP-7）
+            url: () => `http://localhost:${port}/app/#/home`,
+            logger,
+          });
+          stopNotifications = () => notifications.stop();
+        }
+      };
     };
 
-    // 5.17：会話（会話・発言・ターンと、SSE のつなぎ）
-    const conversationService = createConversationService({
-      db,
-      logger,
-      config: () => config,
-      canRun,
-      taskCreated: () => scheduler.kick(),
-      handleFor: (taskId) => scheduler.handleFor(taskId),
-    });
-    conversations = conversationService;
-    // D-121〜D-123：会話から振った仕事の状態を3秒ごとに見る（取り消し・起動の失敗・再起動で変わったものも拾う）
-    const syncAssignments = () => {
-      conversationService.syncAssignments();
-      assignmentTimer = timers.setTimeout(syncAssignments, ASSIGNMENT_SYNC_INTERVAL_MS);
-    };
-    syncAssignments();
-    const control: ApiControl = {
-      db,
-      paths,
-      logger,
-      token,
-      port: () => port,
-      config: () => config,
-      warnings: () => warnings,
-      daemon: () => ({ ...info, config_loaded_at: configLoadedAt }),
-      runningBoxes: (): RunningBoxView[] =>
-        scheduler.active().map((h) => ({
-          group_id: h.groupId,
-          member_id: h.memberId,
-          task_id: h.taskId,
-          run_id: h.runId(),
-          box_kind: h.boxKind,
-          started_at: h.startedAt,
-        })),
-      triggers: (): TriggerView[] => triggers.views(),
-      canRun,
-      taskCreated: () => scheduler.kick(),
-      handleFor: (taskId) => scheduler.handleFor(taskId),
-      reload: (actor) => reloadConfig(actor),
-      shutdown(actor, terminateDistro) {
-        // 止める途中なら、何も変えない（はじめに頼んだものの決め方のまま）
-        if (stopRequested) return { wsl_distro: null };
-        stopRequested = true;
-        const terminate = terminateDistro && distroTerminator.distro !== null;
-        appendAudit(db, {
-          actor,
-          kind: "daemon.stop",
-          subject: "daemon",
-          data: { by: actor, wsl_distro_terminate: terminate },
-        });
-        terminateDistroAfterStop = terminate;
-        // 応答を返し終えてから止め始める
-        setTimeout(() => void stop(), 0);
-        return { wsl_distro: terminate ? distroTerminator.distro : null };
-      },
-      shutdownInfo: () => ({ wsl: distroTerminator.wsl, wsl_distro: distroTerminator.distro }),
-      restart(actor, issueLoginToken) {
-        if (stopRequested) {
+    if (config !== undefined) {
+      activate("system");
+    } else {
+      // 修理モードの道（D-135 の3）。中継にはつながない
+      currentApp = createRepairApiApp({
+        db,
+        logger,
+        token,
+        port: () => port,
+        approvals,
+        approverDir,
+        settings,
+        reload: (by) => reloadConfig(by),
+        shutdown,
+        shutdownInfo,
+        restart,
+        company,
+        daemon: daemonView,
+        mode: () => (config === undefined ? "repair" : "normal"),
+        issues: () => repairIssues,
+        fixSecretsPermission: (by) => {
+          const fixed = fixSecretsPermission(paths.secrets);
+          if (!fixed.ok) return fixed;
+          appendAudit(db, {
+            actor: by,
+            kind: "secret.permission",
+            subject: "secrets.json",
+            data: { by, before: fixed.before },
+          });
+          logger.info(
+            { before: fixed.before, by },
+            "secrets.json の権限を 0600 に直しました（D-138）",
+          );
+          const reloaded = reloadConfig(by);
           return {
-            ok: false,
-            reason: "invalid_state",
-            message:
-              "制御サーバーは止まるところです。起動するときは、ランチャーか aicoop start を使ってください",
+            ok: true,
+            mode: reloaded.ok ? "normal" : "repair",
+            issues: reloaded.ok ? [] : reloaded.issues,
           };
-        }
-        if (options.relauncher === undefined) {
-          return {
-            ok: false,
-            reason: "invalid_state",
-            message:
-              "この制御サーバーは、画面から起動し直せない起動のしかたで動いています。aicoop stop のあとで aicoop start してください",
-          };
-        }
-        // D-112：新しい制御サーバーが起動できるかを先に確かめる（修理モードができるまでは、起動できずに止まったままになる）
-        const next = loadConfig(home, { now: now() });
-        if (!next.ok) return { ok: false, reason: "config_invalid", issues: next.issues };
-        // D-113：パスキーなしのセッションで、パスキーなしの設定のときだけ、新しい制御サーバーで使うトークンを出す
-        const loginToken =
-          issueLoginToken && !next.config.aicoop.approver.local_passkey
-            ? writeRestartLogin(paths.restartLogin, now())
-            : null;
-        stopRequested = true;
-        appendAudit(db, {
-          actor,
-          kind: "daemon.restart",
-          subject: "daemon",
-          data: { by: actor, login_token: loginToken !== null },
-        });
-        relaunchAfterStop = true;
-        // 応答を返し終えてから止め始める
-        setTimeout(() => void stop(), 0);
-        return { ok: true, login_token: loginToken, port: next.config.aicoop.daemon.port };
-      },
-      approvals,
-      hostTools,
-      memoryHistory,
-      approverDir: options.approverDir ?? defaultApproverDir(),
-      settings,
-      setup,
-      relay,
-      conversations: conversationService,
-      org: orgService,
-      ...(options.conversationPingMs !== undefined && {
-        conversationPingMs: options.conversationPingMs,
-      }),
-    };
+        },
+      });
+    }
 
-    const apiApp = createApiApp(control);
-    relay.setDispatcher(
-      async (request, env) => apiApp.fetch(request, env),
-      () => port,
-    );
-    server = createApiServer(apiApp);
-    const wanted = options.port ?? config.aicoop.daemon.port;
+    // API の HTTP サーバー。道は、修理モードからふつうに変わることがあるので、要求ごとに今のものを使う
+    server = createApiServer({ fetch: (request, env) => currentApp.fetch(request, env) });
+    const wanted =
+      options.port ?? config?.aicoop.daemon.port ?? basics?.port ?? REPAIR_DEFAULT_PORT;
     try {
       port = await listenApi(server, wanted);
     } catch (error) {
@@ -956,62 +1173,17 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
     writePrivateFile(paths.daemonInfo, `${JSON.stringify(info, null, 2)}\n`);
     undo.push(() => rmSync(paths.daemonInfo, { force: true }));
 
-    // 中継につなぐ（relay.url と登録がそろっていれば）
-    relay.refresh();
-
-    // 6. トリガー・順番待ち
-    triggers = buildTriggers();
-    scheduler.start();
-    scheduler.kick();
-    scheduleMaintenance();
-    // 保留：送っている途中で落ちたものの後始末と、承認の直後に落ちたものの再送（5.2.6 の2）。
-    // 期限（5.2.6 の5・5.7.3 の3）は、いま1回と、そのあと1分ごとに見る
-    void recoverReplays(holdDeps).catch((error: unknown) =>
-      logger.error({ err: error }, "保留の再送の後始末に失敗しました"),
-    );
-    const checkHoldExpiry = () => {
-      try {
-        expireDue(holdDeps);
-      } catch (error) {
-        logger.error({ err: error }, "保留・一時権限の期限を確かめられませんでした");
-      }
-      // 取り消し・再起動で終わった受け手のタスクの依頼票を終える（5.6 の5・6）
-      try {
-        settleOpenTickets(holdDeps);
-      } catch (error) {
-        logger.error({ err: error }, "依頼票を終えられませんでした");
-      }
-      // CEO の組織の提案の期限（72時間。5.11 の7）
-      try {
-        orgService?.expireOverdue();
-      } catch (error) {
-        logger.error({ err: error }, "組織の提案の期限を確かめられませんでした");
-      }
-      holdTimer = timers.setTimeout(checkHoldExpiry, HOLD_EXPIRY_INTERVAL_MS);
-    };
-    checkHoldExpiry();
-    // PC への通知（5.8 の8の2）：判断待ちと、うまく終わらなかったタスクが増えたら知らせる
-    const notifier = options.desktopNotifier ?? NO_DESKTOP_NOTIFIER;
-    if (notifier.kind !== "none") {
-      const notifications = startDesktopNotifications({
-        db,
-        timers,
-        now,
-        enabled: () => config.aicoop.notifications.desktop,
-        notify: (message) => notifier.notify(message),
-        // パスキーは localhost でしか使えないので、127.0.0.1 ではなく localhost（OP-7）
-        url: () => `http://localhost:${port}/app/#/home`,
-        logger,
-      });
-      stopNotifications = () => notifications.stop();
-    }
+    // 6. トリガー・順番待ち・中継・通知（修理モードでは動かさない。D-135 の4）
+    runActive?.();
     if (options.handleSignals) {
       process.on("SIGINT", signalHandler);
       process.on("SIGTERM", signalHandler);
     }
     logger.info(
-      { port, pid: process.pid },
-      `制御サーバーを起動しました（http://127.0.0.1:${port}/）`,
+      { port, pid: process.pid, mode: config === undefined ? "repair" : "normal" },
+      config === undefined
+        ? `制御サーバーを修理モードで起動しました（http://127.0.0.1:${port}/。承認アプリの設定の画面で直してください）`
+        : `制御サーバーを起動しました（http://127.0.0.1:${port}/）`,
     );
 
     return {
@@ -1020,8 +1192,15 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       token,
       stop,
       stopped,
-      approvalTargets,
-      handleGithubWebhook,
+      startMode: config === undefined ? "repair" : "normal",
+      configIssues: startIssues,
+      mode: () => (config === undefined ? "repair" : "normal"),
+      get approvalTargets() {
+        return approvalTargets;
+      },
+      get handleGithubWebhook() {
+        return handleGithubWebhook;
+      },
     };
   } catch (error) {
     cleanup();
@@ -1032,5 +1211,18 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       [],
       error,
     );
+  }
+}
+
+/** 監査ログの最後の `config.load` の対象（会社の ID）。なければ null（D-135 の2） */
+function lastLoadedCompanyId(db: StateDb): string | null {
+  try {
+    const row = db.sqlite
+      .prepare("SELECT subject FROM audit_log WHERE kind = 'config.load' ORDER BY seq DESC LIMIT 1")
+      .get() as { subject?: unknown } | undefined;
+    const subject = row?.subject;
+    return typeof subject === "string" && COMPANY_ID_PATTERN.test(subject) ? subject : null;
+  } catch {
+    return null;
   }
 }

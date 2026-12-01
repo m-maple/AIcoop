@@ -83,8 +83,16 @@ export interface SettingsDeps {
   readonly db: StateDb;
   readonly logger: Logger;
   readonly now: () => Date;
-  /** 動いている daemon の会社 ID（aicoop.yaml の company.id。変更で変えさせない） */
-  companyId(): string;
+  /**
+   * 動いている daemon の会社 ID（aicoop.yaml の company.id。変更で変えさせない）。修理モードで分からなければ
+   * null（確かめない。D-136 の3）
+   */
+  companyId(): string | null;
+  /**
+   * 修理モード（D-136）か。true のあいだは、エラーが残る変更も作れ、書いたあとの読み直しが通らなくても元に戻さない。
+   * なければ false
+   */
+  repairMode?(): boolean;
   /** 変えたファイルを重ねた設定の全体を、daemon の起動・読み直しと同じ条件で検証する（6.10） */
   validate(overrides: ReadonlyMap<string, string>): ConfigResult;
   /** 書いたあとに読み直す（`aicoop reload` と同じ。actor は監査ログ `config.load` の者） */
@@ -222,12 +230,28 @@ export function createSettings(deps: SettingsDeps): Settings {
   const checkOverlay = (
     overrides: ReadonlyMap<string, string>,
   ):
-    | { readonly ok: true; readonly warnings: readonly ConfigIssue[] }
+    | {
+        readonly ok: true;
+        readonly warnings: readonly ConfigIssue[];
+        /** 修理モードで残るエラー（D-136 の1） */
+        readonly errors?: readonly ConfigIssue[];
+      }
     | { readonly ok: false; readonly issues: readonly ConfigIssue[] } => {
     const result = deps.validate(overrides);
-    if (!result.ok) return result;
+    if (!result.ok) {
+      // D-136 の1：修理モードでは、エラーが残っていても書ける（読み直しが通るまで修理モードのまま）
+      if (deps.repairMode?.() === true) {
+        const errors = result.issues.filter((i) => i.code.startsWith("E-"));
+        return {
+          ok: true,
+          warnings: result.issues.filter((i) => !i.code.startsWith("E-")),
+          errors,
+        };
+      }
+      return result;
+    }
     const current = deps.companyId();
-    if (result.config.aicoop.company.id !== current) {
+    if (current !== null && result.config.aicoop.company.id !== current) {
       return {
         ok: false,
         issues: [
@@ -340,7 +364,8 @@ export function createSettings(deps: SettingsDeps): Settings {
         checked.issues,
       );
     }
-    // 3. 書いて、読み直す。読み直せなければ元に戻す
+    // 3. 書いて、読み直す。読み直せなければ元に戻す（修理モードでは戻さない。D-136 の2）
+    const repairing = deps.repairMode?.() === true;
     let written: ReturnType<typeof writeConfigFiles>;
     try {
       written = writeConfigFiles(
@@ -360,7 +385,12 @@ export function createSettings(deps: SettingsDeps): Settings {
       );
     }
     const reloaded = deps.reload(by);
-    if (!reloaded.ok) {
+    if (!reloaded.ok && repairing) {
+      logger.warn(
+        { change_id: p.id, errors: reloaded.issues.length },
+        "修理モードの変更を書きました。まだエラーが残るので、修理モードのままです（D-136）",
+      );
+    } else if (!reloaded.ok) {
       const { failed } = written.restore();
       pending.delete(p.id);
       if (failed.length > 0) {
@@ -587,6 +617,7 @@ export function createSettings(deps: SettingsDeps): Settings {
         id,
         summary,
         warnings: checked.warnings,
+        ...(checked.errors !== undefined && { errors: checked.errors }),
         expires_at: new Date(expiresAt).toISOString(),
       };
     },

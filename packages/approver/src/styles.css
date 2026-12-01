@@ -1808,3 +1808,10 @@ main:not(.main-chat) .turn-bar {
   display: block;
   overflow-x: auto;
 }
+
+/* ---- 修理モード（5.16 の3、D-139） ---- */
+
+.banner-repair {
+  border-color: var(--bad);
+  background: var(--bad-bg);
+}

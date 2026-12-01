@@ -110,6 +110,10 @@ export interface AuditDataMap {
   };
   /** 隔離したファイルのパス（5.4.4） */
   quarantine: { readonly paths: readonly string[] };
+  /** 設定のエラーで、修理モードで起動した（subject は daemon。5.16 の3、D-135） */
+  "daemon.repair": { readonly errors: number; readonly codes: readonly string[] };
+  /** 修理モードの画面から secrets.json の権限を 0600 に直した（subject は secrets.json。D-138） */
+  "secret.permission": { readonly by: string; readonly before: string };
   /** 道具、起動・停止、操作した者 */
   "host_tool.state": {
     readonly tool: string;

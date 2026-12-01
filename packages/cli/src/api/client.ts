@@ -247,6 +247,16 @@ export function apiFailure(error: unknown, home: string): unknown {
         "制御サーバーに認証されませんでした（API トークンが合いません）",
         ["aicoop stop と aicoop start で起動し直してください"],
       );
+    case "repair_mode":
+      // 5.16 の3・D-139：修理モード。直し方を出す
+      return new CliError(
+        EXIT.failure,
+        "設定にエラーがあるので、制御サーバーは修理モードで動いています（AI社員は動いていません）",
+        [
+          "承認アプリの設定の画面（aicoop open）で直すか、設定のファイルを直して aicoop reload してください",
+          "エラーの一覧：aicoop status",
+        ],
+      );
     case "internal":
       return new CliError(EXIT.failure, message ?? "制御サーバーの中でエラーが起きました", [
         `ログを確かめてください：${aicoopPaths(home).logsDir}`,

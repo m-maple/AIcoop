@@ -57,6 +57,8 @@ export type ApiErrorCode =
   | "invalid_state"
   /** 設定にエラーがある（reload・設定の画面の変更） */
   | "config_invalid"
+  /** 設定にエラーがあるので、制御サーバーは修理モードで動いている。この道は使えない（5.16 の3、D-68・D-135） */
+  | "repair_mode"
   /** この PC ではできない（claude・script がない、Windows でイメージを作るなど。準備の画面。SU-） */
   | "unavailable"
   /** 変更を作ったあとで、ファイル・資格が書き換えられた（設定・資格の画面。5.14 の4の4）。何も書いていない */
@@ -164,6 +166,25 @@ export interface StatusResponse {
   readonly ceo: CeoView | null;
   /** ホストの道具（5.12）。host_tools.yaml に登録したものだけ */
   readonly host_tools: readonly HostToolView[];
+  /**
+   * 動き方（5.16 の3、D-135）。`repair` は、設定にエラーがあるので AI 社員を動かさない修理モード
+   * （設定の画面・読み直す・止める・起動し直すだけを受ける）
+   */
+  readonly mode: DaemonMode;
+  /** 修理モードの設定のエラー（6.10 の E-xxx）。ふつうは空 */
+  readonly config_errors: readonly ConfigIssue[];
+}
+
+/** 制御サーバーの動き方（5.16 の3、D-135） */
+export type DaemonMode = "normal" | "repair";
+
+/** `POST /repair/secrets-permission`（D-138）：secrets.json を 0600 にして読み直した結果 */
+export interface RepairSecretsPermissionResponse {
+  readonly ok: true;
+  /** 読み直したあとの動き方（エラーがなくなれば normal） */
+  readonly mode: DaemonMode;
+  /** 残るエラー（normal なら空） */
+  readonly issues: readonly ConfigIssue[];
 }
 
 /** ホストの道具の状態（7.2 の host_tool_state、5.12） */
@@ -1236,6 +1257,11 @@ export interface CreateConfigChangeResponse {
   readonly summary: ConfigChangeSummary;
   /** 検証の警告（6.10 の W-xxx）。そのまま保存できる */
   readonly warnings: readonly ConfigIssue[];
+  /**
+   * 修理モード（D-136）で、保存してもまだ残るエラー（6.10 の E-xxx）。修理モードでは、エラーが残っていても
+   * 保存できる（読み直しが通るまで修理モードのまま）。ふつうは無い
+   */
+  readonly errors?: readonly ConfigIssue[];
   readonly expires_at: string;
 }
 

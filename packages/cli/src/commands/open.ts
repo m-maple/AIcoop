@@ -58,7 +58,7 @@ import {
 import { createPrinter, type Printer } from "../ui/printer.ts";
 import { cleanLine } from "../ui/text.ts";
 import { DEFAULT_COMPANY_NAME, writeScaffold } from "./init.ts";
-import { launchDaemon } from "./start.ts";
+import { launchDaemon, REPAIR_MODE_NOTICE, repairModeLines } from "./start.ts";
 
 const CONFIRM_CODE = /^\d{6}$/;
 /** パスキーなしのログインのトークン（32バイト、base64url。D-61） */
@@ -140,7 +140,22 @@ async function connect(input: CommandInput, ui: Ui): Promise<DaemonClient> {
   const probe = await probeDaemon(ctx, home);
   if (probe.running) return probe.client;
   ui.emit({ event: "progress", message: "制御サーバーを起動しています" });
-  await launchDaemon({ home, ctx, err: ui.progress });
+  await launchDaemon({
+    home,
+    ctx,
+    err: ui.progress,
+    // 5.16 の3・D-139：設定にエラーがあれば、知らせてから修理モードで起こし、ふつうに開く（画面で直せる）
+    onRepair: (issues) => {
+      if (ui.launcher) {
+        ui.emit({
+          event: "progress",
+          message: `${REPAIR_MODE_NOTICE}（エラー ${issues.length} 件）`,
+        });
+      } else {
+        ui.progress.lines([...repairModeLines(issues, ui.progress.style), ""]);
+      }
+    },
+  });
   return DaemonClient.connect(ctx, home);
 }
 

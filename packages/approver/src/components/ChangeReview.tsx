@@ -13,6 +13,7 @@ import type {
   SecretChangeSummary,
 } from "@aicoop/shared/api";
 import { useApp } from "../lib/context.tsx";
+import { useRepair } from "../lib/repair.tsx";
 import { formatDateTime } from "../lib/time.ts";
 import { ApprovalPanel } from "./ApprovalPanel.tsx";
 import { IssueList } from "./IssueList.tsx";
@@ -75,6 +76,8 @@ function DiffView({ path, diff }: { readonly path: string; readonly diff: string
 
 export function ConfigChangeReview(props: ConfigChangeReviewProps) {
   const app = useApp();
+  // D-136：修理モードでは、読み直せなくても元に戻さない
+  const repair = useRepair();
   const { summary } = props;
   const paths = summary.files.map((f) => f.path);
   return (
@@ -117,9 +120,15 @@ export function ConfigChangeReview(props: ConfigChangeReviewProps) {
                 </li>
               ))}
             </ul>
-            <p>
-              動いているタスクは、始まったときの設定のまま最後まで動きます。読み直せなかったら、元に戻します。
-            </p>
+            {repair !== null ? (
+              <p>
+                修理モードです。エラーが残っていても書き、元に戻しません。エラーがすべてなくなれば、動き始めます。
+              </p>
+            ) : (
+              <p>
+                動いているタスクは、始まったときの設定のまま最後まで動きます。読み直せなかったら、元に戻します。
+              </p>
+            )}
           </>
         }
         approveLabel="保存する"
