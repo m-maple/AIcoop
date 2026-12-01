@@ -79,7 +79,7 @@ powershell -ExecutionPolicy Bypass -File \\wsl.localhost\Ubuntu\home\<ユーザ�
 - WSL の中に `aicoop` がなければ、入れ方を出して止まります。何度実行しても同じ状態になります。消すときは `scripts/windows/uninstall.ps1`（WSL の中の `~/.aicoop` は消しません）。
 
 ```sh
-git clone https://github.com/raporapo/AIcoop.git && cd AIcoop
+git clone https://github.com/m-maple/AIcoop.git && cd AIcoop
 pnpm install
 alias aicoop="node $PWD/packages/cli/bin/aicoop.ts"   # または、リポジトリの中で pnpm aicoop <コマンド>
 

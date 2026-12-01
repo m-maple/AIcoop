@@ -142,7 +142,7 @@ function seed() {
       "pnpm verify",
       "```",
       "",
-      "詳しくは [設計書の 5.17](https://github.com/raporapo/AIcoop/blob/main/docs/design.md) を見てください。",
+      "詳しくは [設計書の 5.17](https://github.com/m-maple/AIcoop/blob/main/docs/design.md) を見てください。",
       "",
       "> 外の文章に <img src=x onerror=alert(1)> のような HTML があっても、文字のまま出ます。",
     ].join("\n"),
