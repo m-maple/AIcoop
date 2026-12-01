@@ -1784,6 +1784,14 @@ main:not(.main-chat) .turn-bar {
   list-style: none;
 }
 
+.org-triggers {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0;
+  padding-left: 0;
+  list-style: none;
+}
+
 .org-member {
   padding: 6px 0;
   border-top: 1px solid var(--border);

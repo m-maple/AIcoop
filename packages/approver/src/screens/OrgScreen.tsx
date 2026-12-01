@@ -14,7 +14,7 @@ import type {
   OrgResponse,
   OrgTriggerView,
 } from "@aicoop/shared/api";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
 import { ConfigChangeReview } from "../components/ChangeReview.tsx";
 import { IssueList } from "../components/IssueList.tsx";
@@ -490,8 +490,15 @@ function ChangeCheck({
   change: CreateConfigChangeResponse;
   onSettled: (r: ApprovalAssertResponse | null) => void;
 }) {
+  const ref = useRef<HTMLElement>(null);
+  // 一覧のボタン（トリガーの「止める…」など）から作っても、上に出る確かめが見えるようにする
+  useEffect(() => {
+    // 押したボタンが押せなくなる（busy）などの描き直しのあとで動かす
+    const timer = setTimeout(() => ref.current?.scrollIntoView?.({ block: "start" }), 50);
+    return () => clearTimeout(timer);
+  }, []);
   return (
-    <section className="card org-review" aria-label="変更の確かめ">
+    <section ref={ref} className="card org-review" aria-label="変更の確かめ">
       <h2>変更の確かめ</h2>
       {change.summary.org !== undefined && <OrgSummaryView summary={change.summary.org} />}
       <ConfigChangeReview

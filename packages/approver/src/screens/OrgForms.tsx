@@ -14,7 +14,7 @@ import type {
   OrgResponse,
   OrgRoleView,
 } from "@aicoop/shared/api";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { SafeText } from "../components/text.tsx";
 import {
   draftOf,
@@ -84,8 +84,15 @@ export function FormShell({
   readonly onCancel: () => void;
   readonly children: ReactNode;
 }) {
+  const ref = useRef<HTMLElement>(null);
+  // 下のほう（役職・トリガー）のボタンから開いても、上に出るフォームが見えるようにする
+  useEffect(() => {
+    // 押したボタンが押せなくなる（busy）などの描き直しのあとで動かす
+    const timer = setTimeout(() => ref.current?.scrollIntoView?.({ block: "start" }), 50);
+    return () => clearTimeout(timer);
+  }, []);
   return (
-    <section className="card org-form" aria-label={title}>
+    <section ref={ref} className="card org-form" aria-label={title}>
       <h2>{title}</h2>
       <form
         className="form form-wide"

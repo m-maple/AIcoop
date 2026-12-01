@@ -490,9 +490,12 @@ export function TriggerForm(
             <input value={branch} onChange={(e) => setBranch(e.target.value)} spellCheck={false} />
           </label>
           {vars.length > 0 && (
-            <div className="small" aria-label="使える変数">
-              使える変数（<code>{"{{名前}}"}</code> で書きます。＊
-              は外の人が書いた文章で、背景にだけ書けます）：
+            <fieldset className="small">
+              <legend>使える変数</legend>
+              <p className="muted">
+                <code>{"{{名前}}"}</code> で書きます。＊
+                は外の人が書いた文章で、背景にだけ書けます（目的・完了の条件・スレッドには書けません）。
+              </p>
               <ul>
                 {vars.map((v) => (
                   <li key={v.name}>
@@ -501,7 +504,7 @@ export function TriggerForm(
                   </li>
                 ))}
               </ul>
-            </div>
+            </fieldset>
           )}
         </>
       )}

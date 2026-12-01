@@ -307,7 +307,7 @@ describe("5.15 の7・D-126〜D-134：部長とトリガーのフォーム", () 
     fireEvent.change(within(form).getByLabelText("種類"), { target: { value: "github" } });
     expect(form.textContent).toContain("GitHub のトリガーは動きません");
     fireEvent.click(within(form).getByLabelText("issues.opened"));
-    const vars = within(form).getByLabelText("使える変数");
+    const vars = within(form).getByRole("group", { name: "使える変数" });
     expect(vars.textContent).toContain("{{issue.number}}");
     expect(vars.textContent).toContain("{{issue.body}}＊");
     expect(vars.textContent).toContain("背景にだけ");
