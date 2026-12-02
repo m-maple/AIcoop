@@ -23,6 +23,7 @@ import {
   task,
   USAGE,
 } from "../testing/fixtures.ts";
+import { createMockBackgrounds } from "./mock-backgrounds.ts";
 import {
   decideMockProposal,
   MOCK_ORG_GROUPS,
@@ -49,6 +50,7 @@ export function mockFetch(): typeof fetch {
   const logs = createMockLog();
   // 5.16 の6・D-145〜D-148：端末の画面のスマホの登録・このPCのパスキーの登録・中継
   const pairing = createMockPairing();
+  const backgrounds = createMockBackgrounds();
   /** 作った設定・資格の変更の要約（承認の payload の summary_sha256 のもと） */
   const changes = new Map<string, unknown>();
   const repair = createMockRepair(mode === "repair", changes);
@@ -79,6 +81,9 @@ export function mockFetch(): typeof fetch {
     if (logged !== null) return logged;
     const paired = pairing(method, path);
     if (paired !== null) return paired;
+    // 5.18・D-199：部署の背景
+    const bg = backgrounds(method, path, JSON.parse(String(init?.body ?? "{}")));
+    if (bg !== null) return bg;
     // 5.17・5.8 の10・11：会話
     const chat = mockChatFetch(method, path, url, JSON.parse(String(init?.body ?? "{}")));
     if (chat !== null && mode === "nologin") return withoutLogin(path, await chat);

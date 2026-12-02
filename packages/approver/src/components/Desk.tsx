@@ -5,6 +5,7 @@
  */
 import type { ConversationView, DirectoryMemberView, TaskView } from "@aicoop/shared/api";
 import type { ReactNode } from "react";
+import { useBackgrounds } from "../lib/backgrounds.tsx";
 import { useBoard } from "../lib/board-data.tsx";
 import { findGroup, findMember, targetOf, useChatData } from "../lib/chat-data.tsx";
 import { useApp } from "../lib/context.tsx";
@@ -13,6 +14,7 @@ import { usePending } from "../lib/pending.tsx";
 import { useResource } from "../lib/resource.ts";
 import { hrefOf, type Route, type TalkTarget } from "../lib/router.ts";
 import { type BackgroundId, sceneOf } from "../lib/scene.ts";
+import { BackgroundPicker } from "./BackgroundPicker.tsx";
 import { Icon, type IconName, RunDot } from "./icons.tsx";
 import { SetupHint } from "./SetupHint.tsx";
 import { SafeText } from "./text.tsx";
@@ -50,10 +52,14 @@ export function useCurrentTarget(route: Route): TalkTarget | null {
   return null;
 }
 
-/** D-194：いまの画面の背景の絵（会話なら相手の部署、ほかは社長室） */
+/**
+ * D-194・D-199：いまの画面の背景の絵（会話なら相手の部署、ほかは社長室＝部署 ceo）。
+ * API の割り当て（オーナーの選択 → CEO の割り当て）→ 既定の順
+ */
 export function useScene(route: Route): BackgroundId {
   const chat = useChatData();
-  return sceneOf(useCurrentTarget(route), chat?.directory.data);
+  const assigned = useBackgrounds()?.data?.groups;
+  return sceneOf(useCurrentTarget(route), chat?.directory.data, assigned);
 }
 
 function same(a: TalkTarget | null, b: TalkTarget): boolean {
@@ -483,6 +489,8 @@ export function DetailsPane({ route }: { route: Route }) {
           )}
           <p className="dt-note">役職と部署の上限からの許可です（一時権限は含みません）。</p>
         </Section>
+        {/* D-199 の2：社長室（CEO との会話）の背景は、部署 ceo の背景 */}
+        {m.ceo && <BackgroundPicker groupId={m.group_id} />}
         <Section title="いま動いている仕事">
           <TaskLines tasks={active.filter((t) => t.member_id === m.member_id)} />
         </Section>
@@ -537,6 +545,8 @@ export function DetailsPane({ route }: { route: Route }) {
           ))}
         </ul>
       </Section>
+      {/* D-199 の2：部署の部屋の背景 */}
+      <BackgroundPicker groupId={g.id} />
       <Section title="いま動いている仕事">
         <TaskLines tasks={active.filter((t) => t.group_id === g.id)} />
       </Section>

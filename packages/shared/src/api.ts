@@ -18,6 +18,8 @@ export type { ConfigIssue } from "./config-issue.ts";
 import type { OrgChangeSummary, OrgProposalView } from "./api-org.ts";
 
 export * from "./api-org.ts";
+// 部署の背景（5.18、D-196・D-197）。承認アプリも同じ一覧と既定の決まりを使う
+export * from "./backgrounds.ts";
 
 import type { TriggerKind } from "./scheduler.ts";
 import type { TaskStatus } from "./task-state.ts";

@@ -18,6 +18,7 @@ import {
 } from "@aicoop/shared/api";
 import { useId, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
+import { BackgroundSettings } from "../components/BackgroundSettings.tsx";
 import { ConfigChangeReview } from "../components/ChangeReview.tsx";
 import { IssueList } from "../components/IssueList.tsx";
 import { ServerControlSection } from "../components/StopServer.tsx";
@@ -321,6 +322,7 @@ export function SettingsScreen() {
           onSettled={onSettled}
         />
       )}
+      <BackgroundSettings />
       {/* 5.16 の2・D-67：制御サーバー（PC のブラウザだけ。スマホは中継から 404） */}
       {app.relay === null && <ServerControlSection />}
     </>

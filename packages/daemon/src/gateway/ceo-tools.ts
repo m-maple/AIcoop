@@ -32,6 +32,7 @@ import {
 } from "@aicoop/shared";
 import { desc } from "drizzle-orm";
 import type { Logger } from "pino";
+import type { BackgroundService } from "../backgrounds/service.ts";
 import type { StateDb } from "../db/open.ts";
 import { countPendingOrgProposals, listOrgProposals } from "../db/org-proposals.ts";
 import { tasks } from "../db/schema.ts";
@@ -46,6 +47,7 @@ import {
 import { writeMemoryIndex } from "../memory/store.ts";
 import type { OrgService } from "../org/service.ts";
 import type { AicoopPaths } from "../paths.ts";
+import { setGroupBackgroundTool } from "./background-tools.ts";
 import { getOrgTool, proposeOrgChangeTool } from "./org-tools.ts";
 import { hasUnsafeChar } from "./report-result.ts";
 import type { GatewayTool, GatewayToolResult } from "./server.ts";
@@ -73,6 +75,8 @@ export function ceoToolNamesFor(roleId: string): string[] {
         "get_org",
         "propose_org_change",
         "save_memory",
+        // 5.18 の3・D-198：部署の背景（承認なしで効く。見た目だけ）
+        "set_group_background",
         "start_host_tool",
         "stop_host_tool",
       ]
@@ -108,6 +112,8 @@ export interface CeoToolsContext {
   readonly runId?: () => string | null;
   /** 組織（get_org・propose_org_change。5.11 の7、D-99）。なければ not_allowed */
   readonly org?: () => OrgService | undefined;
+  /** 部署の背景（set_group_background・get_org の backgrounds。5.18、D-198）。なければ not_allowed */
+  readonly backgrounds?: () => BackgroundService | undefined;
   readonly logger?: Logger;
 }
 
@@ -135,6 +141,7 @@ export function ceoTools(ctx: CeoToolsContext): GatewayTool[] {
     getOrgTool(ctx),
     proposeOrgChangeTool(ctx),
     saveMemoryTool(ctx),
+    setGroupBackgroundTool(ctx),
     hostToolTool(ctx, "start"),
     hostToolTool(ctx, "stop"),
   ];

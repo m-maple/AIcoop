@@ -160,6 +160,16 @@ describe("D-99：aicoop init の既定は CEO だけの会社", () => {
     expect(md).toContain("オーナーが承認するまで何も変えません");
   });
 
+  it("5.18 の3・D-198：雛形の ceo.md に、部署を作ったら set_group_background で似合う背景を割り当ててよいと書いてある", async () => {
+    await cli.run(["init"]);
+    const md = readFileSync(join(cli.home, "prompts", "roles", "ceo.md"), "utf8");
+    const line = md
+      .split("\n")
+      .find((l) => l.includes("set_group_background") && l.includes("背景"));
+    expect(line).toBeDefined();
+    expect(line).toContain("部署を作ったら");
+  });
+
   it("D-183：雛形の ceo.md に、部署の require_review（必ず部長を通す）の考え方が書いてある", async () => {
     await cli.run(["init"]);
     const md = readFileSync(join(cli.home, "prompts", "roles", "ceo.md"), "utf8");

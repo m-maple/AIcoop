@@ -8,6 +8,7 @@ import type { TaskView } from "@aicoop/shared/api";
 import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
 import { AskCeoButton, AskedForNote } from "../components/AskCeo.tsx";
+import { BackgroundPicker } from "../components/BackgroundPicker.tsx";
 import { Icon } from "../components/icons.tsx";
 import { PushPanel } from "../components/PushPanel.tsx";
 import { SafeText } from "../components/text.tsx";
@@ -364,6 +365,8 @@ export function HomeScreen() {
   return (
     <div className="home">
       <h1>ホーム</h1>
+      {/* D-199 の2：ホーム・社長室の背景（部署 ceo）。絵を敷く幅の広い PC の画面だけ（D-192） */}
+      {app.wide && <BackgroundPicker groupId="ceo" className="home-background" />}
       <StaleNote since={board.staleSince} />
       {board.errors.map((e) => (
         <LoadFailed key={e.what} error={e.error} what={e.what} />

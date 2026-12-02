@@ -9,6 +9,7 @@
  * 外から来た文章の囲みは、中の文章に終わりの印やそれに似た文字列があっても抜けられないように、
  * 中の文章を無害化してから囲む（`sanitizeExternalText`）。
  */
+import { BACKGROUNDS } from "./backgrounds.ts";
 import type { DenyReason } from "./decision-response.ts";
 import { AICOOP_DECISION_HEADER, HOLD_MESSAGE } from "./decision-response.ts";
 import { matchesGlob } from "./glob.ts";
@@ -263,6 +264,8 @@ const BUILTIN_TOOL_TEXT: Readonly<Record<string, (workDir: string) => string>> =
     "会社の今の形（部署・役職・社員と有効な許可、使えるサービスの操作・スキル、役職の雛形）を読みます。",
   propose_org_change: () =>
     "組織の提案を出します（`reason`・`changes`）。社員の採用・解雇・異動と、部署・役職を作る・変える案です。オーナーが承認するまで、何も変わりません。",
+  set_group_background: () =>
+    `部署に背景の絵（承認アプリに敷く部屋の絵）を割り当てます（\`group\`・\`background\`。背景は ${BACKGROUNDS.map((b) => `\`${b.id}\`（${b.name}）`).join("・")}）。オーナーの承認なしで、すぐ効きます。部署を作ったら、似合う背景を割り当ててかまいません。オーナーが選んだ部署では、あなたの割り当ては保存されますが、オーナーの選択が優先されます。`,
   start_host_tool: () => "ホストの道具を起動します（`name`）。",
   stop_host_tool: () => "ホストの道具を停止します（`name`）。",
   save_memory: () =>
