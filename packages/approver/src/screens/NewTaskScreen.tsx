@@ -4,7 +4,9 @@
  */
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
-import { ErrorBox } from "../components/ui.tsx";
+import { Icon } from "../components/icons.tsx";
+import { BackLink, ErrorBox } from "../components/ui.tsx";
+import { useChatData } from "../lib/chat-data.tsx";
 import { useApp } from "../lib/context.tsx";
 import { toFailure, useResource } from "../lib/resource.ts";
 import { navigate } from "../lib/router.ts";
@@ -115,9 +117,17 @@ export function NewTaskScreen({ from = null }: { readonly from?: string | null }
     setPrefill({ contextDropped: r.contextDropped });
   }, [original.data]);
 
-  const members = new Set<string>();
-  for (const t of status.data?.triggers ?? []) members.add(t.member);
-  for (const b of status.data?.boxes.running ?? []) members.add(b.member_id);
+  // 社員の候補（D-201：探さずに選べるように）。PC は会話の相手の一覧（名前つき）、なければトリガー・箱から
+  const chat = useChatData();
+  const members = new Map<string, string>();
+  for (const m of chat?.directory.data?.members ?? []) {
+    if (!m.ceo) members.set(m.member_id, m.name);
+  }
+  for (const t of status.data?.triggers ?? [])
+    if (!members.has(t.member)) members.set(t.member, "");
+  for (const b of status.data?.boxes.running ?? []) {
+    if (!members.has(b.member_id)) members.set(b.member_id, "");
+  }
 
   const field = (key: keyof TaskFormValues) => (e: { target: { value: string } }) =>
     setV((prev) => ({ ...prev, [key]: e.target.value }));
@@ -148,9 +158,7 @@ export function NewTaskScreen({ from = null }: { readonly from?: string | null }
 
   return (
     <>
-      <p>
-        <a href="#/status">← 稼働状況へ</a>
-      </p>
+      <BackLink href="#/status">稼働状況へ</BackLink>
       <h1>{from === null ? "手動のタスクを作る" : "タスクをやり直す"}</h1>
       {from !== null && prefill !== null && (
         <div className="notice" role="status">
@@ -160,7 +168,7 @@ export function NewTaskScreen({ from = null }: { readonly from?: string | null }
           </p>
           {prefill.contextDropped && (
             <p>
-              <span aria-hidden="true">⚠ </span>
+              <Icon name="alert" className="notice-icon" />
               元のタスクの背景は外から来た文章（メールなど）なので、入れていません。要るなら、確かめてから自分で書いてください。
             </p>
           )}
@@ -172,7 +180,7 @@ export function NewTaskScreen({ from = null }: { readonly from?: string | null }
           title="元のタスクを読み込めませんでした（欄は空のままです）"
         />
       )}
-      <p>
+      <p className="lead">
         社員にタスクを頼み、順番待ちに入れます（トリガーは「手動」、優先度は一番先。5.5.1）。PC の{" "}
         <code>aicoop run</code> と同じです。
       </p>
@@ -188,8 +196,8 @@ export function NewTaskScreen({ from = null }: { readonly from?: string | null }
             required
           />
           <datalist id="member-ids">
-            {[...members].map((m) => (
-              <option key={m} value={m} />
+            {[...members].map(([id, name]) => (
+              <option key={id} value={id} label={name === "" ? undefined : name} />
             ))}
           </datalist>
         </label>
@@ -213,14 +221,20 @@ export function NewTaskScreen({ from = null }: { readonly from?: string | null }
           時間制限（任意。1〜55分。書かなければ設定の既定）
           <input value={v.timeout} onChange={field("timeout")} inputMode="numeric" />
         </label>
-        <button type="submit" className="button-primary" disabled={busy || !app.reachable}>
-          タスクを作る
-        </button>
+        <div className="form-actions">
+          <button type="submit" className="button-primary" disabled={busy || !app.reachable}>
+            タスクを作る
+          </button>
+          <a className="quiet" href="#/status">
+            やめる
+          </a>
+        </div>
       </form>
       {problems.length > 0 && (
         <div className="notice notice-error" role="alert">
           <p>
-            <span aria-hidden="true">✕ </span>入力を直してください：
+            <Icon name="alert" className="notice-icon" />
+            入力を直してください：
           </p>
           <ul>
             {problems.map((p) => (

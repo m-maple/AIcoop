@@ -410,7 +410,7 @@ function Shell({
         ) : route.name === "pair" ? (
           <PairScreen code={route.code} relay={route.relay} />
         ) : route.name === "settings" ? (
-          <SettingsScreen />
+          <SettingsScreen {...(route.file !== undefined && { file: route.file })} />
         ) : (
           <RepairScreen repair={repair} />
         )}
@@ -579,10 +579,11 @@ function Header({ signedIn }: { signedIn: boolean }) {
       {signedIn && (
         <div className="header-session">
           {app.session !== null ? (
-            <span className="muted small">
+            // D-203：押すと端末の画面（スマホの登録・この端末の取り消し）
+            <a className="quiet header-device" href="#/devices" title="端末とスマホの登録">
               ログイン中：
               <strong>{app.session.device?.name ?? "この PC（パスキーなし）"}</strong>
-            </span>
+            </a>
           ) : (
             <span className="muted small">ログインを確かめられていません</span>
           )}
@@ -630,6 +631,8 @@ const NAV_ITEMS: ReadonlyArray<{
   readonly href: string;
   readonly label: string;
   readonly match: readonly Route["name"][];
+  /** PC のブラウザだけ（中継から呼べない道。スマホには出さない。5.14 の6・D-88・D-117・D-201） */
+  readonly pcOnly?: true;
 }> = [
   { href: "#/home", label: "ホーム", match: ["home"] },
   { href: "#/pending", label: "承認待ち", match: ["pending", "hold", "grant", "tool-pin"] },
@@ -642,13 +645,13 @@ const NAV_ITEMS: ReadonlyArray<{
   // 5.8 の10の1：狭い PC の画面とスマホにも会話を出す（スマホは一覧と会話の画面だけ。D-162）
   { href: "#/chat", label: "会話", match: ["chats", "chat", "talk", "office"] },
   // 5.15・D-117：組織（PC のブラウザだけ。中継からは 404）
-  { href: "#/org", label: "組織", match: ["org", "org-proposal"] },
+  { href: "#/org", label: "組織", match: ["org", "org-proposal"], pcOnly: true },
   // 5.14 の3・4・5（PC のブラウザだけ）
-  { href: "#/setup", label: "準備", match: ["setup"] },
-  { href: "#/settings", label: "設定", match: ["settings"] },
-  { href: "#/secrets", label: "資格", match: ["secrets"] },
-  // D-88：社員の記憶（PC のブラウザだけ。読むだけ）
-  { href: "#/memory", label: "記憶", match: ["memory", "memory-member"] },
+  { href: "#/setup", label: "準備", match: ["setup"], pcOnly: true },
+  { href: "#/settings", label: "設定", match: ["settings"], pcOnly: true },
+  { href: "#/secrets", label: "資格", match: ["secrets"], pcOnly: true },
+  // D-88：社員の記憶（PC のブラウザだけ）
+  { href: "#/memory", label: "記憶", match: ["memory", "memory-member"], pcOnly: true },
 ];
 
 function Nav({ route }: { route: Route }) {
@@ -669,8 +672,9 @@ function Nav({ route }: { route: Route }) {
           // 5.8 の4 (8)：CEO がいない（A-4）・動かせないときは「CEO に頼む」を出さない（D-33）
           (item) =>
             (item.href !== "#/ceo" || (board.status.data?.ceo ?? null) !== null) &&
-            // D-162：スマホにも「会話」は出す。「組織」は出さない（中継から 404。D-117）
-            (item.href !== "#/org" || app.relay === null),
+            // D-162：スマホにも「会話」は出す。中継から 404 の道（組織・準備・設定・資格・記憶）は
+            // 出さない（D-117・5.14 の6・D-88。D-201：押しても使えないものを並べない）
+            (item.pcOnly !== true || app.relay === null),
         ).map((item) => {
           const current = item.match.includes(route.name);
           return (
@@ -735,7 +739,7 @@ function RoutedScreen({ route }: { route: Route }) {
     case "memory-member":
       return <MemoryMemberScreen key={route.member} member={route.member} />;
     case "org":
-      return <OrgScreen />;
+      return <OrgScreen {...(route.hire !== undefined && { hire: route.hire })} />;
     case "org-proposal":
       return <OrgProposalScreen key={route.id} id={route.id} />;
     case "ceo":
@@ -751,7 +755,7 @@ function RoutedScreen({ route }: { route: Route }) {
     case "setup":
       return <SetupScreen />;
     case "settings":
-      return <SettingsScreen />;
+      return <SettingsScreen {...(route.file !== undefined && { file: route.file })} />;
     case "secrets":
       return <SecretsScreen />;
     case "pair":

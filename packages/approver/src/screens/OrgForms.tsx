@@ -15,7 +15,9 @@ import type {
   OrgRoleView,
 } from "@aicoop/shared/api";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { Icon } from "../components/icons.tsx";
 import { SafeText } from "../components/text.tsx";
+import { RiskText } from "../components/ui.tsx";
 import {
   draftOf,
   draftUnrestricted,
@@ -26,10 +28,12 @@ import {
   type PermissionDraft,
   permissionItems,
   TAG_LABELS,
+  UNRESTRICTED_TEXT,
 } from "../lib/org.ts";
 
 export type OrgForm =
-  | { readonly kind: "hire" }
+  /** `group`：はじめに選んでおく部署（部署の部屋の「この部署に社員を雇う」。D-203） */
+  | { readonly kind: "hire"; readonly group?: string }
   | { readonly kind: "update"; readonly member: string }
   | { readonly kind: "fire"; readonly member: string }
   | { readonly kind: "group"; readonly group: string | null }
@@ -56,7 +60,8 @@ function Problems({ problems }: { readonly problems: readonly string[] }) {
   return (
     <div className="notice notice-error" role="alert">
       <p>
-        <span aria-hidden="true">✕ </span>入力を直してください：
+        <Icon name="alert" className="notice-icon" />
+        入力を直してください：
       </p>
       <ul>
         {problems.map((p) => (
@@ -92,7 +97,7 @@ export function FormShell({
     return () => clearTimeout(timer);
   }, []);
   return (
-    <section ref={ref} className="card org-form" aria-label={title}>
+    <section ref={ref} className="org-form" aria-label={title}>
       <h2>{title}</h2>
       <form
         className="form form-wide"
@@ -190,13 +195,13 @@ export function PermissionEditor({
               )}
               {draftUnrestricted(d) && (
                 <strong>
-                  <span aria-hidden="true">⚠ </span>制限なし（この操作のすべてに効く）
+                  <RiskText>{UNRESTRICTED_TEXT}</RiskText>
                 </strong>
               )}
             </p>
             <button
               type="button"
-              className="button-small"
+              className="button-small button-quiet quiet-danger"
               onClick={() => onChange(drafts.filter((_, n) => n !== i))}
             >
               この許可を消す
@@ -207,7 +212,7 @@ export function PermissionEditor({
       {catalog.operations.length > 0 && (
         <button
           type="button"
-          className="button-small"
+          className="button-small button-solid"
           onClick={() =>
             onChange([
               ...drafts,
@@ -215,7 +220,8 @@ export function PermissionEditor({
             ])
           }
         >
-          ＋ 許可を足す
+          <Icon name="plus" size={14} />
+          許可を足す
         </button>
       )}
     </fieldset>
@@ -228,6 +234,11 @@ function sameItems(a: readonly OrgPermissionItem[], b: readonly OrgPermissionIte
 
 // ---- 社員 ----
 
+/** D-203：雇える部署（「社員を雇う」の部署の選ぶ欄と同じ。CEO・役員室・守られた部署は入らない） */
+export function hireChoices(org: OrgResponse) {
+  return memberChoices(org).groups;
+}
+
 function memberChoices(org: OrgResponse) {
   return {
     groups: org.groups.filter((g) => !SPECIAL_GROUPS.has(g.id) && !g.protected),
@@ -235,11 +246,21 @@ function memberChoices(org: OrgResponse) {
   };
 }
 
-export function HireForm({ org, busy, onSubmit, onCancel }: OrgFormProps) {
+export function HireForm({
+  org,
+  busy,
+  onSubmit,
+  onCancel,
+  group: initialGroup,
+}: OrgFormProps & { readonly group?: string }) {
   const { groups, roles } = memberChoices(org);
   const [member, setMember] = useState("");
   const [name, setName] = useState("");
-  const [group, setGroup] = useState(groups[0]?.id ?? "");
+  const [group, setGroup] = useState(
+    initialGroup !== undefined && groups.some((g) => g.id === initialGroup)
+      ? initialGroup
+      : (groups[0]?.id ?? ""),
+  );
   const [role, setRole] = useState(roles[0]?.id ?? "");
   const [instructions, setInstructions] = useState("");
   const [intake, setIntake] = useState(false);
@@ -310,7 +331,7 @@ export function HireForm({ org, busy, onSubmit, onCancel }: OrgFormProps) {
         <input type="checkbox" checked={intake} onChange={(e) => setIntake(e.target.checked)} />
         この部署の受け手にする（部署の部屋で宛先のない発言・依頼票を受ける）
       </label>
-      <p className="muted small">部長は「＋ 部長を雇う…」から雇います。</p>
+      <p className="muted small">部長は「部長を雇う…」から雇います。</p>
     </FormShell>
   );
 }
@@ -697,13 +718,13 @@ function ReviewToggle({
       </ul>
       {!hasManager && (
         <p className="notice notice-info small">
-          <span aria-hidden="true">ⓘ </span>
+          <Icon name="info" className="notice-icon" />
           この部署には担当の部長がいないので、オンにしても効きません（依頼はいつも直接受けます）。部長を雇うと効きます。
         </p>
       )}
       {wasOn && !checked && (
         <p className="notice notice-warn small">
-          <span aria-hidden="true">⚠ </span>
+          <Icon name="alert" className="notice-icon" />
           やめると、ほかの部署から社員・スレッドを指定した依頼は、部長が見ずに、その社員へ直接届きます。
         </p>
       )}
@@ -933,7 +954,7 @@ export function DeleteForm({
       {usedBy.length > 0 ? (
         <div className="notice notice-warn">
           <p>
-            <span aria-hidden="true">⚠ </span>
+            <Icon name="alert" className="notice-icon" />
             この{label}は、次から使われているので消せません。先に、使っているほうを変えてください。
           </p>
           <ul>
@@ -953,7 +974,7 @@ export function DeleteForm({
       )}
       {notes.map((n) => (
         <p key={n} className="notice notice-warn">
-          <span aria-hidden="true">⚠ </span>
+          <Icon name="alert" className="notice-icon" />
           <SafeText text={n} />
         </p>
       ))}

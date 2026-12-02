@@ -59,6 +59,8 @@ export interface ApprovalPanelProps {
   readonly buttonText?: { readonly approve: string; readonly reject: string };
   /** 失敗したときの一言（既定「承認できませんでした。」「却下できませんでした。」） */
   readonly failText?: { readonly approve: string; readonly reject: string };
+  /** 決まったあとに、知らせの下に出すもの（次の判断待ちへのリンク。D-203 の1） */
+  readonly afterDone?: ReactNode;
 }
 
 const STEP_TEXT: Readonly<Record<SignStep, string>> = {
@@ -154,6 +156,7 @@ export function ApprovalPanel(props: ApprovalPanelProps) {
           </p>
           <p>いまの状態：{props.statusText(response.subject_status)}</p>
         </div>
+        {props.afterDone}
       </section>
     );
   }

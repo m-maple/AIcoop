@@ -5,9 +5,12 @@
 import type { HoldDetailView } from "@aicoop/shared/api";
 import { useState } from "react";
 import { ApprovalPanel, type Decidable } from "../components/ApprovalPanel.tsx";
+import { Icon } from "../components/icons.tsx";
+import { NextPending } from "../components/NextPending.tsx";
 import { SummarySection } from "../components/Summary.tsx";
 import { SafeText, Untrusted } from "../components/text.tsx";
 import {
+  BackLink,
   Badge,
   DeadlineText,
   LoadFailed,
@@ -50,13 +53,13 @@ function RequestSection({
       <h2 id="request-heading">元のリクエスト全体</h2>
       {required ? (
         <p className="notice notice-warn">
-          <span aria-hidden="true">⚠ </span>
+          <Icon name="alert" className="notice-icon" />
           送る前に、元のリクエストを開いて中身を確かめてください。要約に出ない部分（隠れた宛先・添付・HTML
           など）があるかもしれません（10.2）。開くまで「承認する」は押せません。
         </p>
       ) : (
         <p className="notice notice-info">
-          <span aria-hidden="true">ⓘ </span>
+          <Icon name="info" className="notice-icon" />
           要約に出ない部分があるかもしれません。開いて確かめることをすすめます（10.2）。
         </p>
       )}
@@ -113,7 +116,7 @@ function RequestSection({
         )}
         {request.truncated && (
           <p className="notice notice-warn">
-            <span aria-hidden="true">⚠ </span>
+            <Icon name="alert" className="notice-icon" />
             本文が大きいので、先頭 256 KiB だけを表示しています（全体は{" "}
             {formatBytes(request.body_bytes)}
             ）。残りの部分は、ここでは確かめられません。
@@ -142,9 +145,7 @@ export function HoldScreen({ id }: { readonly id: string }) {
   if (res.data === undefined) {
     return (
       <>
-        <p>
-          <a href="#/pending">← 承認待ちの一覧へ</a>
-        </p>
+        <BackLink href="#/pending">承認待ちの一覧へ</BackLink>
         <h1>保留</h1>
         {res.error !== undefined ? (
           <LoadFailed error={res.error} what="保留" />
@@ -178,9 +179,7 @@ export function HoldScreen({ id }: { readonly id: string }) {
 
   return (
     <>
-      <p>
-        <a href="#/pending">← 承認待ちの一覧へ</a>
-      </p>
+      <BackLink href="#/pending">承認待ちの一覧へ</BackLink>
       <h1>
         保留：{opName}
         {opName !== opId && <span className="muted small">（{opId}）</span>}
@@ -264,7 +263,7 @@ export function HoldScreen({ id }: { readonly id: string }) {
 
       {hold.status === "pending_manager" && (
         <p className="notice notice-info">
-          <span aria-hidden="true">ⓘ </span>
+          <Icon name="info" className="notice-icon" />
           部長のレビュー待ちです。部長が「オーナーに回す」と、ここで承認・却下できるようになります。
         </p>
       )}
@@ -311,6 +310,7 @@ export function HoldScreen({ id }: { readonly id: string }) {
             </p>
           }
           statusText={(s) => statusLabel(HOLD_STATUS_LABELS, s).label}
+          afterDone={<NextPending current={hold.id} />}
           onSettled={() => {
             setDecidedHere(true);
             void res.reload();

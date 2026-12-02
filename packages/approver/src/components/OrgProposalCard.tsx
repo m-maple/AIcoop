@@ -2,8 +2,9 @@
  * 組織の変更の要約（5.15 の3・7の6）と、CEO の組織の提案のカード（5.8 の11の6、D-116）。
  * 会話の画面・組織の画面の提案の詳細・オーナーのフォームの確かめ（D-118）で使い回す。
  *
- * - ⚠ の文（要約の `alerts`）をいちばん上に出す。理由（CEO の書いた文）は外から来うる文章として囲む
- * - 許可の前後は、増える操作 → 変わる操作 → 減る操作の順。制限のない許可・外へ送る操作に ⚠
+ * - 先に確かめること（要約の `alerts`）をいちばん上に出す。理由（CEO の書いた文）は外から来うる文章として囲む
+ * - 許可の前後は、増える操作 → 変わる操作 → 減る操作の順。制限のない許可・外へ送る操作に注意の印
+ * - D-200：注意の印は線のアイコン。要約の文の先頭の「⚠」は表示で外す（署名する要約は変えない）
  * - 指示書・やり方の md の全文は開け閉めで読む（はじめは閉じる）
  * - 承認・却下は `org_change` の今までの流れ（ApprovalPanel）。表示した要約 `{ proposal_id, reason, summary }`
  *   のハッシュを、署名・確定の前に payload と照らす
@@ -15,7 +16,7 @@ import type {
   OrgEffectivePermissionView,
   OrgProposalView,
 } from "@aicoop/shared/api";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { useApp } from "../lib/context.tsx";
 import { statusLabel } from "../lib/labels.ts";
 import {
@@ -28,6 +29,7 @@ import {
   proposalApprovalSummary,
   proposalStatusAt,
   TAG_LABELS,
+  UNRESTRICTED_TEXT,
   weakensField,
 } from "../lib/org.ts";
 import { useNow } from "../lib/polling.ts";
@@ -36,7 +38,7 @@ import { ApprovalPanel } from "./ApprovalPanel.tsx";
 import { IssueList } from "./IssueList.tsx";
 import { Icon } from "./icons.tsx";
 import { SafeText, Untrusted } from "./text.tsx";
-import { DeadlineShort, StatusText, TimeText } from "./ui.tsx";
+import { DeadlineShort, RiskText, StatusText, TimeText, withoutMark } from "./ui.tsx";
 
 function Alerts({ alerts }: { readonly alerts: readonly string[] }) {
   if (alerts.length === 0) return null;
@@ -49,8 +51,8 @@ function Alerts({ alerts }: { readonly alerts: readonly string[] }) {
         {alerts.map((a, i) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: 並びは変わらない
           <li key={i}>
-            {!a.startsWith("⚠") && <span aria-hidden="true">⚠ </span>}
-            <SafeText text={a} />
+            <Icon name="alert" className="notice-icon" />
+            <SafeText text={withoutMark(a)} />
           </li>
         ))}
       </ul>
@@ -85,8 +87,9 @@ function ChangeItem({ item }: { readonly item: OrgChangeSummaryItem }) {
                 <td>
                   {weakensField(f) ? (
                     <strong>
-                      <span aria-hidden="true">⚠ </span>
-                      <SafeText text={fieldValueText(f.key, f.after)} />
+                      <RiskText>
+                        <SafeText text={fieldValueText(f.key, f.after)} />
+                      </RiskText>
                     </strong>
                   ) : (
                     <SafeText text={fieldValueText(f.key, f.after)} />
@@ -134,15 +137,16 @@ function ChangeItem({ item }: { readonly item: OrgChangeSummaryItem }) {
   );
 }
 
-function PermissionLine({ p }: { readonly p: OrgEffectivePermissionView }) {
+export function PermissionLine({ p }: { readonly p: OrgEffectivePermissionView }) {
   const risky = isRiskyPermission(p);
+  const params = effectiveParamsText(p);
   return (
     <>
-      {risky && !p.unrestricted && <span aria-hidden="true">⚠ </span>}
+      {risky && !p.unrestricted && <Icon name="alert" size={14} className="risk-icon risk-lead" />}
       <code>{p.op}</code>
-      {p.mode === "hold" && <span className="badge tone-attention">承認が要る</span>}{" "}
+      {p.mode === "hold" && <span className="tag tag-attention">承認が要る</span>}{" "}
       <span className="small">
-        <SafeText text={effectiveParamsText(p)} />
+        {params === UNRESTRICTED_TEXT ? <RiskText>{params}</RiskText> : <SafeText text={params} />}
       </span>
       {p.tags.length > 0 && (
         <span className="small muted">（{p.tags.map((t) => TAG_LABELS[t] ?? t).join("・")}）</span>
@@ -152,7 +156,7 @@ function PermissionLine({ p }: { readonly p: OrgEffectivePermissionView }) {
   );
 }
 
-/** 組織の変更の要約（⚠ → 変更 → 許可の前後 → 新しい警告） */
+/** 組織の変更の要約（先に確かめること → 変更 → 許可の前後 → 新しい警告） */
 export function OrgSummaryView({
   summary,
   reason,
@@ -272,9 +276,16 @@ export interface OrgProposalCardProps {
   readonly onSettled?: (response: ApprovalAssertResponse | null) => void;
   /** 組織の画面の提案の詳細へのリンクを出すか（会話の中のカード） */
   readonly linkToDetail?: boolean;
+  /** 決まったあとに出すもの（組織の画面の提案の詳細では、次の判断待ち。D-203 の1） */
+  readonly afterDone?: ReactNode;
 }
 
-export function OrgProposalCard({ proposal: p, onSettled, linkToDetail }: OrgProposalCardProps) {
+export function OrgProposalCard({
+  proposal: p,
+  onSettled,
+  linkToDetail,
+  afterDone,
+}: OrgProposalCardProps) {
   const app = useApp();
   const now = useNow(app.now);
   const status = proposalStatusAt(p, now);
@@ -303,7 +314,9 @@ export function OrgProposalCard({ proposal: p, onSettled, linkToDetail }: OrgPro
         {linkToDetail === true && (
           <>
             {" "}
-            <a href={hrefOf({ name: "org-proposal", id: p.id })}>組織の画面で開く</a>
+            <a className="textlink" href={hrefOf({ name: "org-proposal", id: p.id })}>
+              組織の画面で開く
+            </a>
           </>
         )}
       </p>
@@ -330,7 +343,9 @@ export function OrgProposalCard({ proposal: p, onSettled, linkToDetail }: OrgPro
                   {p.summary.alerts.map((a, i) => (
                     // biome-ignore lint/suspicious/noArrayIndexKey: 並びは変わらない
                     <li key={i}>
-                      <SafeText text={a} />
+                      <RiskText>
+                        <SafeText text={withoutMark(a)} />
+                      </RiskText>
                     </li>
                   ))}
                 </ul>
@@ -347,6 +362,7 @@ export function OrgProposalCard({ proposal: p, onSettled, linkToDetail }: OrgPro
             onSettled?.(response);
           }}
           statusText={(s) => RESULT_TEXT[s] ?? s}
+          afterDone={afterDone}
         />
       ) : (
         <p className="notice notice-info">

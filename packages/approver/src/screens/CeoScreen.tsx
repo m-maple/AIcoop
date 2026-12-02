@@ -6,6 +6,7 @@
 import { MAX_CEO_MESSAGE_CHARS } from "@aicoop/shared/api";
 import { type FormEvent, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
+import { Icon } from "../components/icons.tsx";
 import { ErrorBox } from "../components/ui.tsx";
 import { useBoard } from "../lib/board-data.tsx";
 import { useApp } from "../lib/context.tsx";
@@ -73,10 +74,10 @@ export function CeoScreen() {
         <h1>CEO に頼む</h1>
         <div className="notice notice-info" role="status">
           <p>
-            <span aria-hidden="true">ⓘ </span>
+            <Icon name="info" className="notice-icon" />
             CEO がいないので、CEO には頼めません。CEO を置くには、groups.yaml に部署 ceo（box:
-            none）を、roles.yaml に役職 ceo を、members.yaml に CEO を足してください（雛形の「▼
-            [P4]」の部分に例があります）。
+            none）を、roles.yaml に役職 ceo を、members.yaml に CEO を足してください（雛形の [P4]
+            の部分に例があります）。
           </p>
           <p>
             それまでは <a href="#/tasks/new">手動のタスク</a>で、社員に直接頼めます。
@@ -89,12 +90,12 @@ export function CeoScreen() {
   return (
     <>
       <h1>CEO に頼む</h1>
-      <p>
+      <p className="lead">
         CEO（<strong>{status.ceo.name}</strong>）に頼むと、CEO
         が部署に仕事を振り、結果をまとめて報告します。PC の <code>aicoop ceo</code> と同じです。
       </p>
       <p className="notice notice-info">
-        <span aria-hidden="true">ⓘ </span>
+        <Icon name="info" className="notice-icon" />
         CEO は、承認・資格の付与・ルールや設定の変更はできません。それが要るときは、CEO
         の報告に書かれるので、あなたが承認アプリで行ってください。
       </p>
@@ -115,7 +116,8 @@ export function CeoScreen() {
       {problems.length > 0 && (
         <div className="notice notice-error" role="alert">
           <p>
-            <span aria-hidden="true">✕ </span>入力を直してください：
+            <Icon name="alert" className="notice-icon" />
+            入力を直してください：
           </p>
           <ul>
             {problems.map((p) => (

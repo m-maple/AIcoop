@@ -8,6 +8,7 @@
  */
 import { useEffect, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
+import { Icon } from "../components/icons.tsx";
 import { ErrorBox } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
 import { localhostAppUrl, PasskeyFailure, passkeyMessage } from "../lib/passkeys.ts";
@@ -72,7 +73,7 @@ export function LoginScreen({ reason }: { readonly reason: string | null }) {
       <h1>パスキーでログイン</h1>
       {reason !== null && (
         <p className="notice notice-info" role="status">
-          <span aria-hidden="true">ⓘ </span>
+          <Icon name="info" className="notice-icon" />
           {reason}
         </p>
       )}
@@ -83,7 +84,7 @@ export function LoginScreen({ reason }: { readonly reason: string | null }) {
       {wrongHost && (
         <div className="notice notice-warn" role="note">
           <p>
-            <span aria-hidden="true">⚠ </span>
+            <Icon name="alert" className="notice-icon" />
             パスキーは {localhostAppUrl()} でだけ使えます（いまは {window.location.origin}{" "}
             で開いています）。
           </p>
@@ -96,7 +97,7 @@ export function LoginScreen({ reason }: { readonly reason: string | null }) {
       {!supported && (
         <div className="notice notice-error" role="note">
           <p>
-            <span aria-hidden="true">✕ </span>
+            <Icon name="alert" className="notice-icon" />
             このブラウザはパスキー（WebAuthn）に対応していません。最新の
             Chrome・Edge・Safari・Firefox で開いてください。
           </p>
@@ -124,7 +125,7 @@ export function LoginScreen({ reason }: { readonly reason: string | null }) {
       {problem?.kind === "passkey" && (
         <div className="notice notice-error" role="alert">
           <p>
-            <span aria-hidden="true">✕ </span>
+            <Icon name="alert" className="notice-icon" />
             <strong>ログインできませんでした：</strong>
             {problem.message}
           </p>

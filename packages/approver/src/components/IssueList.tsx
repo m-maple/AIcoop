@@ -2,6 +2,7 @@
  * 設定の誤り（6.10 の E-xxx）と警告（W-xxx）の一覧。設定の画面・準備の画面で使う。
  */
 import type { ConfigIssue } from "@aicoop/shared/api";
+import { Icon } from "./icons.tsx";
 import { SafeText } from "./text.tsx";
 
 export function IssueList({
@@ -43,7 +44,7 @@ export function IssueList({
       {errors.length > 0 && (
         <div className="notice notice-error" role="alert">
           <p>
-            <span aria-hidden="true">✕ </span>
+            <Icon name="alert" className="notice-icon" />
             <strong>エラー {errors.length}件</strong>（{errorNote}）
           </p>
           <ul>{errors.map(item)}</ul>
@@ -52,7 +53,7 @@ export function IssueList({
       {warnings.length > 0 && (
         <div className="notice notice-warn" role="status">
           <p>
-            <span aria-hidden="true">⚠ </span>
+            <Icon name="alert" className="notice-icon" />
             <strong>警告 {warnings.length}件</strong>（このまま保存できます）
           </p>
           <ul>{warnings.map(item)}</ul>

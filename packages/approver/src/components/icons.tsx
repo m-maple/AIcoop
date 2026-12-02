@@ -25,7 +25,13 @@ export type IconName =
   | "stop"
   | "task"
   | "busy"
-  | "chat";
+  | "chat"
+  | "back"
+  | "phone"
+  | "file"
+  | "refresh"
+  | "play"
+  | "external";
 
 const PATHS: Readonly<Record<IconName, ReactNode>> = {
   home: (
@@ -107,6 +113,25 @@ const PATHS: Readonly<Record<IconName, ReactNode>> = {
   busy: <path d="M8 2.5a5.5 5.5 0 1 1-5.5 5.5" />,
   chat: (
     <path d="M3 4a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 2.5V11H4a1 1 0 0 1-1-1Z" />
+  ),
+  // D-200・D-201：戻る（← の代わり）・スマホ・ファイル・読み直す・始める・外へ
+  back: <path d="m10 4-4 4 4 4" />,
+  phone: (
+    <>
+      <rect x="4.5" y="1.5" width="7" height="13" rx="1.5" />
+      <path d="M7.25 12.25h1.5" />
+    </>
+  ),
+  file: (
+    <>
+      <path d="M4 2.5h5l3 3v8H4z" />
+      <path d="M9 2.5v3h3" />
+    </>
+  ),
+  refresh: <path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v2.5h-2.5" />,
+  play: <path d="M5 3.5v9l7-4.5z" />,
+  external: (
+    <path d="M9.5 2.5h4v4M13.5 2.5 8 8M11.5 9.5v3a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1h3" />
   ),
 };
 

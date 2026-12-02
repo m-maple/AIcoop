@@ -211,7 +211,21 @@ export function mockFetch(): typeof fetch {
           ],
         });
       case "GET /status":
-        return json(200, status({ ceo: { member_id: "ceo", name: "CEO AI" } }));
+        return json(
+          200,
+          status({
+            ceo: { member_id: "ceo", name: "CEO AI" },
+            // D-203：設定の画面のいちばん上の警告と、そのファイルを開くボタンの見本
+            warnings: [
+              {
+                code: "W-002",
+                message: "開発部は web.read で外のページを読めます（持ち出しに気をつけてください）",
+                source: "groups.yaml",
+                path: "groups.dev.ceiling.0",
+              },
+            ],
+          }),
+        );
       // 5.8 の4 (8) CEO に頼む
       case "POST /ceo/messages": {
         const body = JSON.parse(String(init?.body ?? "{}")) as { message?: string };

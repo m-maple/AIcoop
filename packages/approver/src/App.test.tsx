@@ -108,4 +108,48 @@ describe("承認アプリの外枠（5.8）", () => {
     expect(screen.getByText("その道はありません")).toBeTruthy();
     expect(NOW).toBeGreaterThan(0);
   });
+
+  test("D-203：上の帯の「ログイン中」を押すと、端末の画面（スマホを登録する）", async () => {
+    renderApp({ routes: PENDING });
+    const link = await screen.findByRole("link", { name: /ログイン中：/ });
+    expect(link.getAttribute("href")).toBe("#/devices");
+    expect(link.textContent).toContain("自宅のPC（Edge）");
+  });
+
+  test("D-201・D-203：スマホ（中継）の上のナビゲーションに、中継から使えない画面（組織・準備・設定・資格・記憶）を出さない", async () => {
+    const api = createFakeApi(PENDING);
+    renderApp({
+      api,
+      relay: {
+        fetch: api.fetch,
+        paired: () => true,
+        beginPairing: () => {},
+        onPaired: () => () => {},
+        subscribePush: async () => {},
+        forget: () => {},
+      },
+    });
+    const nav = await screen.findByRole("navigation", { name: "画面" });
+    const names = within(nav)
+      .getAllByRole("link")
+      .map((a) => a.getAttribute("href"));
+    for (const pcOnly of ["#/org", "#/setup", "#/settings", "#/secrets", "#/memory"]) {
+      expect(names, pcOnly).not.toContain(pcOnly);
+    }
+    // 中継から使える画面は出す
+    for (const shown of ["#/home", "#/pending", "#/status", "#/chat", "#/devices"]) {
+      expect(names, shown).toContain(shown);
+    }
+  });
+
+  test("PC のブラウザの狭い画面には、準備・設定・資格・記憶・組織を出す", async () => {
+    renderApp({ routes: PENDING });
+    const nav = await screen.findByRole("navigation", { name: "画面" });
+    const names = within(nav)
+      .getAllByRole("link")
+      .map((a) => a.getAttribute("href"));
+    for (const href of ["#/org", "#/setup", "#/settings", "#/secrets", "#/memory"]) {
+      expect(names, href).toContain(href);
+    }
+  });
 });

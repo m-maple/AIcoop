@@ -8,6 +8,9 @@
  * - PC のブラウザだけ（5.14 の6。daemon は Bearer・中継からは受けない）
  * - 一覧に出ないファイル（secrets.json・state.db など）は、この画面では開けない。新しいファイルのパスも、
  *   daemon と同じパターン（CONFIG_FILE_PATH_PATTERN）で確かめてから送る
+ * - D-203：いちばん上に、いまの設定の警告と、そのファイルを開くボタン。`#/settings?file=<パス>` で開くと、
+ *   そのファイルを開いた状態にする（一覧にあるファイルだけ。道の値の形はルーターが確かめる）
+ * - D-201：ファイルは行の一覧。幅の広い画面では、開いたファイルの編集を一覧の右に並べる
  */
 import {
   type ApprovalAssertResponse,
@@ -16,11 +19,12 @@ import {
   type CreateConfigChangeResponse,
   UNDELETABLE_CONFIG_FILES,
 } from "@aicoop/shared/api";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
 import { BackgroundSettings } from "../components/BackgroundSettings.tsx";
 import { ConfigChangeReview } from "../components/ChangeReview.tsx";
 import { IssueList } from "../components/IssueList.tsx";
+import { Icon } from "../components/icons.tsx";
 import { ServerControlSection } from "../components/StopServer.tsx";
 import { SafeText } from "../components/text.tsx";
 import { ErrorBox, LoadFailed, Loading, TimeText } from "../components/ui.tsx";
@@ -45,11 +49,14 @@ type Check =
   | { readonly kind: "failed"; readonly error: ApiFailure }
   | { readonly kind: "change"; readonly change: CreateConfigChangeResponse };
 
-export function SettingsScreen() {
+export function SettingsScreen({ file }: { readonly file?: string }) {
   const app = useApp();
   const repair = useRepair();
   const recheck = useRepairRecheck();
   const files = useResource(() => app.api.listConfigFiles(), { key: "config-files", poll: false });
+  // D-203：いまの設定の警告（読めなければ出さない。修理モードのエラーは上の欄で出す）
+  const status = useResource(() => app.api.status(), { key: "settings:status", poll: false });
+  const warnings = status.data?.warnings ?? [];
   const [editing, setEditing] = useState<Editing | null>(null);
   const [opening, setOpening] = useState<{ path: string; error: ApiFailure | null } | null>(null);
   const [check, setCheck] = useState<Check>({ kind: "none" });
@@ -72,6 +79,17 @@ export function SettingsScreen() {
       setOpening({ path, error: toFailure(e) });
     }
   };
+
+  // D-203：道で指定されたファイルを、一覧を読めたら1回だけ開く（一覧にないものは開かない・作り始めない）
+  const openedFromRoute = useRef<string | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 道の値と一覧が変わったときだけ開く
+  useEffect(() => {
+    if (file === undefined || files.data === undefined || openedFromRoute.current === file) return;
+    openedFromRoute.current = file;
+    if (files.data.files.some((f) => f.path === file)) void open(file);
+  }, [file, files.data]);
+  const listed = (path: string | undefined): path is string =>
+    path !== undefined && (files.data?.files.some((f) => f.path === path) ?? false);
 
   const startNew = () => {
     const path = newPath.trim();
@@ -145,7 +163,7 @@ export function SettingsScreen() {
       {repair !== null && (
         <>
           <p className="notice notice-warn">
-            <span aria-hidden="true">⚠ </span>
+            <Icon name="alert" className="notice-icon" />
             修理モードです。エラーが残っていても保存できます（エラーがすべてなくなるまで、AI
             社員は動きません）。保存して読み直しが通ったら、起動し直さずに動き始めます。
           </p>
@@ -156,7 +174,7 @@ export function SettingsScreen() {
           />
         </>
       )}
-      <p>
+      <p className="lead">
         設定のファイル（<code>~/.aicoop</code> の yaml、<code>prompts/</code> の md、
         <code>skills/</code> のスキル、ComfyUI のプリセット）を書き換え・作り・消します。
         保存の前に設定の全体を確かめ、差分を見てから、
@@ -164,149 +182,206 @@ export function SettingsScreen() {
         <code>aicoop reload</code> と同じ）。
       </p>
 
-      <section aria-labelledby="files-heading">
-        <h2 id="files-heading">ファイル</h2>
-        {files.data === undefined ? (
-          files.error !== undefined ? (
-            <LoadFailed error={files.error} what="設定のファイルの一覧" />
-          ) : (
-            <Loading what="設定のファイルの一覧" />
-          )
-        ) : (
-          <table className="table">
-            <thead>
-              <tr>
-                <th scope="col">ファイル</th>
-                <th scope="col">大きさ</th>
-                <th scope="col">更新</th>
-              </tr>
-            </thead>
-            <tbody>
-              {files.data.files.map((f) => (
-                <tr key={f.path} aria-current={editing?.path === f.path ? "true" : undefined}>
-                  <td>
-                    <button type="button" className="link-button" onClick={() => void open(f.path)}>
-                      {f.path}
-                    </button>
-                  </td>
-                  <td>{formatBytes(f.size)}</td>
-                  <td>
-                    <TimeText iso={f.modified_at} />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-        <div className="field">
-          <label htmlFor={newPathId}>新しいファイルのパス</label>
-          <input
-            id={newPathId}
-            type="text"
-            value={newPath}
-            placeholder="例：prompts/members/dev-implementer.md"
-            spellCheck={false}
-            autoComplete="off"
-            onChange={(e) => setNewPath(e.target.value)}
-          />
-          <button type="button" onClick={startNew}>
-            新しいファイルを作る
-          </button>
-          {newPathError !== null && (
-            <p className="notice notice-error" role="alert">
-              {newPathError}
-            </p>
-          )}
-        </div>
-      </section>
-
-      {opening !== null &&
-        (opening.error === null ? (
-          <Loading what={`${opening.path} の中身`} />
-        ) : (
-          <ErrorBox error={opening.error} title={`${opening.path} を開けませんでした`} />
-        ))}
-
-      {editing !== null && (
-        <section aria-labelledby="editor-heading">
-          <h2 id="editor-heading">
-            <code>
-              <SafeText text={editing.path} />
-            </code>
-            {editing.base === null && <span className="muted">（新しいファイル）</span>}
-          </h2>
-          <label htmlFor={editorId}>{editing.path} の中身</label>
-          <textarea
-            id={editorId}
-            className="editor"
-            value={editing.draft}
-            rows={20}
-            spellCheck={false}
-            readOnly={locked}
-            onChange={(e) => {
-              setEditing({ ...editing, draft: e.target.value });
-              setCheck({ kind: "none" });
-            }}
-          />
-          <div className="actions">
-            <button
-              type="button"
-              className="button-primary"
-              disabled={!changed || locked}
-              onClick={() => void runCheck()}
-            >
-              確かめる
-            </button>
-            {editing.base !== null &&
-              !UNDELETABLE_CONFIG_FILES.includes(editing.path) &&
-              check.kind !== "change" && (
-                <button
-                  type="button"
-                  className="button-danger"
-                  disabled={changed || locked}
-                  title={changed ? "編集を戻してから消してください" : undefined}
-                  onClick={() => void runDelete()}
-                >
-                  このファイルを消す変更を作る
-                </button>
-              )}
-            {check.kind === "change" && !saved && (
-              <button
-                type="button"
-                onClick={() => setCheck({ kind: "none" })}
-                title="この変更は使わずに、編集に戻ります（作った変更は10分で消えます）"
-              >
-                編集に戻る
-              </button>
-            )}
-          </div>
-          {editing.base !== null && UNDELETABLE_CONFIG_FILES.includes(editing.path) && (
-            <p className="muted small">このファイルは必須のファイルなので消せません（6.1）。</p>
-          )}
-          {check.kind === "checking" && (
-            <p className="muted" role="status">
-              設定の全体を確かめています…
-            </p>
-          )}
-          {check.kind === "invalid" && (
-            <>
-              <p className="notice notice-error">
-                <span aria-hidden="true">✕ </span>
-                {check.message}
-              </p>
-              <IssueList issues={check.issues} />
-            </>
-          )}
-          {check.kind === "failed" && (
-            <ErrorBox error={check.error} title="確かめられませんでした" />
-          )}
+      {warnings.length > 0 && (
+        <section aria-labelledby="config-warnings-heading" className="section section-first">
+          <h2 id="config-warnings-heading">いまの設定の警告（{warnings.length}件）</h2>
+          <ul className="rows">
+            {warnings.map((w, i) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: 並びは変わらない
+              <li key={i}>
+                <div className="row">
+                  <span className="row-kind row-warn">{w.code}</span>
+                  <span className="row-main">
+                    <span className="row-title">
+                      <SafeText text={w.message} />
+                    </span>
+                    {w.source !== undefined && (
+                      <span className="row-sub mono">
+                        <SafeText text={w.source} />
+                        {w.path !== undefined && w.path !== "" && (
+                          <>
+                            （<SafeText text={w.path} />）
+                          </>
+                        )}
+                      </span>
+                    )}
+                  </span>
+                  <span className="row-end">
+                    {listed(w.source) && (
+                      <button
+                        type="button"
+                        className="button-small button-solid"
+                        aria-label={`${w.source} を開く`}
+                        onClick={() => void open(w.source as string)}
+                      >
+                        <Icon name="file" size={14} />
+                        開く
+                      </button>
+                    )}
+                  </span>
+                  <span />
+                </div>
+              </li>
+            ))}
+          </ul>
         </section>
       )}
+
+      <div className={editing !== null ? "settings-layout has-editor" : "settings-layout"}>
+        <section aria-labelledby="files-heading" className="settings-files">
+          <h2 id="files-heading">ファイル</h2>
+          {files.data === undefined ? (
+            files.error !== undefined ? (
+              <LoadFailed error={files.error} what="設定のファイルの一覧" />
+            ) : (
+              <Loading what="設定のファイルの一覧" />
+            )
+          ) : (
+            <ul className="file-list">
+              {files.data.files.map((f) => (
+                <li key={f.path}>
+                  <button
+                    type="button"
+                    className="file-item"
+                    aria-label={f.path}
+                    aria-current={editing?.path === f.path ? "true" : undefined}
+                    onClick={() => void open(f.path)}
+                  >
+                    <span className="file-path mono">{f.path}</span>
+                    <span className="file-meta">
+                      {formatBytes(f.size)}・<TimeText iso={f.modified_at} />
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="field new-file">
+            <label htmlFor={newPathId}>新しいファイルのパス</label>
+            <div className="input-row">
+              <input
+                id={newPathId}
+                type="text"
+                value={newPath}
+                placeholder="例：prompts/members/dev-implementer.md"
+                spellCheck={false}
+                autoComplete="off"
+                onChange={(e) => setNewPath(e.target.value)}
+              />
+              <button type="button" className="button-solid" onClick={startNew}>
+                新しいファイルを作る
+              </button>
+            </div>
+            {newPathError !== null && (
+              <p className="notice notice-error" role="alert">
+                {newPathError}
+              </p>
+            )}
+          </div>
+        </section>
+        <div className="settings-editor">
+          {opening !== null &&
+            (opening.error === null ? (
+              <Loading what={`${opening.path} の中身`} />
+            ) : (
+              <ErrorBox error={opening.error} title={`${opening.path} を開けませんでした`} />
+            ))}
+
+          {editing !== null && (
+            <section aria-labelledby="editor-heading">
+              <h2 id="editor-heading">
+                <code>
+                  <SafeText text={editing.path} />
+                </code>
+                {editing.base === null && <span className="muted">（新しいファイル）</span>}
+              </h2>
+              <label htmlFor={editorId}>{editing.path} の中身</label>
+              <textarea
+                id={editorId}
+                className="editor"
+                value={editing.draft}
+                rows={20}
+                spellCheck={false}
+                readOnly={locked}
+                onChange={(e) => {
+                  setEditing({ ...editing, draft: e.target.value });
+                  setCheck({ kind: "none" });
+                }}
+              />
+              <div className="actions">
+                <button
+                  type="button"
+                  className="button-primary"
+                  disabled={!changed || locked}
+                  onClick={() => void runCheck()}
+                >
+                  確かめる
+                </button>
+                {editing !== null && check.kind !== "change" && (
+                  <button
+                    type="button"
+                    className="button-quiet"
+                    disabled={check.kind === "checking"}
+                    onClick={() => {
+                      setEditing(null);
+                      setCheck({ kind: "none" });
+                    }}
+                  >
+                    閉じる
+                  </button>
+                )}
+                {editing.base !== null &&
+                  !UNDELETABLE_CONFIG_FILES.includes(editing.path) &&
+                  check.kind !== "change" && (
+                    <button
+                      type="button"
+                      className="button-quiet quiet-danger"
+                      disabled={changed || locked}
+                      title={changed ? "編集を戻してから消してください" : undefined}
+                      onClick={() => void runDelete()}
+                    >
+                      このファイルを消す変更を作る
+                    </button>
+                  )}
+                {check.kind === "change" && !saved && (
+                  <button
+                    type="button"
+                    onClick={() => setCheck({ kind: "none" })}
+                    title="この変更は使わずに、編集に戻ります（作った変更は10分で消えます）"
+                  >
+                    編集に戻る
+                  </button>
+                )}
+              </div>
+              {editing.base !== null && UNDELETABLE_CONFIG_FILES.includes(editing.path) && (
+                <p className="muted small">このファイルは必須のファイルなので消せません（6.1）。</p>
+              )}
+              {check.kind === "checking" && (
+                <p className="muted" role="status">
+                  設定の全体を確かめています…
+                </p>
+              )}
+              {check.kind === "invalid" && (
+                <>
+                  <p className="notice notice-error">
+                    <Icon name="alert" className="notice-icon" />
+                    {check.message}
+                  </p>
+                  <IssueList issues={check.issues} />
+                </>
+              )}
+              {check.kind === "failed" && (
+                <ErrorBox error={check.error} title="確かめられませんでした" />
+              )}
+            </section>
+          )}
+        </div>
+      </div>
 
       {check.kind === "change" && (check.change.errors?.length ?? 0) > 0 && (
         <div className="notice notice-warn" role="status">
           <p>
-            <span aria-hidden="true">⚠ </span>
+            <Icon name="alert" className="notice-icon" />
             保存しても、まだエラーが残ります（修理モードのままです）。
           </p>
           <IssueList issues={check.change.errors ?? []} errorNote="保存したあとも残ります" />

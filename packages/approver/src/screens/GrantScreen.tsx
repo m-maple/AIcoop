@@ -4,9 +4,19 @@
  */
 import { useState } from "react";
 import { ApprovalPanel, type Decidable } from "../components/ApprovalPanel.tsx";
+import { Icon } from "../components/icons.tsx";
+import { NextPending } from "../components/NextPending.tsx";
 import { SummarySection } from "../components/Summary.tsx";
 import { SafeText } from "../components/text.tsx";
-import { Badge, LoadFailed, Loading, StaleNote, TimeText } from "../components/ui.tsx";
+import {
+  BackLink,
+  Badge,
+  LoadFailed,
+  Loading,
+  RiskText,
+  StaleNote,
+  TimeText,
+} from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
 import { GRANT_MODE_TEXT, grantParamsText } from "../lib/grant.ts";
 import { deciderLabel, GRANT_STATUS_LABELS, statusLabel } from "../lib/labels.ts";
@@ -17,11 +27,7 @@ export function GrantScreen({ id }: { readonly id: string }) {
   const app = useApp();
   const res = useResource(() => app.api.listGrants(), { key: `grants-all:${id}` });
   const [decidedHere, setDecidedHere] = useState(false);
-  const back = (
-    <p>
-      <a href="#/pending">← 承認待ちの一覧へ</a>
-    </p>
-  );
+  const back = <BackLink href="#/pending">承認待ちの一覧へ</BackLink>;
 
   if (res.data === undefined) {
     return (
@@ -77,7 +83,7 @@ export function GrantScreen({ id }: { readonly id: string }) {
 
       {params === null && (
         <p className="notice notice-warn">
-          <span aria-hidden="true">⚠ </span>
+          <Icon name="alert" className="notice-icon" />
           パラメーターの制限がありません。この操作のすべてに効きます（部署の上限の範囲で）。
         </p>
       )}
@@ -86,7 +92,7 @@ export function GrantScreen({ id }: { readonly id: string }) {
         <SummarySection summary={summary} />
       ) : (
         <p className="notice notice-error">
-          <span aria-hidden="true">✕ </span>
+          <Icon name="alert" className="notice-icon" />
           この申請には、承認アプリに見せる要約がありません。制御サーバー（aicoop）を新しくしてください。
         </p>
       )}
@@ -121,7 +127,7 @@ export function GrantScreen({ id }: { readonly id: string }) {
 
       {grant.status === "pending_manager" && (
         <p className="notice notice-info">
-          <span aria-hidden="true">ⓘ </span>
+          <Icon name="info" className="notice-icon" />
           部長のレビュー待ちです。部長が「オーナーに回す」と、ここで承認・却下できるようになります。
         </p>
       )}
@@ -146,7 +152,7 @@ export function GrantScreen({ id }: { readonly id: string }) {
                   <SafeText text={grant.operation} />
                 </dd>
                 <dt>パラメーター</dt>
-                <dd>{params ?? "⚠ 制限なし（すべてに効く）"}</dd>
+                <dd>{params ?? <RiskText>制限なし（すべてに効く）</RiskText>}</dd>
                 <dt>効き方</dt>
                 <dd>{GRANT_MODE_TEXT[grant.mode] ?? grant.mode}</dd>
               </dl>
@@ -158,6 +164,7 @@ export function GrantScreen({ id }: { readonly id: string }) {
             <p>却下すると、権限は増えません。社員の次の実行に「却下」の結果が届きます。</p>
           }
           statusText={(s) => statusLabel(GRANT_STATUS_LABELS, s).label}
+          afterDone={<NextPending current={grant.id} />}
           onSettled={() => {
             setDecidedHere(true);
             void res.reload();

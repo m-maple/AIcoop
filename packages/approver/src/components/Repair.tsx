@@ -13,6 +13,7 @@ import { useApp } from "../lib/context.tsx";
 import type { RepairState } from "../lib/repair.tsx";
 import { toFailure } from "../lib/resource.ts";
 import { IssueList } from "./IssueList.tsx";
+import { Icon } from "./icons.tsx";
 import { ReloadResult, useReload } from "./RestartServer.tsx";
 import { ErrorBox } from "./ui.tsx";
 
@@ -24,7 +25,7 @@ export function RepairBanner({ repair }: { readonly repair: RepairState }) {
   return (
     <div className="banner banner-repair" role="alert">
       <p>
-        <span aria-hidden="true">⚠ </span>
+        <Icon name="alert" className="notice-icon" />
         <strong>{REPAIR_HEADLINE}</strong>
         制御サーバーは修理モードで動いています（エラー {count} 件）。
         <a href="#/settings">設定の画面で直す</a>
@@ -120,7 +121,7 @@ function FixPermission({ repair }: { readonly repair: RepairState }) {
       {state.kind === "done" && (
         <div className="notice notice-ok" role="status">
           <p>
-            <span aria-hidden="true">✓ </span>
+            <Icon name="check" className="notice-icon" />
             権限を 0600 に直しました。
             {state.result.mode === "normal"
               ? "エラーがなくなったので、動き始めました。"

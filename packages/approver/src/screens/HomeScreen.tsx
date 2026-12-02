@@ -9,8 +9,8 @@ import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
 import { AskCeoButton, AskedForNote } from "../components/AskCeo.tsx";
 import { BackgroundPicker } from "../components/BackgroundPicker.tsx";
-import { Icon } from "../components/icons.tsx";
 import { PushPanel } from "../components/PushPanel.tsx";
+import { Row } from "../components/Row.tsx";
 import { SafeText } from "../components/text.tsx";
 import {
   DeadlineShort,
@@ -75,46 +75,6 @@ const MINE: readonly LaneId[] = ["decide", "act"];
 function clip(text: string, max: number): string {
   const chars = Array.from(text);
   return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : text;
-}
-
-/**
- * ホームの1行：種類・中身（題と補足）・期限・押せるなら「>」（カーソルを当てたときに出す）。
- * `href` があれば行全体を押して詳細を開く。ボタンを持つ行（タスク）は、題だけをリンクにする
- */
-function Row({
-  href,
-  kind,
-  title,
-  sub,
-  end,
-  children,
-}: {
-  readonly href?: string;
-  readonly kind: ReactNode;
-  readonly title: ReactNode;
-  readonly sub?: ReactNode;
-  readonly end?: ReactNode;
-  readonly children?: ReactNode;
-}) {
-  const body = (
-    <>
-      <span className="row-kind">{kind}</span>
-      <span className="row-main">
-        <span className="row-title">{title}</span>
-        {sub !== undefined && <span className="row-sub">{sub}</span>}
-        {children}
-      </span>
-      <span className="row-end">{end}</span>
-      {href !== undefined ? <Icon name="chevron" className="row-chev" /> : <span />}
-    </>
-  );
-  return href !== undefined ? (
-    <a className="row row-link" href={href}>
-      {body}
-    </a>
-  ) : (
-    <div className="row">{body}</div>
-  );
 }
 
 function TaskRow({ task, lane }: { readonly task: TaskView; readonly lane: LaneId }) {
@@ -302,11 +262,12 @@ function Item({ item, lane }: { readonly item: BoardItem; readonly lane: LaneId 
       );
     case "warnings":
       return (
+        // D-203：設定の画面のいちばん上に、警告とそのファイルを開くボタンがある
         <Row
-          href={hrefOf({ name: "status" })}
+          href={hrefOf({ name: "settings" })}
           kind="設定"
           title={<>設定の警告が {item.count} 件あります</>}
-          sub="稼働状況の画面で中身を見て、設定の画面で直してください。"
+          sub="設定の画面で中身を見て、そのファイルを開いて直してください。"
         />
       );
     case "task":

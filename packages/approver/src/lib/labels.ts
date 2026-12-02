@@ -1,6 +1,6 @@
 /**
- * 状態などの日本語の呼び名（11.7）。色だけに頼らないよう、記号も添える（5.8 の4）。
- * 呼び名は CLI（packages/cli/src/ui/labels.ts）とそろえる。
+ * 状態などの日本語の呼び名（11.7）。色だけに頼らないよう、画面では色の点と言葉で出す（5.8 の4、D-200）。
+ * 記号（✓・✕・▶ など）は使わない。呼び名は CLI（packages/cli/src/ui/labels.ts）とそろえる。
  */
 import type {
   ApprovalTargetType,
@@ -14,26 +14,25 @@ import type {
 export type TaskStatus = TaskView["status"];
 export type TriggerKind = TaskView["trigger_kind"];
 
-/** 見た目の調子（CSS のクラス）。意味は記号と文でも伝える */
+/** 見た目の調子（CSS のクラス。点の色）。意味は言葉で伝える（D-200） */
 export type Tone = "ok" | "active" | "wait" | "bad" | "muted" | "attention";
 
 export interface StatusLabel {
   readonly label: string;
-  readonly symbol: string;
   readonly tone: Tone;
 }
 
 export const TASK_STATUS_LABELS: Readonly<Record<TaskStatus, StatusLabel>> = {
-  queued: { label: "順番待ち", symbol: "◷", tone: "muted" },
-  starting: { label: "起動中", symbol: "▶", tone: "active" },
-  running: { label: "実行中", symbol: "▶", tone: "active" },
-  done: { label: "完了", symbol: "✓", tone: "ok" },
-  done_without_report: { label: "報告なしで終了", symbol: "△", tone: "wait" },
-  failed: { label: "失敗", symbol: "✕", tone: "bad" },
-  timeout: { label: "時間切れ", symbol: "✕", tone: "bad" },
-  waiting_limit: { label: "利用枠待ち", symbol: "⏸", tone: "wait" },
-  blocked_host_tool: { label: "道具待ち", symbol: "⏸", tone: "wait" },
-  cancelled: { label: "取り消し", symbol: "−", tone: "muted" },
+  queued: { label: "順番待ち", tone: "muted" },
+  starting: { label: "起動中", tone: "active" },
+  running: { label: "実行中", tone: "active" },
+  done: { label: "完了", tone: "ok" },
+  done_without_report: { label: "報告なしで終了", tone: "wait" },
+  failed: { label: "失敗", tone: "bad" },
+  timeout: { label: "時間切れ", tone: "bad" },
+  waiting_limit: { label: "利用枠待ち", tone: "wait" },
+  blocked_host_tool: { label: "道具待ち", tone: "wait" },
+  cancelled: { label: "取り消し", tone: "muted" },
 };
 
 /** 一覧で選べる順（5.5.3 の図の順） */
@@ -76,37 +75,37 @@ export const TRIGGER_LABELS: Readonly<Record<TriggerKind, string>> = {
 
 /** 依頼票の状態（5.6） */
 export const TICKET_STATUS_LABELS: Readonly<Record<TicketStatus, StatusLabel>> = {
-  pending_review: { label: "部長のレビュー待ち", symbol: "◷", tone: "muted" },
+  pending_review: { label: "部長のレビュー待ち", tone: "muted" },
   // D-185・D-187：部長も受け手もいない部署への依頼票は、CEO が振り先を決める
-  pending_ceo: { label: "CEO が振り先を決めています", symbol: "◷", tone: "muted" },
-  accepted: { label: "受け手が作業中", symbol: "▶", tone: "active" },
-  rejected: { label: "却下", symbol: "✕", tone: "muted" },
-  done: { label: "完了", symbol: "✓", tone: "ok" },
-  failed: { label: "うまく終わらなかった", symbol: "✕", tone: "bad" },
+  pending_ceo: { label: "CEO が振り先を決めています", tone: "muted" },
+  accepted: { label: "受け手が作業中", tone: "active" },
+  rejected: { label: "却下", tone: "muted" },
+  done: { label: "完了", tone: "ok" },
+  failed: { label: "うまく終わらなかった", tone: "bad" },
 };
 
 export const HOLD_STATUS_LABELS: Readonly<Record<HoldStatus, StatusLabel>> = {
-  pending_manager: { label: "部長のレビュー待ち", symbol: "◷", tone: "muted" },
-  pending_owner: { label: "あなたの承認待ち", symbol: "●", tone: "attention" },
-  approved: { label: "承認済み（送るところ）", symbol: "✓", tone: "active" },
-  rejected: { label: "却下", symbol: "✕", tone: "muted" },
-  expired: { label: "期限切れ（却下と同じ）", symbol: "−", tone: "muted" },
-  replayed: { label: "送信済み", symbol: "✓", tone: "ok" },
-  replay_failed: { label: "送信に失敗", symbol: "✕", tone: "bad" },
+  pending_manager: { label: "部長のレビュー待ち", tone: "muted" },
+  pending_owner: { label: "あなたの承認待ち", tone: "attention" },
+  approved: { label: "承認済み（送るところ）", tone: "active" },
+  rejected: { label: "却下", tone: "muted" },
+  expired: { label: "期限切れ（却下と同じ）", tone: "muted" },
+  replayed: { label: "送信済み", tone: "ok" },
+  replay_failed: { label: "送信に失敗", tone: "bad" },
 };
 
 export const GRANT_STATUS_LABELS: Readonly<Record<GrantStatusView, StatusLabel>> = {
-  pending_manager: { label: "部長のレビュー待ち", symbol: "◷", tone: "muted" },
-  pending_owner: { label: "あなたの承認待ち", symbol: "●", tone: "attention" },
-  active: { label: "有効", symbol: "✓", tone: "ok" },
-  rejected: { label: "却下", symbol: "✕", tone: "muted" },
-  expired: { label: "期限切れ", symbol: "−", tone: "muted" },
+  pending_manager: { label: "部長のレビュー待ち", tone: "muted" },
+  pending_owner: { label: "あなたの承認待ち", tone: "attention" },
+  active: { label: "有効", tone: "ok" },
+  rejected: { label: "却下", tone: "muted" },
+  expired: { label: "期限切れ", tone: "muted" },
 };
 
 export const USAGE_LABELS: Readonly<Record<UsageStatus, StatusLabel>> = {
-  allowed: { label: "使える", symbol: "✓", tone: "ok" },
-  allowed_warning: { label: "残り少ない", symbol: "▲", tone: "wait" },
-  rejected: { label: "止まっている（枠に達した）", symbol: "■", tone: "bad" },
+  allowed: { label: "使える", tone: "ok" },
+  allowed_warning: { label: "残り少ない", tone: "wait" },
+  rejected: { label: "止まっている（枠に達した）", tone: "bad" },
 };
 
 export const SUBJECT_TYPE_LABELS: Readonly<Record<ApprovalTargetType, string>> = {
@@ -129,7 +128,6 @@ export function statusLabel<K extends string>(
   return (
     (table as Readonly<Record<string, StatusLabel | undefined>>)[value] ?? {
       label: value,
-      symbol: "?",
       tone: "muted",
     }
   );

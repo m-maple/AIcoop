@@ -5,6 +5,8 @@
  * - オーナーのフォーム（D-118・D-134）：社員・部長・部署・役職・トリガー。`POST /org/changes` で設定の変更を作り、
  *   組織の要約と差分を見て承認する
  * - PC のブラウザだけ（`GET /org` などは中継から 404）。スマホでは API を呼ばずに、そう出す
+ * - 見た目は D-200・D-201：部署は面を重ねないまとまり、社員・提案・トリガーはカーソルで背景の出る行
+ * - D-203：`#/org?hire=<部署ID>` で、その部署を選んだ「社員を雇う」フォームを開く（雇える部署のときだけ）
  */
 import type {
   ApprovalAssertResponse,
@@ -18,18 +20,25 @@ import { useEffect, useRef, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
 import { ConfigChangeReview } from "../components/ChangeReview.tsx";
 import { IssueList } from "../components/IssueList.tsx";
-import { OrgProposalCard, OrgSummaryView } from "../components/OrgProposalCard.tsx";
+import { Icon } from "../components/icons.tsx";
+import { NextPending } from "../components/NextPending.tsx";
+import { OrgProposalCard, OrgSummaryView, PermissionLine } from "../components/OrgProposalCard.tsx";
+import { Row } from "../components/Row.tsx";
 import { SafeText } from "../components/text.tsx";
-import { Badge, ErrorBox, LoadFailed, Loading, TimeText } from "../components/ui.tsx";
+import {
+  DeadlineShort,
+  ErrorBox,
+  LoadFailed,
+  Loading,
+  StatusText,
+  TimeText,
+} from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
 import { statusLabel } from "../lib/labels.ts";
 import {
-  effectiveParamsText,
-  isRiskyPermission,
   PROPOSAL_STATUS_LABELS,
   permissionItemText,
   proposalStatusAt,
-  TAG_LABELS,
   TRIGGER_TYPE_LABELS,
 } from "../lib/org.ts";
 import { usePending } from "../lib/pending.tsx";
@@ -41,6 +50,7 @@ import {
   FireForm,
   GroupForm,
   HireForm,
+  hireChoices,
   type OrgForm,
   RoleForm,
   UpdateMemberForm,
@@ -84,6 +94,7 @@ function MemberRow({
     <li className="org-member">
       <details>
         <summary>
+          <Icon name="chevron" size={14} className="org-member-chev" />
           <strong>
             <SafeText text={m.name} />
           </strong>{" "}
@@ -91,8 +102,13 @@ function MemberRow({
             {m.id}・{role?.name ?? m.role ?? "役職なし"}
             {intake && "・受け手"}
             {m.has_instructions && "・指示書あり"}
-            {m.warnings.length > 0 && `・⚠ 警告 ${m.warnings.length}件`}
           </span>
+          {m.warnings.length > 0 && (
+            <span className="tag tag-warn">
+              <Icon name="alert" size={12} />
+              警告 {m.warnings.length}件
+            </span>
+          )}
         </summary>
         {note !== null && <p className="muted small">{note}</p>}
         {m.kind === "ai" && (
@@ -105,18 +121,7 @@ function MemberRow({
                 {m.permissions.map((p, i) => (
                   // biome-ignore lint/suspicious/noArrayIndexKey: 同じ操作が複数ありうる
                   <li key={i}>
-                    {isRiskyPermission(p) && !p.unrestricted && <span aria-hidden="true">⚠ </span>}
-                    <code>{p.op}</code>
-                    {p.mode === "hold" && <span className="badge tone-attention">承認が要る</span>}{" "}
-                    <span className="small">
-                      <SafeText text={effectiveParamsText(p)} />
-                    </span>
-                    {p.tags.length > 0 && (
-                      <span className="small muted">
-                        （{p.tags.map((t) => TAG_LABELS[t] ?? t).join("・")}）
-                      </span>
-                    )}
-                    {p.source === "grant" && <span className="small muted">・一時権限</span>}
+                    <PermissionLine p={p} />
                   </li>
                 ))}
               </ul>
@@ -131,14 +136,14 @@ function MemberRow({
           <p className="org-actions">
             <button
               type="button"
-              className="button-small"
+              className="button-small button-solid"
               onClick={() => onForm({ kind: "update", member: m.id })}
             >
               {m.role === "manager" ? "名前・担当を変える…" : "変える・異動する…"}
             </button>
             <button
               type="button"
-              className="button-small button-danger"
+              className="button-small button-quiet quiet-danger"
               onClick={() => onForm({ kind: "fire", member: m.id })}
             >
               解雇する…
@@ -155,25 +160,42 @@ function OrgChart({ org, onForm }: { org: OrgResponse; onForm: (f: OrgForm) => v
   const humans = org.members.filter((m) => m.kind === "human");
   return (
     <section className="section" aria-labelledby="org-chart-heading">
-      <h2 id="org-chart-heading">部署と社員</h2>
-      <p className="org-actions">
-        <button type="button" onClick={() => onForm({ kind: "group", group: null })}>
-          ＋ 部署を作る…
-        </button>
-        <button type="button" onClick={() => onForm({ kind: "hire" })}>
-          ＋ 社員を雇う…
-        </button>
-        <button type="button" onClick={() => onForm({ kind: "manager_hire" })}>
-          ＋ 部長を雇う…
-        </button>
-      </p>
+      <div className="section-head">
+        <h2 id="org-chart-heading">部署と社員</h2>
+        <p className="org-actions">
+          <button
+            type="button"
+            className="button-small button-solid"
+            onClick={() => onForm({ kind: "group", group: null })}
+          >
+            <Icon name="plus" size={14} />
+            部署を作る…
+          </button>
+          <button
+            type="button"
+            className="button-small button-solid"
+            onClick={() => onForm({ kind: "hire" })}
+          >
+            <Icon name="plus" size={14} />
+            社員を雇う…
+          </button>
+          <button
+            type="button"
+            className="button-small button-solid"
+            onClick={() => onForm({ kind: "manager_hire" })}
+          >
+            <Icon name="plus" size={14} />
+            部長を雇う…
+          </button>
+        </p>
+      </div>
       <div className="org-groups">
         {org.groups.map((g) => {
           const members = org.members.filter((m) => m.group === g.id);
           const manager = g.manager === null ? undefined : member(g.manager);
           const intake = g.intake_member === null ? undefined : member(g.intake_member);
           return (
-            <article key={g.id} className="card org-group" aria-label={`部署 ${g.name}`}>
+            <article key={g.id} className="org-group" aria-label={`部署 ${g.name}`}>
               <h3>
                 <SafeText text={g.name} /> <span className="muted small">{g.id}</span>
               </h3>
@@ -222,7 +244,7 @@ function OrgChart({ org, onForm }: { org: OrgResponse; onForm: (f: OrgForm) => v
                 <p className="org-actions">
                   <button
                     type="button"
-                    className="button-small"
+                    className="button-small button-quiet"
                     onClick={() => onForm({ kind: "group", group: g.id })}
                   >
                     {g.protected
@@ -234,7 +256,7 @@ function OrgChart({ org, onForm }: { org: OrgResponse; onForm: (f: OrgForm) => v
                   {!g.protected && (
                     <button
                       type="button"
-                      className="button-small button-danger"
+                      className="button-small button-quiet quiet-danger"
                       onClick={() => onForm({ kind: "group_delete", group: g.id })}
                     >
                       部署を消す…
@@ -263,12 +285,19 @@ function OrgChart({ org, onForm }: { org: OrgResponse; onForm: (f: OrgForm) => v
 function Roles({ org, onForm }: { org: OrgResponse; onForm: (f: OrgForm) => void }) {
   return (
     <section className="section" aria-labelledby="org-roles-heading">
-      <h2 id="org-roles-heading">役職</h2>
-      <p className="org-actions">
-        <button type="button" onClick={() => onForm({ kind: "role", role: null })}>
-          ＋ 役職を作る…
-        </button>
-      </p>
+      <div className="section-head">
+        <h2 id="org-roles-heading">役職</h2>
+        <p className="org-actions">
+          <button
+            type="button"
+            className="button-small button-solid"
+            onClick={() => onForm({ kind: "role", role: null })}
+          >
+            <Icon name="plus" size={14} />
+            役職を作る…
+          </button>
+        </p>
+      </div>
       <table className="org-table">
         <thead>
           <tr>
@@ -304,7 +333,7 @@ function Roles({ org, onForm }: { org: OrgResponse; onForm: (f: OrgForm) => void
                 {r.id !== "ceo" && (
                   <button
                     type="button"
-                    className="button-small"
+                    className="button-small button-quiet"
                     onClick={() => onForm({ kind: "role", role: r.id })}
                   >
                     {r.protected ? "名前・モデルを変える…" : "変える…"}
@@ -313,7 +342,7 @@ function Roles({ org, onForm }: { org: OrgResponse; onForm: (f: OrgForm) => void
                 {!r.protected && (
                   <button
                     type="button"
-                    className="button-small button-danger"
+                    className="button-small button-quiet quiet-danger"
                     onClick={() => onForm({ kind: "role_delete", role: r.id })}
                   >
                     消す…
@@ -348,78 +377,96 @@ function Triggers({
   const member = (id: string) => org.members.find((m) => m.id === id);
   return (
     <section className="section" aria-labelledby="org-triggers-heading">
-      <h2 id="org-triggers-heading">トリガー</h2>
-      <p className="org-actions">
-        <button type="button" onClick={() => onForm({ kind: "trigger", trigger: null })}>
-          ＋ トリガーを作る…
-        </button>
-      </p>
+      <div className="section-head">
+        <h2 id="org-triggers-heading">トリガー</h2>
+        <p className="org-actions">
+          <button
+            type="button"
+            className="button-small button-solid"
+            onClick={() => onForm({ kind: "trigger", trigger: null })}
+          >
+            <Icon name="plus" size={14} />
+            トリガーを作る…
+          </button>
+        </p>
+      </div>
       {!org.catalog.relay_configured && org.triggers.some((t) => t.type === "github") && (
         <p className="notice notice-warn">
-          <span aria-hidden="true">⚠ </span>
+          <Icon name="alert" className="notice-icon" />
           中継（aicoop.yaml の relay.url）がないので、GitHub のトリガーは動きません。
         </p>
       )}
       {org.triggers.length === 0 ? (
         <p className="muted">トリガーはありません。</p>
       ) : (
-        <ul className="org-triggers">
+        <ul className="rows org-triggers">
           {org.triggers.map((t) => {
             const m = member(t.member);
             return (
-              <li key={t.id} className="card" aria-label={`トリガー ${t.id}`}>
-                <p>
-                  <code>{t.id}</code>{" "}
-                  <span className="small">
-                    {TRIGGER_TYPE_LABELS[t.type] ?? t.type}・{triggerWhen(t)} → 社員{" "}
-                    {m !== undefined ? <SafeText text={m.name} /> : t.member}
-                  </span>{" "}
-                  {t.enabled ? (
-                    <span className="badge tone-ok">有効</span>
-                  ) : (
-                    <span className="badge tone-muted">止めています</span>
+              <li key={t.id} aria-label={`トリガー ${t.id}`}>
+                <Row
+                  kind={
+                    <StatusText
+                      status={
+                        t.enabled
+                          ? { label: "有効", tone: "ok" }
+                          : { label: "止めています", tone: "muted" }
+                      }
+                    />
+                  }
+                  title={
+                    <>
+                      <code>{t.id}</code>{" "}
+                      <span className="small">
+                        {TRIGGER_TYPE_LABELS[t.type] ?? t.type}・{triggerWhen(t)} → 社員{" "}
+                        {m !== undefined ? <SafeText text={m.name} /> : t.member}
+                      </span>
+                    </>
+                  }
+                  sub={
+                    t.task !== undefined ? (
+                      <>
+                        目的：
+                        <SafeText text={Array.from(t.task.purpose).slice(0, 120).join("")} />
+                      </>
+                    ) : undefined
+                  }
+                >
+                  {t.next_runs !== undefined && t.next_runs.length > 0 && (
+                    <span className="row-sub">
+                      次に動く時刻：
+                      {t.next_runs
+                        .map((x) =>
+                          new Date(x).toLocaleString("ja-JP", { timeZone: org.catalog.timezone }),
+                        )
+                        .join("、")}
+                    </span>
                   )}
-                </p>
-                {t.task !== undefined && (
-                  <p className="small">
-                    目的：
-                    <SafeText text={Array.from(t.task.purpose).slice(0, 120).join("")} />
-                  </p>
-                )}
-                {t.next_runs !== undefined && t.next_runs.length > 0 && (
-                  <p className="small muted">
-                    次に動く時刻：
-                    {t.next_runs
-                      .map((x) =>
-                        new Date(x).toLocaleString("ja-JP", { timeZone: org.catalog.timezone }),
-                      )
-                      .join("、")}
-                  </p>
-                )}
-                <p className="org-actions">
-                  <button
-                    type="button"
-                    className="button-small"
-                    disabled={busy}
-                    onClick={() => onToggle(t)}
-                  >
-                    {t.enabled ? "止める…" : "有効にする…"}
-                  </button>
-                  <button
-                    type="button"
-                    className="button-small"
-                    onClick={() => onForm({ kind: "trigger", trigger: t.id })}
-                  >
-                    変える…
-                  </button>
-                  <button
-                    type="button"
-                    className="button-small button-danger"
-                    onClick={() => onForm({ kind: "trigger_delete", trigger: t.id })}
-                  >
-                    消す…
-                  </button>
-                </p>
+                  <span className="row-actions">
+                    <button
+                      type="button"
+                      className="button-small button-solid"
+                      disabled={busy}
+                      onClick={() => onToggle(t)}
+                    >
+                      {t.enabled ? "止める…" : "有効にする…"}
+                    </button>
+                    <button
+                      type="button"
+                      className="button-small button-quiet"
+                      onClick={() => onForm({ kind: "trigger", trigger: t.id })}
+                    >
+                      変える…
+                    </button>
+                    <button
+                      type="button"
+                      className="button-small button-quiet quiet-danger"
+                      onClick={() => onForm({ kind: "trigger_delete", trigger: t.id })}
+                    >
+                      消す…
+                    </button>
+                  </span>
+                </Row>
               </li>
             );
           })}
@@ -446,41 +493,49 @@ function Proposals() {
         CEO の提案（承認を待っているもの {pending.ownerOrgProposals.length}件）
       </h2>
       {pending.ownerOrgProposals.length === 0 ? (
-        <p className="muted">
+        <p className="empty">
           いま、承認を待っている提案はありません。社長室で CEO と話すと、CEO が案を出します。
         </p>
       ) : (
-        <ul className="pending-list">
+        <ul className="rows">
           {pending.ownerOrgProposals.map((p) => (
             <li key={p.id}>
-              <a
+              <Row
                 href={hrefOf({ name: "org-proposal", id: p.id })}
-                className="pending-item level-normal"
-              >
-                <span className="pending-kind">変更 {p.changes.length}件</span>
-                <span className="pending-what">
-                  {p.summary.alerts.length > 0 &&
-                    `⚠ 先に確かめること ${p.summary.alerts.length}件・`}
-                  <SafeText text={Array.from(p.reason).slice(0, 80).join("")} />
-                </span>
-                <span className="pending-who">
-                  出した <TimeText iso={p.created_at} />
-                </span>
-              </a>
+                kind={<>変更 {p.changes.length}件</>}
+                title={<SafeText text={Array.from(p.reason).slice(0, 80).join("")} />}
+                sub={
+                  <>
+                    出した <TimeText iso={p.created_at} />
+                    {p.summary.alerts.length > 0 && (
+                      <span className="row-attention">
+                        ・先に確かめること {p.summary.alerts.length}件
+                      </span>
+                    )}
+                  </>
+                }
+                end={<DeadlineShort iso={p.expires_at} />}
+              />
             </li>
           ))}
         </ul>
       )}
       {decided.length > 0 && (
-        <details>
+        <details className="more">
           <summary>最近決めた提案（{decided.length}件）</summary>
-          <ul>
+          <ul className="rows">
             {decided.map((p) => (
               <li key={p.id}>
-                <Badge status={statusLabel(PROPOSAL_STATUS_LABELS, proposalStatusAt(p, now))} />{" "}
-                <a href={hrefOf({ name: "org-proposal", id: p.id })}>
-                  <SafeText text={Array.from(p.reason).slice(0, 60).join("")} />
-                </a>
+                <Row
+                  href={hrefOf({ name: "org-proposal", id: p.id })}
+                  kind={
+                    <StatusText
+                      status={statusLabel(PROPOSAL_STATUS_LABELS, proposalStatusAt(p, now))}
+                    />
+                  }
+                  title={<SafeText text={Array.from(p.reason).slice(0, 60).join("")} />}
+                  end={<TimeText iso={p.created_at} relative={false} />}
+                />
               </li>
             ))}
           </ul>
@@ -506,7 +561,7 @@ function ChangeCheck({
     return () => clearTimeout(timer);
   }, []);
   return (
-    <section ref={ref} className="card org-review" aria-label="変更の確かめ">
+    <section ref={ref} className="org-review" aria-label="変更の確かめ">
       <h2>変更の確かめ</h2>
       {change.summary.org !== undefined && <OrgSummaryView summary={change.summary.org} />}
       <ConfigChangeReview
@@ -554,24 +609,32 @@ function ImageRebuild({ groups }: { readonly groups: readonly string[] | undefin
   if (groups === undefined || groups.length === 0) return null;
   return (
     <p className="notice notice-warn">
-      <span aria-hidden="true">⚠ </span>
+      <Icon name="alert" className="notice-icon" />
       部署 {groups.join("・")} の箱のパッケージが変わります。保存したら、
       <a href="#/setup">準備の画面</a>で、この部署の箱のイメージを作り直してください。
     </p>
   );
 }
 
-export function OrgScreen() {
+export function OrgScreen({ hire }: { readonly hire?: string }) {
   const app = useApp();
   if (app.relay !== null) return <PcOnly />;
-  return <OrgScreenPc />;
+  return <OrgScreenPc {...(hire !== undefined && { hire })} />;
 }
 
-function OrgScreenPc() {
+function OrgScreenPc({ hire }: { readonly hire?: string }) {
   const app = useApp();
   const pending = usePending();
   const org = useResource(() => app.api.org(), { key: "org", poll: false });
   const [form, setForm] = useState<OrgForm | null>(null);
+  // D-203：`#/org?hire=<部署ID>` なら、組織を読めたときに1回だけ、その部署を選んだ雇うフォームを開く。
+  // 雇える部署（CEO・役員室・守られた部署でない、いまある部署）でなければ開かない
+  const hireOpened = useRef(false);
+  useEffect(() => {
+    if (hire === undefined || hireOpened.current || org.data === undefined) return;
+    hireOpened.current = true;
+    if (hireChoices(org.data).some((g) => g.id === hire)) setForm({ kind: "hire", group: hire });
+  }, [hire, org.data]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiFailure | null>(null);
   const [change, setChange] = useState<CreateConfigChangeResponse | null>(null);
@@ -616,7 +679,13 @@ function OrgScreenPc() {
   if (form !== null && props !== null && data !== undefined) {
     switch (form.kind) {
       case "hire":
-        formView = <HireForm {...props} />;
+        formView = (
+          <HireForm
+            key={form.group ?? ""}
+            {...props}
+            {...(form.group !== undefined && { group: form.group })}
+          />
+        );
         break;
       case "update": {
         const m = member(form.member);
@@ -721,7 +790,7 @@ function OrgScreenPc() {
       {saved !== null && (
         <>
           <p className="notice notice-ok" role="status">
-            <span aria-hidden="true">✓ </span>
+            <Icon name="check" className="notice-icon" />
             {saved}
           </p>
           <ImageRebuild groups={rebuild} />
@@ -777,15 +846,18 @@ function ProposalDetail({ id }: { id: string }) {
   const p = proposal.data;
   return (
     <>
-      <p className="small">
-        <a href={hrefOf({ name: "org" })}>← 組織へ</a>
+      <div className="back back-row">
+        <a className="quiet back-link" href={hrefOf({ name: "org" })}>
+          <Icon name="back" size={14} />
+          組織へ
+        </a>
         {p?.conversation_id !== null && p?.conversation_id !== undefined && (
-          <>
-            {"　"}
-            <a href={hrefOf({ name: "chat", id: p.conversation_id })}>案を出した会話を開く</a>
-          </>
+          <a className="quiet" href={hrefOf({ name: "chat", id: p.conversation_id })}>
+            <Icon name="chat" size={14} />
+            案を出した会話を開く
+          </a>
         )}
-      </p>
+      </div>
       <h1>CEO の組織の提案</h1>
       {proposal.error !== undefined && p === undefined && (
         <LoadFailed error={proposal.error} what="組織の提案" />
@@ -794,6 +866,7 @@ function ProposalDetail({ id }: { id: string }) {
       {p !== undefined && (
         <OrgProposalCard
           proposal={p}
+          afterDone={<NextPending current={p.id} />}
           onSettled={() => {
             void proposal.reload();
             void pending.orgProposals.reload();

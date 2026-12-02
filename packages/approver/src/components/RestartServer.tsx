@@ -23,6 +23,7 @@ import { navigate } from "../lib/router.ts";
 import { LocalOpenSteps } from "../screens/LocalLoginScreen.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { IssueList } from "./IssueList.tsx";
+import { Icon } from "./icons.tsx";
 import { ErrorBox } from "./ui.tsx";
 
 /** D-114：新しい制御サーバーを待つ長さ */
@@ -67,7 +68,7 @@ export function ReloadResult({ state }: { readonly state: ReloadState }) {
       {state.kind === "done" && (
         <div className="notice notice-info" role="status">
           <p>
-            <span aria-hidden="true">✓ </span>
+            <Icon name="check" className="notice-icon" />
             読み直しました
             {state.warnings.length === 0
               ? "（警告はありません）。"
@@ -250,7 +251,7 @@ export function ServerRestartingScreen({
         <>
           <div className="notice notice-warn" role="alert">
             <p>
-              <span aria-hidden="true">⚠ </span>
+              <Icon name="alert" className="notice-icon" />
               2分待っても新しい制御サーバーに届きません。起動し直せなかったかもしれません。ログ（logs/daemon-console.log）を確かめてから、開き直してください。
             </p>
           </div>

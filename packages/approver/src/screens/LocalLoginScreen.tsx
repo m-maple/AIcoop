@@ -8,6 +8,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
+import { Icon } from "../components/icons.tsx";
 import { ErrorBox } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
 import { toFailure } from "../lib/resource.ts";
@@ -65,7 +66,7 @@ export function LocalLoginScreen({ token }: { readonly token: string | null }) {
       {state.kind === "bad_link" ? (
         <div className="notice notice-error" role="alert">
           <p>
-            <span aria-hidden="true">✕ </span>
+            <Icon name="alert" className="notice-icon" />
             リンクの形が違います（途中で切れたのかもしれません）。
           </p>
         </div>
@@ -104,7 +105,7 @@ export function LocalOpenGuide({ reason }: { readonly reason: string | null }) {
       <h1>承認アプリを開く</h1>
       {reason !== null && (
         <p className="notice notice-info" role="status">
-          <span aria-hidden="true">ⓘ </span>
+          <Icon name="info" className="notice-icon" />
           {reason}
         </p>
       )}

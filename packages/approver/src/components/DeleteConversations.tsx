@@ -9,6 +9,7 @@ import type { ApiFailure } from "../api/client.ts";
 import { useApp } from "../lib/context.tsx";
 import { toFailure } from "../lib/resource.ts";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
+import { Icon } from "./icons.tsx";
 import { SafeText } from "./text.tsx";
 import { ErrorBox } from "./ui.tsx";
 
@@ -62,7 +63,8 @@ export function DeleteConversationsDialog({
       </ul>
       {active > 0 && (
         <p>
-          <span aria-hidden="true">⚠ </span>動いている返事 {active}件を止めます。
+          <Icon name="alert" className="notice-icon" />
+          動いている返事 {active}件を止めます。
         </p>
       )}
       <p>

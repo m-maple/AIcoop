@@ -5,6 +5,7 @@
 import { useState } from "react";
 import { useApp } from "../lib/context.tsx";
 import { type PushState, pushPermission, subscribeToPush } from "../lib/push.ts";
+import { Icon } from "./icons.tsx";
 
 export function PushPanel({ initial }: { readonly initial?: PushState }) {
   const app = useApp();
@@ -65,7 +66,7 @@ export function PushPanel({ initial }: { readonly initial?: PushState }) {
       )}
       {problem !== null && (
         <p className="notice notice-error" role="alert">
-          <span aria-hidden="true">✕ </span>
+          <Icon name="alert" className="notice-icon" />
           {problem}
         </p>
       )}

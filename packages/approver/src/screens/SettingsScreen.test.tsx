@@ -2,9 +2,9 @@ import type { ConfigFileView, CreateConfigChangeResponse } from "@aicoop/shared/
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import { createFakeApi, fail, ok } from "../testing/fake-api.ts";
-import { iso, NOW } from "../testing/fixtures.ts";
+import { iso, NOW, status } from "../testing/fixtures.ts";
 import { assertOk, fakeIntent } from "../testing/intent.ts";
-import { renderApp } from "../testing/render.tsx";
+import { go, renderApp } from "../testing/render.tsx";
 import { installFakeWebAuthn } from "../testing/webauthn.ts";
 
 const GROUPS = "groups:\n  dev:\n    name: 開発部\n";
@@ -299,5 +299,62 @@ describe("5.14 の4の1・D-152・D-153：ファイルを消す", () => {
     await screen.findByRole("textbox", { name: /groups\.yaml の中身/ });
     expect(screen.queryByRole("button", { name: "このファイルを消す変更を作る" })).toBeNull();
     expect(screen.getByText(/必須のファイルなので消せません/)).toBeTruthy();
+  });
+});
+
+describe("D-203：設定を直すまでの道（いまの警告から開く・#/settings?file=）", () => {
+  function routes(extra: Record<string, ReturnType<typeof ok>> = {}) {
+    return createFakeApi({
+      "GET /holds": ok({ holds: [] }),
+      "GET /grants": ok({ grants: [] }),
+      "GET /config/files": ok({ files: FILES }),
+      "GET /config/files/groups.yaml": ok({
+        path: "groups.yaml",
+        content: GROUPS,
+        sha256: GROUPS_SHA,
+      }),
+      ...extra,
+    });
+  }
+
+  test("#/settings?file=groups.yaml で開くと、そのファイルを開いた状態になる", async () => {
+    const api = routes();
+    renderApp({ api, hash: "#/settings?file=groups.yaml" });
+    const box = (await screen.findByRole("textbox", {
+      name: /groups\.yaml の中身/,
+    })) as HTMLTextAreaElement;
+    expect(box.value).toBe(GROUPS);
+    expect(api.count("GET /config/files/groups.yaml")).toBe(1);
+  });
+
+  test("拒否：設定の画面で扱えないパス・一覧にないファイルは、道に付いていても読みに行かない", async () => {
+    const api = routes();
+    renderApp({ api, hash: `#/settings?file=${encodeURIComponent("secrets.json")}` });
+    await screen.findByRole("button", { name: "groups.yaml" });
+    expect(api.calls.filter((c) => c.path.startsWith("/config/files/"))).toEqual([]);
+    expect(screen.queryByRole("textbox", { name: /の中身/ })).toBeNull();
+    // 形は合っていても一覧にないファイルは、新しいファイルとして勝手に作り始めない
+    await go(`#/settings?file=${encodeURIComponent("prompts/members/nobody.md")}`);
+    await screen.findByRole("button", { name: "groups.yaml" });
+    expect(api.calls.filter((c) => c.path.startsWith("/config/files/"))).toEqual([]);
+    expect(screen.queryByRole("textbox", { name: /の中身/ })).toBeNull();
+  });
+
+  test("画面のいちばん上に、いまの設定の警告と、そのファイルを開くボタン", async () => {
+    const api = routes({
+      "GET /status": ok(
+        status({
+          warnings: [
+            { code: "W-002", message: "開発部は web.read で持ち出せます", source: "groups.yaml" },
+          ],
+        }),
+      ),
+    });
+    renderApp({ api, hash: "#/settings" });
+    const warn = await screen.findByRole("region", { name: /いまの設定の警告/ });
+    expect(warn.textContent).toContain("W-002");
+    expect(warn.textContent).toContain("開発部は web.read で持ち出せます");
+    fireEvent.click(within(warn).getByRole("button", { name: "groups.yaml を開く" }));
+    expect(await screen.findByRole("textbox", { name: /groups\.yaml の中身/ })).toBeTruthy();
   });
 });

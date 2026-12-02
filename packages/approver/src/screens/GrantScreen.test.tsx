@@ -56,7 +56,9 @@ describe("5.8 の4 (2) 一時権限の申請の詳細（5.7.3 の2：誰が・�
   test("パラメーターの制限がない申請は、すべてに効くと目立たせる", async () => {
     setup([grantView({ params: {} })]);
     expect(await screen.findByText(/制限がありません。この操作のすべてに効きます/)).toBeTruthy();
-    expect(screen.getByText("⚠ 制限なし（この操作のすべてに効く）")).toBeTruthy();
+    // D-200：記号は付けず、注意の線のアイコンとオレンジの文
+    const unrestricted = screen.getByText("制限なし（この操作のすべてに効く）");
+    expect(unrestricted.closest(".risk")?.querySelector(".icon-alert")).not.toBeNull();
   });
 
   test("承認：確かめの窓 → パスキーで署名（type は grant）→ 結果", async () => {

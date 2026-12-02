@@ -206,3 +206,51 @@ describe("5.8 の10・D-100・D-102：社長室と会話の道", () => {
     }
   });
 });
+
+describe("D-203：よく使う操作へ直接行く道（設定のファイル・部署を選んだ雇うフォーム）", () => {
+  test("#/settings?file= は、設定の画面で扱えるパスの形のものだけ受け取る", () => {
+    expect(parseRoute("#/settings")).toEqual({ name: "settings" });
+    expect(parseRoute("#/settings?file=groups.yaml")).toEqual({
+      name: "settings",
+      file: "groups.yaml",
+    });
+    expect(parseRoute("#/settings?file=prompts%2Fmembers%2Fdev-implementer.md")).toEqual({
+      name: "settings",
+      file: "prompts/members/dev-implementer.md",
+    });
+    expect(hrefOf({ name: "settings", file: "prompts/company.md" })).toBe(
+      "#/settings?file=prompts%2Fcompany.md",
+    );
+    expect(hrefOf({ name: "settings" })).toBe("#/settings");
+    expect(parseRoute(hrefOf({ name: "settings", file: "skills/a/SKILL.md" }))).toEqual({
+      name: "settings",
+      file: "skills/a/SKILL.md",
+    });
+  });
+
+  test("拒否：設定の画面で扱えないパス（secrets.json・state.db・上へ戻るパス・知らない拡張子）は受け取らない", () => {
+    for (const bad of [
+      "secrets.json",
+      "state.db",
+      `${".."}/aicoop.yaml`,
+      `prompts/${".."}/secrets.json`,
+      "/etc/passwd",
+      "runtime/api_token",
+      "skills/a/run.exe",
+      "",
+    ]) {
+      expect(parseRoute(`#/settings?file=${encodeURIComponent(bad)}`), bad).toEqual({
+        name: "settings",
+      });
+    }
+    expect(parseRoute("#/settings/x")).toMatchObject({ name: "not-found" });
+  });
+
+  test("#/org?hire= は、部署の ID の形のものだけ受け取る", () => {
+    expect(parseRoute("#/org?hire=dev")).toEqual({ name: "org", hire: "dev" });
+    expect(hrefOf({ name: "org", hire: "sales" })).toBe("#/org?hire=sales");
+    for (const bad of ["Dev", `${".."}/x`, "dev x", "", "a".repeat(41)]) {
+      expect(parseRoute(`#/org?hire=${encodeURIComponent(bad)}`), bad).toEqual({ name: "org" });
+    }
+  });
+});

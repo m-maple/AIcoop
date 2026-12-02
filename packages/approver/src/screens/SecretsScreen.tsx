@@ -90,13 +90,13 @@ export function SecretsScreen() {
   return (
     <>
       <h1>資格</h1>
-      <p>
+      <p className="lead">
         AI
         社員が使うサービスの資格（トークンなど）を登録・置き換え・削除します。資格の中身は、この画面にも
         記録にも出しません。どの変更も、{signPhrase(app.passkeyless)}してから保存します。
       </p>
 
-      <section aria-labelledby="secrets-heading">
+      <section aria-labelledby="secrets-heading" className="section section-first">
         <h2 id="secrets-heading">登録されている資格</h2>
         {list.data === undefined ? (
           list.error !== undefined ? (
@@ -107,62 +107,64 @@ export function SecretsScreen() {
         ) : list.data.secrets.length === 0 ? (
           <p className="muted">資格はまだ登録されていません。</p>
         ) : (
-          <table className="table">
-            <thead>
-              <tr>
-                <th scope="col">ID</th>
-                <th scope="col">種類</th>
-                <th scope="col">更新</th>
-                <th scope="col">
-                  <span className="sr-only">操作</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {list.data.secrets.map((s) => (
-                <tr key={s.id}>
-                  <td>
-                    <code>{s.id}</code>
-                  </td>
-                  <td>{kindLabel(s.kind)}</td>
-                  <td>
-                    <TimeText iso={s.updated_at} />
-                  </td>
-                  <td className="row-actions">
-                    {/* D-77：anthropic_oauth は新しく登録できない（消すだけ） */}
-                    {SECRET_KINDS.some((k) => k.kind === s.kind) && (
+          <div className="table-wrap">
+            <table className="table table-nowrap-first">
+              <thead>
+                <tr>
+                  <th scope="col">ID</th>
+                  <th scope="col">種類</th>
+                  <th scope="col">更新</th>
+                  <th scope="col">
+                    <span className="sr-only">操作</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {list.data.secrets.map((s) => (
+                  <tr key={s.id}>
+                    <td>
+                      <code>{s.id}</code>
+                    </td>
+                    <td>{kindLabel(s.kind)}</td>
+                    <td>
+                      <TimeText iso={s.updated_at} />
+                    </td>
+                    <td className="row-actions">
+                      {/* D-77：anthropic_oauth は新しく登録できない（消すだけ） */}
+                      {SECRET_KINDS.some((k) => k.kind === s.kind) && (
+                        <button
+                          type="button"
+                          className="button-small button-solid"
+                          aria-label={`${s.id} を置き換える`}
+                          onClick={() => {
+                            setSecretId(s.id);
+                            setKind(s.kind);
+                            setChange(null);
+                            setProblem(null);
+                          }}
+                        >
+                          置き換える
+                        </button>
+                      )}
                       <button
                         type="button"
-                        className="button-small"
-                        aria-label={`${s.id} を置き換える`}
-                        onClick={() => {
-                          setSecretId(s.id);
-                          setKind(s.kind);
-                          setChange(null);
-                          setProblem(null);
-                        }}
+                        className="button-small button-quiet quiet-danger"
+                        aria-label={`${s.id} を消す…`}
+                        disabled={busy}
+                        onClick={() => void propose({ id: s.id, delete: true })}
                       >
-                        置き換える
+                        消す…
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      className="button-small"
-                      aria-label={`${s.id} を消す…`}
-                      disabled={busy}
-                      onClick={() => void propose({ id: s.id, delete: true })}
-                    >
-                      消す…
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </section>
 
-      <section aria-labelledby="secret-form-heading">
+      <section aria-labelledby="secret-form-heading" className="section">
         <h2 id="secret-form-heading">登録・置き換え</h2>
         <form
           onSubmit={(e) => {

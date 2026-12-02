@@ -1,10 +1,11 @@
 /**
- * 5.8 の4 (7) ホストの道具：状態（記号と文）・起動した者・起動できなかった理由と、オーナーの起動・停止（5.12 の2）。
+ * 5.8 の4 (7) ホストの道具：状態（点と言葉。D-200）・起動した者・起動できなかった理由と、オーナーの起動・停止（5.12 の2）。
  * 起動の前の確認（5.12 の3）に通らなければ「起動前の確認に通らなかった」と理由を出す。
  */
 import type { HostToolStatus, HostToolView } from "@aicoop/shared/api";
 import { useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
+import { Icon } from "../components/icons.tsx";
 import { SafeText } from "../components/text.tsx";
 import { Badge, ErrorBox, LoadFailed, Loading, StaleNote, TimeText } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
@@ -12,17 +13,16 @@ import type { StatusLabel } from "../lib/labels.ts";
 import { toFailure, useResource } from "../lib/resource.ts";
 
 export const HOST_TOOL_STATUS_LABELS: Readonly<Record<HostToolStatus, StatusLabel>> = {
-  stopped: { label: "止まっている", symbol: "−", tone: "muted" },
-  starting: { label: "起動中", symbol: "▶", tone: "active" },
-  running: { label: "動いている", symbol: "✓", tone: "ok" },
-  stopping: { label: "停止中", symbol: "◷", tone: "muted" },
-  refused: { label: "起動前の確認に通らなかった", symbol: "✕", tone: "bad" },
+  stopped: { label: "止まっている", tone: "muted" },
+  starting: { label: "起動中", tone: "active" },
+  running: { label: "動いている", tone: "ok" },
+  stopping: { label: "停止中", tone: "muted" },
+  refused: { label: "起動前の確認に通らなかった", tone: "bad" },
 };
 
 /** aicoop が起動しない道具（D-58）は、使う前に確かめる */
 const EXTERNAL_REFUSED_LABEL: StatusLabel = {
   label: "使う前の確かめに通らなかった",
-  symbol: "✕",
   tone: "bad",
 };
 
@@ -59,7 +59,7 @@ export function HostToolsScreen() {
   return (
     <>
       <h1>ホストの道具</h1>
-      <p>
+      <p className="lead">
         PC で動かすソフト（ComfyUI など。host_tools.yaml
         に登録したもの）です。起動・停止は、あなたと CEO だけができます。GPU
         などを使うので、使わないときは止めてください。
@@ -78,7 +78,7 @@ export function HostToolsScreen() {
           6.9）。
         </p>
       ) : (
-        <ul className="task-list" aria-label="ホストの道具の一覧">
+        <ul className="rows" aria-label="ホストの道具の一覧">
           {tools.map((tool) => {
             // D-57：Windows の側の ComfyUI は、オーナーが Windows で起動・停止する（aicoop はつなぐだけ）
             const label =
@@ -91,53 +91,68 @@ export function HostToolsScreen() {
             const canStop =
               tool.managed && (tool.status === "running" || tool.status === "starting");
             return (
-              <li key={tool.id} className="task-item">
-                <p className="task-head">
-                  <Badge status={label} /> <strong>{NAMES[tool.id] ?? tool.id}</strong>{" "}
-                  <span className="muted small mono">{tool.id}</span>
-                </p>
-                {!tool.managed && (
-                  <p className="small muted">
-                    Windows で動かす ComfyUI です。Windows で起動・停止してください（aicoop
-                    はつなぐだけで、起動も停止もしません）。
-                  </p>
-                )}
-                {tool.managed && tool.started_at !== null && tool.status !== "stopped" && (
-                  <p className="small muted">
-                    <TimeText iso={tool.started_at} />
-                    に起動{by !== null && <>（{by}）</>}
-                  </p>
-                )}
-                {tool.message !== null && (
-                  <div className={tool.status === "refused" ? "notice notice-warn" : "small"}>
-                    {tool.message.split("\n").map((line, i) => (
-                      // biome-ignore lint/suspicious/noArrayIndexKey: 並びは変わらない
-                      <p key={i}>
-                        <SafeText text={line} />
-                      </p>
-                    ))}
-                  </div>
-                )}
-                <p className="actions">
-                  {canStart && (
-                    <button
-                      type="button"
-                      disabled={busy !== null}
-                      onClick={() => act(tool, "start")}
-                    >
-                      起動する
-                    </button>
-                  )}
-                  {canStop && (
-                    <button
-                      type="button"
-                      disabled={busy !== null}
-                      onClick={() => act(tool, "stop")}
-                    >
-                      止める
-                    </button>
-                  )}
-                </p>
+              <li key={tool.id}>
+                <div className="row">
+                  <span className="row-kind">
+                    <Badge status={label} />
+                  </span>
+                  <span className="row-main">
+                    <span className="row-title">
+                      {NAMES[tool.id] ?? tool.id} <span className="row-op mono">{tool.id}</span>
+                    </span>
+                    {!tool.managed && (
+                      <span className="row-sub">
+                        Windows で動かす ComfyUI です。Windows で起動・停止してください（aicoop
+                        はつなぐだけで、起動も停止もしません）。
+                      </span>
+                    )}
+                    {tool.managed && tool.started_at !== null && tool.status !== "stopped" && (
+                      <span className="row-sub">
+                        <TimeText iso={tool.started_at} />
+                        に起動{by !== null && <>（{by}）</>}
+                      </span>
+                    )}
+                    {tool.message !== null && (
+                      <span
+                        className={
+                          tool.status === "refused" ? "notice notice-warn row-notice" : "row-sub"
+                        }
+                      >
+                        {tool.message.split("\n").map((line, i) => (
+                          // biome-ignore lint/suspicious/noArrayIndexKey: 並びは変わらない
+                          <span key={i} className="line">
+                            <SafeText text={line} />
+                          </span>
+                        ))}
+                      </span>
+                    )}
+                  </span>
+                  <span className="row-end">
+                    {canStart && (
+                      <button
+                        type="button"
+                        className="button-small button-solid"
+                        disabled={busy !== null}
+                        onClick={() => act(tool, "start")}
+                      >
+                        <Icon name="play" size={14} />
+                        起動する
+                      </button>
+                    )}
+                    {canStop && (
+                      <button
+                        type="button"
+                        className="button-small button-solid"
+                        disabled={busy !== null}
+                        onClick={() => act(tool, "stop")}
+                      >
+                        <Icon name="stop" size={14} />
+                        止める
+                      </button>
+                    )}
+                  </span>
+                  <span />
+                </div>
               </li>
             );
           })}

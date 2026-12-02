@@ -109,7 +109,9 @@ describe("要約の見せ方（5.7.1 の2 の表、5.7.3 の2）", () => {
     expect(field(d, "reason")?.prose).toBe(true);
     expect(field(describeSummary({ ...grant, params: {} }), "params")?.value).toEqual({
       type: "text",
-      text: "⚠ 制限なし（この操作のすべてに効く）",
+      // D-200：記号は付けず、注意の項目として印を付ける
+      text: "制限なし（この操作のすべてに効く）",
+      risky: true,
     });
   });
 

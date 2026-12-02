@@ -12,6 +12,7 @@ import type { ApiFailure } from "../api/client.ts";
 import { useApp } from "../lib/context.tsx";
 import { toFailure } from "../lib/resource.ts";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
+import { Icon } from "./icons.tsx";
 import { ReloadResult, RestartServerDialog, useReload } from "./RestartServer.tsx";
 import { ErrorBox } from "./ui.tsx";
 
@@ -149,7 +150,7 @@ function StopServerDialog({ onCancel }: { readonly onCancel: () => void }) {
           {info.wsl_distro !== null && (
             <div className="notice notice-warn">
               <p>
-                <span aria-hidden="true">⚠ </span>
+                <Icon name="alert" className="notice-icon" />
                 メモリを空けるため、WSL の「<strong>{info.wsl_distro}</strong>
                 」もあわせて止めます。この「{info.wsl_distro}
                 」で動かしているほかのもの（ターミナル・ほかのサーバーなど）も止まります。

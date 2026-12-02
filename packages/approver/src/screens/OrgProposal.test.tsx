@@ -271,7 +271,7 @@ describe("D-183・D-184：「必ず部長を通す」を変える CEO の提案�
     expect(c.textContent).not.toContain("先に確かめてください");
   });
 
-  test("D-184：やめる案（オン → オフ）は、組織の画面の提案の詳細で ⚠ を先に出す", async () => {
+  test("D-184：やめる案（オン → オフ）は、組織の画面の提案の詳細で注意を先に出す", async () => {
     const p = review(true, false, [
       "⚠ 部署「dev」の「必ず部長を通す」をやめます。ほかの部署から社員・スレッドを指定した依頼は、部長が見ずに、その社員へ直接届きます",
     ]);
@@ -284,6 +284,9 @@ describe("D-183・D-184：「必ず部長を通す」を変える CEO の提案�
       text.indexOf("部署を変える：部署 dev"),
     );
     const row = within(c).getByRole("row", { name: /必ず部長を通す/ });
-    expect(within(row).getAllByRole("cell")[1]?.textContent).toBe("⚠ オフ");
+    // D-200：記号ではなく、注意の線のアイコンとオレンジの文
+    const after = within(row).getAllByRole("cell")[1];
+    expect(after?.textContent).toBe("オフ");
+    expect(after?.querySelector(".risk .icon-alert")).not.toBeNull();
   });
 });

@@ -76,13 +76,13 @@ describe("5.15 の3・D-116：要約の読み方", () => {
     expect(valueText(null)).toBe("なし");
     expect(valueText([])).toBe("なし");
     expect(valueText(["a", "b"])).toBe("a・b");
-    expect(valueText([{ op: "web.read" }])).toBe("web.read（⚠ 制限なし）");
+    expect(valueText([{ op: "web.read" }])).toBe("web.read（制限なし）");
     expect(
       permissionItemText({ op: "github.git.push", mode: "hold", params: { repo: ["acme/*"] } }),
     ).toBe("github.git.push（repo: acme/*）・承認が要る");
   });
 
-  test("D-96：制限のない許可と外へ送る操作に ⚠", () => {
+  test("D-96：制限のない許可と外へ送る操作に注意の印（D-200：文に記号は入れない）", () => {
     const base = {
       op: "github.repo.read",
       mode: "allow" as const,
@@ -95,9 +95,7 @@ describe("5.15 の3・D-116：要約の読み方", () => {
     expect(isRiskyPermission({ ...base, unrestricted: true, params: {} })).toBe(true);
     expect(isRiskyPermission({ ...base, tags: ["sends_external"] })).toBe(true);
     expect(effectiveParamsText(base)).toBe("repo: acme/*");
-    expect(effectiveParamsText({ ...base, unrestricted: true, params: {} })).toContain(
-      "⚠ 制限なし",
-    );
+    expect(effectiveParamsText({ ...base, unrestricted: true, params: {} })).toContain("制限なし");
   });
 });
 

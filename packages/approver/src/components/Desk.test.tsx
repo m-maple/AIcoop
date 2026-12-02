@@ -132,3 +132,27 @@ describe("D-195：サイドバーの並び", () => {
     expect(within(side).getByRole("button", { name: "ログアウト" })).toBeTruthy();
   });
 });
+
+describe("D-203：よく使う操作を近くに置く（幅の広い PC の画面）", () => {
+  test("サイドバーのいちばん上（会社の名前とこの端末）を押すと、端末の画面（スマホを登録する）", async () => {
+    renderApp({ api: base(), wide: true, hash: "#/home" });
+    const side = await sidebar();
+    const head = await within(side).findByRole("link", { name: /サンプル商会/ });
+    expect(head.getAttribute("href")).toBe("#/devices");
+    expect(head.textContent).toContain("自宅のPC（Edge）");
+    // ログアウトは、別のボタンのまま（リンクの中に入れない）
+    expect(head.querySelector("button")).toBeNull();
+    expect(within(side).getByRole("button", { name: "ログアウト" })).toBeTruthy();
+  });
+
+  test("部署の部屋の右の詳細に「この部署に社員を雇う」（その部署を選んだ雇うフォーム）。社員の1対1には出さない", async () => {
+    renderApp({ api: base(), wide: true, hash: "#/talk/group/dev" });
+    const details = await screen.findByRole("complementary", { name: "詳細" });
+    const hire = await within(details).findByRole("link", { name: "この部署に社員を雇う" });
+    expect(hire.getAttribute("href")).toBe("#/org?hire=dev");
+    await go("#/talk/member/dev-implementer");
+    const member = await screen.findByRole("complementary", { name: "詳細" });
+    await within(member).findByRole("link", { name: "README を直す" });
+    expect(within(member).queryByRole("link", { name: "この部署に社員を雇う" })).toBeNull();
+  });
+});
