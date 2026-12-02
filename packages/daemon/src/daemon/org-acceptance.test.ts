@@ -29,8 +29,12 @@ let ceoBehavior: FakeClaude | undefined;
 const toolResults: Array<{ name: string; result: CallToolResult }> = [];
 /** 社員ごとの、止めておく動き（解雇のあとの後始末を確かめる） */
 const blockers = new Map<string, Promise<void>>();
+/** 社員ごとの、偽の Claude Code の動き（依頼票を出すなど。D-182） */
+const memberBehaviors = new Map<string, FakeClaude>();
 const dispatch: FakeClaude = async (claude) => {
   if (claude.spec.memberId === "ceo" && ceoBehavior !== undefined) return ceoBehavior(claude);
+  const behavior = memberBehaviors.get(claude.spec.memberId);
+  if (behavior !== undefined) return behavior(claude);
   const blocker = blockers.get(claude.spec.memberId);
   if (blocker !== undefined) await blocker;
   claude.emit(fakeEvents.init(`sess-${claude.spec.memberId}`));
@@ -694,4 +698,186 @@ describe("D-130：部署の部屋の会話は、部署を消すのを止めず�
       ),
     ).toBe(true);
   });
+});
+
+describe("D-182〜D-184：「必ず部長を通す」（require_review）を組織の画面と CEO の提案で変える", () => {
+  /** 開発部の社員が、営業部の社員を指定して依頼票を出す（request_department の返事を返す） */
+  async function devAsksSales(): Promise<{ direct: boolean; status: string; ticket_id: string }> {
+    let value: { direct: boolean; status: string; ticket_id: string } | undefined;
+    memberBehaviors.set("dev-implementer", async (claude) => {
+      claude.emit(fakeEvents.init("sess-dev-implementer"));
+      const r = await claude.callTool("request_department", {
+        to: "sales",
+        member: "sales-researcher",
+        purpose: "競合の価格を調べてほしい",
+        done_when: "md がある",
+      });
+      value = parse(r);
+      claude.emit(fakeEvents.result({ result: "依頼しました" }));
+      return 0;
+    });
+    try {
+      const res = await t.api({
+        method: "POST",
+        path: "/tasks",
+        body: { member: "dev-implementer", purpose: "営業部に頼む", done_when: "済" },
+      });
+      expect(res.status, res.text).toBe(201);
+      await waitTask(res.json.task.id, ["done", "done_without_report", "failed"]);
+    } finally {
+      memberBehaviors.delete("dev-implementer");
+    }
+    if (value === undefined) throw new Error("request_department を呼べませんでした");
+    expect(value.ticket_id, JSON.stringify(value)).toMatch(/^k_/);
+    return value;
+  }
+
+  const salesRequireReview = () =>
+    parseYaml(read("groups.yaml")).groups.sales.require_review as boolean | undefined;
+
+  beforeAll(async () => {
+    // 開発部から営業部へ依頼票を出せるようにする（営業部には担当の部長がいる）
+    await ownerApply([{ type: "group_update", group: "dev", can_request: ["sales"] }]);
+    const org = await owner.get("/org");
+    const sales = org.json.groups.find((g: { id: string }) => g.id === "sales");
+    expect(sales.manager).not.toBeNull();
+    expect(sales.require_review).toBe(false);
+  }, 30_000);
+
+  it("D-182：フォームでオンにすると groups.yaml のその行だけを書き、指定つきの依頼票が部長のレビューに回る。オフに戻すと直接に戻る", async () => {
+    expect(await devAsksSales()).toMatchObject({ direct: true, status: "accepted" });
+
+    const before = read("groups.yaml");
+    const on = await ownerApply([{ type: "group_update", group: "sales", require_review: true }]);
+    expect(on.summary.org.changes[0].fields).toEqual([
+      { key: "require_review", before: false, after: true },
+    ]);
+    expect(on.summary.org.alerts).toEqual([]);
+    expect(on.summary.files.map((f: { path: string }) => f.path)).toEqual(["groups.yaml"]);
+    const after = read("groups.yaml");
+    expect(salesRequireReview()).toBe(true);
+    // 変えたのは require_review の1行だけ（コメント・並び・ほかの項目はそのまま）
+    const added = after.split("\n").filter((line) => !before.split("\n").includes(line));
+    expect(added).toEqual(["    require_review: true"]);
+    const org = await owner.get("/org");
+    expect(org.json.groups.find((g: { id: string }) => g.id === "sales").require_review).toBe(true);
+
+    expect(await devAsksSales()).toMatchObject({ direct: false, status: "pending_review" });
+
+    // D-184：やめる向きは ⚠ で先に見せる
+    const off = await ownerApply([{ type: "group_update", group: "sales", require_review: false }]);
+    expect(off.summary.org.changes[0].fields).toEqual([
+      { key: "require_review", before: true, after: false },
+    ]);
+    expect(off.summary.org.alerts).toHaveLength(1);
+    expect(off.summary.org.alerts[0]).toContain("部署「sales」の「必ず部長を通す」をやめます");
+    expect(salesRequireReview()).toBe(false);
+    expect(await devAsksSales()).toMatchObject({ direct: true, status: "accepted" });
+  }, 60_000);
+
+  it("D-183：CEO の提案は、承認を待つあいだと却下では効かず、承認で効く。get_org に require_review が出る", async () => {
+    const propose = async () => {
+      toolResults.length = 0;
+      ceoBehavior = ceoCalls([
+        [
+          "propose_org_change",
+          {
+            reason: "営業部は外の文章を多く読むので、指定つきの依頼も部長に見てもらう",
+            changes: [{ type: "group_update", group: "sales", require_review: true }],
+          },
+        ],
+      ]);
+      await say("営業部への依頼は部長に見てもらって");
+      const value = parse(toolResults[0]?.result as CallToolResult);
+      expect(value.ok, JSON.stringify(value)).toBe(true);
+      expect(value.alerts).toEqual([]);
+      return value.proposal_id as string;
+    };
+    const groups = read("groups.yaml");
+
+    // 承認を待つあいだは効かない
+    const first = await propose();
+    const shown = await owner.get(`/org/proposals/${first}`);
+    expect(shown.json.summary.changes[0].fields).toEqual([
+      { key: "require_review", before: false, after: true },
+    ]);
+    expect(read("groups.yaml")).toBe(groups);
+    expect(await devAsksSales()).toMatchObject({ direct: true });
+
+    // 却下しても効かない
+    ceoBehavior = ceoCalls([], "わかりました");
+    const rejected = await decideProposal(first, "reject");
+    expect(rejected.json.subject_status).toBe("rejected");
+    expect(read("groups.yaml")).toBe(groups);
+    expect(await devAsksSales()).toMatchObject({ direct: true });
+
+    // 承認で効く
+    const second = await propose();
+    ceoBehavior = ceoCalls([], "わかりました");
+    const approved = await decideProposal(second, "approve");
+    expect(approved.json.subject_status).toBe("applied");
+    expect(salesRequireReview()).toBe(true);
+    expect(await devAsksSales()).toMatchObject({ direct: false, status: "pending_review" });
+
+    // CEO の get_org にも出る（D-183 の4）
+    toolResults.length = 0;
+    ceoBehavior = ceoCalls([["get_org", {}]]);
+    await say("会社の形を見て");
+    const org = parse(toolResults[0]?.result as CallToolResult);
+    expect(org.groups.find((g: { id: string }) => g.id === "sales")).toMatchObject({
+      require_review: true,
+    });
+
+    // D-184：CEO がやめる案を出すと、返事と要約の alerts に ⚠ が出る（却下して残さない）
+    toolResults.length = 0;
+    ceoBehavior = ceoCalls([
+      [
+        "propose_org_change",
+        {
+          reason: "直接の依頼を受けたい",
+          changes: [{ type: "group_update", group: "sales", require_review: false }],
+        },
+      ],
+    ]);
+    await say("やっぱり直接受けたい");
+    const off = parse(toolResults[0]?.result as CallToolResult);
+    expect(off.ok, JSON.stringify(off)).toBe(true);
+    expect(off.alerts[0]).toContain("部署「sales」の「必ず部長を通す」をやめます");
+    ceoBehavior = ceoCalls([], "わかりました");
+    expect((await decideProposal(off.proposal_id, "reject")).json.subject_status).toBe("rejected");
+    expect(salesRequireReview()).toBe(true);
+
+    // 後のテストに残さない
+    await ownerApply([{ type: "group_update", group: "sales", require_review: false }]);
+  }, 90_000);
+
+  it("拒否：ceo・executives の require_review は、CEO の提案でもオーナーのフォームでも変えられず、何も残らない", async () => {
+    const proposals = (await owner.get("/org/proposals")).json.proposals.length;
+    const groups = read("groups.yaml");
+    toolResults.length = 0;
+    ceoBehavior = ceoCalls(
+      ["ceo", "executives"].map(
+        (group) =>
+          [
+            "propose_org_change",
+            { reason: "試す", changes: [{ type: "group_update", group, require_review: true }] },
+          ] as [string, Record<string, unknown>],
+      ),
+    );
+    await say("CEO と役員室も部長を通して");
+    // 前のテストで決めた案の知らせの CEO のターンも、同じ動きで道具を呼ぶことがある（どれも断られる）
+    expect(toolResults.length).toBeGreaterThanOrEqual(2);
+    for (const r of toolResults) {
+      expect(parse(r.result).error, JSON.stringify(parse(r.result))).toBe("invalid_input");
+    }
+    expect((await owner.get("/org/proposals")).json.proposals.length).toBe(proposals);
+    for (const group of ["ceo", "executives"]) {
+      const res = await owner.post("/org/changes", {
+        changes: [{ type: "group_update", group, require_review: true }],
+      });
+      expect(res.status, res.text).toBe(422);
+      expect(res.text).toContain("require_review");
+    }
+    expect(read("groups.yaml")).toBe(groups);
+  }, 30_000);
 });

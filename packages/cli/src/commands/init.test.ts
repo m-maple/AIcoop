@@ -170,6 +170,13 @@ describe("D-99：aicoop init の既定は CEO だけの会社", () => {
     expect(line).toContain("部署を作ったら");
   });
 
+  it("D-183：雛形の ceo.md に、部署の require_review（必ず部長を通す）の考え方が書いてある", async () => {
+    await cli.run(["init"]);
+    const md = readFileSync(join(cli.home, "prompts", "roles", "ceo.md"), "utf8");
+    expect(md).toContain("require_review: true");
+    expect(md).toContain("部長のいない部署では効かない");
+  });
+
   it("次にすることに、CEO と話して会社を作ることを出す", async () => {
     const r = await cli.run(["init"]);
     expect(r.stdout).toContain("いまは CEO だけです");

@@ -222,3 +222,96 @@ describe("5.15 の7の7・D-97 の4：YAML は変える項目だけを書き換�
     expect(parse(out).groups.sales.name).toBe('a"b: #c');
   });
 });
+
+describe("D-182：並びのあとにコメントが続く部署に、ない項目を足す", () => {
+  const TRAILING = `groups:
+  sales:
+    name: "営業部"
+    ceiling:
+      - { op: "web.read" }
+
+      # ▼ メール作成担当を置くとき
+      - { op: "gmail.message.read" }
+      # ▲
+
+  # ▼ 次の部署
+  design:
+    name: "デザイン部"
+    ceiling: []
+
+  ceo:
+    name: "CEO"
+    ceiling: []
+`;
+
+  it("並びのあとの、深く字下げしたコメントのあとに足し、次の部署の前のコメント・次の部署は変えない", () => {
+    const out = upsertYamlEntry(
+      TRAILING,
+      "groups.yaml",
+      "groups",
+      "sales",
+      { require_review: true },
+      { flowEntry: false },
+    );
+    expect(out).toBe(TRAILING.replace("      # ▲\n", "      # ▲\n    require_review: true\n"));
+    expect(parse(out).groups.sales.require_review).toBe(true);
+    expect(parse(out).groups.design).toEqual({ name: "デザイン部", ceiling: [] });
+  });
+
+  it("空白だけの行のあとに次の部署が来ても、その部署の最後の項目のすぐあとに足す", () => {
+    const out = upsertYamlEntry(
+      TRAILING,
+      "groups.yaml",
+      "groups",
+      "design",
+      { require_review: true },
+      { flowEntry: false },
+    );
+    expect(out).toBe(
+      TRAILING.replace(
+        '    name: "デザイン部"\n    ceiling: []\n',
+        '    name: "デザイン部"\n    ceiling: []\n    require_review: true\n',
+      ),
+    );
+    expect(parse(out).groups.ceo).toEqual({ name: "CEO", ceiling: [] });
+  });
+
+  it("雛形の groups.yaml（後のフェーズのコメントを外したものも）の各部署に足しても、もとの行はすべて残る", () => {
+    const template = readFileSync(`${templatesDir()}/groups.yaml`, "utf8");
+    // 雛形の「▼」から「▲」までの行の先頭の「# 」を1つ外す（雛形のコメントに書いた手順）
+    let inside = false;
+    const uncommented = template
+      .split("\n")
+      .map((line) => {
+        if (/^\s*# ▼/.test(line)) {
+          inside = true;
+          return line;
+        }
+        if (/^\s*# ▲/.test(line)) {
+          inside = false;
+          return line;
+        }
+        return inside ? line.replace(/^(\s*)# ?/, "$1") : line;
+      })
+      .join("\n");
+    for (const text of [template, uncommented]) {
+      for (const id of Object.keys(parse(text).groups)) {
+        const out = upsertYamlEntry(
+          text,
+          "groups.yaml",
+          "groups",
+          id,
+          { require_review: true },
+          { flowEntry: false },
+        );
+        unchangedLines(text, out, []);
+        const before = parse(text).groups;
+        const after = parse(out).groups;
+        expect(after[id]).toEqual({ ...before[id], require_review: true });
+        for (const other of Object.keys(before).filter((g) => g !== id)) {
+          expect(after[other]).toEqual(before[other]);
+        }
+      }
+    }
+  });
+});

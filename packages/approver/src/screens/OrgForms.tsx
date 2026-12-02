@@ -466,6 +466,7 @@ export function GroupForm({
   const [packages, setPackages] = useState((g?.packages ?? []).join("\n"));
   const [intake, setIntake] = useState(g?.intake_member ?? "");
   const [canRequest, setCanRequest] = useState<string[]>([...(g?.can_request ?? [])]);
+  const [requireReview, setRequireReview] = useState(g?.require_review === true);
   const [ceiling, setCeiling] = useState<PermissionDraft[]>((g?.ceiling ?? []).map(draftOf));
   const [problems, setProblems] = useState<string[]>([]);
   const others = org.groups.filter((x) => !SPECIAL_GROUPS.has(x.id) && x.id !== g?.id);
@@ -502,6 +503,7 @@ export function GroupForm({
         box,
         ...(box === "vm" ? { memory_mib: mem, cpus: cpu, packages: pkgs } : {}),
         ...(canRequest.length > 0 ? { can_request: canRequest } : {}),
+        ...(requireReview ? { require_review: true } : {}),
         ceiling: ceil.items,
       });
       return;
@@ -533,6 +535,7 @@ export function GroupForm({
         ? { intake_member: intake === "" ? null : intake }
         : {}),
       ...(canRequest.join(",") !== g.can_request.join(",") ? { can_request: canRequest } : {}),
+      ...(requireReview !== g.require_review ? { require_review: requireReview } : {}),
       ...(!sameItems(ceil.items, g.ceiling) ? { ceiling: ceil.items } : {}),
     };
     if (Object.keys(change).length <= 2) {
@@ -646,6 +649,12 @@ export function GroupForm({
               </label>
             ))}
           </fieldset>
+          <ReviewToggle
+            checked={requireReview}
+            wasOn={g?.require_review === true}
+            hasManager={g !== null && g.manager !== null}
+            onChange={setRequireReview}
+          />
           <PermissionEditor
             label="許可の上限（ceiling）：この部署の社員が使える操作の上限"
             drafts={ceiling}
@@ -655,6 +664,50 @@ export function GroupForm({
         </>
       )}
     </FormShell>
+  );
+}
+
+/**
+ * 「必ず部長を通す」（require_review。5.6 の2の3、D-182）。部長のいない部署（作る部署を含む）では効かないと出し、
+ * オンからオフにするときは ⚠ を出す（D-184）
+ */
+function ReviewToggle({
+  checked,
+  wasOn,
+  hasManager,
+  onChange,
+}: {
+  readonly checked: boolean;
+  readonly wasOn: boolean;
+  readonly hasManager: boolean;
+  readonly onChange: (next: boolean) => void;
+}) {
+  return (
+    <fieldset>
+      <legend>依頼の受け方</legend>
+      <label className="check">
+        <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+        必ず部長を通す（require_review）
+      </label>
+      <ul className="muted small">
+        <li>
+          オフ：ほかの部署から社員やセッションを指定した依頼を、直接受けます（部長は通りません）。
+        </li>
+        <li>オン：指定があっても、部長が先に見ます。部長が受けると決めてから、社員が動きます。</li>
+      </ul>
+      {!hasManager && (
+        <p className="notice notice-info small">
+          <span aria-hidden="true">ⓘ </span>
+          この部署には担当の部長がいないので、オンにしても効きません（依頼はいつも直接受けます）。部長を雇うと効きます。
+        </p>
+      )}
+      {wasOn && !checked && (
+        <p className="notice notice-warn small">
+          <span aria-hidden="true">⚠ </span>
+          やめると、ほかの部署から社員・スレッドを指定した依頼は、部長が見ずに、その社員へ直接届きます。
+        </p>
+      )}
+    </fieldset>
   );
 }
 
