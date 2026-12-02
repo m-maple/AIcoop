@@ -1,7 +1,10 @@
 /**
  * 5.8 の10・D-100：PC の形（幅の広い画面）の、左のサイドバーと右の詳細。
+ * 見た目は D-191〜D-195：すりガラスの列、文字だけのアイコンを使わない（線のアイコンと「動かせるか」の点）、
+ * よく使う操作（ホーム・新しい会話・社長室・判断待ち）をいつも同じ場所に置く。
  */
 import type { ConversationView, DirectoryMemberView, TaskView } from "@aicoop/shared/api";
+import type { ReactNode } from "react";
 import { useBoard } from "../lib/board-data.tsx";
 import { findGroup, findMember, targetOf, useChatData } from "../lib/chat-data.tsx";
 import { useApp } from "../lib/context.tsx";
@@ -9,17 +12,18 @@ import { statusLabel, TASK_STATUS_LABELS } from "../lib/labels.ts";
 import { usePending } from "../lib/pending.tsx";
 import { useResource } from "../lib/resource.ts";
 import { hrefOf, type Route, type TalkTarget } from "../lib/router.ts";
+import { type BackgroundId, sceneOf } from "../lib/scene.ts";
+import { Icon, type IconName, RunDot } from "./icons.tsx";
 import { SetupHint } from "./SetupHint.tsx";
 import { SafeText } from "./text.tsx";
-import { Badge, TimeText } from "./ui.tsx";
+import { StatusText, TimeText } from "./ui.tsx";
 
-/** サイドバーの「そのほか」（5.8 の10の2） */
+/** サイドバーの「そのほか」（5.8 の10の2。ホームは上に移した。D-195） */
 const OTHER_ITEMS: ReadonlyArray<{
   readonly href: string;
   readonly label: string;
   readonly match: readonly Route["name"][];
 }> = [
-  { href: "#/home", label: "ホーム", match: ["home"] },
   { href: "#/pending", label: "承認待ち", match: ["pending", "hold", "grant", "tool-pin"] },
   { href: "#/host-tools", label: "ホストの道具", match: ["host-tools"] },
   { href: "#/usage", label: "利用枠", match: ["usage"] },
@@ -46,6 +50,12 @@ export function useCurrentTarget(route: Route): TalkTarget | null {
   return null;
 }
 
+/** D-194：いまの画面の背景の絵（会話なら相手の部署、ほかは社長室） */
+export function useScene(route: Route): BackgroundId {
+  const chat = useChatData();
+  return sceneOf(useCurrentTarget(route), chat?.directory.data);
+}
+
 function same(a: TalkTarget | null, b: TalkTarget): boolean {
   return a !== null && a.kind === b.kind && a.id === b.id;
 }
@@ -54,14 +64,60 @@ function Current({ on }: { on: boolean }) {
   return on ? <span className="sr-only">（開いています）</span> : null;
 }
 
-/** 5.8 の11の8・D-124：未読の印（その相手の会話のどれかが未読） */
+/** 5.8 の11の8・D-124・D-193：未読の印（墨の小さな点。読み上げには文で） */
 function Unread({ on }: { on: boolean }) {
   return on ? (
-    <span className="sb-unread" title="未読の発言があります">
-      <span aria-hidden="true">●</span>
+    <span className="unread" title="未読の発言があります">
+      <span className="unread-dot" aria-hidden="true" />
       <span className="sr-only">未読があります</span>
     </span>
   ) : null;
+}
+
+/** 動いているターンがある（D-193：▶ の代わりに、回る線） */
+function Busy({ on }: { on: boolean }) {
+  return on ? (
+    <span className="busy" title="動いているターンがあります">
+      <Icon name="busy" size={14} />
+      <span className="sr-only">動いています</span>
+    </span>
+  ) : null;
+}
+
+/** サイドバーの1行（線のアイコンか点・名前・右の印） */
+function NavLink({
+  href,
+  current,
+  lead,
+  children,
+  end,
+}: {
+  href: string;
+  current: boolean;
+  lead: ReactNode;
+  children: ReactNode;
+  end?: ReactNode;
+}) {
+  return (
+    <a className="nav-item" href={href} aria-current={current ? "page" : undefined}>
+      {lead}
+      <span className="nav-label">{children}</span>
+      {end !== undefined && end !== null && end !== false && <span className="nav-end">{end}</span>}
+    </a>
+  );
+}
+
+const lead = (name: IconName) => <Icon name={name} className="nav-icon" />;
+
+/** 件数（Geist Mono の数字だけ。判断待ちはオレンジ。D-191・D-195） */
+function Count({ n, attention, label }: { n: number | null; attention?: boolean; label: string }) {
+  if (n === null || n <= 0) return null;
+  return (
+    <span className={attention === true ? "count count-attention" : "count"}>
+      {n}
+      <span className="sr-only">{label}</span>
+    </span>
+  );
 }
 
 export function Sidebar({ route }: { route: Route }) {
@@ -89,102 +145,105 @@ export function Sidebar({ route }: { route: Route }) {
   const member = (m: DirectoryMemberView) => {
     const t: TalkTarget = { kind: "member", id: m.member_id };
     const on = same(current, t) && route.name !== "office";
+    const key = `member:${m.member_id}`;
     return (
       <li key={m.member_id}>
-        <a href={hrefOf({ name: "talk", target: t })} aria-current={on ? "page" : undefined}>
-          <span className="sb-avatar" aria-hidden="true">
-            {Array.from(m.name)[0] ?? "?"}
-          </span>
-          <span className="sb-label">
-            <SafeText text={m.name} />
-            <span className="sb-role">
-              {m.role_name}
-              {!m.runnable && "・いま動かせません"}
-            </span>
-          </span>
-          {busy.has(`member:${m.member_id}`) && (
-            <span className="sb-busy" title="動いているターンがあります">
-              <span aria-hidden="true">▶</span>
-              <span className="sr-only">動いています</span>
-            </span>
-          )}
-          <Unread on={unread.has(`member:${m.member_id}`)} />
-          <Current on={on} />
-        </a>
+        <NavLink
+          href={hrefOf({ name: "talk", target: t })}
+          current={on}
+          lead={<RunDot runnable={m.runnable} />}
+          end={
+            <>
+              {!m.runnable && <span className="nav-note">動かせません</span>}
+              <Busy on={busy.has(key)} />
+              <Unread on={unread.has(key)} />
+              <Current on={on} />
+            </>
+          }
+        >
+          <SafeText text={m.name} />
+        </NavLink>
       </li>
     );
   };
 
   const groups = (dir?.groups ?? []).filter((g) => g.id !== "ceo");
   const others = OTHER_ITEMS.filter((i) => i.match.includes(route.name));
+  const officeOn =
+    route.name === "office" || (ceo !== null && current?.kind === "member" && current.id === ceo);
 
   return (
-    <aside className="sidebar" aria-label="サイドバー">
+    <aside className="sidebar glass" aria-label="サイドバー">
       <div className="sb-head">
-        <p className="brand">
-          <img src={`${import.meta.env.BASE_URL}icon.svg`} alt="" width="24" height="24" />
-          <span>
+        <div className="sb-company">
+          <span className="sb-name">
             {company !== undefined ? <SafeText text={company} /> : "AIcoop"}
-            <span className="sb-sub">AIcoop</span>
           </span>
-        </p>
-        <p className="sb-session small muted">
-          {app.session !== null ? (
-            <>
-              {app.session.device?.name ?? "この PC（パスキーなし）"}
-              <button type="button" className="link-button" onClick={() => void app.logout()}>
-                ログアウト
-              </button>
-            </>
-          ) : (
-            "ログインを確かめられていません"
-          )}
-        </p>
-        <a className="button-link button-small sb-new" href={hrefOf({ name: "chats" })}>
-          ＋ 新しい会話
-        </a>
+          <span className="sb-sub">
+            {app.session !== null
+              ? (app.session.device?.name ?? "この PC（パスキーなし）")
+              : "ログインを確かめられていません"}
+          </span>
+        </div>
+        {app.session !== null && (
+          <button
+            type="button"
+            className="iconbtn"
+            aria-label="ログアウト"
+            title="ログアウト"
+            onClick={() => void app.logout()}
+          >
+            <Icon name="logout" />
+          </button>
+        )}
       </div>
       <nav className="sb-nav" aria-label="会話と画面">
-        {ceo !== null && (
-          <ul className="sb-list">
+        <ul className="sb-list">
+          <li>
+            <NavLink href="#/home" current={route.name === "home"} lead={lead("home")}>
+              ホーム
+            </NavLink>
+          </li>
+          <li>
+            <NavLink
+              href={hrefOf({ name: "chats" })}
+              current={route.name === "chats"}
+              lead={lead("plus")}
+            >
+              新しい会話
+            </NavLink>
+          </li>
+          {ceo !== null && (
             <li>
-              <a
+              <NavLink
                 href="#/office"
-                aria-current={
-                  route.name === "office" || (current?.kind === "member" && current.id === ceo)
-                    ? "page"
-                    : undefined
+                current={officeOn}
+                lead={lead("office")}
+                end={
+                  <>
+                    <Busy on={busy.has(`member:${ceo}`)} />
+                    <Unread on={unread.has(`member:${ceo}`)} />
+                  </>
                 }
-                className="sb-office"
               >
-                <span className="sb-avatar" aria-hidden="true">
-                  ★
-                </span>
-                <span className="sb-label">
-                  社長室
-                  <span className="sb-role">CEO と話す</span>
-                </span>
-                {busy.has(`member:${ceo}`) && (
-                  <span className="sb-busy">
-                    <span aria-hidden="true">▶</span>
-                    <span className="sr-only">動いています</span>
-                  </span>
-                )}
-                <Unread on={unread.has(`member:${ceo}`)} />
-              </a>
+                社長室
+              </NavLink>
             </li>
-          </ul>
-        )}
+          )}
+        </ul>
 
-        <h2 className="sb-section">部署</h2>
+        <h2 className="sr-only">部署</h2>
         {chat?.directory.error !== undefined && dir === undefined && (
-          <p className="small muted">部署を読めませんでした（{chat.directory.error.message}）</p>
+          <p className="small muted sb-error">
+            部署を読めませんでした（{chat.directory.error.message}）
+          </p>
         )}
         {groups.map((g) => {
           const members = (dir?.members ?? []).filter((m) => m.group_id === g.id && !m.ceo);
           if (!g.room && members.length === 0) return null;
           const t: TalkTarget = { kind: "group", id: g.id };
           const on = same(current, t);
+          const key = `group:${g.id}`;
           return (
             <div key={g.id} className="sb-group">
               <h3 className="sb-group-name">
@@ -193,26 +252,20 @@ export function Sidebar({ route }: { route: Route }) {
               <ul className="sb-list">
                 {g.room && (
                   <li>
-                    <a
+                    <NavLink
                       href={hrefOf({ name: "talk", target: t })}
-                      aria-current={on ? "page" : undefined}
+                      current={on}
+                      lead={lead("room")}
+                      end={
+                        <>
+                          <Busy on={busy.has(key)} />
+                          <Unread on={unread.has(key)} />
+                          <Current on={on} />
+                        </>
+                      }
                     >
-                      <span className="sb-avatar sb-room" aria-hidden="true">
-                        #
-                      </span>
-                      <span className="sb-label">
-                        部署の部屋
-                        <span className="sb-role">{members.length}人</span>
-                      </span>
-                      {busy.has(`group:${g.id}`) && (
-                        <span className="sb-busy">
-                          <span aria-hidden="true">▶</span>
-                          <span className="sr-only">動いています</span>
-                        </span>
-                      )}
-                      <Unread on={unread.has(`group:${g.id}`)} />
-                      <Current on={on} />
-                    </a>
+                      部署の部屋
+                    </NavLink>
                   </li>
                 )}
                 {members.map(member)}
@@ -221,97 +274,85 @@ export function Sidebar({ route }: { route: Route }) {
           );
         })}
 
-        <ul className="sb-list sb-main">
-          <li>
-            <a href="#/home" aria-current={route.name === "home" ? "page" : undefined}>
-              <span className="sb-avatar" aria-hidden="true">
-                ●
-              </span>
-              <span className="sb-label">あなたの判断待ち</span>
-              {decide !== null && decide > 0 && (
-                <span className="count count-attention">
-                  {decide}
-                  <span className="sr-only">件</span>
-                </span>
-              )}
-            </a>
-          </li>
-          <li>
-            <a href="#/home">
-              <span className="sb-avatar" aria-hidden="true">
-                ◎
-              </span>
-              <span className="sb-label">あなたの対応待ち</span>
-              {act !== null && act > 0 && (
-                <span className="count">
-                  {act}
-                  <span className="sr-only">件</span>
-                </span>
-              )}
-            </a>
-          </li>
-          <li>
-            <a
-              href="#/status"
-              aria-current={
-                ["status", "task", "new-task"].includes(route.name) ? "page" : undefined
-              }
-            >
-              <span className="sb-avatar" aria-hidden="true">
-                ▤
-              </span>
-              <span className="sb-label">仕事</span>
-            </a>
-          </li>
-          <li>
-            <a
-              href="#/org"
-              aria-current={["org", "org-proposal"].includes(route.name) ? "page" : undefined}
-            >
-              <span className="sb-avatar" aria-hidden="true">
-                ⌗
-              </span>
-              <span className="sb-label">組織</span>
-              {proposals > 0 && (
-                <span className="count count-attention">
-                  {proposals}
-                  <span className="sr-only">件の提案が承認を待っています</span>
-                </span>
-              )}
-            </a>
-          </li>
-        </ul>
-
-        <details className="sb-more" open={others.length > 0 ? true : undefined}>
-          <summary>そのほか</summary>
+        <div className="sb-bottom">
           <ul className="sb-list">
-            {OTHER_ITEMS.map((item) => {
-              const on = item.match.includes(route.name);
-              return (
-                <li key={item.href}>
-                  <a href={item.href} aria-current={on ? "page" : undefined}>
-                    <span className="sb-label">{item.label}</span>
-                  </a>
-                </li>
-              );
-            })}
+            <li>
+              <NavLink
+                href="#/home"
+                current={false}
+                lead={lead("clock")}
+                end={<Count n={decide} attention label="件" />}
+              >
+                あなたの判断待ち
+              </NavLink>
+            </li>
+            <li>
+              <NavLink
+                href="#/home"
+                current={false}
+                lead={lead("inbox")}
+                end={<Count n={act} label="件" />}
+              >
+                あなたの対応待ち
+              </NavLink>
+            </li>
+            <li>
+              <NavLink
+                href="#/status"
+                current={["status", "task", "new-task"].includes(route.name)}
+                lead={lead("list")}
+              >
+                仕事
+              </NavLink>
+            </li>
+            <li>
+              <NavLink
+                href="#/org"
+                current={["org", "org-proposal"].includes(route.name)}
+                lead={lead("org")}
+                end={<Count n={proposals} attention label="件の提案が承認を待っています" />}
+              >
+                組織
+              </NavLink>
+            </li>
           </ul>
-        </details>
+          <details className="sb-more" open={others.length > 0 ? true : undefined}>
+            <summary className="nav-item">
+              <Icon name="more" className="nav-icon" />
+              <span className="nav-label">そのほか</span>
+              <Icon name="chevron" size={14} className="sb-more-chev" />
+            </summary>
+            <ul className="sb-list sb-more-list">
+              {OTHER_ITEMS.map((item) => {
+                const on = item.match.includes(route.name);
+                return (
+                  <li key={item.href}>
+                    <a className="nav-item" href={item.href} aria-current={on ? "page" : undefined}>
+                      <span className="nav-label">{item.label}</span>
+                    </a>
+                  </li>
+                );
+              })}
+            </ul>
+          </details>
+        </div>
       </nav>
     </aside>
   );
 }
 
 function TaskLines({ tasks }: { tasks: readonly TaskView[] }) {
-  if (tasks.length === 0) return <p className="muted small">いま動いている仕事はありません。</p>;
+  if (tasks.length === 0) return <p className="dt-text">いま動いている仕事はありません。</p>;
   return (
     <ul className="detail-tasks">
       {tasks.map((t) => (
         <li key={t.id}>
-          <Badge status={statusLabel(TASK_STATUS_LABELS, t.status)} />{" "}
-          <a href={hrefOf({ name: "task", id: t.id })}>
+          <a className="dt-task" href={hrefOf({ name: "task", id: t.id })}>
             <SafeText text={Array.from(t.purpose).slice(0, 60).join("")} />
           </a>
+          <span className="dt-task-sub">
+            <StatusText status={statusLabel(TASK_STATUS_LABELS, t.status)} />・{t.member_id}
+          </span>
         </li>
       ))}
     </ul>
@@ -331,15 +372,13 @@ function MemorySummary({ memberId }: { memberId: string }) {
   return (
     <>
       {memory.error !== undefined ? (
-        <p className="muted small">記憶を読めませんでした（{memory.error.message}）</p>
+        <p className="dt-text muted">記憶を読めませんでした（{memory.error.message}）</p>
       ) : m === undefined ? (
-        <p className="muted small">記憶を読んでいます…</p>
+        <p className="dt-text muted">記憶を読んでいます…</p>
       ) : !m.exists || files === 0 ? (
-        <p className="muted small">
-          まだ記憶はありません（仕事をすると、社員が自分で書き足します）。
-        </p>
+        <p className="dt-text">まだ記憶はありません（仕事をすると、社員が自分で書き足します）。</p>
       ) : (
-        <p className="small">
+        <p className="dt-text">
           ファイル {files}個{m.entries_truncated && "以上"}
           {last !== null && (
             <>
@@ -348,10 +387,19 @@ function MemorySummary({ memberId }: { memberId: string }) {
           )}
         </p>
       )}
-      <p className="small">
-        <a href={hrefOf({ name: "memory-member", member: memberId })}>記憶を見る・消す・戻す</a>
-      </p>
+      <a className="textlink dt-link" href={hrefOf({ name: "memory-member", member: memberId })}>
+        記憶を見る・消す・戻す
+      </a>
     </>
+  );
+}
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="dt-sec">
+      <h3>{title}</h3>
+      {children}
+    </section>
   );
 }
 
@@ -371,11 +419,29 @@ export function DetailsPane({ route }: { route: Route }) {
     const manages = m.manages === null ? undefined : findGroup(dir, m.manages);
     const holds = m.permissions.filter((p) => p.mode === "hold").length;
     return (
-      <aside className="details" aria-label="詳細">
-        <h2>
-          <SafeText text={m.name} />
-        </h2>
-        <dl className="meta">
+      <aside className="details glass" aria-label="詳細">
+        <div className="dt-head">
+          <h2>
+            <SafeText text={m.name} />
+          </h2>
+          <p className="dt-state">
+            <RunDot runnable={m.runnable} />
+            {m.runnable ? (
+              "動かせます"
+            ) : (
+              <span>
+                いま動かせません
+                {m.message !== null && (
+                  <>
+                    ：<SafeText text={m.message} />
+                  </>
+                )}
+                <SetupHint step={m.setup_step} />
+              </span>
+            )}
+          </p>
+        </div>
+        <dl className="meta dt-meta">
           <dt>役職</dt>
           <dd>
             <SafeText text={m.role_name} />
@@ -392,50 +458,37 @@ export function DetailsPane({ route }: { route: Route }) {
               </dd>
             </>
           )}
-          <dt>状態</dt>
-          <dd>
-            {m.runnable ? (
-              "動かせます"
-            ) : (
-              <>
-                <span aria-hidden="true">⚠ </span>いま動かせません
-                {m.message !== null && (
-                  <>
-                    ：<SafeText text={m.message} />
-                  </>
-                )}
-                <SetupHint step={m.setup_step} />
-              </>
-            )}
-          </dd>
         </dl>
-        <h3>できる操作</h3>
-        {m.permissions.length === 0 ? (
-          <p className="muted small">
-            {m.ceo
-              ? "外のサービスは直接使いません。道具ゲートの道具（社員に仕事を頼む・状態を見る など）で動きます。"
-              : "外のサービスの操作はありません。"}
-          </p>
-        ) : (
-          <>
-            <p className="muted small">
-              {m.permissions.length}件{holds > 0 && `（うち${holds}件はあなたの承認が要ります）`}
+        <Section title="できる操作">
+          {m.permissions.length === 0 ? (
+            <p className="dt-text">
+              {m.ceo
+                ? "外のサービスは直接使いません。道具ゲートの道具（社員に仕事を頼む・状態を見る など）で動きます。"
+                : "外のサービスの操作はありません。"}
             </p>
-            <ul className="perm-list">
-              {m.permissions.map((p) => (
-                <li key={p.op}>
-                  <code>{p.op}</code>
-                  {p.mode === "hold" && <span className="badge tone-attention">承認が要る</span>}
-                </li>
-              ))}
-            </ul>
-          </>
-        )}
-        <p className="muted small">役職と部署の上限からの許可です（一時権限は含みません）。</p>
-        <h3>いま動いている仕事</h3>
-        <TaskLines tasks={active.filter((t) => t.member_id === m.member_id)} />
-        <h3>記憶</h3>
-        <MemorySummary key={m.member_id} memberId={m.member_id} />
+          ) : (
+            <>
+              <p className="dt-text">
+                {m.permissions.length}件{holds > 0 && `（うち${holds}件はあなたの承認が要ります）`}
+              </p>
+              <ul className="perm-list">
+                {m.permissions.map((p) => (
+                  <li key={p.op}>
+                    <code>{p.op}</code>
+                    {p.mode === "hold" && <span className="tag tag-attention">承認が要る</span>}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          <p className="dt-note">役職と部署の上限からの許可です（一時権限は含みません）。</p>
+        </Section>
+        <Section title="いま動いている仕事">
+          <TaskLines tasks={active.filter((t) => t.member_id === m.member_id)} />
+        </Section>
+        <Section title="記憶">
+          <MemorySummary key={m.member_id} memberId={m.member_id} />
+        </Section>
       </aside>
     );
   }
@@ -444,11 +497,19 @@ export function DetailsPane({ route }: { route: Route }) {
   if (g === undefined) return null;
   const members = (dir?.members ?? []).filter((m) => m.group_id === g.id);
   return (
-    <aside className="details" aria-label="詳細">
-      <h2>
-        <SafeText text={g.name} />
-      </h2>
-      <dl className="meta">
+    <aside className="details glass" aria-label="詳細">
+      <div className="dt-head dt-head-room">
+        <span className="dt-room-icon">
+          <Icon name="room" size={18} />
+        </span>
+        <div>
+          <h2>
+            <SafeText text={g.name} />
+          </h2>
+          <p className="dt-state">部署の部屋・社員 {members.length}人</p>
+        </div>
+      </div>
+      <dl className="meta dt-meta">
         <dt>箱</dt>
         <dd>{g.box}</dd>
         <dt>受け手</dt>
@@ -460,22 +521,25 @@ export function DetailsPane({ route }: { route: Route }) {
           )}
         </dd>
       </dl>
-      <h3>社員</h3>
-      <ul className="detail-members">
-        {members.map((m) => (
-          <li key={m.member_id}>
-            <a href={hrefOf({ name: "talk", target: { kind: "member", id: m.member_id } })}>
-              <SafeText text={m.name} />
-            </a>{" "}
-            <span className="muted small">
-              {m.role_name}
-              {!m.runnable && "・いま動かせません"}
-            </span>
-          </li>
-        ))}
-      </ul>
-      <h3>いま動いている仕事</h3>
-      <TaskLines tasks={active.filter((t) => t.group_id === g.id)} />
+      <Section title="社員">
+        <ul className="detail-members">
+          {members.map((m) => (
+            <li key={m.member_id}>
+              <RunDot runnable={m.runnable} />
+              <a href={hrefOf({ name: "talk", target: { kind: "member", id: m.member_id } })}>
+                <SafeText text={m.name} />
+              </a>
+              <span className="dt-role">
+                {m.role_name}
+                {!m.runnable && "・いま動かせません"}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </Section>
+      <Section title="いま動いている仕事">
+        <TaskLines tasks={active.filter((t) => t.group_id === g.id)} />
+      </Section>
     </aside>
   );
 }

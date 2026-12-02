@@ -492,7 +492,7 @@ describe("5.8 の11・D-101：会話の画面", () => {
       events.last().emit("tool", { ...ev, name: "Read", summary: "README.md" });
       events.last().emit("text", { ...ev, text: "README を **読みました**" });
     });
-    expect(turns.querySelector(".turn-tool")?.textContent).toBe("▸ Readを使っています：README.md");
+    expect(turns.querySelector(".turn-tool")?.textContent).toBe("Readを使っています：README.md");
     expect(turns.querySelector(".turn-text strong")?.textContent).toBe("読みました");
     act(() => {
       events.last().emit(

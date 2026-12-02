@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice">
+  <!-- 役員室：濃い木の壁、長い会議机、夜景の窓 -->
+  <rect width="1440" height="900" fill="#E9E4DC"/>
+  <g fill="#DCD3C6"><rect x="0" y="0" width="1440" height="600"/></g>
+  <g stroke="#D1C6B6" stroke-width="3"><path d="M160 0v600M320 0v600M1120 0v600M1280 0v600"/></g>
+  <rect y="600" width="1440" height="300" fill="#C9B9A4"/>
+  <rect y="596" width="1440" height="8" fill="#B9A78F"/>
+  <rect x="300" y="700" width="840" height="170" rx="20" fill="#B79F82"/>
+  <!-- 窓（夜景） -->
+  <rect x="400" y="110" width="640" height="360" rx="16" fill="#F4EFE7"/>
+  <rect x="416" y="126" width="608" height="328" rx="8" fill="#4F5F73"/>
+  <circle cx="930" cy="190" r="26" fill="#F2E6C4"/>
+  <g fill="#3E4C5D">
+    <rect x="430" y="300" width="60" height="154"/><rect x="500" y="250" width="80" height="204"/><rect x="590" y="320" width="50" height="134"/>
+    <rect x="650" y="270" width="90" height="184"/><rect x="750" y="330" width="60" height="124"/><rect x="820" y="290" width="76" height="164"/><rect x="906" y="350" width="104" height="104"/>
+  </g>
+  <g fill="#F0D58C">
+    <rect x="512" y="270" width="10" height="12" rx="2"/><rect x="540" y="296" width="10" height="12" rx="2"/><rect x="664" y="290" width="10" height="12" rx="2"/><rect x="700" y="318" width="10" height="12" rx="2"/>
+    <rect x="836" y="310" width="10" height="12" rx="2"/><rect x="866" y="338" width="10" height="12" rx="2"/><rect x="444" y="322" width="10" height="12" rx="2"/><rect x="928" y="370" width="10" height="12" rx="2"/>
+  </g>
+  <path d="M720 126v328M416 290h608" stroke="#F4EFE7" stroke-width="10"/>
+  <!-- 壁の額（左右） -->
+  <rect x="150" y="170" width="170" height="220" rx="8" fill="#F4EFE7"/>
+  <rect x="164" y="184" width="142" height="192" rx="4" fill="#B9C7C2"/>
+  <path d="M164 376l50-80 34 44 22-28 36 64z" fill="#8FA69C"/>
+  <rect x="1120" y="170" width="170" height="220" rx="8" fill="#F4EFE7"/>
+  <rect x="1134" y="184" width="142" height="192" rx="4" fill="#E2CBB0"/>
+  <circle cx="1205" cy="270" r="40" fill="#C98B6B"/>
+  <!-- 長い会議机と椅子 -->
+  <g fill="#3F3A34">
+    <rect x="380" y="470" width="96" height="120" rx="30"/><rect x="510" y="470" width="96" height="120" rx="30"/><rect x="640" y="470" width="96" height="120" rx="30"/>
+    <rect x="770" y="470" width="96" height="120" rx="30"/><rect x="900" y="470" width="96" height="120" rx="30"/>
+  </g>
+  <rect x="300" y="580" width="840" height="30" rx="15" fill="#6E5440"/>
+  <rect x="330" y="610" width="780" height="70" rx="10" fill="#5E4735"/>
+  <g fill="#F4EFE7"><rect x="420" y="566" width="70" height="14" rx="3"/><rect x="690" y="566" width="70" height="14" rx="3"/><rect x="950" y="566" width="70" height="14" rx="3"/></g>
+  <circle cx="600" cy="570" r="10" fill="#E9E4DC"/><circle cx="850" cy="570" r="10" fill="#E9E4DC"/>
+  <!-- 両脇の植物 -->
+  <path d="M90 860l12-90h76l12 90z" fill="#6E5440"/>
+  <g fill="#7F9E78"><ellipse cx="118" cy="720" rx="20" ry="54" transform="rotate(-18 118 720)"/><ellipse cx="160" cy="712" rx="20" ry="58" transform="rotate(16 160 712)"/><ellipse cx="140" cy="690" rx="18" ry="62"/></g>
+  <path d="M1250 860l12-90h76l12 90z" fill="#6E5440"/>
+  <g fill="#7F9E78"><ellipse cx="1278" cy="720" rx="20" ry="54" transform="rotate(-18 1278 720)"/><ellipse cx="1320" cy="712" rx="20" ry="58" transform="rotate(16 1320 712)"/><ellipse cx="1300" cy="690" rx="18" ry="62"/></g>
+</svg>

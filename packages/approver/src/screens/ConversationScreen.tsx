@@ -27,10 +27,11 @@ import {
 } from "react";
 import type { ApiFailure } from "../api/client.ts";
 import { DeleteConversationsDialog } from "../components/DeleteConversations.tsx";
+import { Icon } from "../components/icons.tsx";
 import { OrgProposalCard } from "../components/OrgProposalCard.tsx";
 import { SetupHint } from "../components/SetupHint.tsx";
 import { SafeText } from "../components/text.tsx";
-import { Badge, ErrorBox, Loading, TimeText } from "../components/ui.tsx";
+import { ErrorBox, Loading, StatusText, TimeText } from "../components/ui.tsx";
 import {
   activeTurns,
   chatReducer,
@@ -428,27 +429,32 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
         </div>
         <div className="chat-head-actions">
           {connection === "retrying" && (
-            <span className="badge tone-wait" role="status">
-              <span aria-hidden="true">⚠</span> つながっていません。つなぎ直しています…
+            <span className="chat-conn" role="status">
+              <Icon name="alert" size={14} />
+              つながっていません。つなぎ直しています…
             </span>
           )}
           {phone ? (
             // D-162：スマホでは、会話を作る・消すは出さない（中継からは 404。D-157）
-            <a className="button-link button-small" href={hrefOf({ name: "chats" })}>
+            <a className="quiet" href={hrefOf({ name: "chats" })}>
+              <Icon name="chat" size={14} />
               会話の一覧
             </a>
           ) : (
-            <a className="button-link button-small" href={hrefOf({ name: "chats" })}>
+            <a className="quiet" href={hrefOf({ name: "chats" })}>
+              <Icon name="plus" size={14} />
               新しい会話
             </a>
           )}
           {conversation !== null && !phone && (
             <button
               type="button"
-              className="button-small button-danger"
+              className="iconbtn iconbtn-danger"
+              aria-label="この会話を消す"
+              title="この会話を消す"
               onClick={() => setDeleting(true)}
             >
-              この会話を消す
+              <Icon name="trash" />
             </button>
           )}
         </div>
@@ -466,7 +472,7 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
       )}
       {conversation?.orphaned === true && (
         <p className="notice notice-warn">
-          <span aria-hidden="true">⚠ </span>
+          <Icon name="alert" className="notice-icon" />
           この会話の相手（{conversation.kind === "direct" ? "社員" : "部署"}
           ）は、もういません。読むことと消すことだけができます。
         </p>
@@ -474,7 +480,7 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
 
       {direct !== undefined && !direct.runnable && (
         <p className="notice notice-warn">
-          <span aria-hidden="true">⚠ </span>
+          <Icon name="alert" className="notice-icon" />
           {direct.name} は、いまこの制御サーバーで動かせません
           {direct.message !== null && (
             <>
@@ -547,15 +553,12 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
 
       {active.length > 0 && (
         <div className="turn-bar">
-          <span aria-live="polite">
-            <span aria-hidden="true">▶ </span>
+          <span aria-live="polite" className="turn-bar-text">
+            <Icon name="busy" size={14} className="spin" />
             {active.length}件のターンが動いています
           </span>
-          <button
-            type="button"
-            className="button-small button-danger"
-            onClick={() => void stopTurns()}
-          >
+          <button type="button" className="quiet quiet-danger" onClick={() => void stopTurns()}>
+            <Icon name="stop" size={14} />
             {active.length > 1 ? "すべて止める" : "止める"}
           </button>
         </div>
@@ -648,21 +651,24 @@ function MessageItem({
   const who = m.member_id !== null ? names.get(m.member_id) : undefined;
   const name = who?.name ?? m.member_id ?? "";
   if (m.author === "owner") {
+    // D-195：あなたの発言は墨の吹き出し（右寄せ）
     return (
       <li className="msg msg-owner">
         <p className="msg-head">
           <strong>あなた</strong>
           {m.to !== null && m.to.length > 0 && (
-            <span className="muted small">
+            <span className="msg-to">
               {" "}
-              → {m.to.map((id) => names.get(id)?.name ?? id).join("・")}
+              宛先 {m.to.map((id) => names.get(id)?.name ?? id).join("・")}
             </span>
           )}{" "}
-          <span className="muted small">
+          <span className="msg-time">
             <TimeText iso={m.created_at} relative={false} />
           </span>
         </p>
-        <PlainText text={m.body} />
+        <div className="bubble">
+          <PlainText text={m.body} />
+        </div>
       </li>
     );
   }
@@ -670,11 +676,15 @@ function MessageItem({
     return (
       <li className="msg msg-system">
         <p className="msg-head">
-          <span className="badge tone-muted">
-            <span aria-hidden="true">ⓘ</span> 知らせ
+          <span className="msg-kind">
+            知らせ
+            {name !== "" && (
+              <>
+                ・<SafeText text={name} />
+              </>
+            )}
           </span>{" "}
-          {name !== "" && <SafeText text={name} />}{" "}
-          <span className="muted small">
+          <span className="msg-time">
             <TimeText iso={m.created_at} relative={false} />
           </span>
         </p>
@@ -683,7 +693,7 @@ function MessageItem({
         {phone && m.proposal_id !== undefined && m.proposal_id !== null && !repeat && (
           // D-159：スマホ（中継）には案の中身が来ない。決めるのは PC で
           <p className="notice notice-info small" role="note">
-            <span aria-hidden="true">ⓘ </span>
+            <Icon name="info" className="notice-icon" />
             組織の提案です。中身を見て決めるのは、PC の承認アプリでできます。
           </p>
         )}
@@ -699,7 +709,7 @@ function MessageItem({
               {proposal !== null && (
                 <>
                   {" "}
-                  <Badge
+                  <StatusText
                     status={statusLabel(
                       PROPOSAL_STATUS_LABELS,
                       proposalStatusAt(proposal, app.now()),
@@ -717,14 +727,15 @@ function MessageItem({
       </li>
     );
   }
+  // D-195：AI の返事は淡い白の面
   return (
     <li className="msg msg-member">
       <p className="msg-head">
         <strong>
           <SafeText text={name} />
         </strong>
-        {who !== undefined && <span className="muted small">（{who.role_name}）</span>}{" "}
-        <span className="muted small">
+        {who !== undefined && <span className="msg-role">（{who.role_name}）</span>}{" "}
+        <span className="msg-time">
           <TimeText iso={m.created_at} relative={false} />
         </span>
       </p>
@@ -744,10 +755,16 @@ function AssignmentRow({
   return (
     // biome-ignore lint/a11y/useSemanticElements: 状態とリンクのまとまり（fieldset ではない）
     <div className="assignment-row" role="group" aria-label="振った仕事">
-      {assignment !== undefined && (
-        <Badge status={statusLabel(TASK_STATUS_LABELS, assignment.status)} />
-      )}{" "}
-      <a className="small" href={hrefOf({ name: "task", id: taskId })}>
+      <span className="assignment-icon">
+        <Icon name="task" />
+      </span>
+      <span className="assignment-main">
+        <span className="assignment-title">振った仕事</span>
+        {assignment !== undefined && (
+          <StatusText status={statusLabel(TASK_STATUS_LABELS, assignment.status)} />
+        )}
+      </span>
+      <a className="quiet assignment-link" href={hrefOf({ name: "task", id: taskId })}>
         タスクの詳細
       </a>
     </div>
@@ -771,16 +788,16 @@ function TurnItem({
         <strong>
           <SafeText text={name} />
         </strong>{" "}
-        <Badge status={statusLabel(TASK_STATUS_LABELS, turn.status)} />{" "}
-        <a className="small" href={hrefOf({ name: "task", id: turn.task_id })}>
+        <StatusText status={statusLabel(TASK_STATUS_LABELS, turn.status)} />{" "}
+        <a className="textlink small" href={hrefOf({ name: "task", id: turn.task_id })}>
           タスク
         </a>
-        <button type="button" className="button-small" onClick={onStop}>
+        <button type="button" className="quiet quiet-danger" onClick={onStop}>
           止める
         </button>
       </p>
       {stream.length === 0 && (
-        <p className="muted small">
+        <p className="turn-wait">
           {turn.status === "queued" ? "順番を待っています…" : "考えています…"}
         </p>
       )}
@@ -788,7 +805,7 @@ function TurnItem({
         item.kind === "tool" ? (
           // biome-ignore lint/suspicious/noArrayIndexKey: 足すだけで並びは変わらない
           <p key={i} className="turn-tool small">
-            <span aria-hidden="true">▸ </span>
+            <Icon name="chevron" size={12} />
             <SafeText text={item.name} />
             を使っています
             {item.summary !== null && item.summary !== "" && (
@@ -941,7 +958,7 @@ function Composer({
             <button
               key={ex}
               type="button"
-              className="button-small example"
+              className="example"
               onClick={() => {
                 setText(ex);
                 ref.current?.focus();
@@ -975,46 +992,62 @@ function Composer({
           ))}
         </div>
       )}
-      <textarea
-        ref={ref}
-        value={text}
-        rows={3}
-        aria-label="メッセージ"
-        aria-describedby={hintId}
-        aria-controls={candidates.length > 0 ? listId : undefined}
-        aria-activedescendant={candidates.length > 0 ? `${listId}-${pick}` : undefined}
-        placeholder={
-          office
-            ? "CEO に話しかける"
-            : room
-              ? "部屋に書く（@ で社員を呼ぶ）"
-              : placeholderName !== null
-                ? `${placeholderName} に書く`
-                : "書く"
-        }
-        onChange={(e) => update(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)}
-        onKeyDown={onKeyDown}
-        onSelect={(e) => {
-          if (room) setMention(mentionAt(text, e.currentTarget.selectionStart ?? 0));
-        }}
-      />
-      <div className="composer-bar">
-        <span className="muted small" id={hintId}>
-          {enterSends ? "Enter で送る・Shift+Enter で改行" : "「送る」で送る"}
-          {room ? "・@ で社員を呼ぶ" : ""}
-        </span>
-        {chars > CONVERSATION_LIMITS.ownerMessageChars - 500 && (
-          <span
-            className={
-              chars > CONVERSATION_LIMITS.ownerMessageChars ? "small tone-bad" : "small muted"
-            }
-          >
-            {chars} / {CONVERSATION_LIMITS.ownerMessageChars}文字
+      <div className="composer-field">
+        <textarea
+          ref={ref}
+          value={text}
+          rows={enterSends ? 2 : 3}
+          aria-label="メッセージ"
+          aria-describedby={hintId}
+          aria-controls={candidates.length > 0 ? listId : undefined}
+          aria-activedescendant={candidates.length > 0 ? `${listId}-${pick}` : undefined}
+          placeholder={
+            office
+              ? "CEO に話しかける"
+              : room
+                ? "部屋に書く（@ で社員を呼ぶ）"
+                : placeholderName !== null
+                  ? `${placeholderName} に書く`
+                  : "書く"
+          }
+          onChange={(e) => update(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)}
+          onKeyDown={onKeyDown}
+          onSelect={(e) => {
+            if (room) setMention(mentionAt(text, e.currentTarget.selectionStart ?? 0));
+          }}
+        />
+        <div className="composer-bar">
+          <span className="muted small" id={hintId}>
+            {enterSends ? "Enter で送る・Shift+Enter で改行" : "「送る」で送る"}
+            {room ? "・@ で社員を呼ぶ" : ""}
           </span>
-        )}
-        <button type="submit" className="button-primary" disabled={busy}>
-          {busy ? "送っています…" : "送る"}
-        </button>
+          {chars > CONVERSATION_LIMITS.ownerMessageChars - 500 && (
+            <span
+              className={
+                chars > CONVERSATION_LIMITS.ownerMessageChars ? "small tone-bad" : "small muted"
+              }
+            >
+              {chars} / {CONVERSATION_LIMITS.ownerMessageChars}文字
+            </span>
+          )}
+          {enterSends ? (
+            // D-195：PC は丸い墨のボタン（名前は読み上げとカーソルを当てたときの説明で）
+            <button
+              type="submit"
+              className="send"
+              disabled={busy}
+              aria-label={busy ? "送っています…" : "送る"}
+              title="送る"
+            >
+              <Icon name="send" />
+            </button>
+          ) : (
+            // スマホは「送る」の文のボタン（Enter は改行。D-162）
+            <button type="submit" className="button-primary send-text" disabled={busy}>
+              {busy ? "送っています…" : "送る"}
+            </button>
+          )}
+        </div>
       </div>
       {problem !== null && (
         <p className="notice notice-error" role="alert">
@@ -1201,20 +1234,10 @@ export function ChatsScreen() {
                   ・最後の発言 <TimeText iso={c.last_message_at} />
                 </span>
                 {c.active_turns > 0 && (
-                  <span className="badge tone-active">
-                    <span aria-hidden="true">▶</span> 動いているターン {c.active_turns}
-                  </span>
+                  <span className="tag tag-active">動いているターン {c.active_turns}</span>
                 )}
-                {c.unread && (
-                  <span className="badge tone-attention">
-                    <span aria-hidden="true">●</span> 未読
-                  </span>
-                )}
-                {c.orphaned && (
-                  <span className="badge tone-wait">
-                    <span aria-hidden="true">⚠</span> 相手がいません
-                  </span>
-                )}
+                {c.unread && <span className="tag tag-unread">未読</span>}
+                {c.orphaned && <span className="tag">相手がいません</span>}
               </li>
             ))}
           </ul>
@@ -1260,11 +1283,7 @@ function PhoneChatList({ chat }: { chat: ChatDataValue }) {
             <li key={c.id}>
               <a className="chat-list-link" href={hrefOf({ name: "chat", id: c.id })}>
                 <span className="chat-list-title">
-                  {c.unread && (
-                    <span className="badge tone-attention">
-                      <span aria-hidden="true">●</span> 未読
-                    </span>
-                  )}{" "}
+                  {c.unread && <span className="tag tag-unread">未読</span>}{" "}
                   <SafeText text={c.title} />
                 </span>
                 <span className="muted small">
@@ -1274,15 +1293,9 @@ function PhoneChatList({ chat }: { chat: ChatDataValue }) {
                 {(c.active_turns > 0 || c.orphaned) && (
                   <span className="chat-list-badges">
                     {c.active_turns > 0 && (
-                      <span className="badge tone-active">
-                        <span aria-hidden="true">▶</span> 動いているターン {c.active_turns}
-                      </span>
+                      <span className="tag tag-active">動いているターン {c.active_turns}</span>
                     )}
-                    {c.orphaned && (
-                      <span className="badge tone-wait">
-                        <span aria-hidden="true">⚠</span> 相手がいません
-                      </span>
-                    )}
+                    {c.orphaned && <span className="tag">相手がいません</span>}
                   </span>
                 )}
               </a>
