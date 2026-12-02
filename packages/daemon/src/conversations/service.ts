@@ -72,6 +72,7 @@ import {
   listConversationTurns,
   listOpenAssignments,
   messageRecipients,
+  type NewConversationInput,
   setAssignmentResult,
   settleAssignments,
   setWakePaused,
@@ -148,7 +149,11 @@ export interface ConversationListener {
 
 export interface ConversationService {
   list(limit: number): ConversationView[];
-  create(req: CreateConversationRequest): ConversationView;
+  /**
+   * 会話を作る。監査ログ `conversation.create` の actor は `actor`（中継から作ったなら `owner:<端末ID>`。
+   * D-188・D-190）
+   */
+  create(req: CreateConversationRequest, actor: AuditActor): ConversationView;
   get(id: string): GetConversationResponse;
   /** 5.8 の10・D-103：会話の相手の一覧（部署と AI の社員） */
   directory(now: Date): ConversationDirectoryResponse;
@@ -625,6 +630,23 @@ export function createConversationService(
     }
   };
 
+  /**
+   * 会話を作り、同じトランザクションで監査ログ `conversation.create` を書く（5.17 の9、D-190）。
+   * actor は作った者（スマホなら `owner:<端末ID>`）。題は書かない
+   */
+  const newConversation = (input: NewConversationInput, actor: AuditActor): Conversation =>
+    writeTransaction(db, () => {
+      checkCount();
+      const row = createConversation(db, input);
+      appendAudit(db, {
+        actor,
+        kind: "conversation.create",
+        subject: row.id,
+        data: { kind: row.kind, member: row.memberId, group: row.groupId, by: actor },
+      });
+      return row;
+    });
+
   /** 実行が終わったターンの返事（か、返事がないことの知らせ）を会話に残す */
   const finished = (taskId: string, event: Extract<ChatRunEvent, { kind: "finished" }>) => {
     const turn = getConversationTurn(db, taskId);
@@ -895,7 +917,7 @@ export function createConversationService(
       return listConversations(db, limit).map((c) => toConversationView(db, c, options.config()));
     },
 
-    create(req) {
+    create(req, actor) {
       if (typeof req !== "object" || req === null || Array.isArray(req)) {
         throw invalid("本文は JSON のオブジェクトにしてください");
       }
@@ -920,12 +942,14 @@ export function createConversationService(
         }
         const check = options.canRun(r.member);
         if (!check.ok) throw new ConversationError(422, "unknown_member", check.message);
-        checkCount();
-        row = createConversation(db, {
-          kind: "direct",
-          memberId: check.member.id,
-          title: title ?? `${check.member.member.name}との会話`,
-        });
+        row = newConversation(
+          {
+            kind: "direct",
+            memberId: check.member.id,
+            title: title ?? `${check.member.member.name}との会話`,
+          },
+          actor,
+        );
       } else {
         if (typeof r.group !== "string" || !MEMBER_ID.test(r.group)) {
           throw invalid("group（部署ID）を書いてください");
@@ -947,12 +971,10 @@ export function createConversationService(
               : "役員室（部長たち）は、部屋にできません。部長はレビュー役です",
           );
         }
-        checkCount();
-        row = createConversation(db, {
-          kind: "room",
-          groupId: r.group,
-          title: title ?? `${group.name}の部屋`,
-        });
+        row = newConversation(
+          { kind: "room", groupId: r.group, title: title ?? `${group.name}の部屋` },
+          actor,
+        );
       }
       logger.info({ conversation: row.id, kind: row.kind }, "会話を作りました");
       return toConversationView(db, row, options.config());
@@ -1058,12 +1080,11 @@ export function createConversationService(
     postToCeo(ceo, text, actor) {
       let conversation = latestDirectConversation(db, ceo.id);
       if (conversation === undefined) {
-        checkCount();
-        conversation = createConversation(db, {
-          kind: "direct",
-          memberId: ceo.id,
-          title: "CEO との会話",
-        });
+        // D-190：CEO に頼む（5.17 の6）で作るときも、監査ログに conversation.create を書く
+        conversation = newConversation(
+          { kind: "direct", memberId: ceo.id, title: "CEO との会話" },
+          actor,
+        );
       }
       const posted = postMessage(conversation, text, undefined, actor);
       const task = posted.tasks[0];

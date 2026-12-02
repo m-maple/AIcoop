@@ -69,6 +69,22 @@ describe("9.2・5.11 の4・5.17 の6：POST /ceo/messages（CEO との会話へ
     expect(b.json.task.thread).toBe(a.json.task.thread);
   });
 
+  it("D-190：CEO との会話を作ったときも監査ログに conversation.create を書く（続けて話すときは作らないので書かない）", async () => {
+    const res = await post({ message: "3つ目" });
+    expect(res.status).toBe(201);
+    const audit = await t.api({ path: "/audit?after=0&limit=1000" });
+    const rows = (
+      audit.json.entries as Array<{ kind: string; actor: string; subject: string; data: unknown }>
+    ).filter((e) => e.kind === "conversation.create");
+    expect(rows).toEqual([
+      expect.objectContaining({
+        subject: res.json.conversation_id,
+        actor: "owner:cli",
+        data: { kind: "direct", member: "ceo", group: null, by: "owner:cli" },
+      }),
+    ]);
+  });
+
   it("GET /status の ceo に、CEO の社員を出す", async () => {
     const res = await t.api({ path: "/status" });
     expect(res.json.ceo).toEqual({ member_id: "ceo", name: "CEO AI" });

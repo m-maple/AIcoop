@@ -1,11 +1,13 @@
 /**
  * 5.8 の10・11（D-100〜D-102）：社長室・会話の画面・会話の一覧と新しい会話。
- * API は 5.17（`@aicoop/shared/api` の「会話」）。スマホ（中継）では会話の一覧と会話の画面だけを使い、
- * つなぎ方は取りに行き（D-158）、会話を作る・消す・組織の提案のカードは出さない（D-157・D-159・D-162）。
+ * API は 5.17（`@aicoop/shared/api` の「会話」）。スマホ（中継）では会話の一覧（新しい会話を含む。D-188）と
+ * 会話の画面だけを使い、つなぎ方は取りに行き（D-158）、会話を消す・組織の提案のカードは出さない
+ * （D-157・D-159・D-162）。
  */
 import {
   CONVERSATION_LIMITS,
   type ConversationAssignmentView,
+  type ConversationDirectoryBriefResponse,
   type ConversationEvent,
   type ConversationMessageView,
   type ConversationParticipantView,
@@ -61,7 +63,7 @@ import { Markdown, PlainText } from "../lib/markdown.tsx";
 import { isLookingAtTab } from "../lib/notify.ts";
 import { PROPOSAL_STATUS_LABELS, proposalStatusAt } from "../lib/org.ts";
 import { usePending } from "../lib/pending.tsx";
-import { toFailure } from "../lib/resource.ts";
+import { toFailure, useResource } from "../lib/resource.ts";
 import { hrefOf, navigate, type TalkTarget } from "../lib/router.ts";
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: 制御文字を弾くため（5.17・D-95）
@@ -1028,7 +1030,18 @@ function Composer({
 
 // ---- 会話の一覧と新しい会話（5.8 の10の6） ----
 
-export function ChatsScreen() {
+/**
+ * 新しい会話のフォーム（5.8 の10の6。PC とスマホで同じ。D-188）：相手（社員の1対1か部署の部屋）を選び、
+ * 題（任意）を付けて作り、作った会話の画面を開く。相手の一覧は最小限の形（D-189）の欄だけを読む
+ */
+function NewConversationForm({
+  directory,
+  onCancel,
+}: {
+  readonly directory: ConversationDirectoryBriefResponse | undefined;
+  /** あれば「やめる」を出す（スマホ） */
+  readonly onCancel?: () => void;
+}) {
   const app = useApp();
   const chat = useChatData();
   const [choice, setChoice] = useState("");
@@ -1036,10 +1049,6 @@ export function ChatsScreen() {
   const [error, setError] = useState<ApiFailure | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // 5.8 の11の9・D-169：まとめて消す
-  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
-  const [confirming, setConfirming] = useState(false);
-  const [deletedCount, setDeletedCount] = useState<number | null>(null);
   const create = useCallback(
     async (e: FormEvent) => {
       e.preventDefault();
@@ -1072,6 +1081,68 @@ export function ChatsScreen() {
     },
     [app.api, chat, choice, title],
   );
+  const groupName = (id: string) => directory?.groups.find((g) => g.id === id)?.name ?? id;
+  return (
+    <form className="form new-chat-form" onSubmit={(e) => void create(e)}>
+      <label>
+        話す相手
+        <select value={choice} onChange={(e) => setChoice(e.currentTarget.value)}>
+          <option value="">選んでください</option>
+          <optgroup label="社員（1対1）">
+            {(directory?.members ?? []).map((m) => (
+              <option key={m.member_id} value={`member:${m.member_id}`}>
+                {m.name}（{m.role_name}・{groupName(m.group_id)}）
+                {m.runnable ? "" : " ・いま動かせません"}
+              </option>
+            ))}
+          </optgroup>
+          <optgroup label="部署の部屋">
+            {(directory?.groups ?? [])
+              .filter((g) => g.room)
+              .map((g) => (
+                <option key={g.id} value={`group:${g.id}`}>
+                  {g.name}の部屋
+                </option>
+              ))}
+          </optgroup>
+        </select>
+      </label>
+      <label>
+        題（なくてもよい）
+        <input
+          value={title}
+          maxLength={CONVERSATION_LIMITS.titleChars}
+          onChange={(e) => setTitle(e.currentTarget.value)}
+        />
+      </label>
+      {problem !== null && (
+        <p className="notice notice-error" role="alert">
+          {problem}
+        </p>
+      )}
+      {error !== null && <ErrorBox error={error} title="会話を作れませんでした" />}
+      <p className="new-chat-actions">
+        <button type="submit" className="button-primary" disabled={busy}>
+          会話を作る
+        </button>
+        {onCancel !== undefined && (
+          <button type="button" onClick={onCancel} disabled={busy}>
+            やめる
+          </button>
+        )}
+      </p>
+      <p className="muted small">作るだけでは、社員は動きません（発言したときに動きます）。</p>
+    </form>
+  );
+}
+
+export function ChatsScreen() {
+  const app = useApp();
+  const chat = useChatData();
+  // 5.8 の11の9・D-169：まとめて消す
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [confirming, setConfirming] = useState(false);
+  const [deletedCount, setDeletedCount] = useState<number | null>(null);
   if (chat === null) return <NoChat />;
   const dir = chat.directory.data;
   const list = chat.conversations.data?.conversations;
@@ -1079,7 +1150,7 @@ export function ChatsScreen() {
   const chosen = (list ?? []).filter((c) => selected.has(c.id));
   const memberName = (id: string | null) => (id === null ? "" : (findMember(dir, id)?.name ?? id));
   const groupName = (id: string | null) => (id === null ? "" : (findGroup(dir, id)?.name ?? id));
-  // D-162：スマホ（中継）は一覧から開くだけ（作る・選ぶ・消すは PC。D-157）
+  // D-162・D-188：スマホ（中継）は一覧から開くのと、新しい会話だけ（選ぶ・消すは PC。D-157）
   if (app.relay !== null) return <PhoneChatList chat={chat} />;
 
   return (
@@ -1090,51 +1161,7 @@ export function ChatsScreen() {
         {chat.directory.error !== undefined && (
           <ErrorBox error={chat.directory.error} title="会話の相手を読めませんでした" />
         )}
-        <form className="form" onSubmit={(e) => void create(e)}>
-          <label>
-            話す相手
-            <select value={choice} onChange={(e) => setChoice(e.currentTarget.value)}>
-              <option value="">選んでください</option>
-              <optgroup label="社員（1対1）">
-                {(dir?.members ?? []).map((m) => (
-                  <option key={m.member_id} value={`member:${m.member_id}`}>
-                    {m.name}（{m.role_name}・{groupName(m.group_id)}）
-                    {m.runnable ? "" : " ・いま動かせません"}
-                  </option>
-                ))}
-              </optgroup>
-              <optgroup label="部署の部屋">
-                {(dir?.groups ?? [])
-                  .filter((g) => g.room)
-                  .map((g) => (
-                    <option key={g.id} value={`group:${g.id}`}>
-                      {g.name}の部屋
-                    </option>
-                  ))}
-              </optgroup>
-            </select>
-          </label>
-          <label>
-            題（なくてもよい）
-            <input
-              value={title}
-              maxLength={CONVERSATION_LIMITS.titleChars}
-              onChange={(e) => setTitle(e.currentTarget.value)}
-            />
-          </label>
-          {problem !== null && (
-            <p className="notice notice-error" role="alert">
-              {problem}
-            </p>
-          )}
-          {error !== null && <ErrorBox error={error} title="会話を作れませんでした" />}
-          <p>
-            <button type="submit" className="button-primary" disabled={busy}>
-              会話を作る
-            </button>
-          </p>
-          <p className="muted small">作るだけでは、社員は動きません（発言したときに動きます）。</p>
-        </form>
+        <NewConversationForm directory={dir} />
       </section>
 
       <h2>会話の一覧</h2>
@@ -1236,15 +1263,27 @@ export function ChatsScreen() {
   );
 }
 
-/** 5.8 の11の10・D-162：スマホ（中継）の会話の一覧。開くだけ（作る・選ぶ・消すは PC の承認アプリ） */
+/**
+ * 5.8 の11の10・D-162・D-188：スマホ（中継）の会話の一覧。会話を開くのと、新しい会話を始める
+ * （選ぶ・消すは PC の承認アプリ）
+ */
 function PhoneChatList({ chat }: { chat: ChatDataValue }) {
   const list = chat.conversations.data?.conversations;
+  const [creating, setCreating] = useState(false);
   return (
     <>
       <h1>会話</h1>
+      {creating ? (
+        <PhoneNewConversation onCancel={() => setCreating(false)} />
+      ) : (
+        <p>
+          <button type="button" className="button-primary" onClick={() => setCreating(true)}>
+            新しい会話
+          </button>
+        </p>
+      )}
       <p className="muted small">
-        新しい会話を始める・会話を消すのは、PC の承認アプリでできます。CEO には「CEO
-        に頼む」からも話せます。
+        会話を消すのは、PC の承認アプリでできます。CEO には「CEO に頼む」からも話せます。
       </p>
       {list === undefined ? (
         chat.conversations.error !== undefined ? (
@@ -1291,5 +1330,25 @@ function PhoneChatList({ chat }: { chat: ChatDataValue }) {
         </ul>
       )}
     </>
+  );
+}
+
+/**
+ * D-188：スマホの新しい会話。開いたときだけ相手の一覧（中継には最小限の形。D-189）を読み、読み直さない
+ */
+function PhoneNewConversation({ onCancel }: { readonly onCancel: () => void }) {
+  const app = useApp();
+  const directory = useResource(() => app.api.conversationDirectoryBrief(), {
+    key: "chat:directory:brief",
+    poll: false,
+  });
+  return (
+    <section className="card phone-new-chat" aria-labelledby="phone-new-chat">
+      <h2 id="phone-new-chat">新しい会話</h2>
+      {directory.error !== undefined && (
+        <ErrorBox error={directory.error} title="会話の相手を読めませんでした" />
+      )}
+      <NewConversationForm directory={directory.data} onCancel={onCancel} />
+    </section>
   );
 }
