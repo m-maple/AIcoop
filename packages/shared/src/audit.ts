@@ -163,6 +163,18 @@ export interface AuditDataMap {
     readonly after: string | null;
   };
   /**
+   * オーナーが会話を作った（5.17 の9、D-190。subject は会話の ID）。actor と `by` は作った者（スマホなら
+   * `owner:<端末ID>`）。題は書かない
+   */
+  "conversation.create": {
+    readonly kind: "direct" | "room";
+    /** direct の相手の社員（room は null） */
+    readonly member: string | null;
+    /** room の部署（direct は null） */
+    readonly group: string | null;
+    readonly by: string;
+  };
+  /**
    * オーナーが会話を消した（5.17 の13、D-167。subject は会話の ID）。数だけを書き、題・発言の本文・
    * セッション ID は書かない
    */

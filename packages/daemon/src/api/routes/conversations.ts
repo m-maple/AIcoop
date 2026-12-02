@@ -16,12 +16,15 @@
  * | `GET /conversations/{id}/updates?cursor=&wait=` | 出来事の取りに行き（スマホの中継用。D-158） |
  *
  * CLI の Bearer と PC のブラウザのセッションからは、すべてを受ける。中継（スマホ）からは、一覧・詳細・発言の一覧・
- * 発言・止める・既読・取りに行きだけを受け、会話を作る・相手の一覧・SSE・会話を消すは、道がないもの（404。
- * `requirePcOwner`）とする（D-157）。中継には組織の提案の姿を返さない（D-159）。スマホからの取りに行きは
- * 端末ごとに同時に4本まで（D-160）。発言の回数の上限は PC と同じ（D-179）。
+ * 発言・止める・既読・取りに行き・会話を作る・相手の一覧を受け、SSE・会話を消すは、道がないもの（404。
+ * `requirePcOwner`）とする（D-157・D-188）。中継には組織の提案の姿を返さず（D-159）、相手の一覧は最小限の形
+ * （`toDirectoryBrief`。社員ごとの許可の要約を含めない）にする（D-189）。スマホからの取りに行きは
+ * 端末ごとに同時に4本まで（D-160）。発言の回数の上限は PC と同じ（D-179）。会話を作ったら監査ログ
+ * `conversation.create`（actor は作った者）を書く（D-190）。
  */
 import {
   CONVERSATION_LIMITS,
+  type ConversationDirectoryBriefResponse,
   type ConversationDirectoryResponse,
   type ConversationEvent,
   type ConversationUpdatesResponse,
@@ -33,6 +36,7 @@ import {
   type PostConversationMessageResponse,
   type SeenConversationResponse,
   type StopConversationResponse,
+  toDirectoryBrief,
 } from "@aicoop/shared/api";
 import type { Context, Hono } from "hono";
 import { streamSSE } from "hono/streaming";
@@ -94,20 +98,25 @@ export function registerConversationRoutes(api: Hono, options: ConversationRoute
     return c.json(body);
   });
 
-  // D-157：会話を作るのは PC だけ（中継は 404）
-  api.post("/conversations", requirePcOwner, async (c) => {
+  // D-188：会話を作るのは、PC とスマホ（中継）から。確かめは同じ。監査ログの actor は作った者（D-190）
+  api.post("/conversations", async (c) => {
     const req = await readJson(c);
     const body: CreateConversationResponse = {
-      conversation: conversations.create(req as never),
+      conversation: conversations.create(req as never, actorOf(c)),
     };
     return c.json(body, 201);
   });
 
   // `/conversations/:id` より先に置く（directory を会話の ID として読まない）
-  // D-157：相手の一覧（社員ごとの有効な許可の要約を含む）は PC だけ（中継は 404）
-  api.get("/conversations/directory", requirePcOwner, (c) => {
-    const body: ConversationDirectoryResponse = conversations.directory(new Date());
-    return c.json(body);
+  // D-188・D-189：相手の一覧は、中継（スマホ）には会話を始めるのに要る最小限の形だけを返す
+  // （社員ごとの有効な許可の要約・部長の担当・準備の段・箱・受け手は返さない。T-18）
+  api.get("/conversations/directory", (c) => {
+    const full: ConversationDirectoryResponse = conversations.directory(new Date());
+    if (relayDevice(c) !== null) {
+      const brief: ConversationDirectoryBriefResponse = toDirectoryBrief(full);
+      return c.json(brief);
+    }
+    return c.json(full);
   });
 
   api.get("/conversations/:id", (c) => {
