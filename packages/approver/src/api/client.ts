@@ -17,6 +17,8 @@ import type {
   ApprovalIntentResponse,
   AskCeoResponse,
   AuditVerifyResponse,
+  BackgroundId,
+  BackgroundsResponse,
   CancelPairingResponse,
   CancelTaskResponse,
   CeoMessageRequest,
@@ -88,6 +90,8 @@ import type {
   RestartResponse,
   RevokeDeviceResponse,
   SeenConversationResponse,
+  SetGroupBackgroundRequest,
+  SetGroupBackgroundResponse,
   SetupCompanyRequest,
   SetupRepositoriesRequest,
   SetupResponse,
@@ -269,6 +273,14 @@ export function createApiClient(options: ApiClientOptions = {}) {
     askCeo: (id: string) => post<AskCeoResponse>(`/tasks/${seg(id)}/ask-ceo`, {}),
     // 5.8 の4 (8)・5.11 の4：CEO に頼む
     ceoMessage: (req: CeoMessageRequest) => post<CeoMessageResponse>("/ceo/messages", req),
+
+    // ---- 部署の背景（5.18、D-197・D-199） ----
+    backgrounds: () => get<BackgroundsResponse>("/backgrounds"),
+    /** オーナーが選ぶ。null は「CEO に任せる」（オーナーの選択を消す） */
+    setGroupBackground: (group: string, background: BackgroundId | null) =>
+      post<SetGroupBackgroundResponse>(`/backgrounds/${seg(group)}`, {
+        background,
+      } satisfies SetGroupBackgroundRequest),
 
     // ---- 会話（5.17、5.8 の10・11。中継（スマホ）からは SSE・消すが 404。D-157・D-188） ----
     conversationDirectory: () => get<ConversationDirectoryResponse>("/conversations/directory"),

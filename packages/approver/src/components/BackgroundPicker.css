@@ -1,0 +1,165 @@
+/*
+ * 5.18 の5・D-199：部署の背景を選ぶ（BackgroundPicker・BackgroundSettings）。
+ * 色・文字は D-191 の変数を使う。線は引かず、押せるものはカーソルを当てたときの背景の濃さで示す。
+ * 小さな絵は styles.css の `scene-<ID>`（D-194）をそのまま使う。
+ */
+
+.bg-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bg-picker h3 {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.bg-current {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.bg-thumb {
+  display: block;
+  flex: none;
+  width: 56px;
+  height: 36px;
+  border-radius: 6px;
+  background-color: var(--scene-base);
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: cover;
+  box-shadow: inset 0 0 0 1px var(--ring);
+}
+
+.bg-current-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.4;
+}
+
+.bg-name {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.bg-source {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.bg-toggle {
+  flex: none;
+  padding: 0 8px;
+}
+
+.bg-current > .bg-thumb {
+  width: 48px;
+  height: 32px;
+}
+
+.bg-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.bg-option {
+  position: relative;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  min-height: 0;
+  padding: 4px 4px 6px;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.bg-option .bg-thumb {
+  width: 100%;
+  height: 40px;
+}
+
+.bg-option:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.bg-option[aria-pressed="true"] {
+  background: var(--fill-strong);
+  color: var(--text);
+}
+
+.bg-option[aria-pressed="true"] .bg-thumb {
+  box-shadow: 0 0 0 2px var(--ink);
+}
+
+.bg-option-name {
+  text-align: center;
+}
+
+.bg-mark {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  padding: 1px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.bg-option-ceo {
+  grid-column: 1 / -1;
+  min-height: 32px;
+  padding: 0 10px;
+  flex-direction: row;
+  justify-content: center;
+}
+
+.bg-error {
+  margin: 0;
+  color: var(--bad);
+  font-size: 12.5px;
+}
+
+/* ホームの見出しの下（幅の広い PC の画面だけ） */
+.home-background {
+  width: min(100%, 420px);
+  margin-bottom: 20px;
+}
+
+/* 設定の画面の部署ごとの一覧 */
+.bg-settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bg-settings > li {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--fill);
+}
+
+.bg-settings .bg-picker h3 {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
