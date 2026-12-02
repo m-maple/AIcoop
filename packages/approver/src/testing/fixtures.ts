@@ -601,6 +601,7 @@ export const ORG: OrgResponse = {
       packages: [],
       intake_member: null,
       can_request: [],
+      require_review: false,
       ceiling: [],
       manager: null,
       members: ["ceo"],
@@ -616,6 +617,7 @@ export const ORG: OrgResponse = {
       packages: [],
       intake_member: null,
       can_request: [],
+      require_review: false,
       ceiling: [],
       manager: null,
       members: ["mgr-dev"],
@@ -631,6 +633,7 @@ export const ORG: OrgResponse = {
       packages: [],
       intake_member: "dev-implementer",
       can_request: [],
+      require_review: false,
       ceiling: [
         { op: "github.repo.read", params: { repo: ["acme/*"] } },
         { op: "github.git.push", params: { repo: ["acme/*"] } },

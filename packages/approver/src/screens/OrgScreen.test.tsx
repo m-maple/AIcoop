@@ -430,3 +430,155 @@ describe("5.15 の7・D-126〜D-134：部長とトリガーのフォーム", () 
     );
   });
 });
+
+describe("D-182〜D-184：部署の「必ず部長を通す」（require_review）", () => {
+  /** 「必ず部長を通す」を変える変更の応答（要約の表と ⚠） */
+  function reviewChange(before: boolean, after: boolean): CreateConfigChangeResponse {
+    return {
+      ...CHANGE,
+      summary: {
+        files: [
+          {
+            path: "groups.yaml",
+            before_sha256: "a".repeat(64),
+            after_sha256: "b".repeat(64),
+            diff: `--- a/groups.yaml\n+++ b/groups.yaml\n@@ -3 +3,2 @@\n+    require_review: ${after}\n`,
+          },
+        ],
+        org: {
+          alerts:
+            before && !after
+              ? [
+                  "⚠ 部署「dev」の「必ず部長を通す」をやめます。ほかの部署から社員・スレッドを指定した依頼は、部長が見ずに、その社員へ直接届きます",
+                ]
+              : [],
+          changes: [
+            {
+              type: "group_update",
+              target_kind: "group",
+              target: "dev",
+              fields: [{ key: "require_review", before, after }],
+            },
+          ],
+          permissions: [],
+          new_warnings: [],
+        },
+      },
+    };
+  }
+
+  function withGroups(groups: Partial<(typeof ORG.groups)[number]>[]): FakeApi {
+    const api = base();
+    api.on(
+      "GET /org",
+      ok({
+        ...ORG,
+        groups: ORG.groups.map((g) => ({ ...g, ...groups.find((x) => x.id === g.id) })),
+      }),
+    );
+    return api;
+  }
+
+  test("部署を変える：チェックと説明を出し、オンにすると require_review だけを送る。要約の表は「必ず部長を通す｜オフ｜オン」", async () => {
+    const api = base();
+    api.on("POST /org/changes", ok(reviewChange(false, true)));
+    renderApp({ api, hash: "#/org" });
+    const dev = await group("開発部");
+    expect(dev.textContent).toContain("指定があれば直接受ける");
+    fireEvent.click(within(dev).getByRole("button", { name: "部署を変える…" }));
+    const form = screen.getByRole("region", { name: "部署「開発部」を変える" });
+    const box = within(form).getByRole("checkbox", { name: /必ず部長を通す/ }) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    const help = within(form).getByRole("group", { name: "依頼の受け方" }).textContent ?? "";
+    expect(help).toContain("オフ：ほかの部署から社員やセッションを指定した依頼を、直接受けます");
+    expect(help).toContain("オン：指定があっても、部長が先に見ます");
+    // 部長がいる部署なので、効かないという案内は出さない
+    expect(help).not.toContain("効きません");
+    fireEvent.click(box);
+    fireEvent.click(within(form).getByRole("button", { name: "変更を作る" }));
+    await waitFor(() => expect(api.count("POST /org/changes")).toBe(1));
+    expect(api.calls.find((c) => c.path === "/org/changes")?.body).toEqual({
+      changes: [{ type: "group_update", group: "dev", require_review: true }],
+    });
+    const review = await screen.findByRole("region", { name: "変更の確かめ" });
+    const row = within(review).getByRole("row", { name: /必ず部長を通す/ });
+    expect(
+      within(row)
+        .getAllByRole("cell")
+        .map((c) => c.textContent),
+    ).toEqual(["オフ", "オン"]);
+    expect(review.textContent).not.toContain("先に確かめてください");
+  });
+
+  test("D-184：オンの部署で外すと、フォームと要約の先頭に ⚠ を出し、false を送る", async () => {
+    const api = withGroups([{ id: "dev", require_review: true }]);
+    api.on("POST /org/changes", ok(reviewChange(true, false)));
+    renderApp({ api, hash: "#/org" });
+    const dev = await group("開発部");
+    expect(dev.textContent).toContain("必ず部長を通す");
+    fireEvent.click(within(dev).getByRole("button", { name: "部署を変える…" }));
+    const form = screen.getByRole("region", { name: "部署「開発部」を変える" });
+    const box = within(form).getByRole("checkbox", { name: /必ず部長を通す/ }) as HTMLInputElement;
+    expect(box.checked).toBe(true);
+    expect(form.textContent).not.toContain("部長が見ずに");
+    fireEvent.click(box);
+    expect(form.textContent).toContain("部長が見ずに、その社員へ直接届きます");
+    fireEvent.click(within(form).getByRole("button", { name: "変更を作る" }));
+    await waitFor(() => expect(api.count("POST /org/changes")).toBe(1));
+    expect(api.calls.find((c) => c.path === "/org/changes")?.body).toEqual({
+      changes: [{ type: "group_update", group: "dev", require_review: false }],
+    });
+    const review = await screen.findByRole("region", { name: "変更の確かめ" });
+    const text = review.textContent ?? "";
+    expect(text.indexOf("先に確かめてください")).toBeGreaterThan(-1);
+    expect(text.indexOf("「必ず部長を通す」をやめます")).toBeLessThan(text.indexOf("groups.yaml"));
+    const row = within(review).getByRole("row", { name: /必ず部長を通す/ });
+    expect(row.textContent).toContain("⚠");
+  });
+
+  test("部長のいない部署・作る部署では、オンにしても効かないことを出す。作るときはオンなら require_review: true を送る", async () => {
+    const api = withGroups([{ id: "dev", manager: null, require_review: true }]);
+    api.on("POST /org/changes", ok(CHANGE));
+    renderApp({ api, hash: "#/org" });
+    const dev = await group("開発部");
+    expect(dev.textContent).toContain("部長がいないので効いていません");
+    fireEvent.click(await screen.findByRole("button", { name: "＋ 部署を作る…" }));
+    const form = screen.getByRole("region", { name: "部署を作る" });
+    expect(within(form).getByRole("group", { name: "依頼の受け方" }).textContent).toContain(
+      "担当の部長がいないので、オンにしても効きません",
+    );
+    fireEvent.change(within(form).getByLabelText(/部署の ID/), { target: { value: "sales" } });
+    fireEvent.change(within(form).getByLabelText(/名前/), { target: { value: "営業部" } });
+    fireEvent.click(within(form).getByRole("checkbox", { name: /必ず部長を通す/ }));
+    fireEvent.click(within(form).getByRole("button", { name: "部署を作る変更を作る" }));
+    await waitFor(() => expect(api.count("POST /org/changes")).toBe(1));
+    expect(api.calls.find((c) => c.path === "/org/changes")?.body).toMatchObject({
+      changes: [{ type: "group_create", group: "sales", name: "営業部", require_review: true }],
+    });
+  });
+
+  test("作る部署でチェックしなければ、require_review を送らない（既定のオフ）", async () => {
+    const api = base();
+    api.on("POST /org/changes", ok(CHANGE));
+    renderApp({ api, hash: "#/org" });
+    fireEvent.click(await screen.findByRole("button", { name: "＋ 部署を作る…" }));
+    const form = screen.getByRole("region", { name: "部署を作る" });
+    fireEvent.change(within(form).getByLabelText(/部署の ID/), { target: { value: "sales" } });
+    fireEvent.change(within(form).getByLabelText(/名前/), { target: { value: "営業部" } });
+    fireEvent.click(within(form).getByRole("button", { name: "部署を作る変更を作る" }));
+    await waitFor(() => expect(api.count("POST /org/changes")).toBe(1));
+    const sent = api.calls.find((c) => c.path === "/org/changes")?.body as {
+      changes: Record<string, unknown>[];
+    };
+    expect(sent.changes[0]).not.toHaveProperty("require_review");
+  });
+
+  test("拒否：役員室・CEO の部署のフォームには「必ず部長を通す」を出さない（変えられない）", async () => {
+    renderApp({ api: base(), hash: "#/org" });
+    const exec = await group("役員室");
+    expect(exec.textContent).not.toContain("必ず部長を通す");
+    fireEvent.click(within(exec).getByRole("button", { name: "名前・メモリを変える…" }));
+    const form = screen.getByRole("region", { name: "部署「役員室」を変える" });
+    expect(within(form).queryByRole("checkbox", { name: /必ず部長を通す/ })).toBeNull();
+  });
+});

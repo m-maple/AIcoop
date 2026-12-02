@@ -25,6 +25,7 @@ import {
 } from "../testing/fixtures.ts";
 import {
   decideMockProposal,
+  MOCK_ORG_GROUPS,
   mockChatFetch,
   mockOrgFetch,
   mockProposalSummary,
@@ -369,6 +370,8 @@ export function mockFetch(): typeof fetch {
                 ? "group"
                 : "role";
         const file = `${kind}s.yaml`;
+        /** 部署のいまの「必ず部長を通す」（D-182。前後の表と ⚠ のため） */
+        const reviewBefore = MOCK_ORG_GROUPS.find((g) => g.id === target)?.require_review;
         const summary = {
           files: [
             {
@@ -384,11 +387,18 @@ export function mockFetch(): typeof fetch {
             },
           ],
           org: {
-            alerts:
-              (c?.ceiling as unknown[] | undefined)?.length ||
+            alerts: [
+              ...((c?.ceiling as unknown[] | undefined)?.length ||
               (c?.allow as unknown[] | undefined)?.length
                 ? [`⚠ ${target} の許可が変わります（偽の要約。本物は増える操作と社員を並べます）`]
-                : [],
+                : []),
+              // D-184：「必ず部長を通す」をやめる向きは ⚠
+              ...(c?.type === "group_update" && c.require_review === false && reviewBefore === true
+                ? [
+                    `⚠ 部署「${target}」の「必ず部長を通す」をやめます。ほかの部署から社員・スレッドを指定した依頼は、部長が見ずに、その社員へ直接届きます`,
+                  ]
+                : []),
+            ],
             changes: [
               {
                 type: c?.type ?? "update",
@@ -399,7 +409,14 @@ export function mockFetch(): typeof fetch {
                     ([k]) =>
                       !["type", "member", "group", "role", "trigger", "instructions"].includes(k),
                   )
-                  .map(([key, after]) => ({ key, before: null, after })),
+                  .map(([key, after]) => ({
+                    key,
+                    before:
+                      key === "require_review" && c?.type === "group_update"
+                        ? (reviewBefore ?? false)
+                        : null,
+                    after,
+                  })),
               },
             ],
             permissions: [],

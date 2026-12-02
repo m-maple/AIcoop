@@ -9,6 +9,8 @@
  * - 社長室で CEO に話すと、CEO が開発部・営業部に仕事を振り（「頼みました」の行）、仕事の状態が SSE で変わり、
  *   結果の要点が出て、すべて終わると CEO が起きて返事をする（5.17 の11、D-121〜D-123）
  * - 開発部の部屋は、はじめから未読にしておく（サイドバーの印。D-124）
+ * - 「必ず部長を通す」（D-182〜D-184）の見本：組織図の調査部（部長がいないのにオン）と、CEO の案2つ
+ *   （会話の中の「開発部：オフ → オン」と、組織の画面だけの「調査部：オン → オフ」の ⚠）
  * - `?mock&phone` はスマホ（中継）の真似：取りに行き（`/updates`。D-158）で流し、作る・相手の一覧・消すは 404、
  *   組織の提案の姿は返さない（D-157・D-159・D-162）
  */
@@ -19,6 +21,7 @@ import type {
   ConversationTurnView,
   ConversationView,
   OrgProposalView,
+  OrgResponse,
 } from "@aicoop/shared/api";
 import type { EventSourceLike } from "../lib/conversation-events.ts";
 import { DIRECTORY, ORG, orgProposal, participant } from "../testing/fixtures.ts";
@@ -337,6 +340,61 @@ function seedOffice() {
     task_id: null,
     proposal_id: proposal.id,
   });
+  // D-183：「必ず部長を通す」をオンにする案（会話の中のカード）
+  const review = reviewProposal(ceo.id, "dev", false, true);
+  store.proposals.push(review);
+  addMessage({
+    conversation_id: ceo.id,
+    author: "system",
+    member_id: "ceo",
+    body: `組織の提案 ${review.id} を出しました。オーナーの承認を待っています：${review.reason}`,
+    to: null,
+    reply_to: null,
+    task_id: null,
+    proposal_id: review.id,
+  });
+  // D-184：やめる案（オン → オフ）は ⚠。会話に結びつけず、組織の画面の一覧だけに出す
+  store.proposals.push(reviewProposal(null, "research", true, false));
+}
+
+/** 「必ず部長を通す」を変える CEO の案（D-183。⚠ の文は daemon の要約と同じ形。D-184） */
+function reviewProposal(
+  conversationId: string | null,
+  group: string,
+  before: boolean,
+  after: boolean,
+): OrgProposalView {
+  const base = orgProposal();
+  const noManager = group === "research";
+  return {
+    ...base,
+    id: nextId("o"),
+    reason: after
+      ? "開発部はリポジトリに push できるので、ほかの部署から社員を指定した依頼も、部長に先に見てもらいたいです。"
+      : "調査部はまだ部長がいないので、指定つきの依頼を直接受ける設定にそろえたいです。",
+    changes: [{ type: "group_update", group, require_review: after }],
+    summary: {
+      alerts:
+        before && !after
+          ? [
+              `⚠ 部署「${group}」の「必ず部長を通す」をやめます。ほかの部署から社員・スレッドを指定した依頼は、部長が見ずに、その社員へ直接届きます${noManager ? "（いまは担当の部長がいないので、もともと直接受けています）" : ""}`,
+            ]
+          : [],
+      changes: [
+        {
+          type: "group_update",
+          target_kind: "group",
+          target: group,
+          fields: [{ key: "require_review", before, after }],
+        },
+      ],
+      permissions: [],
+      new_warnings: [],
+    },
+    conversation_id: conversationId,
+    created_at: now(),
+    expires_at: new Date(Date.now() + 72 * 3600_000).toISOString(),
+  };
 }
 
 /** 開発用：組織の提案を決める（承認・却下の偽物から呼ぶ） */
@@ -369,6 +427,27 @@ export function mockProposalSummary(id: string): unknown {
   return p === undefined ? null : { proposal_id: p.id, reason: p.reason, summary: p.summary };
 }
 
+/** 組織図の部署：見本の会社に、部長のいない「必ず部長を通す」の調査部を足す（D-182） */
+export const MOCK_ORG_GROUPS: OrgResponse["groups"] = [
+  ...ORG.groups,
+  {
+    id: "research",
+    name: "調査部",
+    box: "vm",
+    memory_mib: 2048,
+    cpus: 2,
+    packages: [],
+    intake_member: null,
+    can_request: ["dev"],
+    require_review: true,
+    ceiling: [{ op: "web.read" }],
+    manager: null,
+    members: [],
+    protected: false,
+    rooms: 0,
+  },
+];
+
 /** 組織（5.15）の偽の道 */
 export function mockOrgFetch(method: string, path: string, url: URL): Response | null {
   if (!path.startsWith("/org")) return null;
@@ -376,6 +455,7 @@ export function mockOrgFetch(method: string, path: string, url: URL): Response |
   if (method === "GET" && path === "/org") {
     return json(200, {
       ...ORG,
+      groups: MOCK_ORG_GROUPS,
       pending_proposals: store.proposals.filter((p) => p.status === "pending_owner").length,
     });
   }

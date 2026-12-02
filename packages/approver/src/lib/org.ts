@@ -7,6 +7,7 @@ import {
   type OrgChangeSummaryItem,
   type OrgChangeType,
   type OrgEffectivePermissionView,
+  type OrgFieldDelta,
   type OrgOperationView,
   type OrgPermissionItem,
   type OrgProposalApprovalSummary,
@@ -77,6 +78,7 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
   cpus: "CPU の数",
   packages: "パッケージ",
   can_request: "依頼できる部署",
+  require_review: "必ず部長を通す",
   ceiling: "許可の上限",
   allow: "許可",
   model: "モデル",
@@ -148,6 +150,17 @@ export function valueText(value: unknown): string {
   } catch {
     return String(value);
   }
+}
+
+/** 項目ごとの前後の値（「必ず部長を通す」はオン・オフ。D-182）。ほかは valueText */
+export function fieldValueText(key: string, value: unknown): string {
+  if (key === "require_review" && typeof value === "boolean") return value ? "オン" : "オフ";
+  return valueText(value);
+}
+
+/** 守りを弱める向きの項目の変化（「必ず部長を通す」をやめる。D-184）。表で ⚠ を付ける */
+export function weakensField(f: OrgFieldDelta): boolean {
+  return f.key === "require_review" && f.before === true && f.after === false;
 }
 
 function isPermissionItem(v: unknown): v is OrgPermissionItem {
