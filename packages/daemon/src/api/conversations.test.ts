@@ -31,6 +31,8 @@ const create = (body: unknown) => t.api({ method: "POST", path: "/conversations"
 const say = (id: string, body: unknown) =>
   t.api({ method: "POST", path: `/conversations/${id}/messages`, body });
 const task = async (id: string) => (await t.api({ path: `/tasks/${id}` })).json.task;
+// biome-ignore lint/suspicious/noExplicitAny: テストで形を確かめるため
+type AuditRow = { kind: string; actor: string; subject: string; data: any };
 
 describe("5.17 の1・9.2：会話を作る・読む（D-92・D-94）", () => {
   it("社員1人との会話（direct）と、部署の部屋（room）を作れる。題がなければ名前から付ける", async () => {
@@ -85,6 +87,43 @@ describe("5.17 の1・9.2：会話を作る・読む（D-92・D-94）", () => {
       const res = await create(body);
       expect(res.status, JSON.stringify(body)).toBe(status);
     }
+  });
+
+  it("D-190：会話を作ると、監査ログに conversation.create を1つ書く（actor は作った者。題は書かない）。作れなかったときは書かない", async () => {
+    const creates = async () =>
+      ((await t.api({ path: "/audit?after=0&limit=1000" })).json.entries as AuditRow[]).filter(
+        (e) => e.kind === "conversation.create",
+      );
+    const before = (await creates()).length;
+    const direct = (await create({ kind: "direct", member: "dev-reviewer", title: "内緒の題A" }))
+      .json.conversation;
+    const room = (await create({ kind: "room", group: "dev" })).json.conversation;
+    // PC のブラウザ（パスキーなし）から作ったものは owner:local
+    const token = await t.api({ method: "POST", path: "/auth/local/token", body: {} });
+    const b = browser(t.daemon.port);
+    const login = await b.post("/auth/local/login", { token: token.json.token });
+    expect(login.status, login.text).toBe(200);
+    b.session = sessionFromSetCookie(login);
+    const fromPc = await b.post("/conversations", { kind: "direct", member: "dev-implementer" });
+    expect(fromPc.status, fromPc.text).toBe(201);
+    // 作れなかったもの
+    expect((await create({ kind: "direct", member: "nobody" })).status).toBe(422);
+
+    const rows = (await creates()).slice(before);
+    expect(rows.map((r) => [r.subject, r.actor, r.data])).toEqual([
+      [
+        direct.id,
+        "owner:cli",
+        { kind: "direct", member: "dev-reviewer", group: null, by: "owner:cli" },
+      ],
+      [room.id, "owner:cli", { kind: "room", member: null, group: "dev", by: "owner:cli" }],
+      [
+        fromPc.json.conversation.id,
+        "owner:local",
+        { kind: "direct", member: "dev-implementer", group: null, by: "owner:local" },
+      ],
+    ]);
+    expect(JSON.stringify(rows)).not.toContain("内緒の題A");
   });
 
   it("拒否：トークンがなければ 401、知らない会話・形の違う ID は 404", async () => {

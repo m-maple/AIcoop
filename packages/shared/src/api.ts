@@ -317,8 +317,9 @@ export interface CeoMessageResponse {
 // =============================================================================
 //
 // どの道も、CLI の Bearer と PC のブラウザのセッション（パスキーでログインした PC の端末・パスキーなし）から受ける。
-// 中継（スマホ）からは、一覧・詳細・発言を読む・発言する・止める・既読・取りに行き（`updates`）だけを受け、
-// 会話を作る・相手の一覧・SSE・会話を消すは、道がないもの（404）とする（D-157）。中継には組織の提案の姿を返さない（D-159）。
+// 中継（スマホ）からは、一覧・詳細・発言を読む・発言する・止める・既読・取りに行き（`updates`）・会話を作る・
+// 相手の一覧を受け、SSE・会話を消すは、道がないもの（404）とする（D-157・D-188）。中継には組織の提案の姿を返さず
+// （D-159）、相手の一覧は最小限の形（`ConversationDirectoryBriefResponse`。許可の要約を含めない）にする（D-189）。
 //
 // | 道 | 入力 | 出力 |
 // |---|---|---|
@@ -327,7 +328,7 @@ export interface CeoMessageResponse {
 // | `GET /conversations/{id}` | — | `GetConversationResponse`（参加する社員を含む） |
 // | `GET /conversations/{id}/messages?after=<m_>&limit=` | — | `ListConversationMessagesResponse`（古い順） |
 // | `POST /conversations/{id}/messages` | `PostConversationMessageRequest` | 201 `PostConversationMessageResponse` |
-// | `GET /conversations/directory` | — | `ConversationDirectoryResponse`（会話の相手の一覧。5.8 の10、D-103） |
+// | `GET /conversations/directory` | — | `ConversationDirectoryResponse`（会話の相手の一覧。5.8 の10、D-103）。中継には `ConversationDirectoryBriefResponse`（D-189） |
 // | `POST /conversations/{id}/stop` | `StopConversationRequest` | `StopConversationResponse` |
 // | `GET /conversations/{id}/events?after=<m_>` | — | `text/event-stream`（`ConversationEvent`。下の説明） |
 // | `GET /conversations/{id}/updates?cursor=&wait=` | — | `ConversationUpdatesResponse`（取りに行き。スマホの中継用。D-158） |
@@ -462,15 +463,22 @@ export interface GetConversationResponse {
   readonly participants: readonly ConversationParticipantView[];
 }
 
-/** 会話の相手の一覧の部署（5.8 の10、D-103） */
-export interface DirectoryGroupView {
+/**
+ * 中継（スマホ）にも返す、相手の一覧の部署（5.17 の7の5、D-189）：会話を始めるのに要るものだけ。
+ * PC の形（`DirectoryGroupView`）は、これを広げたもの
+ */
+export interface DirectoryGroupBrief {
   readonly id: string;
   readonly name: string;
+  /** 部署の部屋にできるか（`ceo`・`executives` は false。5.17 の1） */
+  readonly room: boolean;
+}
+
+/** 会話の相手の一覧の部署（5.8 の10、D-103） */
+export interface DirectoryGroupView extends DirectoryGroupBrief {
   readonly box: "vm" | "srt" | "none";
   /** 部署の受け手（なければ null） */
   readonly intake_member: string | null;
-  /** 部署の部屋にできるか（`ceo`・`executives` は false。5.17 の1） */
-  readonly room: boolean;
 }
 
 /** 有効な許可の要約の1つ（役職の allow と部署の ceiling から。一時権限・params の値は含めない） */
@@ -481,33 +489,73 @@ export interface DirectoryPermissionView {
   readonly mode: "allow" | "hold";
 }
 
-/** 会話の相手の一覧の AI の社員（5.8 の10、D-103） */
-export interface DirectoryMemberView {
+/**
+ * 中継（スマホ）にも返す、相手の一覧の AI の社員（5.17 の7の5、D-189）：会話を始めるのに要るものだけ
+ * （会話の参加者 `ConversationParticipantView` と同じ種類）。社員ごとの許可の要約は含めない（T-18）。
+ * PC の形（`DirectoryMemberView`）は、これを広げたもの
+ */
+export interface DirectoryMemberBrief {
   readonly member_id: string;
   readonly name: string;
   readonly role_id: string;
   readonly role_name: string;
   /** 動く部署（部長は executives） */
   readonly group_id: string;
-  /** 部長が担当する部署（ほかは null） */
-  readonly manages: string | null;
   /** CEO（役職 ceo）か */
   readonly ceo: boolean;
   /** いま、この制御サーバーで動かせるか（箱のドライバーと Claude へのログイン。D-154） */
   readonly runnable: boolean;
   /** 動かせない理由（日本語） */
   readonly message: string | null;
+}
+
+/** 会話の相手の一覧の AI の社員（5.8 の10、D-103） */
+export interface DirectoryMemberView extends DirectoryMemberBrief {
+  /** 部長が担当する部署（ほかは null） */
+  readonly manages: string | null;
   /** 準備の画面のこの段で直せる理由なら、その段（Claude へのログインがないなら claude。D-154） */
   readonly setup_step: SetupStepId | null;
   readonly permissions: readonly DirectoryPermissionView[];
 }
 
-/** `GET /conversations/directory`（部署・社員は設定の順） */
-export interface ConversationDirectoryResponse {
-  readonly groups: readonly DirectoryGroupView[];
-  readonly members: readonly DirectoryMemberView[];
+/**
+ * 中継（スマホ）から来た `GET /conversations/directory` の答え（5.17 の7の5、D-188・D-189）。
+ * 部署・社員は設定の順
+ */
+export interface ConversationDirectoryBriefResponse {
+  readonly groups: readonly DirectoryGroupBrief[];
+  readonly members: readonly DirectoryMemberBrief[];
   /** CEO の社員 ID（いなければ null） */
   readonly ceo_member_id: string | null;
+}
+
+/** `GET /conversations/directory`（CLI の Bearer・PC のブラウザ。部署・社員は設定の順） */
+export interface ConversationDirectoryResponse extends ConversationDirectoryBriefResponse {
+  readonly groups: readonly DirectoryGroupView[];
+  readonly members: readonly DirectoryMemberView[];
+}
+
+/**
+ * 中継（スマホ）に返す相手の一覧を作る（D-189、T-18）：決めた欄だけを写す。許可の要約・部長の担当・
+ * 準備の画面の段・箱の種類・受け手は写さない。PC の形に欄を足しても、ここに足さなければ中継には出ない
+ */
+export function toDirectoryBrief(
+  full: ConversationDirectoryResponse,
+): ConversationDirectoryBriefResponse {
+  return {
+    groups: full.groups.map((g) => ({ id: g.id, name: g.name, room: g.room })),
+    members: full.members.map((m) => ({
+      member_id: m.member_id,
+      name: m.name,
+      role_id: m.role_id,
+      role_name: m.role_name,
+      group_id: m.group_id,
+      ceo: m.ceo,
+      runnable: m.runnable,
+      message: m.message,
+    })),
+    ceo_member_id: full.ceo_member_id,
+  };
 }
 
 /** 発言した者（`owner`：オーナー、`member`：社員の返事、`system`：返事がないまま終わったターンの知らせ） */
