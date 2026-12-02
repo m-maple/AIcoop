@@ -195,6 +195,14 @@ function OrgChart({ org, onForm }: { org: OrgResponse; onForm: (f: OrgForm) => v
                 )}
                 {!g.protected && (
                   <>
+                    <dt>依頼の受け方</dt>
+                    <dd>
+                      {g.require_review
+                        ? manager !== undefined
+                          ? "必ず部長を通す"
+                          : "必ず部長を通す（部長がいないので効いていません。直接受けます）"
+                        : "指定があれば直接受ける"}
+                    </dd>
                     <dt>許可の上限</dt>
                     <dd>
                       {g.ceiling.length === 0

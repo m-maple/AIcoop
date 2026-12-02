@@ -66,6 +66,11 @@ export interface OrgGroupFields {
   readonly intake_member?: string | null;
   /** 自分・executives・ceo は書けない（D-46） */
   readonly can_request?: readonly string[];
+  /**
+   * 必ず部長を通す（5.6 の2の3、D-175）。true なら社員・スレッドを指定した依頼票も部長のレビューに回す。
+   * 部長のいない部署では効かない。ceo・executives は変えられない（D-182・D-183）
+   */
+  readonly require_review?: boolean;
   readonly ceiling?: readonly OrgPermissionItem[];
 }
 
@@ -334,6 +339,8 @@ export interface OrgGroupView {
   readonly packages: readonly string[];
   readonly intake_member: string | null;
   readonly can_request: readonly string[];
+  /** 必ず部長を通す（D-175。部長がいなければ効かない。D-182） */
+  readonly require_review: boolean;
   readonly ceiling: readonly OrgPermissionItem[];
   /** 担当の部長 */
   readonly manager: string | null;

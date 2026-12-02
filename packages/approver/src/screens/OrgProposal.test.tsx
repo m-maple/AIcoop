@@ -220,3 +220,70 @@ describe("5.15 の6・D-117：提案の詳細", () => {
     );
   });
 });
+
+describe("D-183・D-184：「必ず部長を通す」を変える CEO の提案のカード", () => {
+  const review = (before: boolean, after: boolean, alerts: string[] = []) =>
+    orgProposal({
+      reason: "開発部への指定つきの依頼も、部長に見てもらいたいです。",
+      changes: [{ type: "group_update", group: "dev", require_review: after }],
+      conversation_id: V,
+      summary: {
+        alerts,
+        changes: [
+          {
+            type: "group_update",
+            target_kind: "group",
+            target: "dev",
+            fields: [{ key: "require_review", before, after }],
+          },
+        ],
+        permissions: [],
+        new_warnings: [],
+      },
+    });
+
+  test("会話の中のカードに「必ず部長を通す｜オフ｜オン」の前後を出す", async () => {
+    const p = review(false, true);
+    const api = base({
+      [`GET /conversations/${V}/messages`]: ok({
+        messages: [
+          chatMessage(1, {
+            author: "system",
+            member_id: "ceo",
+            to: null,
+            body: `組織の提案 ${p.id} を出しました。`,
+            proposal_id: p.id,
+          }),
+        ],
+        turns: [],
+        proposals: [p],
+      }),
+    });
+    renderApp({ api, hash: `#/chat/${V}` });
+    const c = await screen.findByRole("article", { name: `組織の提案 ${p.id}` });
+    expect(c.textContent).toContain("部署を変える：部署 dev");
+    const row = within(c).getByRole("row", { name: /必ず部長を通す/ });
+    expect(
+      within(row)
+        .getAllByRole("cell")
+        .map((x) => x.textContent),
+    ).toEqual(["オフ", "オン"]);
+    expect(c.textContent).not.toContain("先に確かめてください");
+  });
+
+  test("D-184：やめる案（オン → オフ）は、組織の画面の提案の詳細で ⚠ を先に出す", async () => {
+    const p = review(true, false, [
+      "⚠ 部署「dev」の「必ず部長を通す」をやめます。ほかの部署から社員・スレッドを指定した依頼は、部長が見ずに、その社員へ直接届きます",
+    ]);
+    const api = base({ [`GET /org/proposals/${p.id}`]: ok(p) });
+    renderApp({ api, hash: `#/org/proposals/${p.id}` });
+    const c = await screen.findByRole("article", { name: `組織の提案 ${p.id}` });
+    const text = c.textContent ?? "";
+    expect(text.indexOf("「必ず部長を通す」をやめます")).toBeGreaterThan(-1);
+    expect(text.indexOf("「必ず部長を通す」をやめます")).toBeLessThan(
+      text.indexOf("部署を変える：部署 dev"),
+    );
+    const row = within(c).getByRole("row", { name: /必ず部長を通す/ });
+    expect(within(row).getAllByRole("cell")[1]?.textContent).toBe("⚠ オフ");
+  });
+});
