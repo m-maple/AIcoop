@@ -318,4 +318,8 @@ ALTER TABLE tickets ADD COLUMN direct INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE tickets ADD COLUMN requested_member TEXT;
 ALTER TABLE tickets ADD COLUMN requested_thread TEXT;
 `,
+  // 版11（P4）：部長も受け手もいない部署なので CEO に回した依頼票（5.6 の2の6、7.2・D-185〜D-187）
+  `
+ALTER TABLE tickets ADD COLUMN ceo_routed INTEGER NOT NULL DEFAULT 0;
+`,
 ];

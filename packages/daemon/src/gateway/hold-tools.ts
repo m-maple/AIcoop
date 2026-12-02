@@ -2,7 +2,8 @@
  * 組み込み道具 `review_decision`・`list_my_holds`・`request_access`（5.3.3、9.3）。
  *
  * 役職ごとに見せる道具を絞る（5.3.1 の受け入れ条件：見せない道具は一覧に出ない）：
- * - `review_decision`：`manager` の役職だけ
+ * - `review_decision`：`manager` の役職と、CEO（役職 `ceo`。部長も受け手もいない部署への依頼票
+ *   `pending_ceo` の振り先だけを決める。D-186）
  * - `list_my_holds`・`request_access`：CEO（役職 `ceo`）を除くすべて
  *
  * どの道具も、その実行の Claude Code が動いているあいだだけ受け付ける（`active`。report_result と同じ）。
@@ -13,7 +14,7 @@ import { listGrants } from "../db/grants.ts";
 import { listHolds } from "../db/holds.ts";
 import { requestAccess, requestAccessInputSchema } from "../holds/access.ts";
 import type { HoldDeps } from "../holds/deps.ts";
-import { reviewDecision } from "../holds/review.ts";
+import { ceoTicketDecision, type ReviewDecisionInput, reviewDecision } from "../holds/review.ts";
 import { hasUnsafeChar } from "./report-result.ts";
 import type { GatewayTool, GatewayToolResult } from "./server.ts";
 
@@ -32,7 +33,8 @@ export interface HoldToolsContext {
 
 /** その役職に見せる組み込み道具の名前（report_result を除く） */
 export function holdToolNamesFor(roleId: string): string[] {
-  if (roleId === "ceo") return [];
+  // D-186：CEO は、部長も受け手もいない部署への依頼票の振り先だけを決める
+  if (roleId === "ceo") return ["review_decision"];
   return roleId === "manager"
     ? ["review_decision", "list_my_holds", "request_access"]
     : ["list_my_holds", "request_access"];
@@ -65,11 +67,18 @@ function guarded(ctx: HoldToolsContext, fn: (args: unknown) => GatewayToolResult
 
 // ---- review_decision ----
 
+const MANAGER_REVIEW_DESCRIPTION =
+  "担当する部署の、保留（h_...）・一時権限の申請（g_...）・依頼票（k_...）のレビュー結果を返します。保留・申請の pass は「オーナーの承認に進める」で、承認ではありません。依頼票の pass は「受ける」で、assign_to（受け手の社員ID）が要ります。reject は却下です。comment（理由）は必須です。";
+
+/** D-186：CEO に見せる説明 */
+const CEO_REVIEW_DESCRIPTION =
+  "CEO として、部長も受け手もいない部署への依頼票（k_...。CEO の判断を待っているもの）の振り先を決めます。pass は assign_to（依頼先の部署の社員ID）の社員に振り、reject は依頼元に断ります。comment（理由）は必須で、依頼元にも届きます。保留・一時権限の申請や、部長のレビューを待つ依頼票は決められません。";
+
 function reviewDecisionTool(ctx: HoldToolsContext): GatewayTool {
+  const isCeo = ctx.roleId === "ceo";
   return {
     name: "review_decision",
-    description:
-      "担当する部署の、保留（h_...）・一時権限の申請（g_...）・依頼票（k_...）のレビュー結果を返します。保留・申請の pass は「オーナーの承認に進める」で、承認ではありません。依頼票の pass は「受ける」で、assign_to（受け手の社員ID）が要ります。reject は却下です。comment（理由）は必須です。",
+    description: isCeo ? CEO_REVIEW_DESCRIPTION : MANAGER_REVIEW_DESCRIPTION,
     inputSchema: {
       type: "object",
       properties: {
@@ -128,13 +137,15 @@ function reviewDecisionTool(ctx: HoldToolsContext): GatewayTool {
       ) {
         return invalid("assign_to は社員ID（英小文字・数字・ハイフン）で書いてください");
       }
-      const outcome = reviewDecision(ctx.deps, {
-        managerId: ctx.memberId,
+      const decision: Omit<ReviewDecisionInput, "managerId"> = {
         itemId: a.item_id,
         decision: a.decision,
         comment,
         ...(typeof a.assign_to === "string" && { assignTo: a.assign_to }),
-      });
+      };
+      const outcome = isCeo
+        ? ceoTicketDecision(ctx.deps, { ceoId: ctx.memberId, ...decision })
+        : reviewDecision(ctx.deps, { managerId: ctx.memberId, ...decision });
       if (!outcome.ok) return outcome;
       return {
         ok: true,

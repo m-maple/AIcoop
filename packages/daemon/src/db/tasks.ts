@@ -194,6 +194,16 @@ export function listTasksForTicket(db: StateDb, ticketId: string): Task[] {
     .all();
 }
 
+/** レビューの対象（h_・g_・k_）が同じタスク（部長のレビュー・CEO の依頼票の振り先。作られた順） */
+export function listTasksForReviewSubject(db: StateDb, subjectId: string): Task[] {
+  return db.orm
+    .select()
+    .from(tasks)
+    .where(eq(tasks.reviewSubject, subjectId))
+    .orderBy(asc(tasks.createdAt), asc(tasks.id))
+    .all();
+}
+
 export interface TransitionOptions {
   readonly actor?: AuditActor;
   /** 失敗の理由（tasks.error）。監査ログには書かない */

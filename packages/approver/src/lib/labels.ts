@@ -77,6 +77,8 @@ export const TRIGGER_LABELS: Readonly<Record<TriggerKind, string>> = {
 /** 依頼票の状態（5.6） */
 export const TICKET_STATUS_LABELS: Readonly<Record<TicketStatus, StatusLabel>> = {
   pending_review: { label: "部長のレビュー待ち", symbol: "◷", tone: "muted" },
+  // D-185・D-187：部長も受け手もいない部署への依頼票は、CEO が振り先を決める
+  pending_ceo: { label: "CEO が振り先を決めています", symbol: "◷", tone: "muted" },
   accepted: { label: "受け手が作業中", symbol: "▶", tone: "active" },
   rejected: { label: "却下", symbol: "✕", tone: "muted" },
   done: { label: "完了", symbol: "✓", tone: "ok" },

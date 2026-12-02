@@ -116,6 +116,8 @@ const DESIGN_TABLES: Record<string, string[]> = {
     "direct",
     "requested_member",
     "requested_thread",
+    // 版11（D-185・D-187）：CEO に回した依頼票
+    "ceo_routed",
   ],
   approvals: [
     "id",

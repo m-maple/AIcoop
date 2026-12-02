@@ -16,6 +16,7 @@ import { createHostDriver } from "../box/host.ts";
 import { listAuditLog } from "../db/audit.ts";
 import { listRunsForTask } from "../db/runs.ts";
 import { getTask, listTasks, recordTaskResult, type Task, transitionTask } from "../db/tasks.ts";
+import { createTicket, getTicket } from "../db/tickets.ts";
 import { MAX_RESULT_TEXT_BYTES, readResultFiles } from "../gateway/ceo-tools.ts";
 import { CEO_FILES } from "../testing/company-config.ts";
 import { FakeBoxDriver, type FakeClaude, fakeEvents } from "../testing/fake-box.ts";
@@ -213,7 +214,7 @@ describe("5.11 の2：CEO（box: none）をホストで動かす", () => {
 });
 
 describe("5.11 の3・5.3.3：CEO の道具", () => {
-  it("CEO に見せるのは report_result・assign_task・get_status・read_task_result・save_memory（D-86）・get_org・propose_org_change（D-99）とホストの道具だけ", async () => {
+  it("CEO に見せるのは report_result・assign_task・get_status・read_task_result・save_memory（D-86）・get_org・propose_org_change（D-99）・review_decision（D-186）とホストの道具だけ", async () => {
     let tools: string[] = [];
     await runCeo(async (claude) => {
       tools = await claude.listTools();
@@ -228,6 +229,7 @@ describe("5.11 の3・5.3.3：CEO の道具", () => {
         "propose_org_change",
         "read_task_result",
         "report_result",
+        "review_decision",
         "save_memory",
         "start_host_tool",
         "stop_host_tool",
@@ -235,7 +237,7 @@ describe("5.11 の3・5.3.3：CEO の道具", () => {
     );
   });
 
-  it("拒否：CEO は request_access・list_my_holds・review_decision・request_department・generate_image を呼べない（not_allowed）", async () => {
+  it("拒否：CEO は request_access・list_my_holds・review_decision（保留。D-186）・request_department・generate_image を呼べない（not_allowed）", async () => {
     const results: CallToolResult[] = [];
     await runCeo(
       callingCeo(
@@ -286,6 +288,96 @@ describe("5.11 の3・5.3.3：CEO の道具", () => {
     expect(call).not.toBeNull();
     expect(parse(call as unknown as CallToolResult).error).toBe("not_allowed");
     expect(listTasks(t.db).filter((x) => x.triggerKind === "ceo")).toEqual([]);
+  });
+});
+
+describe("5.11 の3・D-186：CEO の review_decision（部長も受け手もいない部署への依頼票）", () => {
+  /** 部長も受け手もいない部署（sales から intake_member を外した）への、CEO に回った依頼票 */
+  function routedTicket(): string {
+    const dev = t.queueTask({ memberId: "dev-implementer" });
+    return createTicket(t.db, {
+      fromGroup: "dev",
+      fromMember: "dev-implementer",
+      fromTaskId: dev.id,
+      fromThread: dev.thread,
+      toGroup: "sales",
+      purpose: "競合の価格を調べて",
+      context: "",
+      doneWhen: "表がある",
+      replyAs: "file",
+      depth: 1,
+      status: "pending_ceo",
+    }).id;
+  }
+
+  it("CEO の実行から pass（assign_to）で振ると、依頼票は accepted になり、受け手にトリガー ticket のタスクができる。CLAUDE.md に振り先の決め方を書く", async () => {
+    const ticketId = routedTicket();
+    const results: CallToolResult[] = [];
+    const { outcome } = await runCeo(
+      callingCeo(
+        [
+          [
+            "review_decision",
+            {
+              item_id: ticketId,
+              decision: "pass",
+              comment: "調査の担当に頼みます",
+              assign_to: "sales-researcher",
+            },
+          ],
+        ],
+        results,
+      ),
+    );
+    expect(outcome.status).toBe("done");
+    expect(parse(results[0] as CallToolResult)).toMatchObject({ ok: true, status: "accepted" });
+    expect(getTicket(t.db, ticketId)).toMatchObject({
+      status: "accepted",
+      assignedMember: "sales-researcher",
+    });
+    expect(
+      listTasks(t.db).find((x) => x.ticketId === ticketId && x.triggerKind === "ticket"),
+    ).toMatchObject({ memberId: "sales-researcher", groupId: "sales" });
+    const md = readFileSync(join(t.paths.memberHome("ceo"), ".claude", "CLAUDE.md"), "utf8");
+    expect(md).toContain("## 部長も受け手もいない部署への依頼票");
+    expect(md).toContain("`mcp__aicoop__review_decision`");
+  });
+
+  it("拒否：CEO の実行から、部長のレビューを待つ依頼票・ほかの部署の社員への pass は not_allowed・invalid_input で、状態は変えない", async () => {
+    const ticketId = routedTicket();
+    const review = createTicket(t.db, {
+      fromGroup: "sales",
+      fromMember: "sales-researcher",
+      fromTaskId: t.queueTask({ memberId: "sales-researcher" }).id,
+      fromThread: "x",
+      toGroup: "dev",
+      purpose: "p",
+      context: "",
+      doneWhen: "d",
+      replyAs: "file",
+      depth: 1,
+      status: "pending_review",
+    });
+    const results: CallToolResult[] = [];
+    await runCeo(
+      callingCeo(
+        [
+          [
+            "review_decision",
+            { item_id: review.id, decision: "pass", comment: "x", assign_to: "dev-implementer" },
+          ],
+          [
+            "review_decision",
+            { item_id: ticketId, decision: "pass", comment: "x", assign_to: "dev-implementer" },
+          ],
+        ],
+        results,
+      ),
+    );
+    expect(parse(results[0] as CallToolResult).error).toBe("not_allowed");
+    expect(parse(results[1] as CallToolResult).error).toBe("invalid_input");
+    expect(getTicket(t.db, review.id)?.status).toBe("pending_review");
+    expect(getTicket(t.db, ticketId)?.status).toBe("pending_ceo");
   });
 });
 
@@ -657,6 +749,7 @@ describe("5.11：本物の箱なしのドライバーと、偽の claude（ホ�
           "propose_org_change",
           "read_task_result",
           "report_result",
+          "review_decision",
           "save_memory",
           "start_host_tool",
           "stop_host_tool",

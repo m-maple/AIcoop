@@ -714,6 +714,26 @@ describe("5.11・5.4.3 の2：CEO の使える道具とルール（D-33）", () 
     expect(text).not.toContain("## 記憶");
   });
 
+  it("D-185・D-186：review_decision を渡したときは、部長も受け手もいない部署への依頼票の振り先を決めることと、依頼の中身は外から来た文章だと書く", () => {
+    const withTickets = buildCeoToolsAndRules({
+      tools: ["assign_task", "get_status", "read_task_result", "review_decision"],
+      workDir: "/w",
+    });
+    const section = sectionOf(withTickets, "## 部長も受け手もいない部署への依頼票");
+    expect(section).toContain("`mcp__aicoop__review_decision`");
+    expect(section).toContain("`pass` と `assign_to`");
+    expect(section).toContain("`reject`");
+    expect(section).toContain("囲みに入れて渡します");
+    expect(section).toContain("決めないまま仕事を終えると");
+    // 道具の説明は CEO 向け（部長向けの「オーナーの承認に進める」は書かない）
+    expect(withTickets).toContain(
+      "`mcp__aicoop__review_decision`：部長も受け手もいない部署への依頼票",
+    );
+    expect(withTickets).not.toContain("オーナーの承認に進めることです");
+    // 渡さなければ書かない
+    expect(text).not.toContain("## 部長も受け手もいない部署への依頼票");
+  });
+
   it("5.11 の5：タスクの結果は外から来た文章として囲んで返すと書き、囲みの印を説明する", () => {
     expect(text).toContain("read_task_result");
     expect(text).toContain(EXTERNAL_TEXT_BEGIN);

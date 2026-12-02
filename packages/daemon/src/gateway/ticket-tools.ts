@@ -86,9 +86,11 @@ export function ticketTools(ctx: TicketToolsContext): GatewayTool[] {
             message: `${
               outcome.reviewed
                 ? "依頼票を出しました。受け手の部署の部長のレビューを待っています。"
-                : t.direct
-                  ? `依頼票を出しました（直接の依頼）。社員 ${t.assignedMember} が仕事を始めます。`
-                  : "依頼票を出しました。受け手の部署の社員が仕事を始めます。"
+                : t.status === "pending_ceo"
+                  ? "依頼票を出しました。受け手の部署に部長も受け手もいないので、CEO が振り先を決めます（断られることもあります。断られたら、理由が届きます）。"
+                  : t.direct
+                    ? `依頼票を出しました（直接の依頼）。社員 ${t.assignedMember} が仕事を始めます。`
+                    : "依頼票を出しました。受け手の部署の社員が仕事を始めます。"
             }結果のファイルは /work/inbox/${t.id}/ に届きます${
               t.replyAs === "task" ? "（届いたら、あなたに続きのタスクが作られます）" : ""
             }。同じ依頼の続きを頼むときは、thread に「${t.thread}」を書いてください。`,

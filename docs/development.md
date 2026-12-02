@@ -93,6 +93,8 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
   - [x] 部署間の依頼を、部長を通さずに特定の社員・スレッドへ直接頼む（設計書 5.6 の2の1〜5、5.3.3、6.3、7.2、D-173〜D-177。2026-12-01 のオーナーの要望「部長を必ず通すべきではなく、特定のセッションに直接依頼できるようにもしたい」）：`request_department` の `member`・`thread`、部署の `require_review`、`list_request_targets`、依頼票の `direct`・`requested_member`・`requested_thread`（state.db の版10）、承認アプリの依頼票の「直接の依頼」の印（`?mock` にも見本）。DR-1〜
     - [ ] 本物の daemon と本物の Claude Code で、依頼する側が `list_request_targets` を読んでから `member`・`thread` つきで頼み、受け手のセッションの続き（`--resume`）で動くことを確かめる（DR-8）
     - [ ] 組織の画面の部署のフォーム・CEO の組織の提案で `require_review` を変えられるようにする（いまは設定の画面の `groups.yaml` で書く。DR-7）
+  - [x] 部長も受け手（intake_member）もいない部署への依頼票を、断らずに CEO に回す（設計書 5.6 の2の6、5.11 の3、5.3.3、7.2、D-185〜D-187。2026-12-03 のオーナーの決定「部長も受け手（intake_member）もいない部署への依頼を、CEO に回す」）：依頼票の `pending_ceo` と `ceo_routed`（state.db の版11）、CEO のタスク（トリガー `ceo`・新しいスレッド・`review_subject`・依頼の中身は囲む）、組織の変更の回し直し（`org/reroute.ts`）も CEO へ、CEO の `review_decision`（`pending_ceo` の依頼票だけ。pass で振る・reject で断る）、CEO が決めないまま終わったら却下して依頼元に知らせる、CEO がいない・動かせなければ今までどおり（`no_intake`・却下）、承認アプリの稼働状況の「CEO が振り先を決めています」と `?mock` の見本。受け入れは `tickets/ceo.test.ts`・`org/reroute.test.ts`・`run/execute-ceo.test.ts`
+    - [ ] 本物の daemon と本物の Claude Code の CEO で、回ってきた依頼票を読んで `review_decision` で振る・断ることを確かめる（CR-7）
   - [x] 会話を消す（設計書 5.17 の13、5.8 の11の9、D-165〜D-169。2026-12-01 にオーナーが決定）：`POST /conversations/delete`（まとめて。動いているターンは止めてから。中継からは、スマホの会話をつないだあとも 404）、`chat-<会話ID>` のセッションの行と社員のホームのセッションのファイル（`conversations/session-files.ts`）、監査ログ `conversation.delete`、相手がいない会話（`orphaned`）、`aicoop chat rm <会話ID>...|--orphaned`、承認アプリの「この会話を消す」と会話の一覧の「選んだ会話を消す」（`components/DeleteConversations.tsx`）。モックに相手のいない会話を2つ
     - [ ] オーナーの PC の本物の daemon と Claude Code で、消した会話のセッションのファイル（`data/members/<社員>/home/.claude/projects/*/<セッションID>.jsonl`）が消え、ほかの会話の `--resume` が続くことを確かめる（CD-3）
 
@@ -1003,3 +1005,17 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | RL-2 | `rate_limited`（429）の誤り | `ApiErrorCode` と `ConversationError` から除いた（ほかに使う道がない） | 使わない誤りを型に残さない |
 | RL-3 | 会話の知らせの重ねない判定 | `relay/chat-push.ts` の `createChatPushGate`。会話の ID ごとに、知らせたときの `seen_message_id`（なければ空）を覚え、未読でなくなった会話は忘れる。送れなかったら次の見回りでもう一度送る | 見回りの間隔（2秒）のあいだに既読と新しい未読が入れ替わっても落とさない。覚えるのは未読の会話の数（500まで）だけ |
 | RL-4 | 中継の Web Push | 回数の上限はもともとない（`relay/core.ts` の `pushHint`）。変えない | 会話の知らせが中継で落ちない |
+
+### 部長も受け手もいない部署への依頼票を CEO に回す（D-185〜D-187）
+
+| # | 内容 | いまの実装 | 理由 |
+|---|---|---|---|
+| CR-1 | 決定の番号 | D-185〜D-187 にした（この作業に割り当てられた範囲 D-185〜D-187 をすべて使った） | 同時に進むほかの PR と番号を重ねない |
+| CR-2 | CEO の決め方の道具 | 新しい道具は足さず、CEO に `review_decision` を見せた（`holdToolNamesFor("ceo")` が `["review_decision"]`、説明文は CEO 向け）。オーナーの文の「assign_task で社員を指定する」は使っていない | `assign_task` は依頼票と結びつかず結果が依頼元に届かない。断る道具もない。`review_decision` の依頼票の pass・reject は、そのまま「振る・断る」で、部長と同じ確かめ・同じ知らせを通る（`holds/review.ts` の `decideTicket` を部長と CEO で共有） |
+| CR-3 | 「CEO が動かせる」の判定 | 役職 `ceo` の社員がいて、`canRun`（箱なしのドライバーがある）なら回す（`tickets/ceo.ts` の `ticketCeoFor`）。Claude のログインは見ない | ホストの道具待ち・CEO に聞くと同じ判定。依頼票を出す社員はログインを使って動いているので、新しく出た依頼票の時点ではログインがある。回し直し（画面の組織の変更）でログインがなければ、CEO のタスクが実行の前の確かめで失敗し、D-186 の(4) で却下されて依頼元に届く |
+| CR-4 | CEO のタスク | トリガー `ceo`・スレッドなし（`task-<id>`）・`review_subject` に依頼票の ID・`ticket_id` は空・`source_task_id` は空。目的に依頼票の ID・宛先と依頼元の部署・振れる社員（その部署の AI の社員で動かせる者）、背景に依頼の中身（`renderTicket`、部長のレビューと同じ）を囲んで入れる | `ticket_id` を付けると、依頼の深さ（`taskTicketDepth`）や依頼票の終わり方の判定に CEO のタスクが混ざる。`source_task_id` は会話・CEO に聞くの判定に使われている |
+| CR-5 | 決めないまま終わったときの見直し | `tickets/finish.ts` の `settleTicketForTask`（実行が終わるたび）と `settleOpenTickets`（1分ごと）。`review_subject` がその依頼票でトリガー `ceo` のタスクが1つも終わっていない状態でなくなったら却下（`by: system`、コメント `CEO_UNDECIDED_COMMENT`） | 部長のレビューのタスクが失敗したときは今も依頼票が残る（今回は変えていない）が、CEO に回したものはオーナーが決める道がなく、依頼元がいつまでも待つため |
+| CR-6 | 決まったときの取り消し | CEO が決めたら、同じ依頼票の CEO のタスクのうち `queued`・`waiting_limit`・`blocked_host_tool` のものを取り消す（動いているものはそのまま。その中の `review_decision` は「CEO の判断を待っていません」になる） | 会話のターンで決めたあとに、無駄な実行をしない |
+| CR-7 | まだ確かめていないこと | 本物の daemon・本物の Claude Code の CEO が、回ってきた依頼票を読んで `review_decision` で振る・断ること。承認アプリの表示は `?mock` とテストだけで確かめた | 本物の資格に触れない作業のため |
+| CR-8 | 回ってきたあとの組織の変更 | `pending_ceo` の依頼票は、あとで部長や受け手ができても回し直さない（CEO がそのまま決める）。CEO を解雇したら、CEO のタスクが動けずに終わり、CR-5 で却下される | 回し直しの道（D-129）は部長の解雇・担当の変更だけなので、範囲を広げなかった |
+| CR-9 | 表の版 | state.db の版11（`tickets.ceo_routed`）。並行の PR が版を足したら、マージの順で番号を付け直す | 版は `MIGRATIONS` の順で決まる |
