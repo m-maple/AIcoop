@@ -526,6 +526,13 @@ input[type="radio"] {
   font-weight: 600;
 }
 
+/* ラベルの太字を、入力の中の文字には移さない（D-201：ラベル・入力・説明の縦の並び） */
+.form label input,
+.form label select,
+.form label textarea {
+  font-weight: 400;
+}
+
 .form label.check {
   display: flex;
   align-items: center;
@@ -541,23 +548,27 @@ input[type="radio"] {
   max-width: 100%;
 }
 
+/* D-201：まとまり（fieldset）に面を付けない。見出し（legend）と余白で分ける */
 .form fieldset {
   display: grid;
   gap: 8px;
-  margin: 0;
-  padding: 12px 14px 14px;
+  margin: 6px 0 0;
+  padding: 0;
   border: 0;
-  border-radius: 12px;
-  background: var(--fill);
 }
 
 .form legend {
   float: left;
   width: 100%;
-  margin-bottom: 4px;
+  margin-bottom: 2px;
   padding: 0;
   font-size: 13.5px;
   font-weight: 600;
+}
+
+.form fieldset > ul {
+  margin: 0;
+  padding-left: 1.2em;
 }
 
 .field {
@@ -597,6 +608,36 @@ input[type="radio"] {
 
 details > summary {
   cursor: pointer;
+}
+
+/* D-200：開け閉めの印は、記号の三角ではなく線の山形（CSS で描く）。サイドバーの「そのほか」と社員の行は線のアイコン */
+details:not(.sb-more) > summary:not(.nav-item) {
+  list-style: none;
+}
+
+details:not(.sb-more) > summary:not(.nav-item)::-webkit-details-marker {
+  display: none;
+}
+
+details:not(.sb-more) > summary:not(.nav-item)::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin: 0 9px 2px 2px;
+  border-right: 1.5px solid currentcolor;
+  border-bottom: 1.5px solid currentcolor;
+  opacity: 0.6;
+  transform: rotate(-45deg);
+  transition: transform 0.12s ease;
+}
+
+details[open]:not(.sb-more) > summary:not(.nav-item)::before {
+  transform: rotate(45deg);
+}
+
+.org-member > details > summary::before {
+  content: none;
 }
 
 /* ---- 知らせ・状態 ---- */
@@ -672,11 +713,9 @@ details > summary {
   color: var(--bad);
 }
 
+/* D-201：面を重ねない。まとまりは見出しと余白で分ける（前は白い面のカード） */
 .card {
-  margin: 16px 0;
-  padding: 16px 20px;
-  border-radius: 14px;
-  background: var(--card);
+  margin: 28px 0;
 }
 
 .card > h2:first-child,
@@ -928,17 +967,35 @@ a.pending-item:hover {
   margin: 0;
 }
 
+/* 要約の項目（D-201）：幅があれば、名前を左・中身を右に。区切りは淡い線だけ */
 .summary-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 180px) minmax(0, 1fr);
+  gap: 4px 20px;
   padding: 10px 0;
   border-bottom: 1px solid var(--hairline);
 }
 
 .summary-row dt {
-  font-weight: 600;
+  color: var(--text-2);
+  font-size: 13.5px;
+  font-weight: 500;
 }
 
 .summary-row dd {
-  margin: 4px 0 0;
+  min-width: 0;
+  margin: 0;
+}
+
+.summary-row dd > .untrusted:first-child,
+.summary-row dd > .notice:first-child {
+  margin-top: 0;
+}
+
+@media (max-width: 640px) {
+  .summary-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .plain-list {
@@ -980,8 +1037,18 @@ a.pending-item:hover {
   font-weight: 500;
 }
 
+/* 表は、狭い画面ではその中だけで横に動かす（D-201 の7） */
 .table-wrap {
   overflow-x: auto;
+}
+
+.table-nowrap-first td:first-child,
+.table td.row-actions {
+  white-space: nowrap;
+}
+
+.table td.row-actions {
+  text-align: right;
 }
 
 .prose {
@@ -1219,11 +1286,13 @@ pre.data {
   background: var(--fill);
 }
 
+/* D-201：一覧はカードを重ねず、カーソルを当てたときに背景が出る行（記憶の画面など） */
 .task-list,
 .audit-list,
 .device-list {
-  display: grid;
-  gap: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -1232,9 +1301,16 @@ pre.data {
 .task-item,
 .audit-item,
 .device-item {
-  padding: 12px 14px;
+  margin: 0 -12px;
+  padding: 10px 12px;
   border-radius: 12px;
-  background: var(--card);
+  transition: background-color 0.12s ease;
+}
+
+.task-item:hover,
+.audit-item:hover,
+.device-item:hover {
+  background: var(--row-hover);
 }
 
 .task-item p,
@@ -1275,18 +1351,45 @@ pre.data {
 }
 
 .setup-step {
-  margin: 28px 0;
-  padding-top: 20px;
-  box-shadow: inset 0 1px 0 var(--hairline);
+  margin: 44px 0;
+}
+
+.setup-step > h2 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+
+.setup-step > h2 .status {
+  font-size: 13px;
+  font-weight: 500;
 }
 
 .setup-items {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 8px 0;
   padding-left: 0;
   list-style: none;
 }
 
-.setup-items li {
-  margin: 4px 0;
+/* 準備の項目：済みは緑の点、まだは灰の点（D-200。記号は使わない） */
+.setup-item {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.setup-item .status-dot {
+  position: relative;
+  top: -2px;
+  background: var(--faint);
+}
+
+.setup-item.is-ok .status-dot {
+  background: var(--ok);
 }
 
 .setup-sub {
@@ -2860,12 +2963,18 @@ main:not(.main-chat) .mentions {
 
 .org-groups {
   display: grid;
-  gap: 12px;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+  gap: 32px 44px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+  margin-top: 16px;
 }
 
 .org-group h3 {
-  margin: 0 0 8px;
+  margin: 0 0 6px;
+  font-size: 15px;
+}
+
+.org-group .meta {
+  font-size: 13px;
 }
 
 .org-members {
@@ -2882,9 +2991,45 @@ main:not(.main-chat) .mentions {
   list-style: none;
 }
 
-.org-member {
-  padding: 6px 0;
-  box-shadow: inset 0 1px 0 var(--hairline);
+/* 社員の行（D-201）：開け閉めの見出しは、カーソルを当てると背景が出る */
+.org-member > details > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  margin: 0 -8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  list-style: none;
+  transition: background-color 0.12s ease;
+}
+
+.org-member > details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.org-member > details > summary:hover {
+  background: var(--row-hover);
+}
+
+.org-member-chev {
+  color: var(--muted);
+  transition: transform 0.12s ease;
+}
+
+.org-member > details[open] > summary .org-member-chev {
+  transform: rotate(90deg);
+}
+
+.org-member > details > :not(summary) {
+  margin-left: 22px;
+}
+
+.org-member h4 {
+  margin: 8px 0 4px;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .org-actions {
@@ -2893,9 +3038,35 @@ main:not(.main-chat) .mentions {
   gap: 8px;
 }
 
+/* 開いているフォームは、白い面に浮かせる（線は付けない）。変更の確かめは決めるものなので細い縁取り（D-201 の5） */
 .org-form,
 .org-review {
-  background: var(--card);
+  margin: 24px 0;
+  padding: 20px 24px 22px;
+  border-radius: 16px;
+  background: var(--surface);
+}
+
+.org-form {
+  box-shadow: 0 10px 32px rgb(28 28 26 / 8%);
+}
+
+.org-review {
+  box-shadow: var(--lift);
+}
+
+.org-form > h2:first-child,
+.org-review > h2:first-child {
+  margin-top: 0;
+}
+
+@media (max-width: 640px) {
+  .org-form,
+  .org-review {
+    margin-right: -8px;
+    margin-left: -8px;
+    padding: 16px;
+  }
 }
 
 /* ---- スマホ（中継）の会話（5.8 の11の10、D-162） ---- */
@@ -2990,5 +3161,550 @@ main:not(.main-chat) .mentions {
   *::after {
     transition: none !important;
     animation: none !important;
+  }
+}
+
+/* ---- 残りの画面（D-200・D-201・D-203）：見出しの行・まとまり・行・注意の文 ---- */
+
+/* 見出しと、その右のよく使う操作（D-203：やり直す・作る などを上に置く） */
+.page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin: 20px 0 8px;
+}
+
+.page-head h1 {
+  margin: 0;
+}
+
+.page-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.main-page > .page-head:first-child,
+.main-page > .back:first-child,
+.main-page > div > .back:first-child {
+  margin-top: 0;
+}
+
+.lead {
+  max-width: 72ch;
+  margin: 0 0 8px;
+  color: var(--text-2);
+}
+
+/* 戻るリンク（D-200：「←」の代わりに線のアイコン） */
+.back {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin: 0 0 6px -12px;
+}
+
+.back-link {
+  padding-left: 8px;
+}
+
+.section-first {
+  margin-top: 24px;
+}
+
+.section > h2:first-child {
+  margin-top: 0;
+}
+
+.section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-bottom: 8px;
+}
+
+.section-head h2 {
+  margin: 0;
+}
+
+.section-head .inline-label,
+.section-head .org-actions {
+  margin: 0;
+}
+
+.section-note {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.page-meta {
+  margin-top: 40px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.actions {
+  align-items: center;
+  margin: 8px 0;
+}
+
+.form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.input-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.input-row input {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+/* 行（ホームと同じ形。D-201）の足し */
+.rows-inert .row {
+  color: var(--text-2);
+}
+
+.row-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.row-warn {
+  color: var(--warn);
+  font-weight: 500;
+}
+
+.row-notice {
+  display: block;
+  margin: 6px 0 0;
+}
+
+.row-notice .line,
+.row-sub .line {
+  display: block;
+}
+
+.row-end .button-small {
+  white-space: nowrap;
+}
+
+.row .more,
+.more {
+  margin-top: 4px;
+}
+
+.more > summary {
+  width: fit-content;
+  padding: 2px 8px;
+  margin-left: -8px;
+  border-radius: 6px;
+  color: var(--text-2);
+  font-size: 13px;
+  transition: background-color 0.12s ease;
+}
+
+.more > summary:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.more[open] > summary {
+  margin-bottom: 4px;
+}
+
+/* 強い注意の文（D-200）：注意の線のアイコンとオレンジの文字。記号は文に入れない */
+.risk {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  color: var(--attention-ink);
+  font-weight: 500;
+}
+
+.risk-icon {
+  position: relative;
+  top: 2px;
+  color: var(--attention);
+}
+
+.risk-lead {
+  margin-right: 4px;
+}
+
+.tag-warn {
+  gap: 4px;
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+/* 決めたあとの「次の判断待ち」（D-203 の1） */
+.next-pending {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 14px 0 0;
+}
+
+/* 右の詳細の、部署に社員を雇う（D-203 の3） */
+.dt-action {
+  width: fit-content;
+  margin-left: -12px;
+}
+
+/* 上の帯の「ログイン中」（押すと端末の画面。D-203 の5） */
+.header-session {
+  flex: 1 1 auto;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.header-device {
+  display: inline-block;
+  max-width: 100%;
+  min-height: 0;
+  padding: 6px 10px;
+  line-height: 1.5;
+  white-space: normal;
+}
+
+.sb-company {
+  margin: -4px 0 -4px -10px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  color: var(--text);
+  text-decoration: none;
+  transition: background-color 0.12s ease;
+}
+
+.sb-company:hover,
+.sb-company[aria-current="page"] {
+  background: var(--nav-hover);
+}
+
+/* 稼働状況の状態ごとの数（押すとその状態で一覧を絞る。D-203） */
+.mini-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: 2px;
+  margin: 0 -12px;
+  padding: 0;
+  list-style: none;
+}
+
+.mini-stat {
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 400;
+  text-align: left;
+}
+
+.mini-stat:hover:not(:disabled) {
+  background: var(--row-hover);
+}
+
+.mini-stat[aria-pressed="true"] {
+  background: var(--surface);
+  box-shadow: var(--raise);
+}
+
+.mini-stat-num {
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 22px;
+  font-weight: 500;
+  line-height: 1.2;
+}
+
+.mini-stat-label {
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.mini-stat.has .mini-stat-num {
+  color: var(--text);
+}
+
+.mini-stat.has .mini-stat-label {
+  color: var(--text-2);
+}
+
+.mini-stat.has.tone-bad .mini-stat-num {
+  color: var(--bad);
+}
+
+/* 設定の画面（D-201・D-203）：ファイルは行、幅があれば編集を右に並べる */
+.settings-layout {
+  display: grid;
+  gap: 8px 32px;
+  margin-top: 28px;
+}
+
+@media (min-width: 1280px) {
+  .desk .settings-layout.has-editor {
+    grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .desk .settings-layout.has-editor .settings-editor > section > h2:first-child {
+    margin-top: 0;
+  }
+}
+
+.settings-files > h2:first-child {
+  margin-top: 0;
+}
+
+.file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 -12px;
+  padding: 0;
+  list-style: none;
+}
+
+.file-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+  width: 100%;
+  min-height: 0;
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: transparent;
+  font-weight: 400;
+  text-align: left;
+}
+
+.file-item:hover:not(:disabled) {
+  background: var(--row-hover);
+}
+
+.file-item[aria-current="true"] {
+  background: var(--surface);
+  box-shadow: var(--raise);
+}
+
+.file-path {
+  color: var(--text);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.file-meta {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.new-file {
+  margin-top: 18px;
+}
+
+/* タスクの詳細の目的・完了の条件・背景（D-201：大きな見出しを重ねない） */
+.task-brief h2 {
+  margin: 18px 0 4px;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.task-brief > h2:first-child {
+  margin-top: 0;
+}
+
+.task-brief .prose {
+  margin: 0;
+}
+
+/* 準備の進み具合（押すとその段へ。D-203） */
+.setup-overview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 2px;
+  margin: 16px -12px;
+  padding: 0;
+  list-style: none;
+}
+
+.setup-jump {
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: transparent;
+  font-weight: 500;
+  text-align: left;
+}
+
+.setup-jump:hover:not(:disabled) {
+  background: var(--row-hover);
+}
+
+.setup-jump-n {
+  color: var(--muted);
+  font-family: var(--mono);
+}
+
+.setup-jump-label {
+  flex: 1;
+}
+
+.setup-jump .status {
+  font-size: 12.5px;
+  font-weight: 400;
+}
+
+.setup-sub {
+  margin: 20px 0;
+}
+
+/* 利用枠（D-201）：大きな数字と細い棒 */
+.usage-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 28px;
+  margin: 16px 0 8px;
+}
+
+.usage-status {
+  margin: 0;
+}
+
+.usage-big {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 40px;
+  font-weight: 500;
+  line-height: 1.1;
+}
+
+.usage-big-unit {
+  margin-left: 2px;
+  color: var(--muted);
+  font-size: 18px;
+}
+
+.usage-meter meter {
+  width: 14rem;
+  height: 8px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--fill-strong);
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.usage-meter meter::-webkit-meter-bar {
+  height: 8px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--fill-strong);
+}
+
+.usage-meter meter::-webkit-meter-optimum-value {
+  border-radius: 999px;
+  background: var(--ok);
+}
+
+.usage-meter meter::-webkit-meter-suboptimum-value {
+  border-radius: 999px;
+  background: var(--warn);
+}
+
+.usage-meter meter::-webkit-meter-even-less-good-value {
+  border-radius: 999px;
+  background: var(--bad);
+}
+
+.usage-meter meter::-moz-meter-bar {
+  border-radius: 999px;
+  background: var(--warn);
+}
+
+/* スマホ・狭い画面（390px）で横にはみ出さない（D-201 の7） */
+@media (max-width: 720px) {
+  .row-end:has(button, .button-link) {
+    grid-column: 1 / -1;
+    white-space: normal;
+  }
+
+  .row-end .button-small {
+    white-space: normal;
+  }
+
+  .mini-stats {
+    grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+    margin: 0 -8px;
+  }
+
+  .mini-stat {
+    padding: 8px;
+  }
+
+  .mini-stat-num {
+    font-size: 19px;
+  }
+
+  .page-actions {
+    width: 100%;
+  }
+
+  .back {
+    margin-left: -8px;
+  }
+}
+
+@media (max-width: 480px) {
+  .nav a {
+    padding: 0 10px;
+  }
+
+  .header {
+    gap: 4px;
+  }
+
+  .header-session {
+    justify-content: flex-start;
+    margin-left: -10px;
+  }
+
+  .table-wrap,
+  .org-table {
+    margin-right: -16px;
+  }
+
+  .usage-meter meter {
+    width: 10rem;
   }
 }

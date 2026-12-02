@@ -77,8 +77,13 @@ export function VerifyAudit() {
         記録の hash のつながりを最初から確かめ、書き換え・削除がないかを見ます（
         <code>aicoop audit verify</code> と同じ）。
       </p>
-      <p>
-        <button type="button" onClick={() => void verify()} disabled={busy || !app.reachable}>
+      <p className="actions">
+        <button
+          type="button"
+          className="button-solid"
+          onClick={() => void verify()}
+          disabled={busy || !app.reachable}
+        >
           つながりを確かめる
         </button>
         {busy && <span className="muted small"> 確かめています…</span>}
@@ -201,53 +206,76 @@ export function AuditScreen() {
   return (
     <>
       <h1>記録（監査ログ）</h1>
-      <p className="muted">制御サーバーが追記だけで書いている記録です（5.10）。</p>
+      <p className="lead">制御サーバーが追記だけで書いている記録です（5.10）。</p>
       <VerifyAudit />
       {error !== null && <LoadFailed error={error} what="記録" />}
       {entries === null && error === null && <Loading what="記録" />}
       {entries !== null && (
         <>
-          <label className="inline-label">
-            種類で絞る
-            <select value={kind} onChange={(e) => setKind(e.target.value)}>
-              <option value="all">すべて</option>
-              {[...kinds].map((k) => (
-                <option key={k} value={k}>
-                  {AUDIT_KIND_LABELS[k] ?? k}（{k}）
-                </option>
+          <section aria-labelledby="audit-heading" className="section">
+            <div className="section-head">
+              <h2 id="audit-heading">記録</h2>
+              <label className="inline-label">
+                種類で絞る
+                <select value={kind} onChange={(e) => setKind(e.target.value)}>
+                  <option value="all">すべて</option>
+                  {[...kinds].map((k) => (
+                    <option key={k} value={k}>
+                      {AUDIT_KIND_LABELS[k] ?? k}（{k}）
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <p className="section-note">
+              読み込んだ {entries.length} 件のうち {shown.length}{" "}
+              件を、新しいものから表示しています。
+            </p>
+            <ul className="rows" aria-label="記録">
+              {shown.map((e) => (
+                <li key={e.seq}>
+                  <div className="row">
+                    <span className="row-kind">
+                      <span className="mono">#{e.seq}</span>
+                    </span>
+                    <span className="row-main">
+                      <span className="row-title">
+                        <strong>{AUDIT_KIND_LABELS[e.kind] ?? e.kind}</strong>
+                        <span className="row-op mono">{e.kind}</span>
+                      </span>
+                      <span className="row-sub">
+                        {actorLabel(e.actor)}・対象 <span className="mono">{e.subject}</span>
+                      </span>
+                      <details className="more">
+                        <summary>中身</summary>
+                        <pre className="mono data">
+                          <SafeText text={JSON.stringify(e.data, null, 2) ?? "null"} />
+                        </pre>
+                      </details>
+                    </span>
+                    <span className="row-end">
+                      <TimeText iso={e.ts} relative={false} />
+                    </span>
+                    <span />
+                  </div>
+                </li>
               ))}
-            </select>
-          </label>
-          <p className="muted small">
-            読み込んだ {entries.length} 件のうち {shown.length} 件を、新しいものから表示しています。
-          </p>
-          <ul className="audit-list" aria-label="記録">
-            {shown.map((e) => (
-              <li key={e.seq} className="audit-item">
-                <p className="audit-head">
-                  <span className="mono">#{e.seq}</span> <TimeText iso={e.ts} />{" "}
-                  <strong>{AUDIT_KIND_LABELS[e.kind] ?? e.kind}</strong>
-                  <span className="muted small">（{e.kind}）</span>
-                </p>
-                <p className="small">
-                  {actorLabel(e.actor)}・対象 <span className="mono">{e.subject}</span>
-                </p>
-                <details>
-                  <summary>中身</summary>
-                  <pre className="mono data">
-                    <SafeText text={JSON.stringify(e.data, null, 2) ?? "null"} />
-                  </pre>
-                </details>
-              </li>
-            ))}
-          </ul>
-          {noOlder ? (
-            <p className="muted">これより古い記録はありません。</p>
-          ) : (
-            <button type="button" onClick={() => void loadOlder()} disabled={busy}>
-              さらに古い記録を読む
-            </button>
-          )}
+            </ul>
+            {noOlder ? (
+              <p className="empty">これより古い記録はありません。</p>
+            ) : (
+              <p className="actions">
+                <button
+                  type="button"
+                  className="button-solid"
+                  onClick={() => void loadOlder()}
+                  disabled={busy}
+                >
+                  さらに古い記録を読む
+                </button>
+              </p>
+            )}
+          </section>
         </>
       )}
     </>

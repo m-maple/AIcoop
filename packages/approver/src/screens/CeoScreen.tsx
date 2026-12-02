@@ -76,8 +76,8 @@ export function CeoScreen() {
           <p>
             <Icon name="info" className="notice-icon" />
             CEO がいないので、CEO には頼めません。CEO を置くには、groups.yaml に部署 ceo（box:
-            none）を、roles.yaml に役職 ceo を、members.yaml に CEO を足してください（雛形の「▼
-            [P4]」の部分に例があります）。
+            none）を、roles.yaml に役職 ceo を、members.yaml に CEO を足してください（雛形の [P4]
+            の部分に例があります）。
           </p>
           <p>
             それまでは <a href="#/tasks/new">手動のタスク</a>で、社員に直接頼めます。
@@ -90,7 +90,7 @@ export function CeoScreen() {
   return (
     <>
       <h1>CEO に頼む</h1>
-      <p>
+      <p className="lead">
         CEO（<strong>{status.ceo.name}</strong>）に頼むと、CEO
         が部署に仕事を振り、結果をまとめて報告します。PC の <code>aicoop ceo</code> と同じです。
       </p>

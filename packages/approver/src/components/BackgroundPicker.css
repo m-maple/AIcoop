@@ -143,19 +143,24 @@
 }
 
 /* 設定の画面の部署ごとの一覧 */
+/* D-201：部署ごとの欄に面を付けない（カーソルを当てたときだけ背景が出る） */
 .bg-settings {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
-  gap: 12px;
-  margin: 0;
+  gap: 4px 24px;
+  margin: 0 -12px;
   padding: 0;
   list-style: none;
 }
 
 .bg-settings > li {
-  padding: 12px 14px;
-  border-radius: 10px;
-  background: var(--fill);
+  padding: 10px 12px;
+  border-radius: 12px;
+  transition: background-color 0.12s ease;
+}
+
+.bg-settings > li:hover {
+  background: var(--row-hover);
 }
 
 .bg-settings .bg-picker h3 {

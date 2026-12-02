@@ -20,7 +20,7 @@ import type { ApiFailure } from "../api/client.ts";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import { Icon } from "../components/icons.tsx";
 import { SafeText } from "../components/text.tsx";
-import { ErrorBox, LoadFailed, Loading, StaleNote, TimeText } from "../components/ui.tsx";
+import { BackLink, ErrorBox, LoadFailed, Loading, StaleNote, TimeText } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
 import { toFailure, useResource } from "../lib/resource.ts";
 
@@ -35,7 +35,7 @@ export function MemoryScreen() {
   return (
     <>
       <h1>社員の記憶</h1>
-      <p>
+      <p className="lead">
         AI 社員が実行をまたいで残す、自分の仕事のやり方・学んだことです。索引の MEMORY.md
         の先頭が、次の実行のプロンプトに入ります。実行の前と後に履歴を残しています。社員の画面から、記憶を消す・履歴の時点に戻すことができます（消す・戻す前の中身も履歴に残るので、あとから戻せます）。
       </p>
@@ -103,9 +103,7 @@ export function MemoryMemberScreen({ member }: { readonly member: string }) {
   };
   return (
     <>
-      <p>
-        <a href="#/memory">← 社員の記憶</a>
-      </p>
+      <BackLink href="#/memory">社員の記憶</BackLink>
       <h1>
         <span className="mono">{member}</span> の記憶
       </h1>
@@ -126,7 +124,7 @@ export function MemoryMemberScreen({ member }: { readonly member: string }) {
             <section aria-label="記憶を消す・戻す" className="actions">
               <button
                 type="button"
-                className="button-danger"
+                className="button-small button-solid quiet-danger"
                 disabled={running}
                 onClick={() => ask({ kind: "reset" })}
               >
