@@ -3,6 +3,8 @@
  *
  * - 確かめる順：入力の形（invalid_input）→ `to` が依頼元の部署の `can_request` にある（not_allowed）→
  *   深さ（too_deep）→ 今日の件数（daily_limit）→ スレッド → 受け手（no_intake）
+ * - 受け手の部署に部長も `intake_member` もいなく、直接の指定でも受け手が決まらなければ、CEO に回す
+ *   （`pending_ceo`、CEO のタスク。D-185）。CEO がいない・動かせなければ、今までどおり no_intake
  * - 依頼の深さ：依頼票から作られたタスク（受け手のタスク）の中で出したら、その依頼票の深さ + 1。
  *   依頼元に返った `reply_as: task` のタスクの中で出したら、その依頼票を出したときの深さ（依頼票の深さ）。
  *   それ以外は 1（TK-3）
@@ -33,6 +35,7 @@ import {
 import { hasUnsafeChar } from "../gateway/report-result.ts";
 import type { GatewayToolResult } from "../gateway/server.ts";
 import type { HoldDeps } from "../holds/deps.ts";
+import { createTicketCeoTask, ticketCeoFor } from "./ceo.ts";
 import { startOfDayIn } from "./day.ts";
 import { createTicketReviewTask, createTicketTask } from "./tasks.ts";
 import { threadOwners } from "./threads.ts";
@@ -244,6 +247,12 @@ export function requestDepartment(
       return fail("invalid_input", THREAD_NOT_ALLOWED);
     }
     if (!receiver.ok) return receiver;
+    const status =
+      receiver.manager !== undefined
+        ? "pending_review"
+        : receiver.ceo !== undefined
+          ? "pending_ceo"
+          : "accepted";
     const ticket = createTicket(deps.db, {
       fromGroup: from.group.id,
       fromMember: from.id,
@@ -256,14 +265,17 @@ export function requestDepartment(
       replyAs,
       depth,
       thread: ticketThread,
-      status: receiver.manager !== undefined ? "pending_review" : "accepted",
-      assignedMember: receiver.manager !== undefined ? null : receiver.intake.id,
+      status,
+      assignedMember: receiver.intake?.id ?? null,
       direct,
       requestedMember: requestedMember?.id ?? null,
       requestedThread: requestedMember === null ? null : thread,
     });
     if (receiver.manager !== undefined) {
       createTicketReviewTask(deps, config, receiver.manager, ticket);
+    } else if (receiver.ceo !== undefined) {
+      // D-185：部長も受け手もいないので、CEO が振り先を決める
+      createTicketCeoTask(deps, config, receiver.ceo, ticket);
     } else {
       createTicketTask(deps, config, ticket, receiver.intake);
     }
@@ -271,7 +283,14 @@ export function requestDepartment(
   });
   if (outcome.ok) {
     deps.logger?.info(
-      { ticket: outcome.ticket.id, from: from.group.id, to, depth, direct },
+      {
+        ticket: outcome.ticket.id,
+        from: from.group.id,
+        to,
+        depth,
+        direct,
+        ceo: outcome.ticket.status === "pending_ceo",
+      },
       "依頼票を受け付けました",
     );
     deps.onTaskCreated?.();
@@ -326,11 +345,27 @@ function designationOf(
 }
 
 type Receiver =
-  | { readonly ok: true; readonly manager: ResolvedMember; readonly intake?: undefined }
-  | { readonly ok: true; readonly manager?: undefined; readonly intake: ResolvedMember }
+  | {
+      readonly ok: true;
+      readonly manager: ResolvedMember;
+      readonly intake?: undefined;
+      readonly ceo?: undefined;
+    }
+  | {
+      readonly ok: true;
+      readonly manager?: undefined;
+      readonly intake: ResolvedMember;
+      readonly ceo?: undefined;
+    }
+  | {
+      readonly ok: true;
+      readonly manager?: undefined;
+      readonly intake?: undefined;
+      readonly ceo: ResolvedMember;
+    }
   | Extract<GatewayToolResult, { ok: false }>;
 
-/** 5.6 の2：部長（いれば）か、intake_member */
+/** 5.6 の2：部長（いれば）か、intake_member。どちらもいなければ CEO（D-185） */
 function receiverOf(deps: HoldDeps, config: CompanyConfig, to: string): Receiver {
   const managerId = managerOf(config, to);
   if (managerId !== undefined) {
@@ -347,6 +382,9 @@ function receiverOf(deps: HoldDeps, config: CompanyConfig, to: string): Receiver
   const intakeId = config.groups[to]?.intake_member;
   const intake = intakeId === undefined ? undefined : resolveMember(config, intakeId);
   if (intake === undefined) {
+    // D-185：CEO がいて動かせれば、CEO が振り先を決める。いなければ今までどおり断る（D-185 の(4)）
+    const ceo = ticketCeoFor(deps, config);
+    if (ceo !== undefined) return { ok: true, ceo };
     return {
       ok: false,
       code: "no_intake",

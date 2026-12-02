@@ -162,7 +162,7 @@ export const tickets = sqliteTable(
     depth: integer("depth").notNull(),
     thread: text("thread").notNull(),
     status: text("status")
-      .$type<"pending_review" | "accepted" | "rejected" | "done" | "failed">()
+      .$type<"pending_review" | "pending_ceo" | "accepted" | "rejected" | "done" | "failed">()
       .notNull(),
     assignedMember: text("assigned_member"),
     createdAt: text("created_at").notNull(),
@@ -174,6 +174,8 @@ export const tickets = sqliteTable(
     /** 依頼元が指定した受け手の社員とスレッド（版10。D-173・D-174・D-177） */
     requestedMember: text("requested_member"),
     requestedThread: text("requested_thread"),
+    /** 部長も受け手もいない部署なので CEO に回したか（版11。D-185・D-187） */
+    ceoRouted: integer("ceo_routed", { mode: "boolean" }).notNull(),
   },
   (t) => [index("tickets_status").on(t.status), index("tickets_from").on(t.fromGroup, t.createdAt)],
 );

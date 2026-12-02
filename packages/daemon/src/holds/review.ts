@@ -10,6 +10,8 @@
  * - 担当でない項目・無い項目は、同じ答え（not_allowed）にする（ほかの部署の項目があるかを教えない）
  * - レビューのタスクは、毎回新しいセッション（スレッド `task-<task_id>`）で動かす。前のレビューで読んだ
  *   中身（外から来た文章）を、次のレビューに持ち込ませない
+ * - CEO の `review_decision`（D-186）：部長も受け手もいない部署への依頼票（`pending_ceo`。D-185）だけを、
+ *   部長の依頼票の pass・reject と同じ道で決める。保留・一時権限の申請は決められない
  */
 import {
   type CompanyConfig,
@@ -21,8 +23,14 @@ import {
 import { type Grant, GrantStateError, getGrant, transitionGrant } from "../db/grants.ts";
 import { getHold, type Hold, HoldStateError, transitionHold } from "../db/holds.ts";
 import { writeTransaction } from "../db/open.ts";
-import { createTask, type Task } from "../db/tasks.ts";
-import { getTicket, type Ticket, TicketStateError, transitionTicket } from "../db/tickets.ts";
+import { cancelTask, createTask, listTasksForReviewSubject, type Task } from "../db/tasks.ts";
+import {
+  getTicket,
+  type Ticket,
+  type TicketDecider,
+  TicketStateError,
+  transitionTicket,
+} from "../db/tickets.ts";
 import { deliverTicketRejection, rejectionReplyContext } from "../tickets/finish.ts";
 import { createTicketReplyTask, createTicketTask } from "../tickets/tasks.ts";
 import { isThreadOf } from "../tickets/threads.ts";
@@ -127,35 +135,53 @@ type TicketDecision =
   | { readonly ok: true; readonly ticket: Ticket; readonly taskCreated: boolean }
   | Extract<ReviewOutcome, { ok: false }>;
 
+/** 依頼票を決める者：担当する部署の部長（pending_review）か、CEO（pending_ceo。D-186） */
+type TicketDeciderScope =
+  | { readonly kind: "manager"; readonly manages: string }
+  | { readonly kind: "ceo" };
+
+/** D-186：CEO が決められない項目（無い依頼票と同じ答え） */
+const NOT_FOR_CEO =
+  "その項目は、あなたが決めるものではありません（CEO が決められるのは、部長も受け手もいない部署への依頼票で、CEO の判断を待っているもの（pending_ceo）だけです。保留・一時権限の申請は決められません）";
+
 /**
  * 5.6 の3・4：依頼票のレビュー（トランザクションの中で呼ぶ）。
  * - 担当する部署（`manages`）が依頼先の、`pending_review` の依頼票だけ
  * - pass は `assign_to` 必須。依頼先の部署の AI の社員で、この daemon で動かせる者だけ。
  *   依頼票を `accepted` にして、受け手にトリガー `ticket` のタスクを作る
  * - reject は `rejected`。`reply_as: task` なら依頼元に返しのタスクを作る（D-45）
+ * - CEO（D-186）は、どの部署あてでも `pending_ceo` の依頼票だけ（同じ確かめ・同じタスク・同じ知らせ）
  */
 function decideTicket(
   deps: HoldDeps,
   config: CompanyConfig,
-  manages: string,
-  by: `manager:${string}`,
+  scope: TicketDeciderScope,
+  by: TicketDecider,
   actor: `member:${string}`,
-  input: ReviewDecisionInput,
+  input: Omit<ReviewDecisionInput, "managerId">,
 ): TicketDecision {
   const ticket = getTicket(deps.db, input.itemId);
-  if (ticket === undefined || ticket.toGroup !== manages) {
-    return { ok: false, code: "not_allowed", message: NOT_YOURS };
-  }
-  if (ticket.status !== "pending_review") {
+  const waiting = scope.kind === "manager" ? "pending_review" : "pending_ceo";
+  if (ticket === undefined || (scope.kind === "manager" && ticket.toGroup !== scope.manages)) {
     return {
       ok: false,
       code: "not_allowed",
-      message: `依頼票 ${ticket.id} は、もう部長のレビューを待っていません（状態：${ticket.status}）`,
+      message: scope.kind === "manager" ? NOT_YOURS : NOT_FOR_CEO,
+    };
+  }
+  if (ticket.status !== waiting) {
+    return {
+      ok: false,
+      code: "not_allowed",
+      message:
+        scope.kind === "manager"
+          ? `依頼票 ${ticket.id} は、もう部長のレビューを待っていません（状態：${ticket.status}）`
+          : `依頼票 ${ticket.id} は、CEO の判断を待っていません（状態：${ticket.status}）`,
     };
   }
   if (input.decision === "reject") {
     const after = transitionTicket(deps.db, ticket.id, {
-      from: ["pending_review"],
+      from: [waiting],
       to: "rejected",
       by,
       actor,
@@ -200,7 +226,7 @@ function decideTicket(
       ? ticket.requestedThread
       : undefined;
   const after = transitionTicket(deps.db, ticket.id, {
-    from: ["pending_review"],
+    from: [waiting],
     to: "accepted",
     by,
     actor,
@@ -288,7 +314,7 @@ export function reviewDecision(deps: HoldDeps, input: ReviewDecisionInput): Revi
         return { ok: true, itemId: grant.id, status: after.status };
       }
       if (isId(input.itemId, "ticket")) {
-        const decided = decideTicket(deps, config, manages, by, actor, input);
+        const decided = decideTicket(deps, config, { kind: "manager", manages }, by, actor, input);
         if (!decided.ok) return decided;
         if (decided.ticket.status === "rejected") rejectedTicket = decided.ticket;
         if (decided.taskCreated) created.task = true;
@@ -320,6 +346,73 @@ export function reviewDecision(deps: HoldDeps, input: ReviewDecisionInput): Revi
   deps.logger?.info(
     { manager: input.managerId, item: input.itemId, decision: input.decision, ok: outcome.ok },
     "部長のレビューを受けました",
+  );
+  return outcome;
+}
+
+export interface CeoTicketDecisionInput {
+  /** 決める CEO（この実行の社員。役職 ceo） */
+  readonly ceoId: string;
+  readonly itemId: string;
+  readonly decision: "pass" | "reject";
+  readonly comment: string;
+  /** pass のときは必須（依頼先の部署の社員ID） */
+  readonly assignTo?: string;
+}
+
+/** まだ始まっていないタスク（決まったら取り消す CEO のタスク。D-186 の(3)） */
+const NOT_STARTED: readonly string[] = ["queued", "waiting_limit", "blocked_host_tool"];
+
+/**
+ * D-186：CEO の `review_decision`。部長も受け手もいない部署への依頼票（`pending_ceo`）の振り先を決める。
+ * pass は部長の pass と同じく受け手にタスクを作り、reject は部長の却下と同じく依頼元に知らせる。
+ * 決まったら、同じ依頼票の CEO のまだ始まっていないタスクを取り消す（入力の形は呼ぶ側で確かめてある）
+ */
+export function ceoTicketDecision(deps: HoldDeps, input: CeoTicketDecisionInput): ReviewOutcome {
+  const config = deps.config();
+  const ceo = resolveMember(config, input.ceoId);
+  if (ceo === undefined || ceo.role.id !== "ceo") {
+    return {
+      ok: false,
+      code: "not_allowed",
+      message: "依頼票の振り先を決めるこの道は、CEO だけが使えます",
+    };
+  }
+  if (!isId(input.itemId, "ticket"))
+    return { ok: false, code: "not_allowed", message: NOT_FOR_CEO };
+  const by = `ceo:${ceo.id}` as const;
+  const actor = `member:${ceo.id}` as const;
+  let rejectedTicket: Ticket | null = null;
+  let created = false;
+  let outcome: ReviewOutcome;
+  try {
+    outcome = writeTransaction(deps.db, (): ReviewOutcome => {
+      const decided = decideTicket(deps, config, { kind: "ceo" }, by, actor, input);
+      if (!decided.ok) return decided;
+      if (decided.ticket.status === "rejected") rejectedTicket = decided.ticket;
+      if (decided.taskCreated) created = true;
+      for (const task of listTasksForReviewSubject(deps.db, decided.ticket.id)) {
+        if (task.triggerKind === "ceo" && NOT_STARTED.includes(task.status)) {
+          cancelTask(deps.db, task.id, { actor: "system" });
+        }
+      }
+      return { ok: true, itemId: decided.ticket.id, status: decided.ticket.status };
+    });
+  } catch (error) {
+    if (error instanceof TicketStateError) {
+      return {
+        ok: false,
+        code: "not_allowed",
+        message: "その依頼票は、ちょうどほかの決定で状態が変わりました",
+      };
+    }
+    throw error;
+  }
+  if (rejectedTicket !== null) deliverTicketRejection(deps, rejectedTicket);
+  if (created) deps.onTaskCreated?.();
+  deps.logger?.info(
+    { ceo: ceo.id, item: input.itemId, decision: input.decision, ok: outcome.ok },
+    "CEO が依頼票の振り先を決めました",
   );
   return outcome;
 }
