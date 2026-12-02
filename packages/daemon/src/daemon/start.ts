@@ -45,6 +45,7 @@ import {
 import { activeDevices } from "../approvals/devices.ts";
 import { createApprovalService } from "../approvals/service.ts";
 import type { ApprovalTargets } from "../approvals/types.ts";
+import { type BackgroundService, createBackgroundService } from "../backgrounds/service.ts";
 import { createHostDriver } from "../box/host.ts";
 import { createDaemonSrtDriver } from "../box/srt.ts";
 import {
@@ -354,6 +355,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
   let hostTools: HostToolManager | undefined;
   let conversations: ConversationService | undefined;
   let orgService: OrgService | undefined;
+  let backgrounds: BackgroundService | undefined;
   let handleGithubWebhook: GithubWebhookHandler | undefined;
   /** 待ち受けたあとで動かし始めるもの（activate が作る） */
   let runActive: (() => void) | undefined;
@@ -567,6 +569,15 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       void stop();
     };
 
+    /** D-196 の5：groups.yaml にない部署の背景の割り当てを消す（失敗しても、起動・読み直しは止めない） */
+    const pruneBackgrounds = (service: BackgroundService): void => {
+      try {
+        service.prune();
+      } catch (error) {
+        logger.error({ err: error }, "消えた部署の背景の割り当てを消せませんでした");
+      }
+    };
+
     // 設定を読み直す（aicoop reload・設定の画面の保存・修理モードの画面。actor は監査ログ config.load の者）
     const reloadConfig = (actor: AuditActor): ReturnType<ApiControl["reload"]> => {
       const result = loadConfig(home, { now: now() });
@@ -628,6 +639,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         subject: next.aicoop.company.id,
         data: { files: next.fileHashes },
       });
+      // D-196 の5：groups.yaml からなくなった部署の背景の割り当てを消す
+      if (backgrounds !== undefined) pruneBackgrounds(backgrounds);
       for (const w of warnings) {
         logger.warn({ code: w.code, source: w.source, path: w.path }, w.message);
       }
@@ -750,6 +763,11 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         );
       }
 
+      // 5.18・D-196：部署の背景。止まっているあいだに groups.yaml からなくなった部署の割り当ては、ここで消す
+      const backgroundService = createBackgroundService({ db, config: cfg, logger });
+      pruneBackgrounds(backgroundService);
+      backgrounds = backgroundService;
+
       const maintenance = () => {
         try {
           const result = pruneAuditLog(db, { retentionDays: cfg().aicoop.audit.retention_days });
@@ -836,6 +854,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         onChatEvent: (taskId, event) => conversations?.runEvent(taskId, event),
         // 5.11 の7・D-99：CEO の組織の提案と get_org
         org: () => orgService,
+        // 5.18 の3・D-198：CEO の set_group_background と get_org の backgrounds
+        backgrounds: () => backgrounds,
         // D-121：CEO が会話のターンで振った仕事を、その会話に出す
         onTaskAssigned: (sourceTaskId, task) => {
           conversations?.noticeAssignment(sourceTaskId, task);
@@ -1036,6 +1056,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         relay,
         conversations: conversationService,
         org,
+        backgrounds: backgroundService,
         ...(options.conversationPingMs !== undefined && {
           conversationPingMs: options.conversationPingMs,
         }),

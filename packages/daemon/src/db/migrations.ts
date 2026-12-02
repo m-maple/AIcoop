@@ -322,4 +322,14 @@ ALTER TABLE tickets ADD COLUMN requested_thread TEXT;
   `
 ALTER TABLE tickets ADD COLUMN ceo_routed INTEGER NOT NULL DEFAULT 0;
 `,
+  // 版12（P5）：部署の背景の割り当て。オーナーの選択と CEO の割り当てを別々に持つ（5.18、7.2・D-196）
+  `
+CREATE TABLE group_backgrounds (
+  group_id TEXT PRIMARY KEY NOT NULL,
+  owner_background TEXT,
+  owner_set_at TEXT,
+  ceo_background TEXT,
+  ceo_set_at TEXT
+);
+`,
 ];

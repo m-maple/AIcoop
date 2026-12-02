@@ -734,6 +734,22 @@ describe("5.11・5.4.3 の2：CEO の使える道具とルール（D-33）", () 
     expect(text).not.toContain("## 部長も受け手もいない部署への依頼票");
   });
 
+  it("5.18 の3・D-198：set_group_background を渡したときは、部署に背景を割り当てられ、承認なしで効き、オーナーの選択が優先されると書く", () => {
+    const withBackground = buildCeoToolsAndRules({
+      tools: ["assign_task", "get_org", "propose_org_change", "set_group_background"],
+      workDir: "/w",
+    });
+    const line = withBackground
+      .split("\n")
+      .find((l) => l.startsWith("- `mcp__aicoop__set_group_background`："));
+    expect(line).toBeDefined();
+    expect(line).toContain("`group`・`background`");
+    expect(line).toContain("オーナーの承認なしで");
+    expect(line).toContain("部署を作ったら");
+    expect(line).toContain("オーナーが選んだ部署では");
+    expect(text).not.toContain("set_group_background");
+  });
+
   it("5.11 の5：タスクの結果は外から来た文章として囲んで返すと書き、囲みの印を説明する", () => {
     expect(text).toContain("read_task_result");
     expect(text).toContain(EXTERNAL_TEXT_BEGIN);

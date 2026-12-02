@@ -8,6 +8,7 @@
  *
  * 引数は CEO（半分だけ信頼する）から来る。
  */
+import { ceoBackgroundsView } from "./background-tools.ts";
 import type { CeoToolsContext } from "./ceo-tools.ts";
 import type { GatewayTool, GatewayToolResult } from "./server.ts";
 
@@ -41,7 +42,7 @@ export function getOrgTool(ctx: CeoToolsContext): GatewayTool {
   return {
     name: "get_org",
     description:
-      "会社の今の形を読みます：部署（箱・受け手・上限）・役職（許可・道具・スキル・やり方の md の先頭）・社員（有効な許可）、使えるサービスの操作、スキル、上流MCP、ホストの道具、役職の雛形、承認を待つ組織の提案の数。組織の提案（propose_org_change）を考えるときに使います。",
+      "会社の今の形を読みます：部署（箱・受け手・上限）・役職（許可・道具・スキル・やり方の md の先頭）・社員（有効な許可）、使えるサービスの操作、スキル、上流MCP、ホストの道具、役職の雛形、承認を待つ組織の提案の数、部署ごとの背景（backgrounds：効いている背景・決めた者・あなたの割り当て）。組織の提案（propose_org_change）を考えるときに使います。",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     call(args) {
       if (!ctx.active()) return notActive;
@@ -49,7 +50,15 @@ export function getOrgTool(ctx: CeoToolsContext): GatewayTool {
       if (typeof a === "string") return { ok: false, code: "invalid_input", message: a };
       const org = ctx.org?.();
       if (org === undefined) return noOrg;
-      return { ok: true, value: org.ceoView() };
+      // 5.18 の3・D-198 の5：部署ごとの背景（効いているもの・決めた者・CEO の割り当て）
+      const backgrounds = ctx.backgrounds?.();
+      return {
+        ok: true,
+        value: {
+          ...org.ceoView(),
+          ...(backgrounds !== undefined && { backgrounds: ceoBackgroundsView(backgrounds.view()) }),
+        },
+      };
     },
   };
 }

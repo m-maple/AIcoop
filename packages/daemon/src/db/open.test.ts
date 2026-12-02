@@ -222,6 +222,14 @@ const DESIGN_TABLES: Record<string, string[]> = {
     "decided_at",
     "decided_by",
   ],
+  // 版12（5.18・D-196）
+  group_backgrounds: [
+    "group_id",
+    "owner_background",
+    "owner_set_at",
+    "ceo_background",
+    "ceo_set_at",
+  ],
   audit_log: ["seq", "ts", "actor", "kind", "subject", "data", "prev_hash", "hash"],
 };
 
@@ -244,6 +252,7 @@ const DRIZZLE_TABLES: SQLiteTable[] = [
   schema.conversationTurns,
   schema.conversationAssignments,
   schema.orgProposals,
+  schema.groupBackgrounds,
   schema.auditLog,
 ];
 

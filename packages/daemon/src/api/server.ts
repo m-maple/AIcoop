@@ -33,6 +33,7 @@ import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { Logger } from "pino";
 import type { ApprovalService } from "../approvals/service.ts";
+import type { BackgroundService } from "../backgrounds/service.ts";
 import { ConversationError, type ConversationService } from "../conversations/service.ts";
 import { listAuditLog, verifyAuditLog } from "../db/audit.ts";
 import { type StateDb, writeTransaction } from "../db/open.ts";
@@ -86,6 +87,7 @@ import {
 } from "./contract.ts";
 import { appRoutes } from "./routes/app.ts";
 import { protectedApprovalRoutes, publicApprovalRoutes } from "./routes/approvals.ts";
+import { registerBackgroundRoutes } from "./routes/backgrounds.ts";
 import { registerConversationRoutes } from "./routes/conversations.ts";
 import { registerHoldRoutes } from "./routes/holds.ts";
 import { registerMemoryRoutes } from "./routes/memory.ts";
@@ -176,6 +178,8 @@ export interface ApiControl {
   readonly conversations: ConversationService;
   /** 組織（5.15・5.11 の7）。なければ組織の道は 404 */
   readonly org?: OrgService;
+  /** 部署の背景（5.18、D-197）。なければ背景の道は 404 */
+  readonly backgrounds?: BackgroundService;
   /** 会話の SSE のコメントの行の間隔（ミリ秒。テストで短くする） */
   readonly conversationPingMs?: number;
 }
@@ -1025,6 +1029,11 @@ function registerApiRoutes(api: Hono, control: ApiControl): void {
 
   // 組織（5.15・5.11 の7、D-97）。PC のブラウザのセッションだけ（requireLocalSession）
   if (control.org !== undefined) api.route("/", orgRoutes({ org: control.org, logger }));
+
+  // 部署の背景（5.18、D-197）。見た目だけなので、CLI の Bearer・PC のブラウザ・中継（スマホ）から受ける
+  if (control.backgrounds !== undefined) {
+    registerBackgroundRoutes(api, { backgrounds: control.backgrounds, readJson });
+  }
 
   // 会話（5.17）。中継（スマホ）からは、読む・発言・止める・既読・取りに行きだけ（D-157）
   registerConversationRoutes(api, {

@@ -375,6 +375,20 @@ export const orgProposals = sqliteTable(
   ],
 );
 
+/**
+ * 部署の背景の割り当て（5.18・D-196）。効くのは owner → ceo → 既定の順。どちらも空になったら行を消す。
+ * groups.yaml になくなった部署の行は、読み直したときに消す
+ */
+export const groupBackgrounds = sqliteTable("group_backgrounds", {
+  groupId: text("group_id").primaryKey(),
+  /** オーナーが選んだ背景の ID（「CEO に任せる」で空にする） */
+  ownerBackground: text("owner_background"),
+  ownerSetAt: text("owner_set_at"),
+  /** CEO が割り当てた背景の ID */
+  ceoBackground: text("ceo_background"),
+  ceoSetAt: text("ceo_set_at"),
+});
+
 export const auditLog = sqliteTable(
   "audit_log",
   {
