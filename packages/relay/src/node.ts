@@ -76,6 +76,9 @@ const TYPES: Readonly<Record<string, string>> = {
   ".webmanifest": "application/manifest+json; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
+  // 承認アプリに同梱した文字（D-191）
+  ".woff2": "font/woff2",
+  ".woff": "font/woff",
 };
 
 function fileAssets(dir: string) {

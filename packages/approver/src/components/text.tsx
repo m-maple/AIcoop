@@ -7,6 +7,7 @@
  */
 import type { ReactNode } from "react";
 import { revealInvisible } from "../lib/visible.ts";
+import { Icon } from "./icons.tsx";
 
 export function SafeText({ text }: { readonly text: string }) {
   const { segments } = revealInvisible(text);
@@ -47,7 +48,7 @@ export function Untrusted({ label, text, source, mono = false, children }: Untru
   return (
     <section className="untrusted" aria-label={`外から来た文章：${label}`}>
       <p className="untrusted-head">
-        <span aria-hidden="true">⚠ </span>
+        <Icon name="alert" className="notice-icon" />
         <strong>外から来た文章：{label}</strong>
         {source !== undefined && <span className="untrusted-source">（{source}が書いたもの）</span>}
         <br />
@@ -56,7 +57,7 @@ export function Untrusted({ label, text, source, mono = false, children }: Untru
       </p>
       {revealed.hiddenCount > 0 && (
         <p className="untrusted-warn" role="note">
-          <span aria-hidden="true">⚠ </span>
+          <Icon name="alert" className="notice-icon" />
           見えない文字・向きを変える文字が {revealed.hiddenCount} 個入っています。[U+…]
           の印にして表示しています。
           {revealed.hasBidi &&

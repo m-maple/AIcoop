@@ -22,16 +22,17 @@ export default defineConfig({
         start_url: "/app/#/pending",
         scope: "/app/",
         display: "standalone",
-        theme_color: "#1f3a5f",
-        background_color: "#ffffff",
+        theme_color: "#faf9f6",
+        background_color: "#faf9f6",
         icons: [
           { src: "icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" },
           { src: "icon-maskable.svg", sizes: "any", type: "image/svg+xml", purpose: "maskable" },
         ],
       },
       workbox: {
-        // 画面のファイルだけを持っておく。API（/api/v1）の応答は Service Worker で控えない
-        globPatterns: ["**/*.{js,css,html,svg,webmanifest}"],
+        // 画面のファイルだけを持っておく。API（/api/v1）の応答は Service Worker で控えない。
+        // 文字（D-191）は woff2 だけを控える（woff は古いブラウザ向けで、控えなくてよい）
+        globPatterns: ["**/*.{js,css,html,svg,webmanifest,woff2}"],
         navigateFallback: "/app/index.html",
         navigateFallbackDenylist: [/^\/api\//],
         runtimeCaching: [],

@@ -6,11 +6,40 @@ import { useApp } from "../lib/context.tsx";
 import type { StatusLabel } from "../lib/labels.ts";
 import { useNow } from "../lib/polling.ts";
 import { deadline, formatDateTime, parseTime, relativeTime } from "../lib/time.ts";
+import { Icon } from "./icons.tsx";
 
 export function Badge({ status }: { readonly status: StatusLabel }) {
   return (
     <span className={`badge tone-${status.tone}`}>
       <span aria-hidden="true">{status.symbol}</span> {status.label}
+    </span>
+  );
+}
+
+/**
+ * D-193：状態の文と小さな点（記号の印の代わり。ホーム・会話・右の詳細で使う）。
+ * 点の色は調子（緑＝作業中・完了、赤＝失敗、オレンジ＝あなたの判断が要る）。意味は文で伝える
+ */
+export function StatusText({ status }: { readonly status: StatusLabel }) {
+  return (
+    <span className={`status tone-${status.tone}`}>
+      <span className="status-dot" aria-hidden="true" />
+      {status.label}
+    </span>
+  );
+}
+
+/** 期限の近さだけの短い文（「30分後に期限」「期限切れ（4日前）」）。時刻はカーソルを当てると出る */
+export function DeadlineShort({ iso }: { readonly iso: string | null }) {
+  const app = useApp();
+  const now = useNow(app.now);
+  const d = deadline(iso, now);
+  return (
+    <span
+      className={`deadline level-${d.level}`}
+      title={iso === null ? undefined : formatDateTime(iso, { now, timeZone: app.timeZone })}
+    >
+      {d.text}
     </span>
   );
 }
@@ -64,7 +93,7 @@ export function ErrorBox({
   return (
     <div className="notice notice-error" role="alert">
       <p>
-        <span aria-hidden="true">✕ </span>
+        <Icon name="alert" className="notice-icon" />
         {title !== undefined && <strong>{title}：</strong>}
         {error.message}
       </p>
@@ -78,7 +107,7 @@ export function StaleNote({ since }: { readonly since: number | null }) {
   if (since === null) return null;
   return (
     <p className="notice notice-stale" role="status">
-      <span aria-hidden="true">◌ </span>
+      <Icon name="info" className="notice-icon" />
       制御サーバーに届いていないので、
       {formatDateTime(new Date(since).toISOString(), {
         now: app.now(),

@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice">
+  <!-- 壁・床 -->
+  <rect width="1440" height="900" fill="#F2E9DE"/>
+  <rect y="610" width="1440" height="290" fill="#DCCBB6"/>
+  <rect y="606" width="1440" height="8" fill="#CDB99F"/>
+  <g stroke="#D2BFA6" stroke-width="2"><path d="M0 690h1440M0 780h1440M0 870h1440"/></g>
+  <!-- じゅうたん -->
+  <rect x="360" y="690" width="720" height="160" rx="24" fill="#E7B79A"/>
+
+  <!-- 窓（左） -->
+  <rect x="110" y="130" width="360" height="400" rx="16" fill="#FCF8F2"/>
+  <rect x="128" y="148" width="324" height="364" rx="8" fill="#DCEAF0"/>
+  <circle cx="380" cy="220" r="30" fill="#F6E2B8"/>
+  <path d="M128 420c60-40 120-40 170-10s110 30 154-10v112H128z" fill="#B9D2B2"/>
+  <path d="M128 460c80-30 150-24 210 0s90 20 114 6v46H128z" fill="#A3C29B"/>
+  <path d="M290 148v364M128 330h324" stroke="#FCF8F2" stroke-width="10"/>
+  <rect x="100" y="520" width="380" height="16" rx="8" fill="#E8DCCB"/>
+
+  <!-- 売上のグラフの板（右の壁） -->
+  <rect x="960" y="140" width="360" height="250" rx="14" fill="#FCF8F2"/>
+  <g fill="#E7B79A">
+    <rect x="1000" y="300" width="36" height="60" rx="6"/>
+    <rect x="1056" y="270" width="36" height="90" rx="6"/>
+    <rect x="1112" y="250" width="36" height="110" rx="6"/>
+  </g>
+  <g fill="#C8663F">
+    <rect x="1168" y="220" width="36" height="140" rx="6"/>
+    <rect x="1224" y="190" width="36" height="170" rx="6"/>
+  </g>
+  <path d="M1000 254l56-24 56 6 56-30 56-26" fill="none" stroke="#5E7FA0" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="1280" cy="180" r="8" fill="#5E7FA0"/>
+  <path d="M990 362h300" stroke="#D9C8B2" stroke-width="4" stroke-linecap="round"/>
+
+  <!-- 棚とトロフィー・地球儀 -->
+  <rect x="620" y="250" width="260" height="14" rx="7" fill="#B48E6C"/>
+  <path d="M650 250v-40h30v40z" fill="#E2B85E"/>
+  <path d="M640 200a25 25 0 0 0 50 0z" fill="#E2B85E"/>
+  <rect x="652" y="236" width="26" height="14" fill="#C99A44"/>
+  <circle cx="760" cy="208" r="34" fill="#8FB8DE"/>
+  <path d="M736 196c12 6 20 0 30 8s18 4 22-2M742 222c10-4 20 2 28-2" fill="none" stroke="#9CCB9A" stroke-width="7" stroke-linecap="round"/>
+  <path d="M760 242v8M738 250h44" stroke="#B48E6C" stroke-width="6" stroke-linecap="round"/>
+  <rect x="820" y="206" width="16" height="44" rx="3" fill="#C8663F"/>
+  <rect x="838" y="214" width="14" height="36" rx="3" fill="#5E7FA0"/>
+  <rect x="854" y="202" width="16" height="48" rx="3" fill="#E2B85E"/>
+
+  <!-- 会議の机と椅子 -->
+  <rect x="470" y="574" width="500" height="26" rx="13" fill="#A47B57"/>
+  <rect x="500" y="600" width="20" height="120" rx="8" fill="#8C6647"/>
+  <rect x="920" y="600" width="20" height="120" rx="8" fill="#8C6647"/>
+  <g fill="#5E7FA0">
+    <rect x="490" y="490" width="96" height="100" rx="28"/>
+    <rect x="610" y="490" width="96" height="100" rx="28"/>
+    <rect x="734" y="490" width="96" height="100" rx="28"/>
+    <rect x="856" y="490" width="96" height="100" rx="28"/>
+  </g>
+  <!-- 机の上 -->
+  <path d="M560 572l10-44h100l10 44z" fill="#3A3F45"/>
+  <rect x="574" y="534" width="92" height="32" rx="3" fill="#E9EEF2"/>
+  <rect x="700" y="556" width="70" height="16" rx="3" fill="#FCF8F2"/>
+  <rect x="706" y="548" width="58" height="10" rx="3" fill="#F1E6D6"/>
+  <rect x="800" y="552" width="48" height="20" rx="8" fill="#3A3F45"/>
+  <rect x="808" y="544" width="32" height="12" rx="5" fill="#4E555C"/>
+  <rect x="880" y="544" width="24" height="28" rx="5" fill="#FCF8F2"/>
+  <path d="M904 550a7 7 0 0 1 0 14" fill="none" stroke="#FCF8F2" stroke-width="4"/>
+
+  <!-- ソファ（右手前） -->
+  <rect x="1120" y="690" width="280" height="120" rx="32" fill="#C8663F"/>
+  <rect x="1140" y="652" width="240" height="76" rx="28" fill="#D7805C"/>
+  <rect x="1120" y="806" width="20" height="24" rx="6" fill="#8C6647"/>
+  <rect x="1380" y="806" width="20" height="24" rx="6" fill="#8C6647"/>
+  <!-- 観葉植物（左手前） -->
+  <path d="M120 840l14-100h92l14 100z" fill="#FCF8F2"/>
+  <g fill="#8DAF86">
+    <ellipse cx="150" cy="684" rx="24" ry="60" transform="rotate(-22 150 684)"/>
+    <ellipse cx="210" cy="676" rx="24" ry="64" transform="rotate(20 210 676)"/>
+    <ellipse cx="180" cy="650" rx="22" ry="70"/>
+  </g>
+</svg>

@@ -15,6 +15,12 @@ import { createPasskeys } from "./lib/passkeys.ts";
 import { HIDDEN_POLL_MS, POLL_MS } from "./lib/polling.ts";
 import { registerServiceWorker } from "./lib/pwa.ts";
 import { createRelayClient, isRelayLocation } from "./lib/relay.ts";
+// D-191：文字は同梱する（外の CDN から読まない）。latin の字だけ。日本語は OS の字体
+import "@fontsource/inter/latin-400.css";
+import "@fontsource/inter/latin-500.css";
+import "@fontsource/inter/latin-600.css";
+import "@fontsource/geist-mono/latin-400.css";
+import "@fontsource/geist-mono/latin-500.css";
 import "./styles.css";
 
 async function deps(): Promise<AppDeps> {
