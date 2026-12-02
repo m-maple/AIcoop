@@ -45,6 +45,7 @@ const GROUP_KEYS = [
   "packages",
   "intake_member",
   "can_request",
+  "require_review",
   "ceiling",
 ] as const satisfies readonly (keyof OrgGroupFields)[];
 const ROLE_KEYS = [

@@ -105,6 +105,7 @@ const groupFields = {
   packages: z.array(packageSchema).max(50).optional(),
   intake_member: idOf("受け手（intake_member）").nullable().optional(),
   can_request: z.array(idOf("can_request の部署ID")).max(50).optional(),
+  require_review: z.boolean("require_review は true か false にしてください").optional(),
   ceiling: permissionListSchema.optional(),
 };
 

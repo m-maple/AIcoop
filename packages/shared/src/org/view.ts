@@ -156,6 +156,7 @@ export function buildOrgView(config: CompanyConfig, opts: OrgViewOptions): OrgRe
     packages: [...g.packages],
     intake_member: g.intake_member ?? null,
     can_request: [...g.can_request],
+    require_review: g.require_review,
     ceiling: items(g.ceiling),
     manager: managerOf(config, id) ?? null,
     members:

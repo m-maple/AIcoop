@@ -8,6 +8,7 @@
  * - 中継を通ったフレームをすべて控え、発言・返事の本文が中継に見えないことを確かめる
  */
 
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PushSender } from "@aicoop/relay";
 import { type LocalRelay, startLocalRelay } from "@aicoop/relay/node";
@@ -407,4 +408,17 @@ describe("D-160・D-179：スマホからの発言と取りに行きの上限", 
       .json.turns.length;
     expect(turnsAfter).toBe(turnsBefore + 1);
   }, 120_000);
+});
+
+describe("D-182 拒否：スマホ（中継）から組織のフォームの道は 404", () => {
+  it("「必ず部長を通す」を決める部署の変更を作れず、組織図も読めず、groups.yaml は変わらない", async () => {
+    const groupsPath = join(dir.path, ".aicoop", "groups.yaml");
+    const before = readFileSync(groupsPath, "utf8");
+    const created = await mobile.post("/org/changes", {
+      changes: [{ type: "group_create", group: "sales", name: "営業部", require_review: true }],
+    });
+    expect(created.status).toBe(404);
+    expect((await mobile.get("/org")).status).toBe(404);
+    expect(readFileSync(groupsPath, "utf8")).toBe(before);
+  });
 });

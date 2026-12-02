@@ -114,6 +114,31 @@ function nodeEndLine(text: string, node: Node): number {
   return nl === -1 ? text.length : nl + 1;
 }
 
+/**
+ * ブロックの表に項目を足す場所：最後の項目の値の行の終わりから、表のキーより深く字下げしたコメントの行
+ * （空行をはさんでもよい。雛形の「▼…▲」など、その値に続くもの）までを含め、浅いコメント・次のキーの前で止める。
+ * yaml のノードの終わり（range[2]）は、あとに続く浅いコメントと次のキーの字下げまで含むことがあるので使わない
+ */
+function blockAppendAt(text: string, node: Node, indent: number): number {
+  const valueEnd = node.range?.[1];
+  if (valueEnd === undefined) throw new OrgYamlError("書き換える場所が分かりません");
+  const lineEnd = (pos: number) => {
+    const nl = text.indexOf("\n", pos);
+    return nl === -1 ? text.length : nl + 1;
+  };
+  let end = valueEnd > 0 && text[valueEnd - 1] === "\n" ? valueEnd : lineEnd(valueEnd);
+  for (let at = end; at < text.length; ) {
+    const next = lineEnd(at);
+    const line = text.slice(at, next).replace(/\r?\n$/, "");
+    at = next;
+    if (line.trim() === "") continue;
+    const comment = /^( *)#/.exec(line);
+    if (comment === null || (comment[1]?.length ?? 0) <= indent) break;
+    end = next;
+  }
+  return end;
+}
+
 function rangeOf(node: Node): readonly [number, number] {
   const r = node.range;
   if (!r) throw new OrgYamlError("書き換える場所が分かりません");
@@ -277,7 +302,7 @@ function patchBlockMap(text: string, map: YAMLMap, patch: YamlPatch): string {
   if (first === undefined) throw new OrgYamlError("書き換える場所が分かりません");
   const indent = columnOf(text, rangeOf(first.key)[0]);
   const last = pairs[pairs.length - 1] as Pair<Node, Node>;
-  let appendAt = nodeEndLine(text, last.value ?? last.key);
+  let appendAt = blockAppendAt(text, last.value ?? last.key, indent);
   let appendPrefix = "";
   if (appendAt === text.length && !text.endsWith("\n")) appendPrefix = "\n";
   appendAt = Math.min(appendAt, text.length);
