@@ -11,17 +11,19 @@
  * - 開発部の部屋は、はじめから未読にしておく（サイドバーの印。D-124）
  * - 「必ず部長を通す」（D-182〜D-184）の見本：組織図の調査部（部長がいないのにオン）と、CEO の案2つ
  *   （会話の中の「開発部：オフ → オン」と、組織の画面だけの「調査部：オン → オフ」の ⚠）
- * - `?mock&phone` はスマホ（中継）の真似：取りに行き（`/updates`。D-158）で流し、作る・相手の一覧・消すは 404、
- *   組織の提案の姿は返さない（D-157・D-159・D-162）
+ * - `?mock&phone` はスマホ（中継）の真似：取りに行き（`/updates`。D-158）で流し、SSE・消すは 404、
+ *   組織の提案の姿は返さない（D-157・D-159・D-162）。会話は作れ、相手の一覧は最小限の形（`toDirectoryBrief`）で
+ *   返す（D-188・D-189）
  */
-import type {
-  ConversationAssignmentView,
-  ConversationEvent,
-  ConversationMessageView,
-  ConversationTurnView,
-  ConversationView,
-  OrgProposalView,
-  OrgResponse,
+import {
+  type ConversationAssignmentView,
+  type ConversationEvent,
+  type ConversationMessageView,
+  type ConversationTurnView,
+  type ConversationView,
+  type OrgProposalView,
+  type OrgResponse,
+  toDirectoryBrief,
 } from "@aicoop/shared/api";
 import type { EventSourceLike } from "../lib/conversation-events.ts";
 import { DIRECTORY, ORG, orgProposal, participant } from "../testing/fixtures.ts";
@@ -679,15 +681,13 @@ export function mockChatFetch(
   seed();
   const updates = /^\/conversations\/(v_[0-9A-Z]+)\/updates$/.exec(path);
   if (method === "GET" && updates !== null) return mockUpdates(updates[1] as string, url);
-  // スマホ（`?mock&phone`）は中継の真似：作る・相手の一覧・消すは 404（D-157）
-  if (
-    mockPhone &&
-    ((method === "POST" && (path === "/conversations" || path === "/conversations/delete")) ||
-      path === "/conversations/directory")
-  ) {
+  // スマホ（`?mock&phone`）は中継の真似：消すは 404（D-157）。相手の一覧は最小限の形（D-188・D-189）
+  if (mockPhone && method === "POST" && path === "/conversations/delete") {
     return json(404, { error: "not_found", message: "その道はありません" });
   }
-  if (method === "GET" && path === "/conversations/directory") return json(200, DIRECTORY);
+  if (method === "GET" && path === "/conversations/directory") {
+    return json(200, mockPhone ? toDirectoryBrief(DIRECTORY) : DIRECTORY);
+  }
   if (method === "POST" && path === "/conversations/delete") return deleteConversations(body);
   if (path === "/conversations") {
     if (method === "GET") {

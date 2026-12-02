@@ -22,6 +22,7 @@ import type {
   CeoMessageRequest,
   CeoMessageResponse,
   ConfigIssue,
+  ConversationDirectoryBriefResponse,
   ConversationDirectoryResponse,
   ConversationUpdatesResponse,
   CreateConfigChangeRequest,
@@ -269,8 +270,11 @@ export function createApiClient(options: ApiClientOptions = {}) {
     // 5.8 の4 (8)・5.11 の4：CEO に頼む
     ceoMessage: (req: CeoMessageRequest) => post<CeoMessageResponse>("/ceo/messages", req),
 
-    // ---- 会話（5.17、5.8 の10・11。PC のブラウザだけ。中継からは 404） ----
+    // ---- 会話（5.17、5.8 の10・11。中継（スマホ）からは SSE・消すが 404。D-157・D-188） ----
     conversationDirectory: () => get<ConversationDirectoryResponse>("/conversations/directory"),
+    // D-188・D-189：同じ道を、最小限の形（中継の答え）として読む（スマホの新しい会話）
+    conversationDirectoryBrief: () =>
+      get<ConversationDirectoryBriefResponse>("/conversations/directory"),
     listConversations: () => get<ListConversationsResponse>("/conversations?limit=500"),
     createConversation: (req: CreateConversationRequest) =>
       post<CreateConversationResponse>("/conversations", req),

@@ -1,5 +1,6 @@
 /**
- * スマホ（中継）から会話を読む・書く（5.17 の7、5.8 の11の10、D-157〜D-162）の受け入れ条件。
+ * スマホ（中継）から会話を読む・書く（5.17 の7、5.8 の11の10、D-157〜D-162）と、新しい会話を始める
+ * （D-188〜D-190）の受け入れ条件。
  *
  * - 本物の daemon・本物の実行（startRun）・偽の箱・偽の CEO
  * - 中継は、Workers と同じ道と中身を Node.js で動かしたもの（`@aicoop/relay/node`）。127.0.0.1 だけで待ち受ける
@@ -12,6 +13,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PushSender } from "@aicoop/relay";
 import { type LocalRelay, startLocalRelay } from "@aicoop/relay/node";
+import { type ConversationDirectoryResponse, toDirectoryBrief } from "@aicoop/shared/api";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createStartRun } from "../run/execute.ts";
 import { fakeClaudeLoginNear } from "../testing/claude-login.ts";
@@ -25,6 +27,8 @@ import { type DaemonHandle, startDaemon } from "./start.ts";
 const RELAY_URL = "https://relay.example.test";
 const SECRET_WORDS = "社外秘の新製品の話";
 const REPLY_WORDS = "新製品の名前は北極星にしましょう";
+/** スマホから作る会話の題（中継・監査ログに出ないことを確かめる。D-188・D-190） */
+const NEW_TITLE = "来期の採用の内緒の相談";
 
 let dir: TempDir;
 let daemon: DaemonHandle;
@@ -104,6 +108,23 @@ async function pollUntil(cursor: string, pred: (events: AnyEvent[]) => boolean, 
     if (pred(events)) return { events, cursor: at };
     if (Date.now() - started > ms)
       throw new Error(`出来事を待ちきれませんでした：${JSON.stringify(events)}`);
+  }
+}
+
+// biome-ignore lint/suspicious/noExplicitAny: テストで形を確かめるため
+type AuditEntry = { kind: string; actor: string; subject: string; data: any };
+
+/** 監査ログをすべて読む（1000件ずつ） */
+async function auditEntries(): Promise<AuditEntry[]> {
+  const all: AuditEntry[] = [];
+  let after = 0;
+  for (;;) {
+    const res = await api({ path: `/audit?after=${after}&limit=1000` });
+    expect(res.status, res.text).toBe(200);
+    const entries = res.json.entries as Array<AuditEntry & { seq: number }>;
+    all.push(...entries);
+    if (entries.length < 1000) return all;
+    after = entries.at(-1)?.seq ?? after;
   }
 }
 
@@ -354,13 +375,9 @@ describe("5.17 の7・D-157・D-158：スマホ（中継）から会話を読む
   }, 30_000);
 });
 
-describe("D-157 拒否：スマホ（中継）から PC だけの会話の道は 404", () => {
-  it("会話を作る・相手の一覧・SSE・会話を消すは 404 で、何も作られず消えない", async () => {
+describe("D-157・D-188 拒否：スマホ（中継）から PC だけの会話の道は 404", () => {
+  it("SSE・会話を消すは 404 で、何も消えない（会話を作る・相手の一覧は D-188 で受ける）", async () => {
     const before = (await api({ path: "/conversations" })).json.conversations.length;
-    const create = await mobile.post("/conversations", { kind: "direct", member: "ceo" });
-    expect(create.status).toBe(404);
-    expect(create.json.error).toBe("not_found");
-    expect((await mobile.get("/conversations/directory")).status).toBe(404);
     expect((await mobile.get(`/conversations/${conversationId}/events`)).status).toBe(404);
     const deleted = await mobile.post("/conversations/delete", { ids: [conversationId] });
     expect(deleted.status).toBe(404);
@@ -372,10 +389,16 @@ describe("D-157 拒否：スマホ（中継）から PC だけの会話の道は
     const out = await mobile.post("/auth/logout", {});
     expect(out.status).toBeLessThan(300);
     try {
+      const before = (await api({ path: "/conversations" })).json.conversations.length;
       expect((await mobile.get("/conversations")).status).toBe(401);
       expect((await mobile.get(`/conversations/${conversationId}/updates`)).status).toBe(401);
       const res = await mobile.post(`/conversations/${conversationId}/messages`, { text: "x" });
       expect(res.status).toBe(401);
+      // D-188：会話を作る・相手の一覧も、ログインしたセッションだけ
+      expect((await mobile.get("/conversations/directory")).status).toBe(401);
+      const create = await mobile.post("/conversations", { kind: "direct", member: "ceo" });
+      expect(create.status).toBe(401);
+      expect((await api({ path: "/conversations" })).json.conversations.length).toBe(before);
     } finally {
       const login = await mobile.login();
       expect(login.status).toBe(200);
@@ -408,6 +431,159 @@ describe("D-160・D-179：スマホからの発言と取りに行きの上限", 
       .json.turns.length;
     expect(turnsAfter).toBe(turnsBefore + 1);
   }, 120_000);
+});
+
+describe("5.17 の7・D-188〜D-190：スマホ（中継）から新しい会話を始める", () => {
+  it("D-189：スマホから読む相手の一覧は最小限。許可の要約・部長の担当・準備の段・箱・受け手は入らず、PC から読む一覧には入る", async () => {
+    const pc = await api({ path: "/conversations/directory" });
+    expect(pc.status, pc.text).toBe(200);
+    const full = pc.json as ConversationDirectoryResponse;
+    const ops = full.members.flatMap((m) => m.permissions.map((x) => x.op));
+    expect(ops.length).toBeGreaterThan(0);
+    expect(full.groups.every((g) => typeof g.box === "string")).toBe(true);
+
+    const fromPhone = await mobile.get("/conversations/directory");
+    expect(fromPhone.status, JSON.stringify(fromPhone.json)).toBe(200);
+    expect(fromPhone.json).toEqual(toDirectoryBrief(full));
+    expect(fromPhone.json.members.map((m: { member_id: string }) => m.member_id)).toContain("ceo");
+    expect(fromPhone.json.ceo_member_id).toBe("ceo");
+    const text = JSON.stringify(fromPhone.json);
+    for (const key of ["permissions", "manages", "setup_step", "box", "intake_member"]) {
+      expect(text, key).not.toContain(`"${key}"`);
+    }
+    for (const op of ops) expect(text, op).not.toContain(op);
+  });
+
+  it("D-188・D-190：スマホから CEO を選んで会話を作ると PC と同じ会話になり、そのまま発言して返事が届く。監査ログの actor はその端末で、題は監査ログにも中継にも出ない", async () => {
+    const created = await mobile.post("/conversations", {
+      kind: "direct",
+      member: "ceo",
+      title: NEW_TITLE,
+    });
+    expect(created.status, JSON.stringify(created.json)).toBe(201);
+    const view = created.json.conversation;
+    expect(view).toMatchObject({ kind: "direct", member_id: "ceo", title: NEW_TITLE });
+    expect(view.id).not.toBe(conversationId);
+    // PC から見ても同じ会話
+    const pc = await api({ path: `/conversations/${view.id}` });
+    expect(pc.status).toBe(200);
+    expect(pc.json.conversation).toMatchObject({ id: view.id, title: NEW_TITLE });
+
+    // 作るだけでは社員は動かない（ターンはない）
+    expect((await mobile.get(`/conversations/${view.id}/messages`)).json.turns).toEqual([]);
+
+    // そのままスマホから発言すると、CEO のターンになって返事が残る
+    const posted = await mobile.post(`/conversations/${view.id}/messages`, { text: "相談です" });
+    expect(posted.status, JSON.stringify(posted.json)).toBe(201);
+    expect(posted.json.turns).toHaveLength(1);
+    await waitTask(posted.json.turns[0].task_id, ["done"]);
+    const messages = (await mobile.get(`/conversations/${view.id}/messages`)).json.messages;
+    expect(
+      messages.some(
+        (m: { author: string; body: string }) => m.author === "member" && m.body === REPLY_WORDS,
+      ),
+    ).toBe(true);
+
+    // 監査ログ：conversation.create の actor はスマホの端末。題は書かない
+    const entries = await auditEntries();
+    const rows = entries.filter((e) => e.kind === "conversation.create" && e.subject === view.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.actor).toBe(`owner:${mobile.deviceId}`);
+    expect(rows[0]?.data).toEqual({
+      kind: "direct",
+      member: "ceo",
+      group: null,
+      by: `owner:${mobile.deviceId}`,
+    });
+    expect(JSON.stringify(entries)).not.toContain(NEW_TITLE);
+    // 中継が運んだフレームに、題は出ない（端末どうしの暗号。P-7）
+    for (const f of frames) expect(f).not.toContain(NEW_TITLE);
+    // 後のテストに未読を残さない
+    await mobile.post(`/conversations/${view.id}/seen`, { message_id: messages.at(-1).id });
+  }, 30_000);
+
+  it("D-188：スマホから部署の部屋も作れる（題がなければ「<部署名>の部屋」）", async () => {
+    const created = await mobile.post("/conversations", { kind: "room", group: "dev" });
+    expect(created.status, JSON.stringify(created.json)).toBe(201);
+    expect(created.json.conversation).toMatchObject({
+      kind: "room",
+      group_id: "dev",
+      title: "開発部の部屋",
+    });
+    const entries = await auditEntries();
+    const row = entries.find(
+      (e) => e.kind === "conversation.create" && e.subject === created.json.conversation.id,
+    );
+    expect(row?.actor).toBe(`owner:${mobile.deviceId}`);
+    expect(row?.data).toMatchObject({ kind: "room", member: null, group: "dev" });
+  });
+
+  it("D-188 拒否：スマホからも、PC と同じ確かめで作れないもの（知らない社員・CEO と役員室の部屋・知らないキー・長い題）は作らず、監査ログにも書かない", async () => {
+    const before = (await api({ path: "/conversations" })).json.conversations.length;
+    const creates = (await auditEntries()).filter((e) => e.kind === "conversation.create").length;
+    const cases: Array<[Record<string, unknown>, number]> = [
+      [{ kind: "direct", member: "nobody" }, 422],
+      [{ kind: "room", group: "ceo" }, 422],
+      [{ kind: "room", group: "executives" }, 422],
+      [{ kind: "room", group: "nowhere" }, 422],
+      [{ kind: "direct", member: "ceo", permissions: [] }, 400],
+      [{ kind: "direct", member: "ceo", title: "あ".repeat(61) }, 400],
+      [{ kind: "team", member: "ceo" }, 400],
+    ];
+    for (const [body, status] of cases) {
+      const res = await mobile.post("/conversations", body);
+      expect(res.status, JSON.stringify(body)).toBe(status);
+    }
+    expect((await api({ path: "/conversations" })).json.conversations.length).toBe(before);
+    expect((await auditEntries()).filter((e) => e.kind === "conversation.create")).toHaveLength(
+      creates,
+    );
+  });
+});
+
+describe("D-188 拒否：取り消した端末からは、会話を作れず相手の一覧も読めない（T-12）", () => {
+  it("2台目のスマホを登録して相手の一覧を読めることを確かめてから取り消すと、そのスマホからは届かず、会話は作られない", async () => {
+    const second = phone({ relayEndpoint: relay.url, relayOrigin: RELAY_URL });
+    try {
+      const started = await api({ method: "POST", path: "/pairing/relay", body: {} });
+      expect(started.status, started.text).toBe(201);
+      const qr = readPairUrl(started.json.url);
+      const { paired } = await second.register(qr, "予備のスマホ");
+      const act = await api({
+        method: "POST",
+        path: `/pairing/relay/${qr.code}/activate`,
+        body: {},
+      });
+      expect(act.status, act.text).toBe(200);
+      await paired;
+      second.connect();
+      expect((await second.login()).status).toBe(200);
+      expect((await second.get("/conversations/directory")).status).toBe(200);
+
+      const revoked = await api({
+        method: "POST",
+        path: `/devices/${second.deviceId}/revoke`,
+        body: {},
+      });
+      expect(revoked.status, revoked.text).toBe(200);
+      await new Promise((r) => setTimeout(r, 300));
+      const before = (await api({ path: "/conversations" })).json.conversations.length;
+      second.connect();
+      await expect(
+        second.post("/conversations", { kind: "direct", member: "ceo", title: "取り消したあと" }),
+      ).rejects.toThrow(TypeError);
+      await expect(second.get("/conversations/directory")).rejects.toThrow(TypeError);
+      expect((await api({ path: "/conversations" })).json.conversations.length).toBe(before);
+      const entries = await auditEntries();
+      expect(
+        entries.filter(
+          (e) => e.kind === "conversation.create" && e.actor === `owner:${second.deviceId}`,
+        ),
+      ).toEqual([]);
+    } finally {
+      second.close();
+    }
+  }, 30_000);
 });
 
 describe("D-182 拒否：スマホ（中継）から組織のフォームの道は 404", () => {
