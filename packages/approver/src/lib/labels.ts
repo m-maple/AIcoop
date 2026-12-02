@@ -188,6 +188,8 @@ export const AUDIT_KIND_LABELS: Readonly<Record<string, string>> = {
   "memory.restore": "社員の記憶を戻した",
   "conversation.create": "会話を作った",
   "conversation.delete": "会話を消した",
+  // 5.18・D-197・D-198
+  "background.set": "部署の背景を変えた",
   checkpoint: "古い記録の削除（つながりの印）",
 };
 

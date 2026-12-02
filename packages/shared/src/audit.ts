@@ -17,6 +17,7 @@
  */
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import type { BackgroundId } from "./backgrounds.ts";
 import type { BoxKind } from "./box.ts";
 import { canonicalJson } from "./canonical-json.ts";
 import type { TaskStatus } from "./task-state.ts";
@@ -194,6 +195,16 @@ export interface AuditDataMap {
     readonly redacted_tasks: number;
     /** 消す前に止めたターン */
     readonly cancelled: number;
+  };
+  /**
+   * 部署の背景の割り当てが変わった（5.18、D-197・D-198。subject は部署の ID）。決めた者の種類
+   * （オーナーの選択か CEO の割り当てか）、新しい背景（null は選択を消した＝「CEO に任せる」）、前の背景、操作した者
+   */
+  "background.set": {
+    readonly chooser: "owner" | "ceo";
+    readonly background: BackgroundId | null;
+    readonly previous: BackgroundId | null;
+    readonly by: string;
   };
   /** 保存期間で消した範囲（5.10 の5） */
   checkpoint: CheckpointData;

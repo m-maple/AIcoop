@@ -98,10 +98,14 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
       - [ ] 本物の daemon とオーナーの Edge で、部署のフォームから切り替えて承認し、依頼票の扱いが変わることを確かめる（RV-7）
   - [x] 部長も受け手（intake_member）もいない部署への依頼票を、断らずに CEO に回す（設計書 5.6 の2の6、5.11 の3、5.3.3、7.2、D-185〜D-187。2026-12-03 のオーナーの決定「部長も受け手（intake_member）もいない部署への依頼を、CEO に回す」）：依頼票の `pending_ceo` と `ceo_routed`（state.db の版11）、CEO のタスク（トリガー `ceo`・新しいスレッド・`review_subject`・依頼の中身は囲む）、組織の変更の回し直し（`org/reroute.ts`）も CEO へ、CEO の `review_decision`（`pending_ceo` の依頼票だけ。pass で振る・reject で断る）、CEO が決めないまま終わったら却下して依頼元に知らせる、CEO がいない・動かせなければ今までどおり（`no_intake`・却下）、承認アプリの稼働状況の「CEO が振り先を決めています」と `?mock` の見本。受け入れは `tickets/ceo.test.ts`・`org/reroute.test.ts`・`run/execute-ceo.test.ts`
     - [ ] 本物の daemon と本物の Claude Code の CEO で、回ってきた依頼票を読んで `review_decision` で振る・断ることを確かめる（CR-7）
+  - [ ] 部署の背景（設計書 5.18、5.3.3、5.10、7.2、9.2、D-196〜D-199。2026-12-03 のオーナーの要望「何種類か背景画像を増やしておいて、CEOが各部署に割り当てられるようにしておいて。もちろんユーザーの俺らも背景を選べるように」）
+    - [x] 第1段（daemon・shared・設計書）：背景の一覧と既定の決まり（`shared/src/backgrounds.ts`。`@aicoop/shared/api` からも読める）、state.db の版12 `group_backgrounds`（オーナーの選択と CEO の割り当てを別々に）、`GET /backgrounds`・`POST /backgrounds/{group}`（CLI・PC のブラウザ・中継）、CEO の `set_group_background`（承認なしで効く。オーナーの選択が優先）と `get_org` の `backgrounds`、部署が消えたら読み直し・起動で割り当てを消す、監査ログ `background.set`、雛形の `ceo.md` の1行。受け入れは `daemon/backgrounds-acceptance.test.ts`・`api/routes/backgrounds.test.ts`・`backgrounds/service.test.ts`・`run/execute-ceo.test.ts`
+    - [x] 第2段（承認アプリ）：`backgroundFor` を API の割り当て → 既定に差し替える、部署の部屋・社長室・ホームの右の詳細の「背景」の選択（7つの小さな絵・いまの選択の印・「CEO に任せる」）、設定の画面の部署ごとの一覧、`?mock` の見本、監査ログの種類の名前（`lib/labels.ts`）（D-199）。`lib/backgrounds.tsx`（読む・選ぶ）、`components/BackgroundPicker.tsx`・`BackgroundSettings.tsx`（設定の画面には1行で差し込む）、`dev/mock-backgrounds.ts`。受け入れは `components/BackgroundPicker.test.tsx`・`lib/scene.test.ts`。Vite のモックで 1440×900 と 390×844 を見た
+    - [ ] 本物の daemon と本物の Claude Code の CEO で、部署を作ったあとに `set_group_background` で背景を割り当てることを確かめる（BG-8）
   - [x] 会話を消す（設計書 5.17 の13、5.8 の11の9、D-165〜D-169。2026-12-01 にオーナーが決定）：`POST /conversations/delete`（まとめて。動いているターンは止めてから。中継からは、スマホの会話をつないだあとも 404）、`chat-<会話ID>` のセッションの行と社員のホームのセッションのファイル（`conversations/session-files.ts`）、監査ログ `conversation.delete`、相手がいない会話（`orphaned`）、`aicoop chat rm <会話ID>...|--orphaned`、承認アプリの「この会話を消す」と会話の一覧の「選んだ会話を消す」（`components/DeleteConversations.tsx`）。モックに相手のいない会話を2つ
     - [ ] オーナーの PC の本物の daemon と Claude Code で、消した会話のセッションのファイル（`data/members/<社員>/home/.claude/projects/*/<セッションID>.jsonl`）が消え、ほかの会話の `--resume` が続くことを確かめる（CD-3）
 - [x] 承認アプリの見た目の刷新：土台・ホーム・会話の画面（設計書 5.8 の7・10・11、D-191〜D-195。2026-12-02 のオーナーの方針「画面のAI臭さをなくし、フロンティアモダンなUIに」と、オーナーが選んだデザイン案）：色・文字・押したときの変化の土台（`approver/src/styles.css`。Inter・Geist Mono を `@fontsource` で同梱し、日本語は OS の字体）、背景の部屋の絵（`approver/public/backgrounds/` の7枚と、`lib/scene.ts` の `backgroundFor`）、すりガラスの3列、文字だけのアイコンをやめる（`components/icons.tsx` の線のアイコンと「動かせるか」の点）、サイドバーの並び（ホーム・新しい会話・社長室を上に）、ホームの大きな数字と行、会話の吹き出し・入力欄・組織の提案のカード
-  - [ ] 背景の絵を選ぶ画面・CEO が部署に絵を割り当てる道具とその保存（D-194 の5。`backgroundFor` を差し替える）
+  - [x] 背景の絵を選ぶ画面・CEO が部署に絵を割り当てる道具とその保存（D-194 の5。`backgroundFor` を差し替える）：下の「部署の背景」（D-196〜D-199）で作った
   - [ ] ほかの画面（稼働状況・承認待ち・組織・設定・準備・タスク・記録・端末など）の作り直しと、記号つきの印（`Badge`・`DeadlineText`）の記号を外す（D-193 の5）
   - [ ] オーナーの PC の本物の Edge（明るい・暗い）と本物のスマホで、絵・すりガラス・文字の見え方と重さを確かめる（VS-6）
 
@@ -1066,3 +1070,22 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | VS-8 | 宛先の表示 | オーナーの発言の「→ 社員」を「宛先 社員」にした | 記号をやめる（D-193）。意味は同じ |
 | VS-9 | 未読の印の色 | 墨の点（D-193 の3）。デザイン案ではオレンジだった | オレンジは「あなたの判断が要る」ものだけにする（D-191 の1）。オーナーに確かめる |
 | VS-10 | 1文字のショートカット | デザイン案の「新しい会話 N」は入れていない（D-193 の6） | 読み上げソフトのキーとぶつかる（WCAG 2.1.4）。入れるなら、切り替えられる設定と一緒に |
+
+### 部署の背景（D-196〜D-199）
+
+| # | 内容 | いまの実装 | 理由 |
+|---|---|---|---|
+| BG-1 | 決定の番号 | D-196〜D-199 にした（この作業に割り当てられた範囲をすべて使った。D-199 は第2段の承認アプリの決定で、先に書いた） | 同時に進むほかの PR と番号を重ねない。設計を先に決める |
+| BG-2 | 置き場所 | 背景の一覧・既定の決まり・API の型は `shared/src/backgrounds.ts` 1つにまとめ、`@aicoop/shared`（`index.ts`）と `@aicoop/shared/api`（`api.ts` の `export *`）の両方から出す | 承認アプリは `@aicoop/shared/api` だけを読む（ブラウザで Node の部品を読まない）。`backgrounds.ts` は Node に依存しない |
+| BG-3 | 既定の決まり | `defaultBackgroundFor` は PR #98 の `backgroundFor`（`approver/src/lib/scene.ts`）と同じ計算（ID の文字の `(sum*31+code)%9973` で `studio`・`library`・`lounge`）。テストも #98 の `scene.test.ts` と同じ例 | 第2段で承認アプリの `backgroundFor` をこちらに差し替えたとき、絵が変わらない |
+| BG-4 | 部署 `ceo` のない会社 | 割り当てられるのは groups.yaml にある部署だけなので、部署 `ceo` のない会社（A-4）では社長室・ホームの背景は既定（社長室）のまま選べない | 「知らない部署は断る」「消えた部署の割り当ては消す」と同じ決まりで扱える。CEO のいない会社は珍しい |
+| BG-5 | 消えた部署の掃除 | 読み直し（`reloadConfig`。`aicoop reload`・設定の画面の保存・組織の変更の承認のどれも通る）と起動（`activate`）で、いまの groups.yaml にない部署の行を消す。消したことは監査ログには書かず、daemon のログに書く。CEO の道具・API は、いまの groups.yaml（実行の始まりの設定ではない）で部署を確かめる | 部署を消す道が3つあるので、設定が効く1か所で消す。部署を消したこと自体は `config.change`・`config.load` に残る。実行の途中で消えた部署に CEO が割り当てても、行を残さない |
+| BG-6 | 同じものを選び直したとき | 何も書かない（監査ログも書かない）。応答は今の姿 | 画面で同じ絵を押し直しても記録が増えない |
+| BG-7 | CEO の割り当てを消す道 | 作っていない（CEO は別の背景を割り当て直せる。`null` は `invalid_input`） | 要望にない。オーナーが選べば CEO の割り当ては効かない |
+| BG-8 | 実物で確かめていないこと | 本物の Claude Code の CEO が、部署を作ったあとに `set_group_background` を使うか。確かめたのは、本物の daemon・偽の CEO（道具ゲートを本当に呼ぶ）の受け入れテストと、中継の呼び手（`relayEnv`。relay/service.ts と同じ）の道のテスト | 本物の資格に触れない作業のため |
+| BG-9 | CLI のコマンド | 足していない（API は CLI の Bearer から受ける）。`approver-parity.test.ts`（D-155）は CLI のコマンドごとに承認アプリの画面を求めるだけで、画面ごとに CLI を求めないので、第2段でも要らない | オーナーの答え（2026-12-03、取りまとめ役から）：「`approver-parity.test.ts` の決まりで要るなら足す」。要らなかった |
+| BG-10 | 表の版 | state.db の版12（`group_backgrounds`）。並行の PR が版を足したら、マージの順で番号を付け直す | 版は `MIGRATIONS` の順で決まる |
+| BG-11 | 承認アプリの読み方 | `lib/backgrounds.tsx` の `BackgroundsProvider`（会話の相手の一覧と同じく、数秒ごとに読み直す）。選んだら daemon の答え（その部署の姿）を読み直しが済むまで重ねる。スマホ（中継）は読まない。読めなければ（古い daemon の 404 など）既定の絵のまま、選ぶ欄も出さない | 選んだらすぐ背景が変わる。CEO が割り当てたら、次の読み直しで変わる |
+| BG-12 | 選ぶ欄の置き場所 | 右の詳細は、部署の部屋と CEO（社長室）の1対1だけに置く（ほかの社員の1対1には置かない）。ホームは右の詳細がないので、見出しの下に置く（幅の広い PC の画面だけ）。設定の画面は `<BackgroundSettings />` を1行で差し込み、狭い PC の画面でも出す（D-199 の5） | 「部署の部屋・社長室・ホーム」（要望）にそろえた。社員との会話で部署の絵を変えると、どの部署の絵かが分かりにくい。設定の画面はほかの作業が作り直すので、独立した部品にした |
+| BG-13 | 見た目 | 小さな絵は背景と同じ `scene-<ID>` のクラスで敷く。いまの選択（オーナーの選択か「CEO に任せる」）は `aria-pressed` と黒い輪、効いている絵には線のチェックの印。CSS は `components/BackgroundPicker.css`（`styles.css` を触らない） | インラインの style を使わない（CSP）。ほかの作業の `styles.css` の作り直しとぶつけない |
+| BG-14 | 見て確かめたこと・まだのこと | Vite のモック（`?mock`）で、幅 1440×900（部署の部屋・社長室・ホーム・設定の画面）と 390×844（ホームに選ぶ欄が出ない・設定の画面の一覧が崩れない、横にはみ出さない）を見た。本物の daemon とオーナーの Edge では、まだ見ていない | 本物の資格に触れない作業のため |

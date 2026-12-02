@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { EXTERNAL_TEXT_BEGIN, EXTERNAL_TEXT_END, TRIGGER_PRIORITY } from "@aicoop/shared";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createBackgroundService } from "../backgrounds/service.ts";
 import { createHostDriver } from "../box/host.ts";
 import { listAuditLog } from "../db/audit.ts";
 import { listRunsForTask } from "../db/runs.ts";
@@ -214,7 +215,7 @@ describe("5.11 の2：CEO（box: none）をホストで動かす", () => {
 });
 
 describe("5.11 の3・5.3.3：CEO の道具", () => {
-  it("CEO に見せるのは report_result・assign_task・get_status・read_task_result・save_memory（D-86）・get_org・propose_org_change（D-99）・review_decision（D-186）とホストの道具だけ", async () => {
+  it("CEO に見せるのは report_result・assign_task・get_status・read_task_result・save_memory（D-86）・get_org・propose_org_change（D-99）・review_decision（D-186）・set_group_background（D-198）とホストの道具だけ", async () => {
     let tools: string[] = [];
     await runCeo(async (claude) => {
       tools = await claude.listTools();
@@ -231,6 +232,7 @@ describe("5.11 の3・5.3.3：CEO の道具", () => {
         "report_result",
         "review_decision",
         "save_memory",
+        "set_group_background",
         "start_host_tool",
         "stop_host_tool",
       ].sort(),
@@ -262,14 +264,21 @@ describe("5.11 の3・5.3.3：CEO の道具", () => {
   });
 
   it("拒否：CEO でない社員には、CEO の道具を見せず、呼べない", async () => {
+    const backgrounds = createBackgroundService({ db: t.db, config: () => t.config });
+    t.env = { ...t.env, backgrounds: () => backgrounds };
     let tools: string[] = [];
     let call: CallToolResult | null = null;
+    let background: CallToolResult | null = null;
     t.driver.claude = async (claude) => {
       tools = await claude.listTools();
       call = await claude.callTool("assign_task", {
         group: "sales",
         purpose: "x",
         done_when: "y",
+      });
+      background = await claude.callTool("set_group_background", {
+        group: "dev",
+        background: "lounge",
       });
       await claude.reportResult("済");
       return 0;
@@ -282,12 +291,117 @@ describe("5.11 の3・5.3.3：CEO の道具", () => {
       "read_task_result",
       "get_org",
       "propose_org_change",
+      "set_group_background",
     ]) {
       expect(tools).not.toContain(name);
     }
     expect(call).not.toBeNull();
     expect(parse(call as unknown as CallToolResult).error).toBe("not_allowed");
     expect(listTasks(t.db).filter((x) => x.triggerKind === "ceo")).toEqual([]);
+    // D-198 の1：背景も変わらない
+    expect(parse(background as unknown as CallToolResult).error).toBe("not_allowed");
+    expect(backgrounds.group("dev")).toMatchObject({ background: "dev", source: "default" });
+    expect(listAuditLog(t.db).filter((e) => e.kind === "background.set")).toEqual([]);
+  });
+});
+
+describe("5.18 の3・D-198：CEO の set_group_background", () => {
+  let backgrounds: ReturnType<typeof createBackgroundService>;
+  beforeEach(() => {
+    backgrounds = createBackgroundService({ db: t.db, config: () => t.config });
+    t.env = { ...t.env, backgrounds: () => backgrounds };
+  });
+
+  it("CEO が割り当てた背景は、オーナーの承認なしにすぐ効き、監査ログ background.set（actor は member:ceo）が残る", async () => {
+    const results: CallToolResult[] = [];
+    await runCeo(
+      callingCeo([["set_group_background", { group: "dev", background: "library" }]], results),
+    );
+    const value = parse(results[0] as CallToolResult);
+    expect(results[0]?.isError).toBeFalsy();
+    expect(value).toMatchObject({
+      ok: true,
+      group: "dev",
+      background: "library",
+      effective: "library",
+      effective_name: "資料室",
+      set_by: "ceo",
+    });
+    expect(String(value.message)).toContain("すぐ効いています");
+    expect(backgrounds.group("dev")).toMatchObject({ background: "library", source: "ceo" });
+    const audit = listAuditLog(t.db).filter((e) => e.kind === "background.set");
+    expect(audit.map((e) => [e.actor, e.subject, JSON.parse(e.data)])).toEqual([
+      [
+        "member:ceo",
+        "dev",
+        { chooser: "ceo", background: "library", previous: null, by: "member:ceo" },
+      ],
+    ]);
+  });
+
+  it("オーナーが選んだ部署では、保存するが効かず「オーナーが選んだ背景が優先されています」と返す", async () => {
+    backgrounds.set("owner", "sales", "lounge", "owner:cli");
+    const results: CallToolResult[] = [];
+    await runCeo(
+      callingCeo([["set_group_background", { group: "sales", background: "studio" }]], results),
+    );
+    const value = parse(results[0] as CallToolResult);
+    expect(value).toMatchObject({
+      ok: true,
+      group: "sales",
+      background: "studio",
+      effective: "lounge",
+      set_by: "owner",
+    });
+    expect(String(value.message)).toContain("オーナーが選んだ背景が優先されています");
+    expect(backgrounds.group("sales")).toMatchObject({
+      background: "lounge",
+      source: "owner",
+      ceo: "studio",
+    });
+  });
+
+  it("拒否：知らない部署・知らない背景・知らないキー・足りない引数は invalid_input で、何も残さない", async () => {
+    const results: CallToolResult[] = [];
+    await runCeo(
+      callingCeo(
+        [
+          ["set_group_background", { group: "marketing", background: "office" }],
+          ["set_group_background", { group: "__proto__", background: "office" }],
+          ["set_group_background", { group: "dev", background: "beach" }],
+          ["set_group_background", { group: "dev", background: null }],
+          ["set_group_background", { group: "dev" }],
+          ["set_group_background", { background: "office" }],
+          ["set_group_background", { group: "dev", background: "office", chooser: "owner" }],
+        ],
+        results,
+      ),
+    );
+    expect(results).toHaveLength(7);
+    for (const result of results) {
+      expect(result.isError).toBe(true);
+      expect(parse(result).error).toBe("invalid_input");
+    }
+    expect(backgrounds.view().groups.every((g) => g.source === "default")).toBe(true);
+    expect(listAuditLog(t.db).filter((e) => e.kind === "background.set")).toEqual([]);
+  });
+
+  it("拒否：背景を扱えない制御サーバー（backgrounds がない）では not_allowed", async () => {
+    t.env = { ...t.env, backgrounds: () => undefined };
+    const results: CallToolResult[] = [];
+    await runCeo(
+      callingCeo([["set_group_background", { group: "dev", background: "office" }]], results),
+    );
+    expect(parse(results[0] as CallToolResult).error).toBe("not_allowed");
+  });
+
+  it("CLAUDE.md の「使える道具とルール」に set_group_background が出る", async () => {
+    await runCeo(async (claude) => {
+      await claude.reportResult("済");
+      return 0;
+    });
+    const md = readFileSync(join(t.paths.memberHome("ceo"), ".claude", "CLAUDE.md"), "utf8");
+    expect(md).toContain("`mcp__aicoop__set_group_background`：");
   });
 });
 
@@ -751,6 +865,7 @@ describe("5.11：本物の箱なしのドライバーと、偽の claude（ホ�
           "report_result",
           "review_decision",
           "save_memory",
+          "set_group_background",
           "start_host_tool",
           "stop_host_tool",
         ].sort(),

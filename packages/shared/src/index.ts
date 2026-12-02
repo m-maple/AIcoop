@@ -15,6 +15,17 @@ export {
   GENESIS_HASH,
   verifyAuditChain,
 } from "./audit.ts";
+// 部署の背景（5.18、D-196）
+export {
+  BACKGROUND_IDS,
+  BACKGROUNDS,
+  type BackgroundId,
+  type BackgroundSource,
+  backgroundName,
+  defaultBackgroundFor,
+  isBackgroundId,
+  resolveBackground,
+} from "./backgrounds.ts";
 export type {
   Box,
   BoxDriver,

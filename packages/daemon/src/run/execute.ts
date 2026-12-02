@@ -437,6 +437,7 @@ class RunExecution {
           active: () => this.#acceptsCalls(),
           runId: () => this.runId,
           ...(this.#env.org !== undefined && { org: this.#env.org }),
+          ...(this.#env.backgrounds !== undefined && { backgrounds: this.#env.backgrounds }),
           logger: this.#log,
           ...(this.#env.onTaskCreated !== undefined && { onTaskCreated: this.#env.onTaskCreated }),
           ...(this.#env.onTaskAssigned !== undefined && {

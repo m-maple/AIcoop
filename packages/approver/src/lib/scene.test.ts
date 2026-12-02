@@ -42,6 +42,43 @@ describe("D-194：背景の絵の既定の割り当て（backgroundFor）", () =
   });
 });
 
+describe("D-199 の1：API の割り当て（効いている背景）→ 既定", () => {
+  const assigned = [
+    { group_id: "dev", background: "library" },
+    { group_id: "ceo", background: "lounge" },
+  ] as const;
+
+  test("割り当てのある部署は、効いている背景（オーナーの選択か CEO の割り当て）", () => {
+    expect(backgroundFor("dev", "開発部", assigned)).toBe("library");
+  });
+
+  test("ホーム・社長室（部署なし）と部署 ceo は、部署 ceo の背景", () => {
+    expect(backgroundFor(null, undefined, assigned)).toBe("lounge");
+    expect(backgroundFor("ceo", "CEO", assigned)).toBe("lounge");
+  });
+
+  test("割り当ての一覧にない部署・一覧がまだないときは既定", () => {
+    expect(backgroundFor("sales", "営業部", assigned)).toBe("sales");
+    expect(backgroundFor("dev", "開発部", undefined)).toBe("dev");
+  });
+
+  test("拒否：一覧にない背景の ID は使わずに既定（CSS のクラス名に知らない文字を入れない）", () => {
+    const bad = [{ group_id: "dev", background: 'office" onload="x' }];
+    expect(backgroundFor("dev", "開発部", bad)).toBe("dev");
+  });
+
+  test("会話の相手から決めるときも、割り当てを使う", () => {
+    const dir = {
+      groups: [{ id: "dev", name: "開発部" }],
+      members: [{ member_id: "dev-implementer", group_id: "dev" }],
+    };
+    expect(sceneOf({ kind: "group", id: "dev" }, dir, assigned)).toBe("library");
+    expect(sceneOf({ kind: "member", id: "dev-implementer" }, dir, assigned)).toBe("library");
+    expect(sceneOf(null, dir, assigned)).toBe("lounge");
+    expect(sceneOf(null, undefined, assigned)).toBe("lounge");
+  });
+});
+
 describe("D-194：会話の相手から部屋の絵を決める（sceneOf）", () => {
   const groups = [
     { id: "ceo", name: "CEO" },

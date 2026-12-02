@@ -19,6 +19,7 @@ import { RepairBanner, RepairScreen } from "./components/Repair.tsx";
 import { ServerRestartingScreen } from "./components/RestartServer.tsx";
 import { type ServerStopped, ServerStoppedScreen } from "./components/StopServer.tsx";
 import { ErrorBox } from "./components/ui.tsx";
+import { BackgroundsProvider } from "./lib/backgrounds.tsx";
 import { BoardProvider, useBoard } from "./lib/board-data.tsx";
 import { createSnapshotCache } from "./lib/cache.ts";
 import { ChatDataProvider, useChatData } from "./lib/chat-data.tsx";
@@ -436,8 +437,11 @@ function Shell({
             <BoardProvider>
               {/* D-162：スマホ（中継）でも会話の一覧と会話の画面を使う。通知はプッシュで受ける（D-161） */}
               <ChatDataProvider>
-                {relay === null && <ConversationNotifications />}
-                {inner}
+                {/* 5.18・D-199：部署の背景（絵の割り当てと、選ぶ欄） */}
+                <BackgroundsProvider>
+                  {relay === null && <ConversationNotifications />}
+                  {inner}
+                </BackgroundsProvider>
               </ChatDataProvider>
             </BoardProvider>
           </PendingProvider>
