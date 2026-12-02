@@ -13,12 +13,21 @@
  * 依頼元の作業フォルダには、依頼元の箱が動いていないときだけ書く（SEC-1・SEC-2。tickets/inbox.ts）。
  * 受け手の作業フォルダは、受け手の箱が動いていないときだけ読む（SEC-3）
  *
- * 何度呼んでもよい（`accepted` の依頼票だけを変える）。daemon は実行が終わるたびと、1分ごとに見る
- * （API の取り消し・再起動で終わったタスクも拾う）。
+ * - CEO に回した依頼票（`pending_ceo`。D-185）：その依頼票の CEO のタスクがすべて終わったのにまだ決まって
+ *   いなければ、却下して依頼元に知らせる（D-186 の(4)）
+ *
+ * 何度呼んでもよい（`accepted`・`pending_ceo` の依頼票だけを変える）。daemon は実行が終わるたびと、1分ごとに
+ * 見る（API の取り消し・再起動で終わったタスクも拾う）。
  */
-import { type CompanyConfig, isTerminalTaskStatus } from "@aicoop/shared";
+import { type CompanyConfig, isId, isTerminalTaskStatus } from "@aicoop/shared";
 import { writeTransaction } from "../db/open.ts";
-import { getTask, listTasksForTicket, type Task, taskResultFiles } from "../db/tasks.ts";
+import {
+  getTask,
+  listTasksForReviewSubject,
+  listTasksForTicket,
+  type Task,
+  taskResultFiles,
+} from "../db/tasks.ts";
 import {
   getTicket,
   listTickets,
@@ -38,20 +47,26 @@ export {
   TICKET_NOTICE_FILE,
 } from "./inbox.ts";
 
-/** 却下・失敗の知らせ（依頼元の /work/inbox/<ticket_id>/AICOOP_TICKET.md と、返しのタスクの背景） */
+/**
+ * 却下・失敗の知らせ（依頼元の /work/inbox/<ticket_id>/AICOOP_TICKET.md と、返しのタスクの背景）。
+ * CEO に回した依頼票の却下は、CEO が振り先を決めることになったと書く（D-187 の(4)）
+ */
 function noticeText(ticket: Ticket, kind: "rejected" | "failed", detail: string | null): string {
+  const ceo = kind === "rejected" && ticket.ceoRouted;
   const lines = [
     `# 依頼票 ${ticket.id}`,
     "",
     `依頼先: ${ticket.toGroup}`,
     `目的: ${ticket.purpose}`,
     "",
-    kind === "rejected"
-      ? "受け手の部署の部長に却下されました。"
-      : "受け手の仕事がうまく終わりませんでした（結果のファイルはありません）。",
+    kind === "failed"
+      ? "受け手の仕事がうまく終わりませんでした（結果のファイルはありません）。"
+      : ceo
+        ? "受け手の部署に部長も受け手もいないので、CEO が振り先を決めることになりましたが、受け付けられませんでした。"
+        : "受け手の部署の部長に却下されました。",
   ];
   if (detail !== null && detail.trim() !== "") {
-    lines.push("", kind === "rejected" ? "部長の理由:" : "終わり方:", detail);
+    lines.push("", kind === "failed" ? "終わり方:" : ceo ? "理由:" : "部長の理由:", detail);
   }
   return `${lines.join("\n")}\n`;
 }
@@ -82,9 +97,12 @@ const STATUS_TEXT: Readonly<Record<string, string>> = {
  */
 export function settleTicketForTask(deps: HoldDeps, taskId: string): boolean {
   const task = getTask(deps.db, taskId);
-  if (task === undefined || task.ticketId === null || !isTerminalTaskStatus(task.status)) {
-    return false;
+  if (task === undefined || !isTerminalTaskStatus(task.status)) return false;
+  // D-186 の(4)：CEO が振り先を決める依頼票の、CEO のタスク
+  if (task.triggerKind === "ceo" && task.reviewSubject !== null) {
+    return isId(task.reviewSubject, "ticket") && settleUndecidedCeoTicket(deps, task.reviewSubject);
   }
+  if (task.ticketId === null) return false;
   const ticket = getTicket(deps.db, task.ticketId);
   if (
     ticket === undefined ||
@@ -168,6 +186,9 @@ function finish(
  */
 export function settleOpenTickets(deps: HoldDeps): number {
   let settled = 0;
+  for (const ticket of listTickets(deps.db, { statuses: ["pending_ceo"], limit: 1000 })) {
+    if (settleUndecidedCeoTicket(deps, ticket.id)) settled += 1;
+  }
   for (const ticket of listTickets(deps.db, { statuses: ["accepted"], limit: 1000 })) {
     const sourceBusy = deps.groupBusy?.(ticket.toGroup) ?? true;
     for (const task of listTasksForTicket(deps.db, ticket.id)) {
@@ -177,4 +198,55 @@ export function settleOpenTickets(deps: HoldDeps): number {
   }
   deliverIdleInboxes(deps);
   return settled;
+}
+
+/** D-186 の(4)：CEO が決めないまま仕事が終わった依頼票の却下の理由 */
+export const CEO_UNDECIDED_COMMENT =
+  "CEO が振り先を決めないまま仕事が終わったので、受け付けられませんでした";
+
+/**
+ * D-186 の(4)：CEO に回した依頼票（`pending_ceo`）で、その依頼票の CEO のタスク（`review_subject`）が
+ * すべて終わっていれば、却下して依頼元に知らせる。却下したら true。CEO のタスクがまだ終わっていない・
+ * もう決まった依頼票は何もしない
+ */
+function settleUndecidedCeoTicket(deps: HoldDeps, ticketId: string): boolean {
+  const ticket = getTicket(deps.db, ticketId);
+  if (ticket === undefined || ticket.status !== "pending_ceo") return false;
+  const open = listTasksForReviewSubject(deps.db, ticket.id).some(
+    (t) => t.triggerKind === "ceo" && !isTerminalTaskStatus(t.status),
+  );
+  if (open) return false;
+  const config = deps.config();
+  let after: Ticket;
+  let created = false;
+  try {
+    after = writeTransaction(deps.db, () => {
+      const rejected = transitionTicket(deps.db, ticket.id, {
+        from: ["pending_ceo"],
+        to: "rejected",
+        by: "system",
+        actor: "system",
+        managerComment: CEO_UNDECIDED_COMMENT,
+      });
+      created =
+        createTicketReplyTask(
+          deps,
+          config,
+          rejected,
+          "rejected",
+          rejectionReplyContext(rejected),
+        ) !== null;
+      return rejected;
+    });
+  } catch (error) {
+    if (error instanceof TicketStateError) return false;
+    throw error;
+  }
+  deliverTicketRejection(deps, after);
+  deps.logger?.info(
+    { ticket: ticket.id },
+    "CEO が振り先を決めないまま仕事が終わったので、依頼票を却下しました",
+  );
+  if (created) deps.onTaskCreated?.();
+  return true;
 }

@@ -5,7 +5,8 @@
  * - 保留（`pending_manager`）・一時権限の申請（`pending_manager`）：新しい担当の部長がいれば、その部長に
  *   レビューのタスクを作る（状態はそのまま）。いなければ `pending_owner`（オーナーの判断待ち。5.7.1 の1）
  * - 依頼票（`pending_review`）：新しい担当の部長がいれば、その部長にレビューのタスク。いなければ受け手
- *   （`intake_member`）に渡す（`accepted`）。部長も受け手もいなければ却下し、依頼元に知らせる（5.6 の2・6）
+ *   （`intake_member`）に渡す（`accepted`）。部長も受け手もいなければ CEO に回す（`pending_ceo`、CEO のタスク。
+ *   D-185 の(3)）。CEO もいない・動かせなければ却下し、依頼元に知らせる（5.6 の2・6）
  * - 前の部長の、まだ始まっていないレビューのタスク（その項目が `review_subject`）は取り消す
  */
 import { type CompanyConfig, managerOf, resolveMember } from "@aicoop/shared";
@@ -18,6 +19,7 @@ import type { HoldDeps } from "../holds/deps.ts";
 import type { HoldSummary } from "../holds/prepare.ts";
 import { createGrantReviewTask, createHoldReviewTask, grantGroupOf } from "../holds/review.ts";
 import { grantSummaryOf } from "../holds/views.ts";
+import { createTicketCeoTask, ticketCeoFor } from "../tickets/ceo.ts";
 import { deliverTicketRejection, rejectionReplyContext } from "../tickets/finish.ts";
 import {
   createTicketReplyTask,
@@ -73,6 +75,7 @@ export function rerouteReviews(deps: HoldDeps, targets: readonly RerouteTarget[]
     const nextId = managerOf(config, group);
     if (nextId === formerManager) continue;
     const next = nextId === undefined ? undefined : resolveMember(config, nextId);
+    const ceo = ticketCeoFor(deps, config);
     const moved: string[] = [];
     writeTransaction(deps.db, () => {
       for (const h of listHolds(deps.db, { statuses: ["pending_manager"], limit: 10_000 })) {
@@ -133,6 +136,16 @@ export function rerouteReviews(deps: HoldDeps, targets: readonly RerouteTarget[]
             assignedMember: intake.id,
           });
           createTicketTask(deps, config, after, intake);
+          created = true;
+        } else if (ceo !== undefined) {
+          // D-185 の(3)：部長も受け手もいなくなったので、CEO が振り先を決める
+          const after = transitionTicket(deps.db, t.id, {
+            from: ["pending_review"],
+            to: "pending_ceo",
+            by: "system",
+            actor: "system",
+          });
+          createTicketCeoTask(deps, config, ceo, after);
           created = true;
         } else {
           const after = transitionTicket(deps.db, t.id, {

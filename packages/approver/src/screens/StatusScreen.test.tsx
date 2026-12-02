@@ -110,6 +110,80 @@ describe("5.6・9.2：稼働状況の部署間の依頼票", () => {
       "依頼元の指定：社員 marketing-analyst・スレッド weekly",
     );
   });
+
+  test("D-187：CEO に回した依頼票は「CEO が振り先を決めています」と出し、決まったあとも CEO に回したことが分かる。コメントは部長のものと書かない", async () => {
+    const base = {
+      from_group: "dev",
+      from_member: "dev-implementer",
+      from_task_id: id("t", 30),
+      from_thread: "release",
+      to_group: "solo",
+      context: "",
+      done_when: "md",
+      reply_as: "file",
+      depth: 1,
+      direct: false,
+      requested_member: null,
+      requested_thread: null,
+      ceo_routed: true,
+      created_at: "2026-11-28T00:00:00.000Z",
+    };
+    renderApp({
+      hash: "#/status",
+      routes: {
+        ...PENDING,
+        "GET /status": ok(status()),
+        "GET /tasks": ok({ tasks: [] }),
+        "GET /tickets": ok({
+          tickets: [
+            {
+              ...base,
+              id: id("k", 4),
+              purpose: "受け手のいない部署への依頼",
+              thread: `ticket-${id("k", 4)}`,
+              status: "pending_ceo",
+              assigned_member: null,
+              manager_comment: null,
+              done_at: null,
+            },
+            {
+              ...base,
+              id: id("k", 5),
+              purpose: "CEO が振った依頼",
+              thread: `ticket-${id("k", 5)}`,
+              status: "accepted",
+              assigned_member: "solo-writer",
+              manager_comment: "書き手に頼みます",
+              done_at: null,
+            },
+            {
+              ...base,
+              id: id("k", 6),
+              purpose: "部長のレビューの依頼",
+              to_group: "marketing",
+              thread: `ticket-${id("k", 6)}`,
+              status: "pending_review",
+              assigned_member: null,
+              manager_comment: null,
+              ceo_routed: false,
+              done_at: null,
+            },
+          ],
+        }),
+      },
+    });
+    const region = await screen.findByRole("region", { name: "部署間の依頼票" });
+    await waitFor(() => expect(region.textContent).toContain("受け手のいない部署への依頼"));
+    const items = within(region).getAllByRole("listitem");
+    expect(items[0]?.textContent).toContain("CEO が振り先を決めています");
+    expect(items[0]?.textContent).toContain("CEO に回した依頼（部長も受け手もいない部署）");
+    expect(items[1]?.textContent).toContain("受け手が作業中");
+    expect(items[1]?.textContent).toContain("CEO に回した依頼（部長も受け手もいない部署）");
+    expect(items[1]?.textContent).toContain("コメント：書き手に頼みます");
+    expect(items[1]?.textContent).not.toContain("部長のコメント");
+    expect(items[2]?.textContent).toContain("部長のレビュー待ち");
+    expect(items[2]?.textContent).not.toContain("CEO");
+  });
 });
 
 describe("5.8 の4 (3) 稼働状況：箱・タスクの一覧", () => {

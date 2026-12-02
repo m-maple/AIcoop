@@ -88,6 +88,13 @@ const DIRECT_TICKET_LABEL = {
   tone: "attention",
 } as const;
 
+/** D-187：部長も受け手もいない部署なので CEO に回した依頼票（決まったあとも出す） */
+const CEO_ROUTED_TICKET_LABEL = {
+  label: "CEO に回した依頼（部長も受け手もいない部署）",
+  symbol: "↗",
+  tone: "muted",
+} as const;
+
 /** 5.6：部署間の依頼票（新しい順に50件）。依頼の中身は AI社員が書いたもの */
 function TicketList() {
   const app = useApp();
@@ -111,6 +118,11 @@ function TicketList() {
             {k.direct && (
               <>
                 <Badge status={DIRECT_TICKET_LABEL} />{" "}
+              </>
+            )}
+            {k.ceo_routed && (
+              <>
+                <Badge status={CEO_ROUTED_TICKET_LABEL} />{" "}
               </>
             )}
             <span className="muted small">
@@ -145,7 +157,8 @@ function TicketList() {
           )}
           {k.manager_comment !== null && (
             <p className="small muted">
-              部長のコメント：
+              {/* D-187：CEO に回したものは、CEO か制御サーバーが書いたコメント */}
+              {k.ceo_routed ? "コメント：" : "部長のコメント："}
               <SafeText text={clip(k.manager_comment, 200)} />
             </p>
           )}

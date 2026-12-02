@@ -537,7 +537,8 @@ class RunExecution {
     const toolsAndRules =
       kind === "none"
         ? buildCeoToolsAndRules({
-            tools: ceoToolNamesFor(member.role.id),
+            // D-186：CEO の review_decision（依頼票の振り先）は holdTools から出る
+            tools: [...ceoToolNamesFor(member.role.id), ...holdToolNamesFor(member.role.id)],
             workDir: hostWork,
             chat: this.#isChat(),
           })

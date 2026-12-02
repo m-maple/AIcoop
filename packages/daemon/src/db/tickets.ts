@@ -7,7 +7,10 @@
  * pending_review ─pass（assign_to）→ accepted ─受け手が report_result で終えた→ done
  *        │                              └─受け手のタスクがうまく終わらなかった→ failed
  *        └─reject→ rejected
- * （受け手の部署に部長がいなければ、作ったときから accepted）
+ * pending_ceo ─CEO の pass（assign_to）→ accepted
+ *        └─CEO の reject・CEO のタスクが決めないまま終わった→ rejected
+ * （受け手の部署に部長がいなければ、作ったときから accepted。部長も受け手もいなければ、CEO が決める
+ *  pending_ceo（D-185）。部長がいなくなった pending_review も pending_ceo に回す）
  * ```
  *
  * - 変化はすべて「いまの状態が from のどれかのときだけ」行い（条件つきの UPDATE）、同じトランザクションで
@@ -26,6 +29,7 @@ export type TicketStatus = Ticket["status"];
 
 export const TICKET_STATUSES: readonly TicketStatus[] = [
   "pending_review",
+  "pending_ceo",
   "accepted",
   "rejected",
   "done",
@@ -39,8 +43,8 @@ export function isTicketStatus(value: unknown): value is TicketStatus {
   return typeof value === "string" && (TICKET_STATUSES as readonly string[]).includes(value);
 }
 
-/** 決めた者（監査ログの by） */
-export type TicketDecider = "system" | `manager:${string}`;
+/** 決めた者（監査ログの by。CEO が振り先を決めたら ceo:<ID>。D-186） */
+export type TicketDecider = "system" | `manager:${string}` | `ceo:${string}`;
 
 export interface NewTicketInput {
   readonly fromGroup: string;
@@ -55,8 +59,11 @@ export interface NewTicketInput {
   readonly depth: number;
   /** 受け手側のスレッド。なければ `ticket-<ticket_id>` */
   readonly thread?: string | null;
-  /** 部長がいれば pending_review、いなければ accepted（assignedMember が要る） */
-  readonly status: "pending_review" | "accepted";
+  /**
+   * 部長がいれば pending_review、いなければ accepted（assignedMember が要る）。部長も受け手もいなければ
+   * pending_ceo（CEO が振り先を決める。D-185）
+   */
+  readonly status: "pending_review" | "pending_ceo" | "accepted";
   readonly assignedMember?: string | null;
   /** 部長のレビューを飛ばした直接の依頼（D-173）。accepted のときだけ */
   readonly direct?: boolean;
@@ -94,6 +101,9 @@ export function createTicket(db: StateDb, input: NewTicketInput): Ticket {
   if (input.direct === true && input.status !== "accepted") {
     throw new TypeError("直接の依頼は、作ったときから accepted です");
   }
+  if (input.status === "pending_ceo" && input.requestedMember != null) {
+    throw new TypeError("受け手を指定した依頼票は、CEO に回しません");
+  }
   if (input.requestedMember !== undefined && input.requestedMember !== null) {
     assertMemberId(input.requestedMember, "指定の社員ID");
   }
@@ -123,6 +133,7 @@ export function createTicket(db: StateDb, input: NewTicketInput): Ticket {
       direct: input.direct === true,
       requestedMember: input.requestedMember ?? null,
       requestedThread: input.requestedThread ?? null,
+      ceoRouted: input.status === "pending_ceo",
     };
     db.orm.insert(tickets).values(row).run();
     // D-177：直接の依頼・依頼元の指定は、監査ログにも残す
@@ -156,18 +167,26 @@ export interface TransitionTicketOptions {
   readonly thread?: string;
 }
 
+/** pending_ceo にできるのは、部長のレビュー待ちからだけ（D-185 の(3)） */
+const TO_CEO_FROM: readonly TicketStatus[] = ["pending_review"];
+
 /** 依頼票の状態を変える。いまの状態が `from` になければ TicketStateError（何も変えない） */
 export function transitionTicket(db: StateDb, id: string, opts: TransitionTicketOptions): Ticket {
   return writeTransaction(db, () => {
     const ticket = getTicket(db, id);
     if (ticket === undefined) throw new TicketStateError(`依頼票 ${id} はありません`, null);
-    if (!opts.from.includes(ticket.status)) {
+    if (
+      !opts.from.includes(ticket.status) ||
+      (opts.to === "pending_ceo" && !TO_CEO_FROM.includes(ticket.status))
+    ) {
       throw new TicketStateError(
         `依頼票 ${id} は ${ticket.status} なので、${opts.to} にはできません`,
         ticket.status,
       );
     }
     const patch: Partial<Ticket> = { status: opts.to };
+    // D-187：CEO に回したことは、決まったあとも残す
+    if (opts.to === "pending_ceo") patch.ceoRouted = true;
     if (TICKET_FINAL_STATUSES.includes(opts.to)) patch.doneAt = db.now().toISOString();
     if (opts.managerComment !== undefined) patch.managerComment = opts.managerComment;
     if (opts.assignedMember !== undefined) {

@@ -56,4 +56,42 @@ describe("9.2：依頼票の一覧", () => {
       expect((await t.api({ path: `/tickets?${q}` })).status, q).toBe(400);
     }
   });
+
+  it("D-187：CEO に回した依頼票は status=pending_ceo で絞れ、ceo_routed が true。ほかは false", async () => {
+    const db = openStateDb(aicoopPaths(t.company.home).stateDb);
+    const from = createTask(db, {
+      memberId: "dev-implementer",
+      groupId: "dev",
+      triggerKind: "manual",
+      purpose: "x",
+      doneWhen: "y",
+      timeoutMinutes: 45,
+    });
+    const ticket = createTicket(db, {
+      fromGroup: "dev",
+      fromMember: "dev-implementer",
+      fromTaskId: from.id,
+      fromThread: from.thread,
+      toGroup: "solo",
+      purpose: "受け手のいない部署へ",
+      context: "",
+      doneWhen: "md",
+      replyAs: "file",
+      depth: 1,
+      status: "pending_ceo",
+    });
+    db.close();
+    const res = await t.api({ path: "/tickets?status=pending_ceo" });
+    expect(res.status).toBe(200);
+    expect(res.json.tickets).toEqual([
+      expect.objectContaining({
+        id: ticket.id,
+        status: "pending_ceo",
+        ceo_routed: true,
+        assigned_member: null,
+      }),
+    ]);
+    const all = (await t.api({ path: "/tickets" })).json.tickets as Array<Record<string, unknown>>;
+    expect(all.filter((k) => k.id !== ticket.id).every((k) => k.ceo_routed === false)).toBe(true);
+  });
 });

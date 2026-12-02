@@ -871,11 +871,18 @@ export interface ListHoldsResponse {
   readonly holds: readonly HoldView[];
 }
 
-/** 依頼票の状態（7.2 の tickets。5.6） */
-export type TicketStatus = "pending_review" | "accepted" | "rejected" | "done" | "failed";
+/** 依頼票の状態（7.2 の tickets。5.6）。pending_ceo は CEO が振り先を決めている（D-185） */
+export type TicketStatus =
+  | "pending_review"
+  | "pending_ceo"
+  | "accepted"
+  | "rejected"
+  | "done"
+  | "failed";
 
 export const TICKET_STATUSES: readonly TicketStatus[] = [
   "pending_review",
+  "pending_ceo",
   "accepted",
   "rejected",
   "done",
@@ -906,6 +913,8 @@ export interface TicketView {
   /** 依頼元が指定した受け手の社員とスレッド（D-173〜D-175・D-177） */
   readonly requested_member: string | null;
   readonly requested_thread: string | null;
+  /** 部長も受け手もいない部署なので CEO に回した（決まったあとも残る。D-185・D-187） */
+  readonly ceo_routed: boolean;
   readonly created_at: string;
   readonly done_at: string | null;
 }

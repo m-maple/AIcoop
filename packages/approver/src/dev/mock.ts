@@ -532,7 +532,7 @@ export function mockFetch(): typeof fetch {
   };
 }
 
-/** 5.6・D-177：稼働状況の依頼票の見本 */
+/** 5.6・D-177・D-187：稼働状況の依頼票の見本（直接の依頼・指定つきのレビュー・CEO に回したもの） */
 function mockTickets() {
   const base = {
     from_group: "dev",
@@ -545,9 +545,39 @@ function mockTickets() {
     reply_as: "task",
     depth: 1,
     manager_comment: null,
+    ceo_routed: false,
     done_at: null,
   } as const;
   return [
+    {
+      ...base,
+      id: "k_01JQ0000000000000000000005",
+      to_group: "research",
+      purpose: "競合の価格表を調べて表にまとめる",
+      thread: "ticket-k_01JQ0000000000000000000005",
+      status: "pending_ceo",
+      assigned_member: null,
+      direct: false,
+      requested_member: null,
+      requested_thread: null,
+      ceo_routed: true,
+      created_at: "2026-12-01T04:00:00.000Z",
+    },
+    {
+      ...base,
+      id: "k_01JQ0000000000000000000004",
+      to_group: "research",
+      purpose: "先週の問い合わせを分類する",
+      thread: "ticket-k_01JQ0000000000000000000004",
+      status: "accepted",
+      assigned_member: "research-analyst",
+      direct: false,
+      requested_member: null,
+      requested_thread: null,
+      ceo_routed: true,
+      manager_comment: "分析の担当に頼みます",
+      created_at: "2026-12-01T03:30:00.000Z",
+    },
     {
       ...base,
       id: "k_01JQ0000000000000000000003",

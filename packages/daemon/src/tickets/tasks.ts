@@ -19,8 +19,8 @@ import { createTask, type Task } from "../db/tasks.ts";
 import type { Ticket } from "../db/tickets.ts";
 import type { HoldDeps } from "../holds/deps.ts";
 
-/** 依頼の中身（レビューのタスクの背景。外から来た文章として囲む） */
-function renderTicket(ticket: Ticket): string {
+/** 依頼の中身（レビューのタスク・CEO のタスクの背景。外から来た文章として囲む） */
+export function renderTicket(ticket: Ticket): string {
   return [
     `目的: ${ticket.purpose}`,
     `完了の条件: ${ticket.doneWhen}`,
@@ -51,7 +51,7 @@ function designationNote(ticket: Ticket): { purpose: string; context: string } {
   };
 }
 
-function groupLabel(config: CompanyConfig, groupId: string): string {
+export function groupLabel(config: CompanyConfig, groupId: string): string {
   const name = config.groups[groupId]?.name;
   return name === undefined ? groupId : `${name}（${groupId}）`;
 }
@@ -110,13 +110,22 @@ export function createTicketTask(
 
 export type TicketReplyKind = "done" | "rejected" | "failed";
 
-/** 依頼元への返しのタスクの目的（5.6 の6。却下・失敗は D-45） */
-export function ticketReplyPurpose(ticketId: string, kind: TicketReplyKind): string {
+/**
+ * 依頼元への返しのタスクの目的（5.6 の6。却下・失敗は D-45）。CEO に回した依頼票の却下は、CEO が振り先を
+ * 決めることになったと書く（D-187 の(4)）
+ */
+export function ticketReplyPurpose(
+  ticketId: string,
+  kind: TicketReplyKind,
+  ceoRouted = false,
+): string {
   switch (kind) {
     case "done":
       return `依頼 ${ticketId} の結果が届いた。内容を確かめて作業を続ける`;
     case "rejected":
-      return `依頼 ${ticketId} は受け手の部長に却下された。理由を確かめて作業を続ける`;
+      return ceoRouted
+        ? `依頼 ${ticketId} は、受け手の部署に部長も受け手もいないので CEO が振り先を決めることになったが、受け付けられなかった。理由を確かめて作業を続ける`
+        : `依頼 ${ticketId} は受け手の部長に却下された。理由を確かめて作業を続ける`;
     case "failed":
       return `依頼 ${ticketId} は受け手の仕事がうまく終わらなかった。どうするかを決めて作業を続ける`;
   }
@@ -154,7 +163,7 @@ export function createTicketReplyTask(
     groupId: member.group.id,
     triggerKind: "ticket",
     thread: ticket.fromThread,
-    purpose: ticketReplyPurpose(ticket.id, kind),
+    purpose: ticketReplyPurpose(ticket.id, kind, ticket.ceoRouted),
     context,
     contextUntrusted: context !== "",
     doneWhen: TICKET_REPLY_DONE_WHEN,
