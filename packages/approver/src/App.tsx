@@ -13,7 +13,8 @@ import {
   useSyncExternalStore,
 } from "react";
 import { type ApiFailure, createApiClient } from "./api/client.ts";
-import { DetailsPane, Sidebar } from "./components/Desk.tsx";
+import { DetailsPane, Sidebar, useScene } from "./components/Desk.tsx";
+import { Icon } from "./components/icons.tsx";
 import { RepairBanner, RepairScreen } from "./components/Repair.tsx";
 import { ServerRestartingScreen } from "./components/RestartServer.tsx";
 import { type ServerStopped, ServerStoppedScreen } from "./components/StopServer.tsx";
@@ -332,9 +333,9 @@ function Shell({
     </footer>
   );
 
-  // 5.8 の10：PC の形（左のサイドバー・真ん中・右の詳細）
+  // 5.8 の10：PC の形（左のサイドバー・真ん中・右の詳細）。D-192：背景に部屋の絵、左右はすりガラス
   const desk = (
-    <div className="desk">
+    <Desk route={route}>
       <button
         type="button"
         className="skip-link"
@@ -345,7 +346,7 @@ function Shell({
         本文へ移る
       </button>
       <Sidebar route={route} />
-      <div className="desk-main">
+      <div className={chatRoute(route) ? "desk-main sheet sheet-chat" : "desk-main sheet"}>
         <Banners update={update} />
         <main
           id="main"
@@ -358,7 +359,7 @@ function Shell({
         </main>
       </div>
       <DetailsPane route={route} />
-    </div>
+    </Desk>
   );
 
   const content = (
@@ -444,6 +445,12 @@ function Shell({
       }
     </RepairGate>
   );
+}
+
+/** D-192・D-194：3列の外枠。いまの相手の部署の絵を背景に敷く（CSS のクラス。インラインの style は使わない） */
+function Desk({ route, children }: { route: Route; children: ReactNode }) {
+  const scene = useScene(route);
+  return <div className={`desk scene scene-${scene}`}>{children}</div>;
 }
 
 /** 修理モードのタブの題名（D-139） */
@@ -594,7 +601,7 @@ function Banners({ update }: { update: UpdateSignal }) {
       {!app.reachable && (
         <div className="banner banner-offline" role="alert">
           <p>
-            <span aria-hidden="true">⚠ </span>
+            <Icon name="alert" className="notice-icon" />
             <strong>制御サーバーに届いていません。</strong>
             表示しているのは、最後に受け取った状態です。届くまで、承認・却下はできません。 PC で
             aicoop が動いているか（aicoop start）確かめてください。

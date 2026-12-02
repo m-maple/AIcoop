@@ -34,8 +34,9 @@ import { useNow } from "../lib/polling.ts";
 import { hrefOf } from "../lib/router.ts";
 import { ApprovalPanel } from "./ApprovalPanel.tsx";
 import { IssueList } from "./IssueList.tsx";
+import { Icon } from "./icons.tsx";
 import { SafeText, Untrusted } from "./text.tsx";
-import { Badge, DeadlineText, TimeText } from "./ui.tsx";
+import { DeadlineShort, StatusText, TimeText } from "./ui.tsx";
 
 function Alerts({ alerts }: { readonly alerts: readonly string[] }) {
   if (alerts.length === 0) return null;
@@ -165,7 +166,7 @@ export function OrgSummaryView({
       <Alerts alerts={summary.alerts} />
       {summary.image_rebuild !== undefined && summary.image_rebuild.length > 0 && (
         <p className="notice notice-warn">
-          <span aria-hidden="true">⚠ </span>
+          <Icon name="alert" className="notice-icon" />
           部署 {summary.image_rebuild.join("・")} の箱のパッケージが変わります。効いたら、
           <a href="#/setup">準備の画面</a>で、この部署の箱のイメージを作り直してください。
         </p>
@@ -194,9 +195,7 @@ export function OrgSummaryView({
                 </p>
                 {m.added.length > 0 && (
                   <>
-                    <p className="small org-perm-kind org-perm-added">
-                      <span aria-hidden="true">＋ </span>新しく使えるようになる操作
-                    </p>
+                    <p className="small org-perm-kind org-perm-added">新しく使えるようになる操作</p>
                     <ul>
                       {m.added.map((p, i) => (
                         // biome-ignore lint/suspicious/noArrayIndexKey: 同じ操作が複数ありうる
@@ -209,9 +208,7 @@ export function OrgSummaryView({
                 )}
                 {m.changed.length > 0 && (
                   <>
-                    <p className="small org-perm-kind">
-                      <span aria-hidden="true">± </span>制限・承認の要否が変わる操作
-                    </p>
+                    <p className="small org-perm-kind">制限・承認の要否が変わる操作</p>
                     <ul>
                       {m.changed.map((c) => (
                         <li key={c.op}>
@@ -239,9 +236,7 @@ export function OrgSummaryView({
                 )}
                 {m.removed.length > 0 && (
                   <>
-                    <p className="small org-perm-kind">
-                      <span aria-hidden="true">− </span>使えなくなる操作
-                    </p>
+                    <p className="small org-perm-kind">使えなくなる操作</p>
                     <ul>
                       {m.removed.map((p, i) => (
                         // biome-ignore lint/suspicious/noArrayIndexKey: 同じ操作が複数ありうる
@@ -289,11 +284,14 @@ export function OrgProposalCard({ proposal: p, onSettled, linkToDetail }: OrgPro
   return (
     <article className="card org-proposal" aria-label={`組織の提案 ${p.id}`}>
       <header className="org-proposal-head">
-        <h3>
-          <span aria-hidden="true">◆ </span>CEO の組織の提案
-        </h3>
-        <Badge status={statusLabel(PROPOSAL_STATUS_LABELS, status)} />
-        {pending && <DeadlineText iso={p.expires_at} />}
+        <h3>CEO の組織の提案</h3>
+        <span className="org-proposal-count">変更 {p.summary.changes.length}件</span>
+        <StatusText status={statusLabel(PROPOSAL_STATUS_LABELS, status)} />
+        {pending && (
+          <span className="org-proposal-deadline">
+            <DeadlineShort iso={p.expires_at} />
+          </span>
+        )}
       </header>
       <p className="muted small">
         <span className="mono">{p.id}</span>・出した <TimeText iso={p.created_at} />
@@ -352,7 +350,7 @@ export function OrgProposalCard({ proposal: p, onSettled, linkToDetail }: OrgPro
         />
       ) : (
         <p className="notice notice-info">
-          <span aria-hidden="true">ⓘ </span>
+          <Icon name="info" className="notice-icon" />
           {RESULT_TEXT[status] ?? status}
         </p>
       )}

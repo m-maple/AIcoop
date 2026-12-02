@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice">
+  <!-- アトリエ：天窓、イーゼル、製図台、色見本の壁 -->
+  <rect width="1440" height="900" fill="#F3EEE8"/>
+  <rect y="610" width="1440" height="290" fill="#E0D6CA"/>
+  <rect y="606" width="1440" height="8" fill="#D3C6B6"/>
+  <g stroke="#D8CDBF" stroke-width="2"><path d="M0 700h1440M0 790h1440"/></g>
+  <!-- 天窓の光 -->
+  <rect x="520" y="0" width="400" height="60" fill="#E3EDF1"/>
+  <path d="M520 60l-80 260h560l-80-260z" fill="#FFFFFF" opacity=".35"/>
+  <!-- 色見本の壁（右） -->
+  <rect x="1000" y="140" width="320" height="250" rx="12" fill="#FBF8F4"/>
+  <g>
+    <rect x="1024" y="164" width="60" height="60" rx="8" fill="#D98A6A"/><rect x="1096" y="164" width="60" height="60" rx="8" fill="#E8C27A"/><rect x="1168" y="164" width="60" height="60" rx="8" fill="#9DB39A"/><rect x="1240" y="164" width="60" height="60" rx="8" fill="#7F9BB8"/>
+    <rect x="1024" y="236" width="60" height="60" rx="8" fill="#B98AA6"/><rect x="1096" y="236" width="60" height="60" rx="8" fill="#5E6B78"/><rect x="1168" y="236" width="60" height="60" rx="8" fill="#F0DCC6"/><rect x="1240" y="236" width="60" height="60" rx="8" fill="#C9B3E0"/>
+    <rect x="1024" y="308" width="132" height="58" rx="8" fill="#ECE4DA"/><path d="M1040 350l24-22 18 14 22-18 36 26" fill="none" stroke="#D98A6A" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="1168" y="308" width="132" height="58" rx="8" fill="#ECE4DA"/><circle cx="1234" cy="337" r="18" fill="none" stroke="#7F9BB8" stroke-width="5"/>
+  </g>
+  <!-- イーゼルとキャンバス（中央） -->
+  <path d="M640 620l60-420M800 620l-60-420M720 220v420" stroke="#B48E6C" stroke-width="10" stroke-linecap="round"/>
+  <rect x="610" y="230" width="220" height="190" rx="6" fill="#FBF8F4"/>
+  <rect x="626" y="246" width="188" height="158" rx="3" fill="#EAF0F2"/>
+  <circle cx="770" cy="290" r="22" fill="#E8C27A"/>
+  <path d="M626 404l58-72 40 44 30-30 60 58z" fill="#9DB39A"/>
+  <path d="M626 404l90-40 98 40z" fill="#7F9BB8" opacity=".7"/>
+  <rect x="600" y="420" width="240" height="14" rx="7" fill="#B48E6C"/>
+  <!-- 製図台（左） -->
+  <path d="M150 420l280-60 20 40-280 60z" fill="#FBF8F4"/>
+  <path d="M170 438l250-54" stroke="#D3C6B6" stroke-width="3"/>
+  <path d="M200 470l-40 150M400 430l40 190" stroke="#8C8B87" stroke-width="10" stroke-linecap="round"/>
+  <rect x="220" y="392" width="120" height="6" rx="3" fill="#7F9BB8" transform="rotate(-12 280 395)"/>
+  <!-- 絵の具の棚・つぼ -->
+  <rect x="140" y="190" width="240" height="12" rx="6" fill="#B48E6C"/>
+  <g><rect x="160" y="146" width="30" height="44" rx="6" fill="#D98A6A"/><rect x="200" y="156" width="30" height="34" rx="6" fill="#E8C27A"/><rect x="240" y="140" width="30" height="50" rx="6" fill="#7F9BB8"/><path d="M290 190l8-44h40l8 44z" fill="#9DB39A"/>
+  <path d="M306 146l-6-30M318 146l4-36M330 146l12-28" stroke="#5E6B78" stroke-width="3" stroke-linecap="round"/></g>
+  <!-- 丸椅子と植物 -->
+  <ellipse cx="930" cy="640" rx="60" ry="16" fill="#D98A6A"/><path d="M890 650l-10 90M970 650l10 90" stroke="#B48E6C" stroke-width="8" stroke-linecap="round"/>
+  <path d="M1220 860l14-110h92l14 110z" fill="#D98A6A"/>
+  <g fill="#8DAF86"><ellipse cx="1250" cy="700" rx="24" ry="60" transform="rotate(-22 1250 700)"/><ellipse cx="1310" cy="694" rx="24" ry="64" transform="rotate(20 1310 694)"/><ellipse cx="1280" cy="666" rx="22" ry="70"/></g>
+  <!-- 床のラグ -->
+  <rect x="420" y="700" width="600" height="140" rx="70" fill="#E8D9C6"/>
+  <rect x="450" y="720" width="540" height="100" rx="50" fill="none" stroke="#D3C0A8" stroke-width="4" stroke-dasharray="2 12" stroke-linecap="round"/>
+</svg>

@@ -26,6 +26,7 @@ import { useApp } from "../lib/context.tsx";
 import { formatClock } from "../lib/time.ts";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { IssueList } from "./IssueList.tsx";
+import { Icon } from "./icons.tsx";
 
 export type Decidable = { readonly ok: true } | { readonly ok: false; readonly reason: string };
 
@@ -143,7 +144,7 @@ export function ApprovalPanel(props: ApprovalPanelProps) {
         <h2 id="decide-heading">{heading}</h2>
         <div ref={messageRef} tabIndex={-1} className="notice notice-ok" role="status">
           <p>
-            <span aria-hidden="true">✓ </span>
+            <Icon name="check" className="notice-icon" />
             <strong>{decision === "approve" ? done.approve : done.reject}</strong>
             {passkeyless
               ? "制御サーバーが確かめ、決定を記録しました（この PC のパスキーなしのセッション。"
@@ -166,7 +167,7 @@ export function ApprovalPanel(props: ApprovalPanelProps) {
       <h2 id="decide-heading">{heading}</h2>
       {blocked !== null && (
         <p className="notice notice-info">
-          <span aria-hidden="true">ⓘ </span>
+          <Icon name="info" className="notice-icon" />
           {blocked}
         </p>
       )}
@@ -177,7 +178,6 @@ export function ApprovalPanel(props: ApprovalPanelProps) {
           disabled={approveDisabled}
           onClick={() => setPhase({ kind: "confirm", decision: "approve" })}
         >
-          <span aria-hidden="true">✓ </span>
           {buttons.approve}
         </button>
         <button
@@ -186,13 +186,12 @@ export function ApprovalPanel(props: ApprovalPanelProps) {
           disabled={busy || blocked !== null}
           onClick={() => setPhase({ kind: "confirm", decision: "reject" })}
         >
-          <span aria-hidden="true">✕ </span>
           {buttons.reject}
         </button>
       </div>
       {blocked === null && props.approveBlocked && (
         <p className="notice notice-warn">
-          <span aria-hidden="true">⚠ </span>
+          <Icon name="alert" className="notice-icon" />
           {props.approveBlocked}
         </p>
       )}
@@ -204,7 +203,7 @@ export function ApprovalPanel(props: ApprovalPanelProps) {
 
       {phase.kind === "signing" && (
         <p className="notice notice-info" role="status" aria-live="polite">
-          <span aria-hidden="true">… </span>
+          <Icon name="busy" className="notice-icon spin" />
           {(passkeyless ? LOCAL_STEP_TEXT : STEP_TEXT)[phase.step]}
         </p>
       )}
@@ -212,7 +211,7 @@ export function ApprovalPanel(props: ApprovalPanelProps) {
       {failureView !== null && phase.kind === "failed" && (
         <div ref={messageRef} tabIndex={-1} className="notice notice-error" role="alert">
           <p>
-            <span aria-hidden="true">✕ </span>
+            <Icon name="alert" className="notice-icon" />
             <strong>{phase.decision === "approve" ? fail.approve : fail.reject}</strong>
             {failureView.message}
           </p>

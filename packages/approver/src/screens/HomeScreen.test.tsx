@@ -102,6 +102,25 @@ describe("5.8 の4 (12)・5.8 の7 ホーム", () => {
     expect(summary.textContent).toContain("あなたの対応待ち1件");
   });
 
+  test("D-193・D-195：件数は大きな数字だけ（記号のアイコン・色付きのタイルなし）。手の要らない3つは「あなたの手は要りません」の下", async () => {
+    renderApp({ hash: "#/home", routes: routes([RUNNING, QUEUED, FAILED, DONE]) });
+    await screen.findByRole("region", { name: /あなたの判断待ち（2件）/ });
+    const summary = screen.getByRole("list", { name: "件数" });
+    expect(summary.textContent ?? "").not.toMatch(/[●!▶◷✓]/u);
+    expect(summary.querySelector(".board-tile-symbol")).toBeNull();
+    // 件数の数字を押すと、その分類へ移る（ハッシュの道は変えない）
+    expect(within(summary).getAllByRole("link")).toHaveLength(5);
+    // 分類の見出しにも記号を付けない
+    for (const h of screen.getAllByRole("heading", { level: 2 })) {
+      expect(h.textContent ?? "").not.toMatch(/^[●!▶◷✓]/u);
+    }
+    const quiet = screen.getByRole("region", { name: "あなたの手は要りません" });
+    expect(within(quiet).getByRole("region", { name: /AI が作業中（1件）/ })).toBeTruthy();
+    expect(within(quiet).getByRole("region", { name: /待っているだけ（2件）/ })).toBeTruthy();
+    expect(within(quiet).getByRole("region", { name: /最近終わったもの（1件）/ })).toBeTruthy();
+    expect(within(quiet).queryByRole("region", { name: /あなたの判断待ち/ })).toBeNull();
+  });
+
   test("準備が済んでいない・設定の警告があるときは、対応待ちに出して、その画面へ案内する", async () => {
     renderApp({ hash: "#/home", routes: routes([], { ready: false, warnings: 2 }) });
     const act = await screen.findByRole("region", { name: /あなたの対応待ち（2件）/ });

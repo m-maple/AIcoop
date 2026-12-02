@@ -26,7 +26,6 @@ export function AskCeoButton({ taskId }: { readonly taskId: string }) {
   if (handed !== null) {
     return (
       <p className="small" role="status">
-        <span aria-hidden="true">→ </span>
         {handed.created ? "CEO に任せました：" : "すでに CEO に任せています："}
         <a href={hrefOf({ name: "task", id: handed.task.id })}>CEO のタスク {handed.task.id}</a>
       </p>
@@ -75,7 +74,6 @@ export function AskedForNote({ task }: { readonly task: TaskView }) {
   if (source === null) return null;
   return (
     <p className="small">
-      <span aria-hidden="true">↩ </span>
       うまくいかなかったタスク <a href={hrefOf({ name: "task", id: source })}>{source}</a> を、CEO
       に任せたものです。
     </p>

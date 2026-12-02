@@ -26,6 +26,12 @@ importers:
       '@aicoop/shared':
         specifier: workspace:*
         version: link:../shared
+      '@fontsource/geist-mono':
+        specifier: ^5.3.0
+        version: 5.3.0
+      '@fontsource/inter':
+        specifier: ^5.3.0
+        version: 5.3.0
       '@simplewebauthn/browser':
         specifier: ^14.0.0
         version: 14.0.0
@@ -824,6 +830,12 @@ packages:
     resolution: {integrity: sha512-MSw+EGcqFJeyKHdXEfm+nMRr74ytT4x8DGIohav0oPCHeVQAB9AajquM94cv2xqvIU3VDAaZZVC07IXsOY6OVQ==}
     engines: {node: '>=22.19.0'}
     hasBin: true
+
+  '@fontsource/geist-mono@5.3.0':
+    resolution: {integrity: sha512-UtJ1BBBCVpMYdIcW7nEB45UAoAw5M53ZXs2t0ciPW+IokuAAIc56M8+kW5tXbRJCTpDw4XTtU7proT6NdQAHTg==}
+
+  '@fontsource/inter@5.3.0':
+    resolution: {integrity: sha512-RofMylZmjlJEfELXeNHFWBRcSs75rGU/6bV2S2jfnvv/3rPXPGe0LgUJTklcHZ9lM4OZmAVFhcJPnACfb91A3g==}
 
   '@hexagon/base64@1.1.28':
     resolution: {integrity: sha512-lhqDEAvWixy3bZ+UOYbPwUbBkwBq5C1LAJ/xPC8Oi+lL54oyakv/npbA0aU2hgCsx/1NUd4IBvV03+aUBWxerw==}
@@ -3944,6 +3956,10 @@ snapshots:
     optionalDependencies:
       '@earendil-works/gondolin-krun-runner-darwin-arm64': 0.14.0
       '@earendil-works/gondolin-krun-runner-linux-x64': 0.14.0
+
+  '@fontsource/geist-mono@5.3.0': {}
+
+  '@fontsource/inter@5.3.0': {}
 
   '@hexagon/base64@1.1.28': {}
 
