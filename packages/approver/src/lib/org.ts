@@ -20,11 +20,11 @@ import { parseTime } from "./time.ts";
 // ---- 状態と呼び名 ----
 
 export const PROPOSAL_STATUS_LABELS: Readonly<Record<OrgProposalStatus, StatusLabel>> = {
-  pending_owner: { label: "承認待ち", symbol: "●", tone: "attention" },
-  applied: { label: "効いた", symbol: "✓", tone: "ok" },
-  rejected: { label: "却下", symbol: "✕", tone: "muted" },
-  stale: { label: "あいだに設定が変わったので使えません", symbol: "△", tone: "wait" },
-  expired: { label: "期限切れ", symbol: "−", tone: "muted" },
+  pending_owner: { label: "承認待ち", tone: "attention" },
+  applied: { label: "効いた", tone: "ok" },
+  rejected: { label: "却下", tone: "muted" },
+  stale: { label: "あいだに設定が変わったので使えません", tone: "wait" },
+  expired: { label: "期限切れ", tone: "muted" },
 };
 
 /**
@@ -158,7 +158,7 @@ export function fieldValueText(key: string, value: unknown): string {
   return valueText(value);
 }
 
-/** 守りを弱める向きの項目の変化（「必ず部長を通す」をやめる。D-184）。表で ⚠ を付ける */
+/** 守りを弱める向きの項目の変化（「必ず部長を通す」をやめる。D-184）。表で注意の印を付ける（D-200） */
 export function weakensField(f: OrgFieldDelta): boolean {
   return f.key === "require_review" && f.before === true && f.after === false;
 }
@@ -167,26 +167,29 @@ function isPermissionItem(v: unknown): v is OrgPermissionItem {
   return typeof v === "object" && v !== null && typeof (v as { op?: unknown }).op === "string";
 }
 
+/** 制限のない許可の文（D-200：記号は付けない。画面は注意の線のアイコンとオレンジで出す） */
+export const UNRESTRICTED_TEXT = "制限なし（この操作のすべてに効く）";
+
 /** 書いた許可の項目：`github.repo.read（repo: acme/*）・承認が要る` */
 export function permissionItemText(item: OrgPermissionItem): string {
   const params = Object.entries(item.params ?? {});
   const limit =
     params.length === 0
-      ? "（⚠ 制限なし）"
+      ? "（制限なし）"
       : `（${params.map(([k, v]) => `${k}: ${v.join(" / ")}`).join("、")}）`;
   return `${item.op}${limit}${item.mode === "hold" ? "・承認が要る" : ""}`;
 }
 
 /** 有効な許可のパラメーターの制限（どの一覧にも一致する値だけが通る） */
 export function effectiveParamsText(p: OrgEffectivePermissionView): string {
-  if (p.unrestricted) return "⚠ 制限なし（この操作のすべてに効く）";
+  if (p.unrestricted) return UNRESTRICTED_TEXT;
   const parts = Object.entries(p.params).map(
     ([k, lists]) => `${k}: ${lists.map((l) => l.join(" / ")).join(" かつ ")}`,
   );
-  return parts.length === 0 ? "⚠ 制限なし（この操作のすべてに効く）" : parts.join("、");
+  return parts.length === 0 ? UNRESTRICTED_TEXT : parts.join("、");
 }
 
-/** ⚠ を付ける許可（D-96：制限のない許可・外へ送る操作） */
+/** 注意の印を付ける許可（D-96：制限のない許可・外へ送る操作。印は線のアイコン。D-200） */
 export function isRiskyPermission(p: OrgEffectivePermissionView): boolean {
   return p.unrestricted || p.tags.includes("sends_external");
 }

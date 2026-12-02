@@ -1,10 +1,17 @@
 /**
  * 5.8 の4 (3) 稼働状況：箱（動いているもの・上限）、状態ごとのタスクの数、トリガー、設定の警告、
  * タスクの一覧（状態で絞る。要約・ファイル）、部署間の依頼票（5.6）。手動のタスクもここから作れる。
+ *
+ * 見た目は D-200・D-201：状態は点と言葉、一覧はカーソルで背景の出る行（カードを重ねない）。
+ * D-202：絞り込みに、まとめた「終わっていないもの」「うまく終わらなかったもの」（aicoop tasks --status a,b）。
+ * D-203：うまく終わらなかった行に「やり直す」、設定の警告からそのファイルを開いた設定の画面へ。
  */
+import { CONFIG_FILE_PATH_PATTERN } from "@aicoop/shared/api";
 import { useState } from "react";
+import { Icon } from "../components/icons.tsx";
+import { Row } from "../components/Row.tsx";
 import { SafeText } from "../components/text.tsx";
-import { Badge, LoadFailed, Loading, StaleNote, TimeText } from "../components/ui.tsx";
+import { LoadFailed, Loading, StaleNote, StatusText, TimeText } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
 import {
   statusLabel,
@@ -21,10 +28,34 @@ function clip(text: string, max: number): string {
   return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : text;
 }
 
-function TaskList({ filter }: { readonly filter: TaskStatus | "all" }) {
+/** D-202：状態をまとめた絞り込み（aicoop tasks --status a,b と同じ） */
+const GROUPED_FILTERS = {
+  unfinished: {
+    label: "終わっていないもの",
+    statuses: ["queued", "starting", "running", "waiting_limit", "blocked_host_tool"],
+  },
+  unsuccessful: {
+    label: "うまく終わらなかったもの（失敗・時間切れ・報告なし）",
+    statuses: ["failed", "timeout", "done_without_report"],
+  },
+} as const satisfies Record<string, { label: string; statuses: readonly TaskStatus[] }>;
+
+type Filter = TaskStatus | "all" | keyof typeof GROUPED_FILTERS;
+
+/** やり直せる（うまく終わらなかった）タスク。5.8 の7 の「やり直す」と同じ */
+const RETRYABLE: ReadonlySet<TaskStatus> = new Set(GROUPED_FILTERS.unsuccessful.statuses);
+
+function statusesOf(filter: Filter): readonly TaskStatus[] | undefined {
+  if (filter === "all") return undefined;
+  if (filter === "unfinished" || filter === "unsuccessful") return GROUPED_FILTERS[filter].statuses;
+  return [filter];
+}
+
+function TaskList({ filter }: { readonly filter: Filter }) {
   const app = useApp();
+  const statuses = statusesOf(filter);
   const res = useResource(
-    () => app.api.listTasks(filter === "all" ? { limit: 100 } : { statuses: [filter], limit: 100 }),
+    () => app.api.listTasks(statuses === undefined ? { limit: 100 } : { statuses, limit: 100 }),
     { key: `tasks:${filter}` },
   );
   if (res.data === undefined) {
@@ -37,63 +68,64 @@ function TaskList({ filter }: { readonly filter: TaskStatus | "all" }) {
   const tasks = res.data.tasks;
   if (tasks.length === 0) return <p className="empty">この状態のタスクはありません。</p>;
   return (
-    <ul className="task-list">
+    <ul className="rows">
       {tasks.map((t) => (
-        <li key={t.id} className="task-item">
-          <p className="task-head">
-            <Badge status={statusLabel(TASK_STATUS_LABELS, t.status)} />{" "}
-            <a href={hrefOf({ name: "task", id: t.id })}>{t.id}</a>{" "}
-            <span className="muted small">
-              社員 {t.member_id}・<TimeText iso={t.created_at} />
-            </span>
-          </p>
-          <p className="task-purpose">
-            <SafeText text={clip(t.purpose, 160)} />
-          </p>
-          {t.result_summary !== null && (
-            <p className="task-result muted">
-              報告：
-              <SafeText text={clip(t.result_summary, 200)} />
-            </p>
-          )}
-          {t.result_files !== null && t.result_files.length > 0 && (
-            <p className="small muted">
-              ファイル：
-              {t.result_files.slice(0, 5).map((f, i) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: 並びは変わらない
-                <span key={i} className="mono">
-                  {i > 0 && "、"}
-                  <SafeText text={f} />
-                </span>
-              ))}
-              {t.result_files.length > 5 && ` ほか${t.result_files.length - 5}件`}
-            </p>
-          )}
-          {t.error !== null && (
-            <p className="small">
-              <span aria-hidden="true">✕ </span>エラー：
-              <SafeText text={t.error} />
-            </p>
-          )}
+        <li key={t.id}>
+          <Row
+            kind={<StatusText status={statusLabel(TASK_STATUS_LABELS, t.status)} />}
+            title={
+              <a className="row-title-link" href={hrefOf({ name: "task", id: t.id })}>
+                <SafeText text={clip(t.purpose, 120)} />
+              </a>
+            }
+            sub={
+              <>
+                社員 {t.member_id}・<span className="mono">{t.id}</span>
+              </>
+            }
+            end={<TimeText iso={t.created_at} />}
+          >
+            {t.result_summary !== null && (
+              <span className="row-sub">
+                報告：
+                <SafeText text={clip(t.result_summary, 200)} />
+              </span>
+            )}
+            {t.result_files !== null && t.result_files.length > 0 && (
+              <span className="row-sub">
+                ファイル：
+                {t.result_files.slice(0, 5).map((f, i) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: 並びは変わらない
+                  <span key={i} className="mono">
+                    {i > 0 && "、"}
+                    <SafeText text={f} />
+                  </span>
+                ))}
+                {t.result_files.length > 5 && ` ほか${t.result_files.length - 5}件`}
+              </span>
+            )}
+            {t.error !== null && (
+              <span className="row-sub row-error">
+                エラー：
+                <SafeText text={t.error} />
+              </span>
+            )}
+            {RETRYABLE.has(t.status) && (
+              <span className="row-actions">
+                <a
+                  className="button-link button-small button-solid"
+                  href={hrefOf({ name: "new-task", from: t.id })}
+                >
+                  やり直す
+                </a>
+              </span>
+            )}
+          </Row>
         </li>
       ))}
     </ul>
   );
 }
-
-/** D-177：部長のレビューを飛ばした直接の依頼の印 */
-const DIRECT_TICKET_LABEL = {
-  label: "直接の依頼（部長のレビューなし）",
-  symbol: "→",
-  tone: "attention",
-} as const;
-
-/** D-187：部長も受け手もいない部署なので CEO に回した依頼票（決まったあとも出す） */
-const CEO_ROUTED_TICKET_LABEL = {
-  label: "CEO に回した依頼（部長も受け手もいない部署）",
-  symbol: "↗",
-  tone: "muted",
-} as const;
 
 /** 5.6：部署間の依頼票（新しい順に50件）。依頼の中身は AI社員が書いたもの */
 function TicketList() {
@@ -109,59 +141,62 @@ function TicketList() {
   const tickets = res.data.tickets;
   if (tickets.length === 0) return <p className="empty">依頼票はありません。</p>;
   return (
-    <ul className="task-list">
+    <ul className="rows">
       {tickets.map((k) => (
-        <li key={k.id} className="task-item">
-          <p className="task-head">
-            <Badge status={statusLabel(TICKET_STATUS_LABELS, k.status)} />{" "}
-            <span className="mono">{k.id}</span>{" "}
-            {k.direct && (
+        <li key={k.id}>
+          <Row
+            kind={<StatusText status={statusLabel(TICKET_STATUS_LABELS, k.status)} />}
+            title={<SafeText text={clip(k.purpose, 160)} />}
+            sub={
               <>
-                <Badge status={DIRECT_TICKET_LABEL} />{" "}
+                部署 {k.from_group} → {k.to_group}・深さ {k.depth}・
+                <span className="mono">{k.id}</span>
               </>
+            }
+            end={<TimeText iso={k.created_at} relative={false} />}
+          >
+            {(k.direct || k.ceo_routed) && (
+              <span className="row-tags">
+                {/* D-177：部長のレビューを飛ばした直接の依頼 */}
+                {k.direct && <span className="tag">直接の依頼（部長のレビューなし）</span>}
+                {/* D-187：部長も受け手もいない部署なので CEO に回した依頼票（決まったあとも出す） */}
+                {k.ceo_routed && (
+                  <span className="tag">CEO に回した依頼（部長も受け手もいない部署）</span>
+                )}
+              </span>
             )}
-            {k.ceo_routed && (
-              <>
-                <Badge status={CEO_ROUTED_TICKET_LABEL} />{" "}
-              </>
-            )}
-            <span className="muted small">
-              部署 {k.from_group} → {k.to_group}・深さ {k.depth}・
-              <TimeText iso={k.created_at} />
+            <span className="row-sub">
+              依頼したタスク{" "}
+              <a className="mono" href={hrefOf({ name: "task", id: k.from_task_id })}>
+                {k.from_task_id}
+              </a>
+              {k.assigned_member !== null && <>・受け手 {k.assigned_member}</>}・返し方{" "}
+              {k.reply_as === "task" ? "タスク" : "ファイル"}
             </span>
-          </p>
-          <p className="task-purpose">
-            <SafeText text={clip(k.purpose, 160)} />
-          </p>
-          <p className="small muted">
-            依頼したタスク{" "}
-            <a href={hrefOf({ name: "task", id: k.from_task_id })}>{k.from_task_id}</a>
-            {k.assigned_member !== null && <>・受け手 {k.assigned_member}</>}・返し方{" "}
-            {k.reply_as === "task" ? "タスク" : "ファイル"}
-          </p>
-          {!k.direct && k.requested_member !== null && (
-            <p className="small muted">
-              依頼元の指定：社員 {k.requested_member}
-              {k.requested_thread !== null && (
-                <>
-                  ・スレッド <SafeText text={clip(k.requested_thread, 80)} />
-                </>
-              )}
-              （受け手の部署は必ず部長を通す設定）
-            </p>
-          )}
-          {k.direct && k.requested_thread !== null && (
-            <p className="small muted">
-              続きのスレッド <SafeText text={clip(k.requested_thread, 80)} />
-            </p>
-          )}
-          {k.manager_comment !== null && (
-            <p className="small muted">
-              {/* D-187：CEO に回したものは、CEO か制御サーバーが書いたコメント */}
-              {k.ceo_routed ? "コメント：" : "部長のコメント："}
-              <SafeText text={clip(k.manager_comment, 200)} />
-            </p>
-          )}
+            {!k.direct && k.requested_member !== null && (
+              <span className="row-sub">
+                依頼元の指定：社員 {k.requested_member}
+                {k.requested_thread !== null && (
+                  <>
+                    ・スレッド <SafeText text={clip(k.requested_thread, 80)} />
+                  </>
+                )}
+                （受け手の部署は必ず部長を通す設定）
+              </span>
+            )}
+            {k.direct && k.requested_thread !== null && (
+              <span className="row-sub">
+                続きのスレッド <SafeText text={clip(k.requested_thread, 80)} />
+              </span>
+            )}
+            {k.manager_comment !== null && (
+              <span className="row-sub">
+                {/* D-187：CEO に回したものは、CEO か制御サーバーが書いたコメント */}
+                {k.ceo_routed ? "コメント：" : "部長のコメント："}
+                <SafeText text={clip(k.manager_comment, 200)} />
+              </span>
+            )}
+          </Row>
         </li>
       ))}
     </ul>
@@ -171,17 +206,26 @@ function TicketList() {
 export function StatusScreen() {
   const app = useApp();
   const res = useResource(() => app.api.status(), { key: "status", cache: { name: "status" } });
-  const [filter, setFilter] = useState<TaskStatus | "all">("all");
+  const [filter, setFilter] = useState<Filter>("all");
   const s = res.data;
+
+  // 数を押すと、その状態で一覧を絞り、一覧まで動かす
+  const showStatus = (st: TaskStatus) => {
+    setFilter(st);
+    document.getElementById("tasks-heading")?.scrollIntoView?.({ block: "start" });
+  };
 
   return (
     <>
-      <h1>稼働状況</h1>
-      <p>
-        <a href="#/tasks/new" className="button-link">
-          手動のタスクを作る
-        </a>
-      </p>
+      <header className="page-head">
+        <h1>稼働状況</h1>
+        <div className="page-actions">
+          <a href={hrefOf({ name: "new-task", from: null })} className="button-link button-small">
+            <Icon name="plus" size={14} />
+            手動のタスクを作る
+          </a>
+        </div>
+      </header>
       <StaleNote since={res.staleSince} />
       {s === undefined && res.error !== undefined && (
         <LoadFailed error={res.error} what="稼働状況" />
@@ -189,35 +233,24 @@ export function StatusScreen() {
       {s === undefined && res.error === undefined && <Loading what="稼働状況" />}
       {s !== undefined && (
         <>
-          <section aria-labelledby="boxes-heading" className="section">
-            <h2 id="boxes-heading">箱</h2>
-            <p>
-              動いている箱：{s.boxes.running.length} / 上限 {s.boxes.max_concurrent}
-            </p>
-            {s.boxes.running.length > 0 && (
-              <ul className="plain-list">
-                {s.boxes.running.map((b) => (
-                  <li key={`${b.group_id}:${b.task_id}`}>
-                    部署 <strong>{b.group_id}</strong>（{b.box_kind}）— 社員 {b.member_id}・タスク{" "}
-                    <a href={hrefOf({ name: "task", id: b.task_id })}>{b.task_id}</a>・
-                    <TimeText iso={b.started_at} />
-                    から
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-
-          <section aria-label="状態ごとのタスクの数" className="section">
-            <h2>タスクの数</h2>
-            <ul className="counts">
+          <section aria-label="状態ごとのタスクの数" className="section section-first">
+            <h2 className="sr-only">タスクの数</h2>
+            <ul className="mini-stats">
               {TASK_STATUSES.map((st) => {
                 const label = statusLabel(TASK_STATUS_LABELS, st);
+                const n = s.tasks[st];
                 return (
-                  <li key={st} className={s.tasks[st] > 0 ? "" : "muted"}>
-                    <span aria-hidden="true">{label.symbol} </span>
-                    {label.label}
-                    <strong>{s.tasks[st]}</strong>
+                  <li key={st}>
+                    <button
+                      type="button"
+                      className={`mini-stat tone-${label.tone}${n > 0 ? " has" : ""}`}
+                      aria-pressed={filter === st}
+                      title={`${label.label}のタスクだけを一覧に出す`}
+                      onClick={() => showStatus(st)}
+                    >
+                      <span className="mini-stat-label">{label.label}</span>
+                      <span className="mini-stat-num">{n}</span>
+                    </button>
                   </li>
                 );
               })}
@@ -227,35 +260,69 @@ export function StatusScreen() {
           {s.warnings.length > 0 && (
             <section aria-labelledby="warn-heading" className="section">
               <h2 id="warn-heading">設定の警告</h2>
-              <ul className="plain-list">
-                {s.warnings.map((w, i) => (
-                  // biome-ignore lint/suspicious/noArrayIndexKey: 並びは変わらない
-                  <li key={i}>
-                    <span aria-hidden="true">▲ </span>
-                    <strong>{w.code}</strong>：<SafeText text={w.message} />
-                    {w.source !== undefined && <span className="muted small">（{w.source}）</span>}
-                  </li>
-                ))}
+              <ul className="rows">
+                {s.warnings.map((w, i) => {
+                  const file =
+                    w.source !== undefined && CONFIG_FILE_PATH_PATTERN.test(w.source)
+                      ? w.source
+                      : null;
+                  return (
+                    // biome-ignore lint/suspicious/noArrayIndexKey: 並びは変わらない
+                    <li key={i}>
+                      <Row
+                        {...(file !== null && { href: hrefOf({ name: "settings", file }) })}
+                        kind={<span className="row-warn">警告</span>}
+                        title={
+                          <>
+                            {w.code}：<SafeText text={w.message} />
+                          </>
+                        }
+                        sub={
+                          w.source !== undefined ? (
+                            <>
+                              <span className="mono">{w.source}</span>
+                              {file !== null && "・押すと、このファイルを開いた設定の画面へ"}
+                            </>
+                          ) : undefined
+                        }
+                      />
+                    </li>
+                  );
+                })}
               </ul>
             </section>
           )}
 
-          <section aria-labelledby="triggers-heading" className="section">
-            <h2 id="triggers-heading">トリガー</h2>
-            {s.triggers.length === 0 ? (
-              <p className="muted">トリガーはありません。</p>
-            ) : (
-              <ul className="plain-list">
-                {s.triggers.map((t) => (
-                  <li key={t.id}>
-                    <span className="mono">{t.id}</span>（{t.type}・社員 {t.member}）
-                    {t.enabled ? "" : " — 動いていません"}
-                    {t.next_run_at !== null && (
-                      <>
-                        {" "}
-                        — 次は <TimeText iso={t.next_run_at} />
-                      </>
-                    )}
+          <section aria-labelledby="boxes-heading" className="section">
+            <h2 id="boxes-heading">箱</h2>
+            <p className="section-note">
+              動いている箱：{s.boxes.running.length} / 上限 {s.boxes.max_concurrent}
+            </p>
+            {s.boxes.running.length > 0 && (
+              <ul className="rows">
+                {s.boxes.running.map((b) => (
+                  <li key={`${b.group_id}:${b.task_id}`}>
+                    <Row
+                      kind={
+                        <>
+                          部署 <strong>{b.group_id}</strong>（{b.box_kind}）
+                        </>
+                      }
+                      title={<>社員 {b.member_id}</>}
+                      sub={
+                        <>
+                          タスク{" "}
+                          <a className="mono" href={hrefOf({ name: "task", id: b.task_id })}>
+                            {b.task_id}
+                          </a>
+                        </>
+                      }
+                      end={
+                        <>
+                          <TimeText iso={b.started_at} relative={false} /> から
+                        </>
+                      }
+                    />
                   </li>
                 ))}
               </ul>
@@ -265,20 +332,30 @@ export function StatusScreen() {
       )}
 
       <section aria-labelledby="tasks-heading" className="section">
-        <h2 id="tasks-heading">タスクの一覧</h2>
-        <label className="inline-label">
-          状態で絞る
-          <select value={filter} onChange={(e) => setFilter(e.target.value as TaskStatus | "all")}>
-            <option value="all">すべて（新しい順に100件まで）</option>
-            {TASK_STATUSES.map((st) => (
-              <option key={st} value={st}>
-                {statusLabel(TASK_STATUS_LABELS, st).label}
-                {s !== undefined ? `（${s.tasks[st]}件）` : ""}
-              </option>
-            ))}
-          </select>
-        </label>
-        <TaskList filter={filter} />
+        <div className="section-head">
+          <h2 id="tasks-heading">タスクの一覧</h2>
+          <label className="inline-label">
+            状態で絞る
+            <select value={filter} onChange={(e) => setFilter(e.target.value as Filter)}>
+              <option value="all">すべて（新しい順に100件まで）</option>
+              {(Object.keys(GROUPED_FILTERS) as (keyof typeof GROUPED_FILTERS)[]).map((k) => (
+                <option key={k} value={k}>
+                  {GROUPED_FILTERS[k].label}
+                  {s !== undefined
+                    ? `（${GROUPED_FILTERS[k].statuses.reduce((n, st) => n + s.tasks[st], 0)}件）`
+                    : ""}
+                </option>
+              ))}
+              {TASK_STATUSES.map((st) => (
+                <option key={st} value={st}>
+                  {statusLabel(TASK_STATUS_LABELS, st).label}
+                  {s !== undefined ? `（${s.tasks[st]}件）` : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <TaskList key={filter} filter={filter} />
       </section>
 
       <section aria-labelledby="tickets-heading" className="section">
@@ -287,7 +364,43 @@ export function StatusScreen() {
       </section>
 
       {s !== undefined && (
-        <p className="muted small">
+        <section aria-labelledby="triggers-heading" className="section">
+          <h2 id="triggers-heading">トリガー</h2>
+          {s.triggers.length === 0 ? (
+            <p className="empty">トリガーはありません（組織の画面で作れます）。</p>
+          ) : (
+            <ul className="rows">
+              {s.triggers.map((t) => (
+                <li key={t.id}>
+                  <Row
+                    kind={
+                      <StatusText
+                        status={
+                          t.enabled
+                            ? { label: t.type, tone: "ok" }
+                            : { label: `${t.type}・止めています`, tone: "muted" }
+                        }
+                      />
+                    }
+                    title={<span className="mono">{t.id}</span>}
+                    sub={<>社員 {t.member}</>}
+                    end={
+                      t.next_run_at !== null ? (
+                        <>
+                          次は <TimeText iso={t.next_run_at} relative={false} />
+                        </>
+                      ) : undefined
+                    }
+                  />
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+
+      {s !== undefined && (
+        <p className="page-meta">
           会社：
           <SafeText text={s.company.name} />
           ・aicoop {s.daemon.version}・設定を読んだ時刻 <TimeText iso={s.daemon.config_loaded_at} />

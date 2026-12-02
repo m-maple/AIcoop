@@ -19,6 +19,8 @@ import { grantsForCache, holdsForCache } from "./cache.ts";
 import { useApp } from "./context.tsx";
 import { proposalStatusAt } from "./org.ts";
 import { type Resource, useResource } from "./resource.ts";
+import { hrefOf } from "./router.ts";
+import { parseTime } from "./time.ts";
 
 export interface PendingValue {
   readonly holds: Resource<ListHoldsResponse>;
@@ -132,4 +134,75 @@ export function usePending(): PendingValue {
   const value = useContext(PendingContext);
   if (value === null) throw new Error("PendingProvider がありません");
   return value;
+}
+
+/** 承認待ちの1件（保留・一時権限の申請・説明文が変わった道具・組織の提案） */
+export type PendingItem =
+  | { readonly kind: "hold"; readonly hold: HoldView }
+  | { readonly kind: "grant"; readonly grant: GrantView }
+  | { readonly kind: "tool_pin"; readonly pin: ToolPinView }
+  | { readonly kind: "org_proposal"; readonly proposal: OrgProposalView };
+
+function sortKey(item: PendingItem): [number, number] {
+  if (item.kind === "hold") {
+    return [parseTime(item.hold.expires_at) ?? 0, parseTime(item.hold.created_at) ?? 0];
+  }
+  if (item.kind === "org_proposal") {
+    return [parseTime(item.proposal.expires_at) ?? 0, parseTime(item.proposal.created_at) ?? 0];
+  }
+  if (item.kind === "tool_pin") {
+    return [Number.POSITIVE_INFINITY, parseTime(item.pin.found_at) ?? 0];
+  }
+  // 一時権限の申請には、承認を待つ期限がない。保留のあとに、古い順
+  return [Number.POSITIVE_INFINITY, parseTime(item.grant.created_at) ?? 0];
+}
+
+function byDeadline(a: PendingItem, b: PendingItem): number {
+  const [a1, a2] = sortKey(a);
+  const [b1, b2] = sortKey(b);
+  return a1 === b1 ? a2 - b2 : a1 - b1;
+}
+
+/** あなたの承認を待っているもの（期限が近い順。承認待ちの一覧と「次の判断待ち」（D-203）の並び） */
+export function ownerItems(p: PendingValue): PendingItem[] {
+  return [
+    ...p.ownerHolds.map((hold): PendingItem => ({ kind: "hold", hold })),
+    ...p.ownerGrants.map((grant): PendingItem => ({ kind: "grant", grant })),
+    ...p.ownerToolPins.map((pin): PendingItem => ({ kind: "tool_pin", pin })),
+    ...p.ownerOrgProposals.map((proposal): PendingItem => ({ kind: "org_proposal", proposal })),
+  ].sort(byDeadline);
+}
+
+/** 部長のレビュー待ち（押せない形で並べる） */
+export function managerItems(p: PendingValue): PendingItem[] {
+  return [
+    ...p.managerHolds.map((hold): PendingItem => ({ kind: "hold", hold })),
+    ...p.managerGrants.map((grant): PendingItem => ({ kind: "grant", grant })),
+  ].sort(byDeadline);
+}
+
+export function pendingItemId(item: PendingItem): string {
+  switch (item.kind) {
+    case "hold":
+      return item.hold.id;
+    case "grant":
+      return item.grant.id;
+    case "tool_pin":
+      return item.pin.id;
+    case "org_proposal":
+      return item.proposal.id;
+  }
+}
+
+export function pendingItemHref(item: PendingItem): string {
+  switch (item.kind) {
+    case "hold":
+      return hrefOf({ name: "hold", id: item.hold.id });
+    case "grant":
+      return hrefOf({ name: "grant", id: item.grant.id });
+    case "tool_pin":
+      return hrefOf({ name: "tool-pin", id: item.pin.id });
+    case "org_proposal":
+      return hrefOf({ name: "org-proposal", id: item.proposal.id });
+  }
 }

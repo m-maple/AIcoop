@@ -17,6 +17,7 @@ import { useRepair } from "../lib/repair.tsx";
 import { formatDateTime } from "../lib/time.ts";
 import { ApprovalPanel } from "./ApprovalPanel.tsx";
 import { IssueList } from "./IssueList.tsx";
+import { Icon } from "./icons.tsx";
 import { SafeText } from "./text.tsx";
 
 const SAVE_TEXTS = {
@@ -170,7 +171,7 @@ export function SecretChangeReview(props: SecretChangeReviewProps) {
     <section className="change-review" aria-labelledby="change-heading">
       <h2 id="change-heading">変更の確かめ</h2>
       <p className="notice notice-info">
-        <span aria-hidden="true">ⓘ </span>
+        <Icon name="info" className="notice-icon" />
         {what}。資格の中身は、この画面にも要約にも出しません。
       </p>
       <p className="muted small">

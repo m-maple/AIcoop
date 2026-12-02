@@ -130,7 +130,9 @@ describe("5.14 の3：準備の画面", () => {
     const headings = (await screen.findAllByRole("heading", { level: 2 })).map(
       (h) => h.textContent ?? "",
     );
-    expect(headings.slice(0, 4).map((h) => h.replace(/\s+(✓ 済み|○ まだ)$/, ""))).toEqual([
+    // D-200：済み・まだは点と言葉（記号は付けない）
+    expect(headings.join("")).not.toMatch(/[✓○]/u);
+    expect(headings.slice(0, 4).map((h) => h.replace(/\s*(済み|まだ)$/, ""))).toEqual([
       "1. 会社の名前",
       "2. Claude へのログイン",
       "3. GitHub",

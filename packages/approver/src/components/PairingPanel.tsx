@@ -18,6 +18,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
 import { useApp } from "../lib/context.tsx";
 import { toFailure } from "../lib/resource.ts";
+import { Icon } from "./icons.tsx";
 import { QrCode } from "./QrCode.tsx";
 import { SafeText } from "./text.tsx";
 import { ErrorBox, TimeText } from "./ui.tsx";
@@ -185,7 +186,8 @@ export function PairingPanel({ kind, blocked = null, onActivated, children }: Pa
     return (
       <div className="pairing">
         <p className="notice notice-ok" role="status">
-          <span aria-hidden="true">✓ </span>端末「
+          <Icon name="check" className="notice-icon" />
+          端末「
           <SafeText text={phase.device.name} />
           」を登録しました。
         </p>
@@ -225,7 +227,7 @@ export function PairingPanel({ kind, blocked = null, onActivated, children }: Pa
               」を押してください。押すまで、端末は使えません。
             </p>
             <p className="notice notice-warn">
-              <span aria-hidden="true">⚠ </span>
+              <Icon name="alert" className="notice-icon" />
               違うときは「違う（取り消す）」を押してください（ほかの
               {kind === "relay" ? "スマホ" : "ブラウザ"}
               から、だれかが登録しようとしています）。
@@ -330,7 +332,7 @@ export function PairingPanel({ kind, blocked = null, onActivated, children }: Pa
     <div className="pairing">
       {phase.kind === "ended" && (
         <p className="notice notice-warn" role="status">
-          <span aria-hidden="true">⚠ </span>
+          <Icon name="alert" className="notice-icon" />
           {phase.message}
         </p>
       )}

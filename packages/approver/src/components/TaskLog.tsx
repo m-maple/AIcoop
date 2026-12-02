@@ -78,7 +78,10 @@ export function TaskLog({ taskId }: { readonly taskId: string }) {
               のターミナルで <code>aicoop logs {taskId}</code> で見られます。
             </p>
           )}
-          <Untrusted label="実行の記録" text={lines.join("\n")} source="AI 社員と外の人" mono />
+          {/* 制御サーバーが整えた文（aicoop logs と同じ。D-140）。画面の印ではない（D-200） */}
+          <div className="task-log-lines">
+            <Untrusted label="実行の記録" text={lines.join("\n")} source="AI 社員と外の人" mono />
+          </div>
         </>
       )}
       {!done && lines !== null && (

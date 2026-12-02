@@ -32,8 +32,9 @@ import {
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
 import { ConfigChangeReview, SecretChangeReview } from "../components/ChangeReview.tsx";
+import { Icon } from "../components/icons.tsx";
 import { SafeText } from "../components/text.tsx";
-import { ErrorBox, LoadFailed, Loading } from "../components/ui.tsx";
+import { ErrorBox, LoadFailed, Loading, StatusText } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
 import { toFailure, useResource } from "../lib/resource.ts";
 import { kindLabel, SECRET_FIELDS, secretValue } from "../lib/secret-form.ts";
@@ -51,15 +52,10 @@ const PLACEHOLDER_COMPANY_NAME = "わたしの会社";
 
 const CONTROL = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
+/** 段の「済み・まだ」（D-200：点と言葉。記号は使わない） */
 function StepMark({ ok }: { readonly ok: boolean }) {
-  return ok ? (
-    <span className="badge tone-ok">
-      <span aria-hidden="true">✓</span> 済み
-    </span>
-  ) : (
-    <span className="badge tone-wait">
-      <span aria-hidden="true">○</span> まだ
-    </span>
+  return (
+    <StatusText status={ok ? { label: "済み", tone: "ok" } : { label: "まだ", tone: "wait" }} />
   );
 }
 
@@ -68,16 +64,18 @@ function Items({ items }: { readonly items: readonly SetupItem[] }) {
   return (
     <ul className="setup-items">
       {items.map((item) => (
-        <li key={item.id}>
-          <span aria-hidden="true">{item.ok ? "✓ " : "→ "}</span>
-          <span className="sr-only">{item.ok ? "済み：" : "まだ："}</span>
-          <SafeText text={item.message} />
-          {!item.ok && item.hint !== undefined && (
-            <span className="muted small">
-              {" "}
-              （<SafeText text={item.hint} />）
-            </span>
-          )}
+        <li key={item.id} className={item.ok ? "setup-item is-ok" : "setup-item"}>
+          <span className="status-dot" aria-hidden="true" />
+          <span>
+            <span className="sr-only">{item.ok ? "済み：" : "まだ："}</span>
+            <SafeText text={item.message} />
+            {!item.ok && item.hint !== undefined && (
+              <span className="muted small">
+                {" "}
+                （<SafeText text={item.hint} />）
+              </span>
+            )}
+          </span>
         </li>
       ))}
     </ul>
@@ -117,9 +115,9 @@ export function SetupScreen() {
   return (
     <>
       <h1>準備</h1>
-      <p>
-        AI 社員が動けるように、上から順に用意します。済んだものには「✓
-        済み」が付きます。あとから何度でも、この画面を開き直せます。
+      <p className="lead">
+        AI
+        社員が動けるように、上から順に用意します。済んだものには「済み」が付きます。あとから何度でも、この画面を開き直せます。
       </p>
       <p className="notice notice-ok">
         CEO と話すのに要るのは Claude へのログインだけです。GitHub
@@ -135,15 +133,28 @@ export function SetupScreen() {
         <>
           {data.ready ? (
             <p className="notice notice-ok" role="status">
-              <span aria-hidden="true">✓ </span>
+              <Icon name="check" className="notice-icon" />
               準備ができています。<a href="#/status">稼働状況</a>
               で、AI 社員の仕事を見られます。
             </p>
           ) : (
             <ol className="setup-overview" aria-label="準備の進み具合">
-              {data.steps.map((s) => (
+              {data.steps.map((s, i) => (
                 <li key={s.id}>
-                  {STEP_TITLE[s.id]}：<StepMark ok={s.ok} />
+                  {/* D-203：押すと、その段へ移る（道は変えない） */}
+                  <button
+                    type="button"
+                    className="setup-jump"
+                    onClick={() => {
+                      const h = document.getElementById(`setup-${s.id}-heading`);
+                      h?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+                      h?.focus();
+                    }}
+                  >
+                    <span className="setup-jump-n">{i + 1}</span>
+                    <span className="setup-jump-label">{STEP_TITLE[s.id]}</span>
+                    <StepMark ok={s.ok} />
+                  </button>
                 </li>
               ))}
             </ol>
@@ -411,7 +422,7 @@ function LoginWindowButton({
     if (state.kind !== "done" || target !== "claude") return null;
     return (
       <p className="notice notice-ok" role="status" id={CLAUDE_DONE_ID} tabIndex={-1}>
-        <span aria-hidden="true">✓ </span>
+        <Icon name="check" className="notice-icon" />
         Claude にログインしました。これで CEO と話せます：<a href="#/office">社長室で CEO と話す</a>
         。GitHub と箱のイメージは、社員に仕事を頼むときまでに済ませれば大丈夫です。
       </p>
@@ -511,8 +522,9 @@ function GhLoginPanel({
       ) : !gh.logged_in ? (
         <p>GitHub CLI（gh）は入っていますが、github.com にログインしていません。</p>
       ) : (
-        <p>
-          ✓ GitHub CLI のログイン{gh.login !== null && <>（アカウント {gh.login}）</>}
+        <p className="notice notice-ok">
+          <Icon name="check" className="notice-icon" />
+          GitHub CLI のログイン{gh.login !== null && <>（アカウント {gh.login}）</>}
           でつながっています。AIcoop はトークンを写さず、使うときに gh から受け取ります。
         </p>
       )}
@@ -958,7 +970,10 @@ function ImageBuild({
               className={`notice ${build.state === "succeeded" ? "notice-ok" : "notice-error"}`}
               role="status"
             >
-              <span aria-hidden="true">{build.state === "succeeded" ? "✓ " : "✕ "}</span>
+              <Icon
+                name={build.state === "succeeded" ? "check" : "alert"}
+                className="notice-icon"
+              />
               <SafeText text={build.message ?? ""} />
             </p>
           )}

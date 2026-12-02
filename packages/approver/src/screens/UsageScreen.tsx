@@ -1,7 +1,8 @@
 /**
  * 5.8 の4 (4) 利用枠（5.4.6 の4）：状態（使える・残り少ない・止まっている）、再開予定時刻、
- * 使用率（取れたときだけ）。
+ * 使用率（取れたときだけ）。見た目は D-200・D-201：状態は点と言葉、使用率は大きな数字と細い棒。
  */
+import { Icon } from "../components/icons.tsx";
 import { Badge, LoadFailed, Loading, StaleNote, TimeText } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
 import { statusLabel, USAGE_LABELS } from "../lib/labels.ts";
@@ -48,12 +49,20 @@ export function UsageScreen() {
         </p>
       ) : (
         <>
-          <p className="usage-status">
-            <Badge status={statusLabel(USAGE_LABELS, usage.status)} />
-          </p>
+          <div className="usage-head">
+            <p className="usage-status">
+              <Badge status={statusLabel(USAGE_LABELS, usage.status)} />
+            </p>
+            {util !== null && (
+              <p className="usage-big" aria-hidden="true">
+                {Math.round(util * 100)}
+                <span className="usage-big-unit">%</span>
+              </p>
+            )}
+          </div>
           {usage.status === "rejected" && (
             <p className="notice notice-error">
-              <span aria-hidden="true">■ </span>
+              <Icon name="alert" className="notice-icon" />
               Claude の利用枠に達したので、再開予定の時刻まで、新しい実行は始めません（5.4.6 の3）。
               止まったタスクは、再開予定のあと自動で、同じ会話の続きから再開します。
             </p>
@@ -100,7 +109,11 @@ export function UsageScreen() {
       {waiting !== null && (
         <p>
           利用枠を待っているタスク：{waiting}件{" "}
-          {waiting > 0 && <a href="#/status">（稼働状況で見る）</a>}
+          {waiting > 0 && (
+            <a className="textlink" href="#/status">
+              稼働状況で見る
+            </a>
+          )}
         </p>
       )}
       <p className="muted small">

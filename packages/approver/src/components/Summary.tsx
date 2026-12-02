@@ -3,7 +3,9 @@
  * 承認の署名の summary_sha256 はこの要約から作るので、知らない項目も含めて全部を出す。
  */
 import type { DescribedSummary, SummaryField } from "../lib/summary.ts";
+import { Icon } from "./icons.tsx";
 import { SafeText, Untrusted } from "./text.tsx";
+import { RiskText } from "./ui.tsx";
 
 function FieldValue({ field }: { readonly field: SummaryField }) {
   const { value } = field;
@@ -17,7 +19,7 @@ function FieldValue({ field }: { readonly field: SummaryField }) {
           {items.map((item, i) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: 並びは変わらない
             <li key={i}>
-              <span aria-hidden="true">⚠ </span>
+              <Icon name="alert" className="notice-icon" />
               <SafeText text={item} />
             </li>
           ))}
@@ -39,7 +41,14 @@ function FieldValue({ field }: { readonly field: SummaryField }) {
     case "empty":
       return <span className="muted">（なし）</span>;
     case "text":
-      return <SafeText text={value.text} />;
+      // D-200：制限のない許可などは、記号ではなく注意の線のアイコンとオレンジで
+      return value.risky === true ? (
+        <RiskText>
+          <SafeText text={value.text} />
+        </RiskText>
+      ) : (
+        <SafeText text={value.text} />
+      );
     case "list":
       return value.items.length === 0 ? (
         <span className="muted">（なし）</span>

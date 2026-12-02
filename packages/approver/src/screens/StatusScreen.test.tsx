@@ -7,7 +7,7 @@ import { renderApp } from "../testing/render.tsx";
 const PENDING = { "GET /holds": ok({ holds: [] }), "GET /grants": ok({ grants: [] }) };
 
 describe("5.6・9.2：稼働状況の部署間の依頼票", () => {
-  test("依頼票の状態（記号と文）・部署・目的・依頼したタスクへのリンク・部長のコメント", async () => {
+  test("依頼票の状態（点と言葉。D-200）・部署・目的・依頼したタスクへのリンク・部長のコメント", async () => {
     renderApp({
       hash: "#/status",
       routes: {
@@ -44,7 +44,9 @@ describe("5.6・9.2：稼働状況の部署間の依頼票", () => {
     });
     const region = await screen.findByRole("region", { name: "部署間の依頼票" });
     await waitFor(() => expect(region.textContent).toContain("リリースの告知文を2案"));
-    expect(region.textContent).toContain("✕ 却下");
+    expect(region.textContent).toContain("却下");
+    expect(region.querySelector(".status-dot")).not.toBeNull();
+    expect(region.textContent).not.toMatch(/[✕✓▶◷●]/u);
     expect(region.textContent).toContain("部署 dev → marketing");
     expect(region.textContent).toContain("今週は手が空いていません");
     expect(within(region).getByRole("link").getAttribute("href")).toBe(`#/tasks/${id("t", 30)}`);
@@ -219,7 +221,7 @@ describe("5.8 の4 (3) 稼働状況：箱・タスクの一覧", () => {
     expect(screen.getByText("morning-research")).toBeTruthy();
   });
 
-  test("タスクの一覧：状態（記号と文）・社員・目的・報告の要約・ファイル。詳細へのリンク", async () => {
+  test("タスクの一覧：状態（点と言葉。D-200）・社員・目的・報告の要約・ファイル。詳細へのリンク", async () => {
     renderApp({
       hash: "#/status",
       routes: {
@@ -231,16 +233,20 @@ describe("5.8 の4 (3) 稼働状況：箱・タスクの一覧", () => {
       },
     });
     const list = await screen.findByRole("region", { name: /タスクの一覧/ });
-    await waitFor(() => expect(within(list).getAllByRole("link")).toHaveLength(2));
+    await waitFor(() => expect(within(list).getAllByRole("listitem")).toHaveLength(2));
     const [first, second] = within(list).getAllByRole("listitem");
-    expect(first?.textContent).toContain("✓ 完了");
+    expect(first?.textContent).toContain("完了");
+    expect(first?.querySelector(".status.tone-ok .status-dot")).not.toBeNull();
     expect(first?.textContent).toContain("README の誤字を直す");
     expect(first?.textContent).toContain("PR #12 を出しました。");
     expect(first?.textContent).toContain("notes/readme.md");
-    expect(second?.textContent).toContain("✕ 失敗");
-    expect(within(list).getAllByRole("link")[0]?.getAttribute("href")).toBe(
-      `#/tasks/${id("t", 10)}`,
-    );
+    expect(second?.textContent).toContain("失敗");
+    expect(list.textContent).not.toMatch(/[✕✓▶◷●]/u);
+    expect(
+      within(first as HTMLElement)
+        .getAllByRole("link")[0]
+        ?.getAttribute("href"),
+    ).toBe(`#/tasks/${id("t", 10)}`);
     expect(screen.getByRole("link", { name: "手動のタスクを作る" }).getAttribute("href")).toBe(
       "#/tasks/new",
     );
@@ -258,5 +264,87 @@ describe("5.8 の4 (3) 稼働状況：箱・タスクの一覧", () => {
         api.calls.some((c) => c.path === "/tasks" && c.query.get("status") === "running"),
       ).toBe(true),
     );
+  });
+});
+
+describe("D-202・D-203：稼働状況のタスクの一覧（まとめた絞り込み・やり直す）と警告から設定へ", () => {
+  test("D-202：「うまく終わらなかったもの」「終わっていないもの」は、その状態をまとめて問い合わせる（aicoop tasks --status a,b と同じ）", async () => {
+    const { api } = renderApp({
+      hash: "#/status",
+      routes: { ...PENDING, "GET /status": ok(status()), "GET /tasks": ok({ tasks: [task()] }) },
+    });
+    const select = (await screen.findByLabelText("状態で絞る")) as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "unsuccessful" } });
+    await waitFor(() =>
+      expect(
+        api.calls.some(
+          (c) =>
+            c.path === "/tasks" &&
+            (c.query.get("status") ?? "").split(",").sort().join(",") ===
+              "done_without_report,failed,timeout",
+        ),
+      ).toBe(true),
+    );
+    fireEvent.change(select, { target: { value: "unfinished" } });
+    await waitFor(() =>
+      expect(
+        api.calls.some(
+          (c) =>
+            c.path === "/tasks" &&
+            (c.query.get("status") ?? "").split(",").sort().join(",") ===
+              "blocked_host_tool,queued,running,starting,waiting_limit",
+        ),
+      ).toBe(true),
+    );
+  });
+
+  test("D-203：失敗・時間切れ・報告なしの行に「やり直す」（同じ中身の手動のタスクの画面）。完了・動いているものには出さない", async () => {
+    renderApp({
+      hash: "#/status",
+      routes: {
+        ...PENDING,
+        "GET /status": ok(status()),
+        "GET /tasks": ok({
+          tasks: [
+            task(),
+            task({ id: id("t", 11), status: "failed", error: "start_failed" }),
+            task({ id: id("t", 12), status: "timeout" }),
+            task({ id: id("t", 13), status: "done_without_report" }),
+            task({ id: id("t", 14), status: "running", ended_at: null }),
+          ],
+        }),
+      },
+    });
+    const list = await screen.findByRole("region", { name: /タスクの一覧/ });
+    await waitFor(() => expect(within(list).getAllByRole("listitem")).toHaveLength(5));
+    const retry = within(list).getAllByRole("link", { name: "やり直す" });
+    expect(retry.map((a) => a.getAttribute("href"))).toEqual([
+      `#/tasks/new?from=${id("t", 11)}`,
+      `#/tasks/new?from=${id("t", 12)}`,
+      `#/tasks/new?from=${id("t", 13)}`,
+    ]);
+  });
+
+  test("D-203：設定の警告から、そのファイルを開いた設定の画面へ。設定の画面で扱えないファイルにはリンクを付けない", async () => {
+    renderApp({
+      hash: "#/status",
+      routes: {
+        ...PENDING,
+        "GET /status": ok(
+          status({
+            warnings: [
+              { code: "W-002", message: "開発部は web.read で持ち出せます", source: "groups.yaml" },
+              { code: "W-009", message: "資格の権限が広すぎます", source: "secrets.json" },
+            ],
+          }),
+        ),
+        "GET /tasks": ok({ tasks: [] }),
+      },
+    });
+    const warn = await screen.findByRole("region", { name: "設定の警告" });
+    const links = within(warn).getAllByRole("link");
+    expect(links).toHaveLength(1);
+    expect(links[0]?.getAttribute("href")).toBe("#/settings?file=groups.yaml");
+    expect(warn.textContent).toContain("資格の権限が広すぎます");
   });
 });

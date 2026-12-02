@@ -2,12 +2,14 @@
  * ハッシュのルーター（`#/pending` など）。daemon は `/app/` の静的ファイルだけを配ればよく、
  * サーバー側の道に依存しない。ID は 7.1 の形（接頭辞 + ULID）を確かめてから API に渡す。
  */
+import { CONFIG_FILE_PATH_PATTERN } from "@aicoop/shared/api";
 import { useEffect, useState } from "react";
 
 export type Route =
   | { readonly name: "home" }
   | { readonly name: "setup" }
-  | { readonly name: "settings" }
+  /** D-203：`file` は開いておく設定のファイル（設定の画面で扱えるパスの形のものだけ） */
+  | { readonly name: "settings"; readonly file?: string }
   | { readonly name: "pending" }
   | { readonly name: "hold"; readonly id: string }
   | { readonly name: "grant"; readonly id: string }
@@ -30,13 +32,13 @@ export type Route =
   | { readonly name: "chat"; readonly id: string }
   /** 相手（社員・部署）といちばん新しく話した会話（なければ最初の発言で作る） */
   | { readonly name: "talk"; readonly target: TalkTarget }
-  | { readonly name: "settings" }
   | { readonly name: "secrets" }
   /** D-88：社員の記憶（一覧と、社員ごと） */
   | { readonly name: "memory" }
   | { readonly name: "memory-member"; readonly member: string }
   /** 5.15・D-117：組織の画面と、CEO の組織の提案の詳細（`o_...`） */
-  | { readonly name: "org" }
+  /** D-203：`hire` は、その部署を選んだ「社員を雇う」フォームを開いておく（部署の ID の形のものだけ） */
+  | { readonly name: "org"; readonly hire?: string }
   | { readonly name: "org-proposal"; readonly id: string }
   | {
       readonly name: "pair";
@@ -152,7 +154,10 @@ export function parseRoute(hash: string): Route {
       };
     }
     case "org":
-      if (b === undefined) return { name: "org" };
+      if (b === undefined) {
+        const hire = new URLSearchParams(queryPart).get("hire");
+        return hire !== null && CONFIG_ID.test(hire) ? { name: "org", hire } : { name: "org" };
+      }
       if (b === "proposals" && isId(c, "o")) return { name: "org-proposal", id: c };
       return notFound;
     case "memory":
@@ -166,9 +171,16 @@ export function parseRoute(hash: string): Route {
     case "host-tools":
     case "ceo":
     case "setup":
-    case "settings":
     case "secrets":
       return b === undefined ? { name: a } : notFound;
+    case "settings": {
+      if (b !== undefined) return notFound;
+      // D-203：開いておくファイル。設定の画面で扱えるパスの形でなければ使わない（一覧だけを開く）
+      const file = new URLSearchParams(queryPart).get("file");
+      return file !== null && CONFIG_FILE_PATH_PATTERN.test(file)
+        ? { name: "settings", file }
+        : { name: "settings" };
+    }
     default:
       return notFound;
   }
@@ -207,6 +219,12 @@ export function hrefOf(route: Route): string {
       return `#/memory/${route.member}`;
     case "org-proposal":
       return `#/org/proposals/${route.id}`;
+    case "org":
+      return route.hire === undefined ? "#/org" : `#/org?hire=${encodeURIComponent(route.hire)}`;
+    case "settings":
+      return route.file === undefined
+        ? "#/settings"
+        : `#/settings?file=${encodeURIComponent(route.file)}`;
     case "local-login":
       // トークンは道の書き方に戻さない（履歴・リンクに残さない）
       return "#/local-login";

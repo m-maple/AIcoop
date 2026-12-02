@@ -18,6 +18,7 @@ import type {
 import { useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
+import { Icon } from "../components/icons.tsx";
 import { SafeText } from "../components/text.tsx";
 import { ErrorBox, LoadFailed, Loading, StaleNote, TimeText } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
@@ -140,7 +141,7 @@ export function MemoryMemberScreen({ member }: { readonly member: string }) {
           )}
           {done !== null && (
             <p className="notice notice-info" role="status">
-              <span aria-hidden="true">✓ </span>
+              <Icon name="check" className="notice-icon" />
               {done}
             </p>
           )}

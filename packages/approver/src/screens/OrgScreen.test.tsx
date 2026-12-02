@@ -56,7 +56,7 @@ async function group(name: string) {
 }
 
 describe("5.15 の1・D-117：組織図", () => {
-  test("部署ごとに箱・受け手・部長と社員。社員を開くと有効な許可（⚠ の外へ送る操作）と警告", async () => {
+  test("部署ごとに箱・受け手・部長と社員。社員を開くと有効な許可（外へ送る操作に注意の印）と警告", async () => {
     renderApp({ api: base(), hash: "#/org" });
     const dev = await group("開発部");
     expect(dev.textContent).toContain("srt");
@@ -65,7 +65,9 @@ describe("5.15 の1・D-117：組織図", () => {
       .getByText("実装AI", { selector: "summary strong > span" })
       .closest("details") as HTMLElement;
     expect(impl.textContent).toContain("github.git.push");
-    expect(impl.textContent).toContain("⚠");
+    // D-200：注意の印は記号ではなく線のアイコン
+    expect(impl.querySelector(".icon-alert")).not.toBeNull();
+    expect(impl.textContent).not.toContain("⚠");
     expect(impl.textContent).toContain("W-002");
     expect(within(impl).getByRole("button", { name: "解雇する…" })).toBeTruthy();
     // 役職とトリガー（読むだけ）
@@ -118,7 +120,7 @@ describe("5.15 の5・7、D-118：オーナーのフォーム", () => {
     fakeIntent(api, { summaryOf: () => CHANGE.summary, local: true });
     api.on("POST /approvals/confirm", assertOk("config_change", CHANGE.id, "approve", "applied"));
     renderApp({ api, me: LOCAL_ME, hash: "#/org" });
-    fireEvent.click(await screen.findByRole("button", { name: "＋ 社員を雇う…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "社員を雇う…" }));
     const form = screen.getByRole("region", { name: "社員を雇う" });
     fireEvent.change(within(form).getByLabelText(/社員の ID/), { target: { value: "sales-ai" } });
     fireEvent.change(within(form).getByLabelText(/名前/), { target: { value: "営業AI" } });
@@ -155,9 +157,9 @@ describe("5.15 の5・7、D-118：オーナーのフォーム", () => {
   test("拒否：ID の形・名前の長さ・向きを変える文字が違えば送らない。部長は雇えないと案内する", async () => {
     const api = base();
     renderApp({ api, hash: "#/org" });
-    fireEvent.click(await screen.findByRole("button", { name: "＋ 社員を雇う…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "社員を雇う…" }));
     const form = screen.getByRole("region", { name: "社員を雇う" });
-    expect(form.textContent).toContain("部長は「＋ 部長を雇う…」から雇います");
+    expect(form.textContent).toContain("部長は「部長を雇う…」から雇います");
     // 雇う先に、CEO・役員室と、役職 ceo・manager は出さない
     const groups = within(form).getByLabelText("部署") as HTMLSelectElement;
     expect([...groups.options].map((o) => o.value)).toEqual(["dev"]);
@@ -170,7 +172,7 @@ describe("5.15 の5・7、D-118：オーナーのフォーム", () => {
     expect(api.count("POST /org/changes")).toBe(0);
   });
 
-  test("部署を変える：許可の上限の欄。制限のない許可に ⚠、github.git.push の hold は選べない。変えたキーだけを送る", async () => {
+  test("部署を変える：許可の上限の欄。制限のない許可に注意の印、github.git.push の hold は選べない。変えたキーだけを送る", async () => {
     const api = base();
     api.on("POST /org/changes", ok(CHANGE));
     renderApp({ api, hash: "#/org" });
@@ -178,8 +180,10 @@ describe("5.15 の5・7、D-118：オーナーのフォーム", () => {
     fireEvent.click(within(dev).getByRole("button", { name: "部署を変える…" }));
     const form = screen.getByRole("region", { name: "部署「開発部」を変える" });
     const editor = within(form).getByRole("group", { name: /許可の上限/ });
-    // github.pr.merge は glob がないので ⚠ 制限なし
-    expect(editor.textContent).toContain("⚠ 制限なし");
+    // github.pr.merge は glob がないので制限なし（D-200：注意の線のアイコンとオレンジの文。記号は付けない）
+    expect(editor.querySelector(".risk")?.textContent).toContain("制限なし");
+    expect(editor.querySelector(".risk .icon-alert")).not.toBeNull();
+    expect(editor.textContent).not.toContain("⚠");
     const selects = within(editor).getAllByLabelText("承認") as HTMLSelectElement[];
     const push = selects[1] as HTMLSelectElement;
     const holdOption = [...push.options].find((o) => o.value === "hold");
@@ -253,7 +257,7 @@ describe("5.15 の7・D-126〜D-134：部長とトリガーのフォーム", () 
     api.on("GET /org/cron", ok(CRON_OK));
     api.on("POST /org/changes", ok(CHANGE));
     renderApp({ api, hash: "#/org" });
-    fireEvent.click(await screen.findByRole("button", { name: "＋ トリガーを作る…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "トリガーを作る…" }));
     const form = screen.getByRole("region", { name: "トリガーを作る" });
     fireEvent.change(within(form).getByLabelText(/トリガーの ID/), {
       target: { value: "weekly" },
@@ -288,7 +292,7 @@ describe("5.15 の7・D-126〜D-134：部長とトリガーのフォーム", () 
       ok({ ok: false, timezone: "Asia/Tokyo", error: "分の値「61」が範囲外か、読めません" }),
     );
     renderApp({ api, hash: "#/org" });
-    fireEvent.click(await screen.findByRole("button", { name: "＋ トリガーを作る…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "トリガーを作る…" }));
     const form = screen.getByRole("region", { name: "トリガーを作る" });
     fireEvent.change(within(form).getByLabelText(/時刻（cron 式/), {
       target: { value: "61 * * * *" },
@@ -302,7 +306,7 @@ describe("5.15 の7・D-126〜D-134：部長とトリガーのフォーム", () 
 
   test("GitHub のトリガー：中継がなければ動かないと知らせ、選んだイベントの変数と外の人の文章（＊）を出す", async () => {
     renderApp({ api: base(), hash: "#/org" });
-    fireEvent.click(await screen.findByRole("button", { name: "＋ トリガーを作る…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "トリガーを作る…" }));
     const form = screen.getByRole("region", { name: "トリガーを作る" });
     fireEvent.change(within(form).getByLabelText("種類"), { target: { value: "github" } });
     expect(form.textContent).toContain("GitHub のトリガーは動きません");
@@ -343,7 +347,7 @@ describe("5.15 の7・D-126〜D-134：部長とトリガーのフォーム", () 
     const api = base();
     api.on("POST /org/changes", ok(CHANGE));
     renderApp({ api, hash: "#/org" });
-    fireEvent.click(await screen.findByRole("button", { name: "＋ 部長を雇う…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "部長を雇う…" }));
     const form = screen.getByRole("region", { name: "部長を雇う" });
     fireEvent.change(within(form).getByLabelText(/部長の ID/), { target: { value: "mgr-2" } });
     fireEvent.change(within(form).getByLabelText(/名前/), { target: { value: "部長2" } });
@@ -510,7 +514,7 @@ describe("D-182〜D-184：部署の「必ず部長を通す」（require_review�
     expect(review.textContent).not.toContain("先に確かめてください");
   });
 
-  test("D-184：オンの部署で外すと、フォームと要約の先頭に ⚠ を出し、false を送る", async () => {
+  test("D-184：オンの部署で外すと、フォームと要約の先頭に注意を出し、false を送る", async () => {
     const api = withGroups([{ id: "dev", require_review: true }]);
     api.on("POST /org/changes", ok(reviewChange(true, false)));
     renderApp({ api, hash: "#/org" });
@@ -533,7 +537,8 @@ describe("D-182〜D-184：部署の「必ず部長を通す」（require_review�
     expect(text.indexOf("先に確かめてください")).toBeGreaterThan(-1);
     expect(text.indexOf("「必ず部長を通す」をやめます")).toBeLessThan(text.indexOf("groups.yaml"));
     const row = within(review).getByRole("row", { name: /必ず部長を通す/ });
-    expect(row.textContent).toContain("⚠");
+    expect(row.querySelector(".icon-alert")).not.toBeNull();
+    expect(row.textContent).not.toContain("⚠");
   });
 
   test("部長のいない部署・作る部署では、オンにしても効かないことを出す。作るときはオンなら require_review: true を送る", async () => {
@@ -542,7 +547,7 @@ describe("D-182〜D-184：部署の「必ず部長を通す」（require_review�
     renderApp({ api, hash: "#/org" });
     const dev = await group("開発部");
     expect(dev.textContent).toContain("部長がいないので効いていません");
-    fireEvent.click(await screen.findByRole("button", { name: "＋ 部署を作る…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "部署を作る…" }));
     const form = screen.getByRole("region", { name: "部署を作る" });
     expect(within(form).getByRole("group", { name: "依頼の受け方" }).textContent).toContain(
       "担当の部長がいないので、オンにしても効きません",
@@ -561,7 +566,7 @@ describe("D-182〜D-184：部署の「必ず部長を通す」（require_review�
     const api = base();
     api.on("POST /org/changes", ok(CHANGE));
     renderApp({ api, hash: "#/org" });
-    fireEvent.click(await screen.findByRole("button", { name: "＋ 部署を作る…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "部署を作る…" }));
     const form = screen.getByRole("region", { name: "部署を作る" });
     fireEvent.change(within(form).getByLabelText(/部署の ID/), { target: { value: "sales" } });
     fireEvent.change(within(form).getByLabelText(/名前/), { target: { value: "営業部" } });
@@ -580,5 +585,23 @@ describe("D-182〜D-184：部署の「必ず部長を通す」（require_review�
     fireEvent.click(within(exec).getByRole("button", { name: "名前・メモリを変える…" }));
     const form = screen.getByRole("region", { name: "部署「役員室」を変える" });
     expect(within(form).queryByRole("checkbox", { name: /必ず部長を通す/ })).toBeNull();
+  });
+});
+
+describe("D-203：部署を選んだ雇うフォームを道で開く（#/org?hire=<部署ID>）", () => {
+  test("その部署を選んだ「社員を雇う」フォームを開く", async () => {
+    renderApp({ api: base(), hash: "#/org?hire=dev" });
+    const form = await screen.findByRole("region", { name: "社員を雇う" });
+    const select = within(form).getByLabelText("部署") as HTMLSelectElement;
+    expect(select.value).toBe("dev");
+  });
+
+  test("拒否：雇えない部署（CEO・役員室）・ない部署では、フォームを開かない", async () => {
+    for (const bad of ["ceo", "executives", "nope"]) {
+      const view = renderApp({ api: base(), hash: `#/org?hire=${bad}` });
+      await group("開発部");
+      expect(screen.queryByRole("region", { name: "社員を雇う" }), bad).toBeNull();
+      view.unmount();
+    }
   });
 });

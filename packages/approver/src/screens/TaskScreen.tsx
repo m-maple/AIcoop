@@ -1,15 +1,25 @@
 /**
  * 5.8 の4 (3) タスクの詳細（9.2 の `GET /tasks/{id}`）と取り消し（`POST /tasks/{id}/cancel`）、
  * 実行の記録（`GET /tasks/{id}/log`。5.16 の4、D-69・D-144）。
+ * D-201・D-203：やり直す・CEO に任せる・取り消すは、見出しの右（いちばん上）に置く（前は記録の下）。
  */
 import { ASK_CEO_STATUSES, type CancelTaskResponse, type RunView } from "@aicoop/shared/api";
 import { useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
 import { AskCeoButton, AskedForNote } from "../components/AskCeo.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
+import { Icon } from "../components/icons.tsx";
 import { TaskLog } from "../components/TaskLog.tsx";
 import { SafeText, Untrusted } from "../components/text.tsx";
-import { Badge, ErrorBox, LoadFailed, Loading, StaleNote, TimeText } from "../components/ui.tsx";
+import {
+  BackLink,
+  Badge,
+  ErrorBox,
+  LoadFailed,
+  Loading,
+  StaleNote,
+  TimeText,
+} from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
 import { isTerminalTask, statusLabel, TASK_STATUS_LABELS, TRIGGER_LABELS } from "../lib/labels.ts";
 import { toFailure, useResource } from "../lib/resource.ts";
@@ -36,11 +46,7 @@ export function TaskScreen({ id }: { readonly id: string }) {
   const [cancelError, setCancelError] = useState<ApiFailure | null>(null);
   const [cancelled, setCancelled] = useState<CancelTaskResponse | null>(null);
 
-  const back = (
-    <p>
-      <a href="#/status">← 稼働状況へ</a>
-    </p>
-  );
+  const back = <BackLink href="#/status">稼働状況へ</BackLink>;
   if (res.data === undefined) {
     return (
       <>
@@ -74,23 +80,49 @@ export function TaskScreen({ id }: { readonly id: string }) {
   return (
     <>
       {back}
-      <h1>タスクの詳細</h1>
+      <header className="page-head">
+        <h1>タスクの詳細</h1>
+        <div className="page-actions">
+          {isTerminalTask(task.status) ? (
+            <>
+              {/* 5.8 の7「やり直す」：同じ中身を入れた手動のタスクの画面を開く（作るのは押してから） */}
+              <a
+                className="button-link button-small"
+                href={hrefOf({ name: "new-task", from: task.id })}
+              >
+                同じ中身でやり直す
+              </a>
+              {/* D-34：失敗・時間切れ・報告なしのタスクは、CEO に任せられる */}
+              {ASK_CEO_STATUSES.includes(task.status) && <AskCeoButton taskId={task.id} />}
+            </>
+          ) : (
+            <button
+              type="button"
+              className="button-small button-quiet quiet-danger"
+              disabled={busy || !app.reachable}
+              onClick={() => setConfirming(true)}
+            >
+              このタスクを取り消す…
+            </button>
+          )}
+        </div>
+      </header>
       <p className="status-line">
         <Badge status={statusLabel(TASK_STATUS_LABELS, task.status)} />
-        <span className="mono small">{task.id}</span>
+        <span className="mono small muted">{task.id}</span>
       </p>
       <StaleNote since={res.staleSince} />
       <AskedForNote task={task} />
 
       {cancelled !== null && (
         <p className="notice notice-ok" role="status">
-          <span aria-hidden="true">✓ </span>
+          <Icon name="check" className="notice-icon" />
           取り消しました{cancelled.was_active ? "（動いていた箱を止めました）" : ""}。
         </p>
       )}
       {cancelError !== null && <ErrorBox error={cancelError} title="取り消せませんでした" />}
 
-      <section aria-labelledby="purpose-heading" className="section">
+      <section aria-labelledby="purpose-heading" className="section task-brief">
         <h2 id="purpose-heading">目的</h2>
         <p className="prose">
           <SafeText text={task.purpose} />
@@ -179,7 +211,7 @@ export function TaskScreen({ id }: { readonly id: string }) {
         )}
         {task.error !== null && (
           <p className="notice notice-error">
-            <span aria-hidden="true">✕ </span>
+            <Icon name="alert" className="notice-icon" />
             エラー：
             <SafeText text={task.error} />
           </p>
@@ -222,28 +254,6 @@ export function TaskScreen({ id }: { readonly id: string }) {
 
       <TaskLog key={task.id} taskId={task.id} />
 
-      {isTerminalTask(task.status) && (
-        <p>
-          {/* 5.8 の7「やり直す」：同じ中身を入れた手動のタスクの画面を開く（作るのは押してから） */}
-          <a className="button-link" href={hrefOf({ name: "new-task", from: task.id })}>
-            同じ中身でやり直す
-          </a>{" "}
-          {/* D-34：失敗・時間切れ・報告なしのタスクは、CEO に任せられる */}
-          {ASK_CEO_STATUSES.includes(task.status) && <AskCeoButton taskId={task.id} />}
-        </p>
-      )}
-      {!isTerminalTask(task.status) && (
-        <p>
-          <button
-            type="button"
-            className="button-reject"
-            disabled={busy || !app.reachable}
-            onClick={() => setConfirming(true)}
-          >
-            このタスクを取り消す…
-          </button>
-        </p>
-      )}
       {confirming && (
         <ConfirmDialog
           title="このタスクを取り消しますか？"

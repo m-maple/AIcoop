@@ -127,7 +127,8 @@ describe("5.8 の4 (12)・5.8 の7 ホーム", () => {
     const hrefs = within(act)
       .getAllByRole("link")
       .map((a) => a.getAttribute("href"));
-    expect(hrefs).toEqual(["#/setup", "#/status"]);
+    // D-203：設定の警告は、設定の画面（いちばん上に警告とファイルを開くボタン）へ
+    expect(hrefs).toEqual(["#/setup", "#/settings"]);
     expect(act.textContent).toContain("設定の警告が 2 件あります");
   });
 

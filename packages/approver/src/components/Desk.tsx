@@ -175,7 +175,13 @@ export function Sidebar({ route }: { route: Route }) {
   return (
     <aside className="sidebar glass" aria-label="サイドバー">
       <div className="sb-head">
-        <div className="sb-company">
+        {/* D-203：押すと端末の画面（スマホの登録・この端末）。前は「そのほか」→「端末」 */}
+        <a
+          className="sb-company"
+          href="#/devices"
+          aria-current={route.name === "devices" ? "page" : undefined}
+          title="端末とスマホの登録"
+        >
           <span className="sb-name">
             {company !== undefined ? <SafeText text={company} /> : "AIcoop"}
           </span>
@@ -184,7 +190,7 @@ export function Sidebar({ route }: { route: Route }) {
               ? (app.session.device?.name ?? "この PC（パスキーなし）")
               : "ログインを確かめられていません"}
           </span>
-        </div>
+        </a>
         {app.session !== null && (
           <button
             type="button"
@@ -540,6 +546,13 @@ export function DetailsPane({ route }: { route: Route }) {
       <Section title="いま動いている仕事">
         <TaskLines tasks={active.filter((t) => t.group_id === g.id)} />
       </Section>
+      {/* D-203：部署・社員を足すまでを近くに。CEO・役員室には雇えない（5.15 の2） */}
+      {g.id !== "ceo" && g.id !== "executives" && (
+        <a className="quiet dt-action" href={hrefOf({ name: "org", hire: g.id })}>
+          <Icon name="plus" size={14} />
+          この部署に社員を雇う
+        </a>
+      )}
     </aside>
   );
 }

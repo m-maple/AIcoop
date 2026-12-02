@@ -11,8 +11,9 @@ import type { ApiFailure } from "../api/client.ts";
 import { useApp } from "../lib/context.tsx";
 import type { Resource } from "../lib/resource.ts";
 import { toFailure } from "../lib/resource.ts";
+import { Icon } from "./icons.tsx";
 import { SafeText } from "./text.tsx";
-import { ErrorBox, LoadFailed, Loading } from "./ui.tsx";
+import { ErrorBox, LoadFailed, Loading, StatusText } from "./ui.tsx";
 
 /** 中継の状態から、スマホの登録を始められないときの理由（D-148）。始められれば null */
 export function relayBlocker(relay: RelayView | undefined | null): string | null {
@@ -85,18 +86,23 @@ export function RelayPanel({ res }: { readonly res: Resource<RelayResponse | nul
           </code>
         </dd>
         <dt>登録</dt>
-        <dd>{relay.registered ? "済み" : "まだ"}</dd>
+        <dd>
+          <StatusText
+            status={
+              relay.registered ? { label: "済み", tone: "ok" } : { label: "まだ", tone: "wait" }
+            }
+          />
+        </dd>
         <dt>接続</dt>
         <dd>
-          {relay.connected ? (
-            <>
-              <span aria-hidden="true">● </span>つながっています
-            </>
-          ) : (
-            <>
-              <span aria-hidden="true">✕ </span>つながっていません
-            </>
-          )}
+          {/* D-200：点と言葉（記号は使わない） */}
+          <StatusText
+            status={
+              relay.connected
+                ? { label: "つながっています", tone: "ok" }
+                : { label: "つながっていません", tone: "bad" }
+            }
+          />
         </dd>
         {relay.hook_url !== null && (
           <>
@@ -111,13 +117,13 @@ export function RelayPanel({ res }: { readonly res: Resource<RelayResponse | nul
       </dl>
       {registered && relay.registered && (
         <p className="notice notice-ok" role="status">
-          <span aria-hidden="true">✓ </span>
+          <Icon name="check" className="notice-icon" />
           中継に会社を登録しました。上の「スマホを登録する」で、スマホを登録できます。
         </p>
       )}
       {relay.registered && !relay.connected && (
         <p className="notice notice-warn">
-          <span aria-hidden="true">⚠ </span>
+          <Icon name="alert" className="notice-icon" />
           中継につながっていません。つながるまで、スマホの登録・スマホからの承認・GitHub の Webhook
           は届きません（PC がインターネットにつながっているか、中継の URL
           が合っているかを確かめてください）。

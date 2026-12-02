@@ -11,6 +11,7 @@
 import type { AuditEntryView, AuditVerifyResponse } from "@aicoop/shared/api";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
+import { Icon } from "../components/icons.tsx";
 import { SafeText } from "../components/text.tsx";
 import { ErrorBox, LoadFailed, Loading, TimeText } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
@@ -86,7 +87,7 @@ export function VerifyAudit() {
       {result?.ok === true && (
         <div className="notice notice-ok" role="status" aria-label="確かめた結果">
           <p>
-            <span aria-hidden="true">✓ </span>
+            <Icon name="check" className="notice-icon" />
             つながっています（{result.count.toLocaleString("ja-JP")}件
             {result.first_seq !== null && result.last_seq !== null
               ? `、seq ${result.first_seq}〜${result.last_seq}`
@@ -104,7 +105,7 @@ export function VerifyAudit() {
       {result?.ok === false && (
         <div className="notice notice-error" role="alert" aria-label="確かめた結果">
           <p>
-            <span aria-hidden="true">✕ </span>
+            <Icon name="alert" className="notice-icon" />
             <strong>監査ログのつながりが壊れています。</strong>最初に切れている行は seq {result.seq}
             です（これより後ろの記録は信用できません）。
           </p>

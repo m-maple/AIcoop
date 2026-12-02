@@ -2,15 +2,24 @@
  * 5.8 の4 (6) 端末：一覧・取り消し（確かめてから。T-12）・「この端末」の印。
  * PC のブラウザでは、スマホの登録（QR コード）・このPCのパスキーの登録・中継の状態と登録もする
  * （5.16 の6、D-145〜D-148）。スマホ（中継から開いたもの）には出さない（D-149）。
+ * D-201・D-203：スマホの登録をいちばん上に置き（サイドバーのいちばん上から1回で来られる）、端末は行の一覧にする。
  */
 import type { DeviceView, RelayResponse } from "@aicoop/shared/api";
 import { useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
+import { Icon } from "../components/icons.tsx";
 import { PairingPanel } from "../components/PairingPanel.tsx";
 import { RelayPanel, relayBlocker } from "../components/RelayPanel.tsx";
 import { SafeText } from "../components/text.tsx";
-import { ErrorBox, LoadFailed, Loading, StaleNote, TimeText } from "../components/ui.tsx";
+import {
+  ErrorBox,
+  LoadFailed,
+  Loading,
+  StaleNote,
+  StatusText,
+  TimeText,
+} from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
 import { type Resource, toFailure, useResource } from "../lib/resource.ts";
 import { revealedString } from "../lib/visible.ts";
@@ -51,69 +60,77 @@ export function DevicesScreen() {
   return (
     <>
       <h1>端末</h1>
-      <p>
+      <p className="lead">
         承認アプリを使える端末（パスキー）です。なくした端末・使わない端末は取り消してください。
       </p>
       {pc && <PhonePairing relay={relay} onActivated={() => void res.reload()} />}
-      <StaleNote since={res.staleSince} />
-      {error !== null && <ErrorBox error={error} title="取り消せませんでした" />}
-      {res.data === undefined ? (
-        res.error !== undefined ? (
-          <LoadFailed error={res.error} what="端末の一覧" />
+      <section aria-labelledby="devices-heading" className="section">
+        <h2 id="devices-heading">登録した端末</h2>
+        <StaleNote since={res.staleSince} />
+        {error !== null && <ErrorBox error={error} title="取り消せませんでした" />}
+        {res.data === undefined ? (
+          res.error !== undefined ? (
+            <LoadFailed error={res.error} what="端末の一覧" />
+          ) : (
+            <Loading what="端末の一覧" />
+          )
         ) : (
-          <Loading what="端末の一覧" />
-        )
-      ) : (
-        <ul className="device-list" aria-label="端末の一覧">
-          {res.data.devices.map((d) => {
-            const name = revealedString(d.name);
-            return (
-              <li
-                key={d.id}
-                className={d.revoked_at !== null ? "device-item device-revoked" : "device-item"}
-              >
-                <p className="device-head">
-                  <strong>
-                    <SafeText text={d.name} />
-                  </strong>{" "}
-                  <span className="muted small">
-                    （{d.kind === "pc" ? "PC" : "スマホ"}・{d.id}）
-                  </span>
-                  {d.id === me && (
-                    <span className="badge tone-active">
-                      <span aria-hidden="true">● </span>この端末
+          <ul className="rows" aria-label="端末の一覧">
+            {res.data.devices.map((d) => {
+              const name = revealedString(d.name);
+              const revoked = d.revoked_at !== null;
+              return (
+                <li key={d.id} className={revoked ? "is-revoked" : undefined}>
+                  <div className="row">
+                    <span className="row-kind">
+                      <StatusText
+                        status={
+                          revoked
+                            ? { label: "取り消し済み", tone: "muted" }
+                            : d.id === me
+                              ? { label: "この端末", tone: "ok" }
+                              : { label: "使える", tone: "wait" }
+                        }
+                      />
                     </span>
-                  )}
-                </p>
-                <p className="small">
-                  登録 <TimeText iso={d.created_at} />
-                  {d.revoked_at !== null && (
-                    <>
-                      {" "}
-                      — <span aria-hidden="true">✕ </span>取り消し済み（
-                      <TimeText iso={d.revoked_at} />）
-                    </>
-                  )}
-                </p>
-                {d.revoked_at === null && (
-                  <button
-                    type="button"
-                    className="button-reject button-small"
-                    disabled={busy || !app.reachable}
-                    onClick={() => setTarget(d)}
-                  >
-                    「{name}」を取り消す…
-                  </button>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
+                    <span className="row-main">
+                      <span className="row-title">
+                        <SafeText text={d.name} />
+                      </span>
+                      <span className="row-sub">
+                        {d.kind === "pc" ? "PC" : "スマホ"}・<span className="mono">{d.id}</span>
+                        ・登録 <TimeText iso={d.created_at} />
+                        {d.revoked_at !== null && (
+                          <>
+                            ・取り消し <TimeText iso={d.revoked_at} />
+                          </>
+                        )}
+                      </span>
+                    </span>
+                    <span className="row-end">
+                      {!revoked && (
+                        <button
+                          type="button"
+                          className="button-small button-quiet quiet-danger"
+                          disabled={busy || !app.reachable}
+                          onClick={() => setTarget(d)}
+                        >
+                          「{name}」を取り消す…
+                        </button>
+                      )}
+                    </span>
+                    <span />
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
 
       {pc ? (
         <>
-          <section className="card" aria-labelledby="local-pair-heading">
+          <section className="section" aria-labelledby="local-pair-heading">
             <h2 id="local-pair-heading">このPCのブラウザを登録する</h2>
             <PairingPanel kind="local" onActivated={() => void res.reload()}>
               <p>
@@ -123,7 +140,7 @@ export function DevicesScreen() {
               </p>
             </PairingPanel>
           </section>
-          <section className="card" aria-labelledby="relay-heading">
+          <section className="section" aria-labelledby="relay-heading">
             <h2 id="relay-heading">中継</h2>
             <RelayPanel res={relay} />
           </section>
@@ -149,7 +166,7 @@ export function DevicesScreen() {
           </p>
           {target.id === me && (
             <p className="notice notice-warn">
-              <span aria-hidden="true">⚠ </span>
+              <Icon name="alert" className="notice-icon" />
               この端末です。取り消すと、すぐにログアウトします。
             </p>
           )}
@@ -170,7 +187,7 @@ function PhonePairing({
   const blocker = relayBlocker(relay.data?.relay);
   const disconnected = relay.data?.relay.registered === true && !relay.data.relay.connected;
   return (
-    <section className="card" aria-labelledby="phone-pair-heading">
+    <section className="section section-first" aria-labelledby="phone-pair-heading">
       <h2 id="phone-pair-heading">スマホを登録する</h2>
       <PairingPanel
         kind="relay"
@@ -178,7 +195,7 @@ function PhonePairing({
         blocked={
           blocker === null ? null : (
             <p className="notice notice-warn" role="note">
-              <span aria-hidden="true">⚠ </span>
+              <Icon name="alert" className="notice-icon" />
               {blocker}
             </p>
           )
@@ -190,7 +207,7 @@ function PhonePairing({
         </p>
         {disconnected && (
           <p className="notice notice-warn" role="note">
-            <span aria-hidden="true">⚠ </span>
+            <Icon name="alert" className="notice-icon" />
             いま中継につながっていません。つながるまで、スマホの登録は進みません。
           </p>
         )}

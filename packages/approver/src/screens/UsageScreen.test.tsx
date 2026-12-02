@@ -7,13 +7,14 @@ import { renderApp } from "../testing/render.tsx";
 const PENDING = { "GET /holds": ok({ holds: [] }), "GET /grants": ok({ grants: [] }) };
 
 describe("5.8 の4 (4) 利用枠（5.4.6 の4：状態・再開予定時刻・使用率は取れたときだけ）", () => {
-  test("状態（記号と文）・枠の種類・再開予定時刻・使用率", async () => {
+  test("状態（点と言葉。D-200）・枠の種類・再開予定時刻・使用率", async () => {
     renderApp({
       hash: "#/usage",
       routes: { ...PENDING, "GET /usage": ok({ usage: USAGE }), "GET /status": ok(status()) },
     });
-    expect(await screen.findByText("残り少ない")).toBeTruthy();
-    expect(screen.getByText("▲")).toBeTruthy();
+    const state = await screen.findByText("残り少ない");
+    expect(state.closest(".status")?.querySelector(".status-dot")).not.toBeNull();
+    expect(screen.getByRole("main").textContent).not.toMatch(/[▲■✓]/u);
     expect(screen.getByText("5時間の枠")).toBeTruthy();
     expect(screen.getByText(/2時間後/)).toBeTruthy();
     expect(screen.getByText("83%")).toBeTruthy();

@@ -17,13 +17,14 @@ const comfy = (over: Record<string, unknown> = {}) => ({
 });
 
 describe("5.8 の4 (7)・5.12 の2：ホストの道具の画面", () => {
-  test("状態（記号と文）を出し、止まっていれば「起動する」で POST /host-tools/comfyui/start", async () => {
+  test("状態（点と言葉。D-200）を出し、止まっていれば「起動する」で POST /host-tools/comfyui/start", async () => {
     const { api } = renderApp({
       hash: "#/host-tools",
       routes: { ...PENDING, "GET /status": ok(status({ host_tools: [comfy()] as never })) },
     });
     const list = await screen.findByRole("list", { name: "ホストの道具の一覧" });
-    expect(list.textContent).toContain("− 止まっている");
+    expect(list.textContent).toContain("止まっている");
+    expect(list.textContent).not.toContain("−");
     expect(list.textContent).toContain("ComfyUI");
     api.on("POST /host-tools/comfyui/start", {
       status: 202,
@@ -57,7 +58,9 @@ describe("5.8 の4 (7)・5.12 の2：ホストの道具の画面", () => {
       },
     });
     const list = await screen.findByRole("list", { name: "ホストの道具の一覧" });
-    expect(list.textContent).toContain("✓ 動いている");
+    expect(list.textContent).toContain("動いている");
+    expect(list.querySelector(".status.tone-ok .status-dot")).not.toBeNull();
+    expect(list.textContent).not.toMatch(/[✓✕▶◷−]/u);
     expect(list.textContent).toContain("社員 ceo");
     api.on("POST /host-tools/comfyui/stop", ok({ tool: comfy() }));
     fireEvent.click(within(list).getByRole("button", { name: "止める" }));
@@ -87,7 +90,8 @@ describe("5.8 の4 (7)・5.12 の2：ホストの道具の画面", () => {
       },
     });
     const list = await screen.findByRole("list", { name: "ホストの道具の一覧" });
-    expect(list.textContent).toContain("✕ 起動前の確認に通らなかった");
+    expect(list.textContent).toContain("起動前の確認に通らなかった");
+    expect(list.querySelector(".status.tone-bad .status-dot")).not.toBeNull();
     expect(list.textContent).toContain("ComfyUI-Manager");
     expect(within(list).getByRole("button", { name: "起動する" })).toBeTruthy();
   });
@@ -119,7 +123,8 @@ describe("5.8 の4 (7)・5.12 の2：ホストの道具の画面", () => {
       expect(within(list).queryByRole("button", { name: "起動する" })).toBeNull();
       expect(within(list).queryByRole("button", { name: "止める" })).toBeNull();
       if (s === "refused") {
-        expect(list.textContent).toContain("✕ 使う前の確かめに通らなかった");
+        expect(list.textContent).toContain("使う前の確かめに通らなかった");
+        expect(list.querySelector(".status.tone-bad")).not.toBeNull();
         expect(list.textContent).not.toContain("起動前の確認");
       }
       unmount();

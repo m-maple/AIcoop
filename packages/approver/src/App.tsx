@@ -409,7 +409,7 @@ function Shell({
         ) : route.name === "pair" ? (
           <PairScreen code={route.code} relay={route.relay} />
         ) : route.name === "settings" ? (
-          <SettingsScreen />
+          <SettingsScreen {...(route.file !== undefined && { file: route.file })} />
         ) : (
           <RepairScreen repair={repair} />
         )}
@@ -575,10 +575,11 @@ function Header({ signedIn }: { signedIn: boolean }) {
       {signedIn && (
         <div className="header-session">
           {app.session !== null ? (
-            <span className="muted small">
+            // D-203：押すと端末の画面（スマホの登録・この端末の取り消し）
+            <a className="quiet header-device" href="#/devices" title="端末とスマホの登録">
               ログイン中：
               <strong>{app.session.device?.name ?? "この PC（パスキーなし）"}</strong>
-            </span>
+            </a>
           ) : (
             <span className="muted small">ログインを確かめられていません</span>
           )}
@@ -731,7 +732,7 @@ function RoutedScreen({ route }: { route: Route }) {
     case "memory-member":
       return <MemoryMemberScreen key={route.member} member={route.member} />;
     case "org":
-      return <OrgScreen />;
+      return <OrgScreen {...(route.hire !== undefined && { hire: route.hire })} />;
     case "org-proposal":
       return <OrgProposalScreen key={route.id} id={route.id} />;
     case "ceo":
@@ -747,7 +748,7 @@ function RoutedScreen({ route }: { route: Route }) {
     case "setup":
       return <SetupScreen />;
     case "settings":
-      return <SettingsScreen />;
+      return <SettingsScreen {...(route.file !== undefined && { file: route.file })} />;
     case "secrets":
       return <SecretsScreen />;
     case "pair":

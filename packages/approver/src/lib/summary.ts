@@ -7,7 +7,8 @@
 import { revealedString } from "./visible.ts";
 
 export type SummaryValue =
-  | { readonly type: "text"; readonly text: string }
+  /** `risky`：制限のない許可など、強い注意の文（D-200。画面は注意の線のアイコンとオレンジで出す） */
+  | { readonly type: "text"; readonly text: string; readonly risky?: boolean }
   | { readonly type: "list"; readonly items: readonly string[] }
   | { readonly type: "json"; readonly text: string }
   | { readonly type: "empty" };
@@ -67,7 +68,8 @@ function paramsValue(value: unknown): SummaryValue | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const entries = Object.entries(value as Record<string, unknown>);
   if (entries.length === 0) {
-    return { type: "text", text: "⚠ 制限なし（この操作のすべてに効く）" };
+    // D-200：記号は付けない。注意の項目として、画面が線のアイコンとオレンジで出す
+    return { type: "text", text: "制限なし（この操作のすべてに効く）", risky: true };
   }
   if (!entries.every(([, v]) => Array.isArray(v) && v.every((x) => typeof x === "string"))) {
     return null;

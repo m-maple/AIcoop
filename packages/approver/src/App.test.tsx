@@ -108,4 +108,11 @@ describe("承認アプリの外枠（5.8）", () => {
     expect(screen.getByText("その道はありません")).toBeTruthy();
     expect(NOW).toBeGreaterThan(0);
   });
+
+  test("D-203：上の帯の「ログイン中」を押すと、端末の画面（スマホを登録する）", async () => {
+    renderApp({ routes: PENDING });
+    const link = await screen.findByRole("link", { name: /ログイン中：/ });
+    expect(link.getAttribute("href")).toBe("#/devices");
+    expect(link.textContent).toContain("自宅のPC（Edge）");
+  });
 });

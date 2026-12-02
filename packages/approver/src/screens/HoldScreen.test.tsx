@@ -3,7 +3,16 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import { canonicalJson, sha256Base64Url, sha256Hex } from "../lib/canonical.ts";
 import { createFakeApi, type FakeApi, type FakeRequest, fail, ok } from "../testing/fake-api.ts";
-import { COMPANY_ID, iso, MAIL_HOLD, MERGE_HOLD, MIN, NOW } from "../testing/fixtures.ts";
+import {
+  COMPANY_ID,
+  holdView,
+  iso,
+  MAIL_HOLD,
+  MERGE_HOLD,
+  MIN,
+  NOW,
+  PUSH_GRANT,
+} from "../testing/fixtures.ts";
 import { renderApp } from "../testing/render.tsx";
 import { type FakeWebAuthn, installFakeWebAuthn } from "../testing/webauthn.ts";
 
@@ -127,7 +136,10 @@ describe("5.8 の4 (2) 承認待ちの詳細：要約・部長のコメント・
     const heading = await screen.findByRole("heading", { level: 2, name: "要約：メール" });
     const first = heading.closest("section")?.querySelector(".summary-row");
     expect(first?.textContent).toContain("制御サーバーからの注意");
-    expect(first?.textContent).toContain("⚠ 本文は HTML です");
+    expect(first?.textContent).toContain("本文は HTML です");
+    // D-200：記号ではなく、注意の線のアイコン
+    expect(first?.textContent).not.toContain("⚠");
+    expect(first?.querySelector(".icon-alert")).not.toBeNull();
     expect(first?.querySelector("[role='note']")).not.toBeNull();
   });
 
@@ -422,5 +434,43 @@ describe("5.8 の3 承認の署名：/approvals/intent → navigator.credentials
     held.release();
     expect(await screen.findByText("承認しました。")).toBeTruthy();
     expect(api.count("POST /approvals/intent")).toBe(1);
+  });
+});
+
+describe("D-203：決めたあとは、一覧へ戻らずに次の判断待ちへ", () => {
+  function setupMany(holds: readonly HoldDetailView[], grants = [PUSH_GRANT]) {
+    installFakeWebAuthn();
+    const api = createFakeApi({
+      "GET /holds": ok({ holds: holds.map(holdView) }),
+      "GET /grants": ok({ grants }),
+      [`GET /holds/${MERGE_HOLD.id}`]: ok({ hold: MERGE_HOLD }),
+    });
+    api.on("POST /approvals/intent", (req) => makeIntent(req, MERGE_HOLD));
+    api.on("POST /approvals/assert", approvalOk("approve", "approved"));
+    renderApp({ api, hash: `#/pending/hold/${MERGE_HOLD.id}` });
+    return api;
+  }
+
+  test("承認したら「次の判断待ち」（期限が近い順の次のもの）を出す。いま決めたものは数えない", async () => {
+    setupMany([MERGE_HOLD, MAIL_HOLD]);
+    // 決める前は出さない
+    await approveButton();
+    expect(screen.queryByRole("link", { name: /次の判断待ち/ })).toBeNull();
+    fireEvent.click(await approveButton());
+    await confirm(/パスキーで署名して承認する/);
+    expect(await screen.findByText("承認しました。")).toBeTruthy();
+    const next = await screen.findByRole("link", { name: /次の判断待ち/ });
+    expect(next.getAttribute("href")).toBe(`#/pending/hold/${MAIL_HOLD.id}`);
+    expect(next.closest(".decide")?.textContent).toContain("あと 2件");
+  });
+
+  test("ほかに判断待ちがなければ、そう言ってホームへの道を出す", async () => {
+    setupMany([MERGE_HOLD], []);
+    fireEvent.click(await approveButton());
+    await confirm(/パスキーで署名して承認する/);
+    expect(await screen.findByText("承認しました。")).toBeTruthy();
+    expect(await screen.findByText(/判断待ちは、もうありません/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "ホームへ" }).getAttribute("href")).toBe("#/home");
+    expect(screen.queryByRole("link", { name: /次の判断待ち/ })).toBeNull();
   });
 });

@@ -8,8 +8,10 @@
 import type { ToolDefinitionView } from "@aicoop/shared/api";
 import { useState } from "react";
 import { ApprovalPanel, type Decidable } from "../components/ApprovalPanel.tsx";
+import { Icon } from "../components/icons.tsx";
+import { NextPending } from "../components/NextPending.tsx";
 import { SafeText, Untrusted } from "../components/text.tsx";
-import { LoadFailed, Loading, StaleNote, TimeText } from "../components/ui.tsx";
+import { BackLink, LoadFailed, Loading, StaleNote, TimeText } from "../components/ui.tsx";
 import { usePending } from "../lib/pending.tsx";
 
 const STATUS_TEXT: Readonly<Record<string, string>> = {
@@ -63,11 +65,7 @@ export function ToolPinScreen({ id }: { readonly id: string }) {
   const pending = usePending();
   const res = pending.toolPins;
   const [decidedHere, setDecidedHere] = useState<string | null>(null);
-  const back = (
-    <p>
-      <a href="#/pending">← 承認待ちの一覧へ</a>
-    </p>
-  );
+  const back = <BackLink href="#/pending">承認待ちの一覧へ</BackLink>;
 
   if (res.data === undefined) {
     return (
@@ -114,7 +112,7 @@ export function ToolPinScreen({ id }: { readonly id: string }) {
       <h1>道具の説明が変わった：{pin.server_id}</h1>
       <StaleNote since={res.staleSince} />
       <p className="notice notice-warn">
-        <span aria-hidden="true">⚠ </span>
+        <Icon name="alert" className="notice-icon" />
         上流のMCPサーバー <strong>{pin.server_id}</strong> の道具{" "}
         <span className="mono">{pin.tool_name}</span>{" "}
         の説明文か入力の形が、前に記録したものから変わりました。 承認するまで、AI
@@ -154,6 +152,7 @@ export function ToolPinScreen({ id }: { readonly id: string }) {
           </p>
         }
         statusText={(s) => STATUS_TEXT[s] ?? s}
+        afterDone={<NextPending current={pin.id} />}
         onSettled={(response) => {
           setDecidedHere(response?.subject_status ?? null);
           void res.reload();

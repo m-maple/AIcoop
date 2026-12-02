@@ -9,6 +9,7 @@
  */
 import { type FormEvent, useEffect, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
+import { Icon } from "../components/icons.tsx";
 import { ErrorBox } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
 import { PasskeyFailure, passkeyMessage } from "../lib/passkeys.ts";
@@ -101,7 +102,7 @@ export function PairScreen({
       <>
         <h1>このスマホを登録しました</h1>
         <p className="notice notice-info" role="status">
-          <span aria-hidden="true">✓ </span>
+          <Icon name="check" className="notice-icon" />
           PC で登録が確かめられました。
         </p>
         <p>
@@ -130,7 +131,7 @@ export function PairScreen({
             ）を押してください。押すと、この画面が進みます。
           </p>
           <p className="notice notice-warn">
-            <span aria-hidden="true">⚠ </span>
+            <Icon name="alert" className="notice-icon" />
             数字が違うときは「違う（取り消す）」（ターミナルでは <kbd>n</kbd>）
             を押してください（中継かほかの誰かが、入れ替わろうとしているかもしれません）。
           </p>
@@ -162,7 +163,7 @@ export function PairScreen({
             ）を押してください。
           </p>
           <p className="notice notice-warn">
-            <span aria-hidden="true">⚠ </span>
+            <Icon name="alert" className="notice-icon" />
             数字が違うときは「いいえ」（ターミナルでは <kbd>n</kbd>
             ）を押してください（ほかの誰かが登録しようとしているかもしれません）。
           </p>
@@ -185,7 +186,7 @@ export function PairScreen({
       </p>
       {!supported && (
         <p className="notice notice-error" role="note">
-          <span aria-hidden="true">✕ </span>
+          <Icon name="alert" className="notice-icon" />
           このブラウザはパスキー（WebAuthn）に対応していません。最新の Chrome・Edge・Safari・Firefox
           で開いてください。
         </p>
@@ -223,7 +224,7 @@ export function PairScreen({
       {problem?.kind === "api" && <ErrorBox error={problem.error} title="登録できませんでした" />}
       {problem?.kind === "text" && (
         <p className="notice notice-error" role="alert">
-          <span aria-hidden="true">✕ </span>
+          <Icon name="alert" className="notice-icon" />
           {problem.message}
         </p>
       )}

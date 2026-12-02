@@ -16,6 +16,7 @@ import {
   type OrgTriggerView,
 } from "@aicoop/shared/api";
 import { useEffect, useState } from "react";
+import { Icon } from "../components/icons.tsx";
 import { SafeText } from "../components/text.tsx";
 import {
   commonVariables,
@@ -230,7 +231,8 @@ function CronPreview({
   if (!result.ok) {
     return (
       <p className="small" role="status">
-        <span aria-hidden="true">✕ </span>この式は読めません：
+        <Icon name="alert" className="notice-icon" />
+        この式は読めません：
         <SafeText text={result.error} />
       </p>
     );
@@ -450,7 +452,7 @@ export function TriggerForm(
         <>
           {!org.catalog.relay_configured && (
             <p className="notice notice-warn">
-              <span aria-hidden="true">⚠ </span>
+              <Icon name="alert" className="notice-icon" />
               中継（aicoop.yaml の relay.url）がないので、GitHub のトリガーは動きません。
             </p>
           )}
