@@ -164,6 +164,7 @@ export function toTicketView(t: Ticket): TicketView {
     direct: t.direct,
     requested_member: t.requestedMember,
     requested_thread: t.requestedThread,
+    ceo_routed: t.ceoRouted,
     created_at: t.createdAt,
     done_at: t.doneAt,
   };
