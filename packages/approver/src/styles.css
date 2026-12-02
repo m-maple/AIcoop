@@ -2967,6 +2967,23 @@ main:not(.main-chat) .mentions {
   gap: 4px;
 }
 
+/* 新しい会話（5.8 の10の6、D-188）：スマホでは押したときだけ開く */
+.new-chat-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.phone-new-chat .form {
+  max-width: none;
+}
+
+/* 社員の名前と役職が長くても、相手の選ぶ欄で画面の幅をはみ出さない（狭い PC の画面とスマホ） */
+.form.new-chat-form select {
+  width: 100%;
+  min-width: 0;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

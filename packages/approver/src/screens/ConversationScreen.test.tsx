@@ -1,4 +1,8 @@
-import type { ConversationAssignmentView, ConversationMessageView } from "@aicoop/shared/api";
+import {
+  type ConversationAssignmentView,
+  type ConversationMessageView,
+  toDirectoryBrief,
+} from "@aicoop/shared/api";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
 import type { RelayClient } from "../lib/relay.ts";
@@ -202,7 +206,7 @@ describe("5.8 の10・D-100：PC の形（3列）", () => {
     await within(chat).findByText("1");
     expect(within(nav).queryByRole("link", { name: "組織" })).toBeNull();
     expect(screen.queryByRole("complementary", { name: "サイドバー" })).toBeNull();
-    // D-157：相手の一覧（社員ごとの許可を含む）は中継から 404 なので読まない
+    // D-188：相手の一覧は、会話の一覧で「新しい会話」を開くまで読まない
     expect(api.count("GET /conversations/directory")).toBe(0);
   });
 });
@@ -220,7 +224,7 @@ function phoneRelay(api: FakeApi): RelayClient {
 }
 
 describe("5.8 の11の10・D-157〜D-162：スマホ（中継）の会話", () => {
-  test("会話の一覧は開くだけ。新しい会話・選ぶ欄・選んだ会話を消すは出さない", async () => {
+  test("会話の一覧から開ける。選ぶ欄・選んだ会話を消すは出さず、「新しい会話」を押すまで相手の一覧を読まない（D-188）", async () => {
     const api = base({
       "GET /conversations": ok({
         conversations: [conversation({ unread: true, active_turns: 1 })],
@@ -231,10 +235,77 @@ describe("5.8 の11の10・D-157〜D-162：スマホ（中継）の会話", () =
     expect(link.getAttribute("href")).toBe(`#/chat/${V}`);
     expect(within(link).getByText(/未読/)).toBeTruthy();
     expect(within(link).getByText(/動いているターン 1/)).toBeTruthy();
-    expect(screen.queryByRole("heading", { name: "新しい会話" })).toBeNull();
+    expect(screen.getByRole("button", { name: "新しい会話" })).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: "話す相手" })).toBeNull();
     expect(screen.queryByRole("checkbox")).toBeNull();
     expect(screen.queryByRole("button", { name: /選んだ会話を消す/ })).toBeNull();
-    expect(screen.getByText(/新しい会話を始める・会話を消すのは、PC の承認アプリ/)).toBeTruthy();
+    expect(screen.getByText(/会話を消すのは、PC の承認アプリでできます/)).toBeTruthy();
+    expect(api.count("GET /conversations/directory")).toBe(0);
+  });
+
+  test("D-188：「新しい会話」で相手の一覧（最小限の形）を読み、相手を選んで題を付けて作り、その会話の画面を開く", async () => {
+    const created = conversation({ id: ROOM, title: "スマホからの相談" });
+    const api = base({
+      "GET /conversations/directory": ok(toDirectoryBrief(DIRECTORY)),
+      "POST /conversations": { status: 201, body: { conversation: created } },
+    });
+    renderApp({ api, relay: phoneRelay(api), hash: "#/chat" });
+    fireEvent.click(await screen.findByRole("button", { name: "新しい会話" }));
+    const form = await screen.findByRole("region", { name: "新しい会話" });
+    const select = within(form).getByRole("combobox", { name: "話す相手" });
+    await waitFor(() =>
+      expect(within(select).getByRole("option", { name: "CEO AI（CEO・CEO）" })).toBeTruthy(),
+    );
+    // 部屋にできる部署だけを部屋として出し、動かせない社員にはそう書く
+    expect(within(select).getByRole("option", { name: "開発部の部屋" })).toBeTruthy();
+    expect(within(select).queryByRole("option", { name: "役員室の部屋" })).toBeNull();
+    expect(
+      within(select).getByRole("option", { name: /開発部長AI（部長・役員室） ・いま動かせません/ }),
+    ).toBeTruthy();
+    expect(api.count("GET /conversations/directory")).toBe(1);
+    fireEvent.change(select, { target: { value: "member:ceo" } });
+    fireEvent.change(within(form).getByRole("textbox", { name: /題/ }), {
+      target: { value: "スマホからの相談" },
+    });
+    fireEvent.click(within(form).getByRole("button", { name: "会話を作る" }));
+    await waitFor(() => expect(window.location.hash).toBe(`#/chat/${ROOM}`));
+    expect(api.calls.find((c) => c.method === "POST" && c.path === "/conversations")?.body).toEqual(
+      { kind: "direct", member: "ceo", title: "スマホからの相談" },
+    );
+  });
+
+  test("D-188：スマホの「新しい会話」で、相手を選ばない・作れなかったときは理由を出して一覧に残る。「やめる」で閉じる", async () => {
+    const api = base({
+      "GET /conversations/directory": ok(toDirectoryBrief(DIRECTORY)),
+      "POST /conversations": fail(422, "unknown_member", "社員「mgr-dev」はいま動かせません"),
+    });
+    renderApp({ api, relay: phoneRelay(api), hash: "#/chat" });
+    fireEvent.click(await screen.findByRole("button", { name: "新しい会話" }));
+    const form = await screen.findByRole("region", { name: "新しい会話" });
+    fireEvent.click(within(form).getByRole("button", { name: "会話を作る" }));
+    expect(await within(form).findByText("話す相手を選んでください")).toBeTruthy();
+    expect(api.count("POST /conversations")).toBe(0);
+    const select = within(form).getByRole("combobox", { name: "話す相手" });
+    await waitFor(() =>
+      expect(within(select).getByRole("option", { name: /開発部長AI/ })).toBeTruthy(),
+    );
+    fireEvent.change(select, { target: { value: "member:mgr-dev" } });
+    fireEvent.click(within(form).getByRole("button", { name: "会話を作る" }));
+    expect(await within(form).findByText(/いま動かせません/, { selector: "p" })).toBeTruthy();
+    expect(window.location.hash).toBe("#/chat");
+    fireEvent.click(within(form).getByRole("button", { name: "やめる" }));
+    expect(screen.queryByRole("region", { name: "新しい会話" })).toBeNull();
+    expect(screen.getByRole("button", { name: "新しい会話" })).toBeTruthy();
+  });
+
+  test("D-188：スマホで相手の一覧を読めなければ、そう出す（作れない）", async () => {
+    const api = base({
+      "GET /conversations/directory": fail(404, "not_found", "その道はありません"),
+    });
+    renderApp({ api, relay: phoneRelay(api), hash: "#/chat" });
+    fireEvent.click(await screen.findByRole("button", { name: "新しい会話" }));
+    const form = await screen.findByRole("region", { name: "新しい会話" });
+    expect(await within(form).findByText(/会話の相手を読めませんでした/)).toBeTruthy();
   });
 
   test("会話の画面は取りに行き（updates）でつなぎ、届いた返事の文を出す。この会話を消す・新しい会話は出さない", async () => {
