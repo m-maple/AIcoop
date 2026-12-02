@@ -22,12 +22,13 @@ import {
   changeTitle,
   effectiveParamsText,
   fieldLabel,
+  fieldValueText,
   isRiskyPermission,
   PROPOSAL_STATUS_LABELS,
   proposalApprovalSummary,
   proposalStatusAt,
   TAG_LABELS,
-  valueText,
+  weakensField,
 } from "../lib/org.ts";
 import { useNow } from "../lib/polling.ts";
 import { hrefOf } from "../lib/router.ts";
@@ -79,10 +80,17 @@ function ChangeItem({ item }: { readonly item: OrgChangeSummaryItem }) {
               <tr key={f.key}>
                 <th scope="row">{fieldLabel(f.key)}</th>
                 <td>
-                  <SafeText text={valueText(f.before)} />
+                  <SafeText text={fieldValueText(f.key, f.before)} />
                 </td>
                 <td>
-                  <SafeText text={valueText(f.after)} />
+                  {weakensField(f) ? (
+                    <strong>
+                      <span aria-hidden="true">⚠ </span>
+                      <SafeText text={fieldValueText(f.key, f.after)} />
+                    </strong>
+                  ) : (
+                    <SafeText text={fieldValueText(f.key, f.after)} />
+                  )}
                 </td>
               </tr>
             ))}

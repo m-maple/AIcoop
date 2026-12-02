@@ -81,20 +81,20 @@ function load(texts: Texts, prompts: Record<string, string>): ConfigResult {
   });
 }
 
-function base(): {
+function base(texts: Texts = TEXTS): {
   config: CompanyConfig;
   warnings: readonly import("../config-issue.ts").ConfigIssue[];
 } {
-  const r = load(TEXTS, PROMPTS);
+  const r = load(texts, PROMPTS);
   if (!r.ok) throw new Error(JSON.stringify(r.issues, null, 2));
   return { config: r.config, warnings: r.warnings };
 }
 
 /** 変更を重ねた設定（daemon の流れと同じ：ファイルを作り直して、検証し直す） */
-function overlay(changes: readonly OrgChange[]) {
-  const before = base();
-  const writes = renderOrgChanges(before.config, TEXTS as never, changes);
-  const texts: Texts = { ...TEXTS };
+function overlay(changes: readonly OrgChange[], start: Texts = TEXTS) {
+  const before = base(start);
+  const writes = renderOrgChanges(before.config, start as never, changes);
+  const texts: Texts = { ...start };
   const prompts: Record<string, string> = { ...PROMPTS };
   for (const [path, content] of writes) {
     if (path.startsWith("prompts/")) {
@@ -466,8 +466,8 @@ describe("5.15 の1：組織図", () => {
   });
 });
 
-function summaryOf(changes: OrgChange[]) {
-  const { before, after, writes } = overlay(changes);
+function summaryOf(changes: OrgChange[], start: Texts = TEXTS) {
+  const { before, after, writes } = overlay(changes, start);
   if (!after.ok) throw new Error(JSON.stringify(after.issues));
   const summary = summarizeOrgChanges({
     before: before.config,
@@ -863,5 +863,177 @@ describe("D-172：社員ID「rm」では雇えない（拒否側）", () => {
     ]);
     expect(parsed.ok).toBe(false);
     if (!parsed.ok) expect(parsed.errors.join(" ")).toContain("「rm」は使えません");
+  });
+});
+
+describe("D-182〜D-184：部署の「必ず部長を通す」（require_review）を組織の変更で変える", () => {
+  /** dev は「必ず部長を通す」（部長 mgr-dev がいる）、qa は部長のいない部署で「必ず部長を通す」 */
+  const REVIEWED = {
+    ...TEXTS,
+    "groups.yaml": TEXTS["groups.yaml"]
+      .replace(
+        '    intake_member: "dev-a"\n',
+        '    intake_member: "dev-a"\n    require_review: true\n',
+      )
+      .replace(
+        "  executives:\n",
+        '  qa:\n    name: "検査部"\n    require_review: true # 部長はまだいない\n    ceiling: []\n  executives:\n',
+      ),
+  };
+
+  it("D-182：group_update の require_review は真偽値だけを読む（拒否側：文字列は読まない）", () => {
+    expect(parseOrgChanges([{ type: "group_update", group: "dev", require_review: true }]).ok).toBe(
+      true,
+    );
+    const bad = parseOrgChanges([{ type: "group_update", group: "dev", require_review: "yes" }]);
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) expect(bad.errors.join(" ")).toContain("require_review");
+  });
+
+  it("D-182：オンにすると groups.yaml の dev に require_review: true だけを足し、ほかの行は変えない", () => {
+    const changes: OrgChange[] = [{ type: "group_update", group: "dev", require_review: true }];
+    expect(scope(changes, "owner")).toEqual([]);
+    expect(scope(changes, "ceo")).toEqual([]);
+    const { writes, after } = overlay(changes);
+    if (!after.ok) throw new Error(JSON.stringify(after.issues));
+    expect(after.config.groups.dev?.require_review).toBe(true);
+    const groups = writes.get("groups.yaml") ?? "";
+    expect(groups.replace("    require_review: true\n", "")).toBe(TEXTS["groups.yaml"]);
+  });
+
+  it("D-182：オフにすると、その行の値だけを false に書き換え、行のコメントは残す", () => {
+    const { writes, after } = overlay(
+      [{ type: "group_update", group: "qa", require_review: false }],
+      REVIEWED,
+    );
+    if (!after.ok) throw new Error(JSON.stringify(after.issues));
+    expect(after.config.groups.qa?.require_review).toBe(false);
+    expect(after.config.groups.dev?.require_review).toBe(true);
+    expect(writes.get("groups.yaml")).toBe(
+      REVIEWED["groups.yaml"].replace(
+        "require_review: true # 部長はまだいない",
+        "require_review: false # 部長はまだいない",
+      ),
+    );
+  });
+
+  it("D-183：CEO の部署を作る案に require_review を書ける", () => {
+    const changes: OrgChange[] = [
+      { type: "group_create", group: "sales", name: "営業部", require_review: true },
+    ];
+    expect(scope(changes, "ceo")).toEqual([]);
+    const { writes, after } = overlay(changes);
+    if (!after.ok) throw new Error(JSON.stringify(after.issues));
+    expect(after.config.groups.sales?.require_review).toBe(true);
+    expect(parse(writes.get("groups.yaml") ?? "").groups.sales.require_review).toBe(true);
+  });
+
+  it("D-182：作る部署で require_review を書かなければ、groups.yaml にも書かない（既定の false）", () => {
+    const { writes, after } = overlay([{ type: "group_create", group: "sales", name: "営業部" }]);
+    if (!after.ok) throw new Error(JSON.stringify(after.issues));
+    expect(after.config.groups.sales?.require_review).toBe(false);
+    expect(writes.get("groups.yaml")).not.toContain("require_review");
+  });
+
+  const protectedCases: Array<[string, OrgActor, unknown, RegExp]> = [
+    [
+      "CEO の提案で ceo の部署を変える",
+      "ceo",
+      [{ type: "group_update", group: "ceo", require_review: true }],
+      /CEO の提案では変えられません/,
+    ],
+    [
+      "CEO の提案で役員室を変える",
+      "ceo",
+      [{ type: "group_update", group: "executives", require_review: true }],
+      /CEO の提案では変えられません/,
+    ],
+    [
+      "オーナーのフォームで ceo の部署を変える",
+      "owner",
+      [{ type: "group_update", group: "ceo", require_review: true }],
+      /変えられるのは name だけ/,
+    ],
+    [
+      "オーナーのフォームで役員室を変える",
+      "owner",
+      [{ type: "group_update", group: "executives", require_review: false }],
+      /require_review は変えられません/,
+    ],
+    [
+      "CEO の提案で役員室を作る",
+      "ceo",
+      [{ type: "group_create", group: "executives", name: "x", require_review: true }],
+      /作れません/,
+    ],
+  ];
+  for (const [name, actor, changes, message] of protectedCases) {
+    it(`拒否：${name}（ceo・executives の require_review は変えられない）`, () => {
+      expect(scope(changes, actor).join(" ")).toMatch(message);
+    });
+  }
+
+  it("D-182：要約の変える項目に require_review の前後が出る。オンにする向きは ⚠ にしない（D-184）", () => {
+    const { summary } = summaryOf([{ type: "group_update", group: "dev", require_review: true }]);
+    expect(summary.changes[0]?.fields).toEqual([
+      { key: "require_review", before: false, after: true },
+    ]);
+    expect(summary.alerts).toEqual([]);
+  });
+
+  it("D-184：やめる向き（オン → オフ）は、要約の alerts に ⚠ で出す", () => {
+    const { summary } = summaryOf(
+      [{ type: "group_update", group: "dev", require_review: false }],
+      REVIEWED,
+    );
+    expect(summary.changes[0]?.fields).toEqual([
+      { key: "require_review", before: true, after: false },
+    ]);
+    expect(summary.alerts).toEqual([
+      "⚠ 部署「dev」の「必ず部長を通す」をやめます。ほかの部署から社員・スレッドを指定した依頼は、部長が見ずに、その社員へ直接届きます",
+    ]);
+  });
+
+  it("D-184：部長のいない部署でやめるときは、もともと直接受けていることを添える", () => {
+    const { summary } = summaryOf(
+      [{ type: "group_update", group: "qa", require_review: false }],
+      REVIEWED,
+    );
+    expect(summary.alerts).toHaveLength(1);
+    expect(summary.alerts[0]).toContain("部署「qa」の「必ず部長を通す」をやめます");
+    expect(summary.alerts[0]).toContain("いまは担当の部長がいないので、もともと直接受けています");
+  });
+
+  it("D-184：作る部署は、require_review を書いても書かなくても ⚠ にしない", () => {
+    const off = summaryOf([{ type: "group_create", group: "sales", name: "営業部" }]).summary;
+    expect(off.alerts).toEqual([]);
+    expect(off.changes[0]?.fields).toContainEqual({
+      key: "require_review",
+      before: null,
+      after: false,
+    });
+    const on = summaryOf([
+      { type: "group_create", group: "sales", name: "営業部", require_review: true },
+    ]).summary;
+    expect(on.alerts).toEqual([]);
+  });
+
+  it("D-182・D-183：組織図（CEO の get_org も同じもの）の部署に require_review が出る", () => {
+    const { config, warnings } = base(REVIEWED);
+    const view = buildOrgView(config, {
+      warnings,
+      skills: [],
+      pendingProposals: 0,
+      now: new Date(),
+    });
+    expect(view.groups.find((g) => g.id === "dev")).toMatchObject({
+      require_review: true,
+      manager: "mgr-dev",
+    });
+    expect(view.groups.find((g) => g.id === "qa")).toMatchObject({
+      require_review: true,
+      manager: null,
+    });
+    expect(view.groups.find((g) => g.id === "ceo")?.require_review).toBe(false);
   });
 });

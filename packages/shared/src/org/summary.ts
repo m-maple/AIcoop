@@ -5,7 +5,8 @@
  * - 変更ごとに、変える項目の前後と、指示書・やり方の md の前後（全文）
  * - 社員ごとの有効な許可（5.2.4 の E(m)。一時権限は含めない）の前後：増える・変わる・減る操作
  * - ⚠ の文（`alerts`）：増える操作（制限のないもの・外へ送るものは強く）、制限がなくなる操作、
- *   上限・許可に足す制限のない項目、新しく出る W-002、中継のない github のトリガー（D-127 の6）
+ *   上限・許可に足す制限のない項目、新しく出る W-002、中継のない github のトリガー（D-127 の6）、
+ *   「必ず部長を通す」（require_review）をやめる部署（D-184）
  * - トリガーの変更（D-127）は、変える項目の前後。部長の `manages` の前後（D-128 の6）
  * - `image_rebuild`：箱のイメージを作り直す部署（D-133。なければ書かない）
  */
@@ -19,7 +20,12 @@ import type {
   OrgPermissionDelta,
 } from "../api-org.ts";
 import { canonicalJson } from "../canonical-json.ts";
-import { type CompanyConfig, effectivePermissionsFor, resolveMember } from "../config/company.ts";
+import {
+  type CompanyConfig,
+  effectivePermissionsFor,
+  managerOf,
+  resolveMember,
+} from "../config/company.ts";
 import type { ConfigIssue } from "../config-issue.ts";
 import type { EffectivePermission, PermissionItem } from "../permission.ts";
 import { memberPromptPath, rolePromptPath } from "./render.ts";
@@ -32,6 +38,7 @@ const GROUP_KEYS = [
   "packages",
   "intake_member",
   "can_request",
+  "require_review",
   "ceiling",
 ] as const;
 const ROLE_KEYS = ["name", "model", "max_turns", "allow", "tools", "skills"] as const;
@@ -197,6 +204,17 @@ export function summarizeOrgChanges(input: SummarizeOrgInput): OrgChangeSummary 
         alerts.push(`⚠ 役職「${c.role}」の許可（allow）に、制限のない ${op} が入ります`);
       }
     }
+  }
+  // D-184：「必ず部長を通す」をやめる向き（守りを弱める）は先に見せる
+  for (const c of changes) {
+    if (c.type !== "group_update") continue;
+    const was = Object.hasOwn(before.groups, c.group) ? before.groups[c.group] : undefined;
+    const now = Object.hasOwn(after.groups, c.group) ? after.groups[c.group] : undefined;
+    if (was?.require_review !== true || now?.require_review !== false) continue;
+    const noManager = managerOf(after, c.group) === undefined;
+    alerts.push(
+      `⚠ 部署「${c.group}」の「必ず部長を通す」をやめます。ほかの部署から社員・スレッドを指定した依頼は、部長が見ずに、その社員へ直接届きます${noManager ? "（いまは担当の部長がいないので、もともと直接受けています）" : ""}`,
+    );
   }
   const had = new Set(input.beforeWarnings.map(issueKey));
   const newWarnings = input.afterWarnings.filter((w) => !had.has(issueKey(w)));

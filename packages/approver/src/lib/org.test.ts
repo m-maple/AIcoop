@@ -4,6 +4,8 @@ import { orgProposal } from "../testing/fixtures.ts";
 import {
   changeTitle,
   effectiveParamsText,
+  fieldLabel,
+  fieldValueText,
   idProblem,
   instructionsProblem,
   isRiskyPermission,
@@ -156,5 +158,17 @@ describe("5.15 の7の4・D-118 の2：許可の欄", () => {
     expect(problems).toHaveLength(3);
     expect(problems.join("\n")).toContain("E-005");
     expect(items).toEqual([]);
+  });
+});
+
+describe("D-182：「必ず部長を通す」の前後の書き方", () => {
+  test("項目の名前は「必ず部長を通す」、値はオン・オフ（なければ「なし」）", () => {
+    expect(fieldLabel("require_review")).toBe("必ず部長を通す");
+    expect(fieldValueText("require_review", true)).toBe("オン");
+    expect(fieldValueText("require_review", false)).toBe("オフ");
+    expect(fieldValueText("require_review", null)).toBe("なし");
+    // ほかの項目は今までどおり
+    expect(fieldValueText("intake", true)).toBe("はい");
+    expect(fieldValueText("can_request", ["a", "b"])).toBe("a・b");
   });
 });

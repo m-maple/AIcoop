@@ -74,7 +74,7 @@ export function proposeOrgChangeTool(ctx: CeoToolsContext): GatewayTool {
   return {
     name: "propose_org_change",
     description:
-      "組織の提案を出します。社員の採用（hire）・解雇（fire）・異動や変更（update）と、部署（group_create・group_update）・役職（role_create・role_update）を作る・変える案です。オーナーが承認するまで、何も変わりません。承認・却下は、あとでタスクか会話で知らせます。部署・役職を消すこと、CEO・部長・役員室・人間の社員・トリガーは扱えません。",
+      "組織の提案を出します。社員の採用（hire）・解雇（fire）・異動や変更（update）と、部署（group_create・group_update）・役職（role_create・role_update）を作る・変える案です。部署の require_review（必ず部長を通す）も変えられます。オーナーが承認するまで、何も変わりません。承認・却下は、あとでタスクか会話で知らせます。部署・役職を消すこと、CEO・部長・役員室・人間の社員・トリガーは扱えません。",
     inputSchema: {
       type: "object",
       properties: {
@@ -88,7 +88,7 @@ export function proposeOrgChangeTool(ctx: CeoToolsContext): GatewayTool {
           minItems: 1,
           maxItems: 10,
           description:
-            "組織の変更。type ごとの項目：hire {member, name, group, role, instructions?, intake?}、fire {member}、update {member, name?, group?, role?, instructions?, intake?}、group_create {group, name, box?, memory_mib?, cpus?, packages?, intake_member?, can_request?, ceiling?}、group_update {group, …同じ項目}、role_create {role, name, instructions（やり方の md）, model?, max_turns?, allow?, tools?, skills?}、role_update {role, …同じ項目}",
+            "組織の変更。type ごとの項目：hire {member, name, group, role, instructions?, intake?}、fire {member}、update {member, name?, group?, role?, instructions?, intake?}、group_create {group, name, box?, memory_mib?, cpus?, packages?, intake_member?, can_request?, require_review?, ceiling?}、group_update {group, …同じ項目}、role_create {role, name, instructions（やり方の md）, model?, max_turns?, allow?, tools?, skills?}、role_update {role, …同じ項目}",
           items: {
             type: "object",
             properties: {
@@ -116,6 +116,11 @@ export function proposeOrgChangeTool(ctx: CeoToolsContext): GatewayTool {
               packages: { type: "array", items: { type: "string" } },
               intake_member: { type: "string" },
               can_request: { type: "array", items: { type: "string" } },
+              require_review: {
+                type: "boolean",
+                description:
+                  "必ず部長を通す（部署だけ）。true なら、ほかの部署が社員・スレッドを指定した依頼票も、部長が先にレビューする。false なら直接受ける。担当の部長がいない部署では効かない。true から false にする案は、オーナーに ⚠ で見せる",
+              },
               ceiling: { type: "array", items: PERMISSION_ITEM },
               model: { type: "string" },
               max_turns: { type: "integer" },
