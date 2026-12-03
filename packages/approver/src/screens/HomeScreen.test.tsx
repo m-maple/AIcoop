@@ -4,6 +4,7 @@ import { describe, expect, test } from "vitest";
 import type { BrowserNotifier } from "../lib/notify.ts";
 import { type FakeRequest, fail, memoryStorage, ok } from "../testing/fake-api.ts";
 import {
+  DIRECTORY,
   HOUR,
   holdView,
   id,
@@ -65,6 +66,9 @@ function routes(all: readonly TaskView[], over: { ready?: boolean; warnings?: nu
       }),
     ),
     "GET /setup": ok({ ready: over.ready ?? true, steps: [], others: [] }),
+    // 5.8 の13・D-208：会社の構造の図
+    "GET /conversations/directory": ok(DIRECTORY),
+    "GET /shutdown": ok({ wsl: false, wsl_distro: null }),
   };
 }
 

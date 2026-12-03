@@ -9,6 +9,7 @@ import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
 import { AskCeoButton, AskedForNote } from "../components/AskCeo.tsx";
 import { BackgroundPicker } from "../components/BackgroundPicker.tsx";
+import { OrgMap } from "../components/OrgMap.tsx";
 import { PushPanel } from "../components/PushPanel.tsx";
 import { Row } from "../components/Row.tsx";
 import { SafeText } from "../components/text.tsx";
@@ -368,6 +369,8 @@ export function HomeScreen() {
       <p className="lane-note">
         分け方：あなたの手が要るものを上の2つに、要らないものを下の3つに、自動で入れています。「確認した」はこの端末にだけ覚えます。
       </p>
+      {/* 5.8 の13・D-208：会社の構造の図（PC のブラウザだけ） */}
+      <OrgMap />
       {app.relay !== null ? <PushPanel /> : <NotificationPanel />}
     </div>
   );
