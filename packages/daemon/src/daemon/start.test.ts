@@ -60,7 +60,7 @@ describe("aicoop daemon の起動（startDaemon）", () => {
   });
 
   it("起動すると runtime/daemon.json（pid・ポート・起動時刻・home・版）を書き、127.0.0.1 で待ち受ける", async () => {
-    const t = await started();
+    const t = await started({ daemon: { processIdentity: () => null } });
     const paths = aicoopPaths(t.company.home);
     const info = JSON.parse(readFileSync(paths.daemonInfo, "utf8")) as DaemonInfo;
     expect(info).toEqual({
@@ -74,6 +74,21 @@ describe("aicoop daemon の起動（startDaemon）", () => {
     expect(t.daemon.port).toBeGreaterThan(0);
     const status = await t.api({ path: "/status" });
     expect(status.status).toBe(200);
+  });
+
+  it("D-207 の1：プロセスの印を読めれば、daemon.json の process_identity と鍵の2行目に書く。DaemonInfo・GET /status には出さない", async () => {
+    const identity = "linux:0f6d3c1e-2b9a-4c7e-9d51-6a8f0b2c4e7d:4321";
+    const t = await started({ daemon: { processIdentity: () => identity } });
+    const paths = aicoopPaths(t.company.home);
+    const written = JSON.parse(readFileSync(paths.daemonInfo, "utf8")) as Record<string, unknown>;
+    expect(written.process_identity).toBe(identity);
+    expect(readFileSync(join(paths.runtimeDir, "daemon.lock"), "utf8")).toBe(
+      `${process.pid}\n${identity}`,
+    );
+    expect(t.daemon.info).not.toHaveProperty("process_identity");
+    const status = await t.api({ path: "/status" });
+    expect(status.json.daemon).not.toHaveProperty("process_identity");
+    expect(JSON.stringify(status.json)).not.toContain(identity);
   });
 
   it("9.2：runtime/api_token にランダムなトークンを書く（Linux・macOS では 0600）。起動ごとに作り直す", async () => {
@@ -145,6 +160,74 @@ describe("aicoop daemon の起動（startDaemon）", () => {
     const t = await startTestDaemon({ existing });
     cleanups.push(() => t.daemon.stop());
     expect(t.daemon.info.pid).toBe(process.pid);
+  });
+
+  describe("pid の使い回し（8.6 の6、D-207）", () => {
+    const BEFORE = "linux:8c2e5a90-1d4f-4b3a-a6e7-3f9c0d1b2a58:1187";
+    const NOW = "linux:0f6d3c1e-2b9a-4c7e-9d51-6a8f0b2c4e7d:1187";
+
+    /** 前の起動の制御サーバーが残した daemon.json と鍵（pid はいまの自分と同じ） */
+    function leftovers(identity: string | null) {
+      const existing = newCompany();
+      const paths = aicoopPaths(existing.company.home);
+      mkdirSync(paths.runtimeDir, { recursive: true });
+      writeFileSync(
+        paths.daemonInfo,
+        JSON.stringify({
+          pid: process.pid,
+          port: 7070,
+          started_at: "2026-12-02T11:15:54.277Z",
+          home: existing.company.home,
+          version: "0.0.0",
+          ...(identity === null ? {} : { process_identity: identity }),
+        }),
+      );
+      writeFileSync(
+        join(paths.runtimeDir, "daemon.lock"),
+        identity === null ? String(process.pid) : `${process.pid}\n${identity}`,
+      );
+      return { existing, paths };
+    }
+
+    it("D-207 の2：WSL2 を起動し直して前と同じ pid になっても、印（boot_id・開始時刻）が違えば、残ったものを片付けて起動する", async () => {
+      const { existing, paths } = leftovers(BEFORE);
+      const t = await startTestDaemon({ existing, daemon: { processIdentity: () => NOW } });
+      cleanups.push(() => t.daemon.stop());
+      expect(t.daemon.info.pid).toBe(process.pid);
+      const written = JSON.parse(readFileSync(paths.daemonInfo, "utf8")) as Record<string, unknown>;
+      expect(written.process_identity).toBe(NOW);
+      expect(written.port).toBe(t.daemon.port);
+      expect((await t.api({ path: "/status" })).status).toBe(200);
+    });
+
+    it("拒否：D-207 の3：印が同じなら（同じプロセスの中の2つ目）、すでに動いているとして起動しない", async () => {
+      const t = await started({ daemon: { processIdentity: () => NOW } });
+      const error = await expectStartError(
+        startTestDaemon({
+          existing: { dir: t.dir, company: t.company },
+          daemon: { processIdentity: () => NOW },
+        }),
+      );
+      expect(error.code).toBe("already_running");
+      expect((await t.api({ path: "/status" })).status).toBe(200);
+    });
+
+    it("拒否：D-207 の3：前の版の daemon.json・鍵（印なし）で、その pid が動いていれば起動しない", async () => {
+      const { existing } = leftovers(null);
+      const error = await expectStartError(
+        startTestDaemon({ existing, daemon: { processIdentity: () => NOW } }),
+      );
+      expect(error.code).toBe("already_running");
+      expect(error.message).toContain(String(process.pid));
+    });
+
+    it("拒否：D-207 の3：いまの印を読めなければ、pid が動いている限り起動しない", async () => {
+      const { existing } = leftovers(BEFORE);
+      const error = await expectStartError(
+        startTestDaemon({ existing, daemon: { processIdentity: () => null } }),
+      );
+      expect(error.code).toBe("already_running");
+    });
   });
 
   it("拒否：ポートが使われていれば、分かりやすいエラー（port_in_use）で起動せず、あとに何も残さない", async () => {

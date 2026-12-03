@@ -4,7 +4,8 @@
  * 起動の順：
  * 1. 設定を読む。エラーがあれば修理モード（5.16 の3、D-68・D-135）：設定の画面・読み直す・止める・起動し直すだけを
  *    受け、5 で待ち受けたあとも 6 を動かさない。読み直しが通ったら（D-137）、3 の後始末からあとを動かし始める
- * 2. すでに同じ home で daemon が動いていれば起動しない（`runtime/daemon.json` の pid と `runtime/daemon.lock`）
+ * 2. すでに同じ home で daemon が動いていれば起動しない（`runtime/daemon.json` の pid と `runtime/daemon.lock`。
+ *    pid が動いていても、プロセスの印が違えば使い回された pid として片付ける。8.6 の6、D-207）
  * 3. ログ（11.5）と state.db を開く → 監査ログ `config.load`（5.10）→ 再起動の後始末（8.6）
  *    → 保存期間を過ぎた監査ログ・ログ・決まった保留のファイルを消す（5.10 の5、11.5、`holds/prune.ts`。
  *    このあと1日1回）
@@ -110,8 +111,11 @@ import { consumeRestartLogin, writeRestartLogin } from "./restart-login.ts";
 import {
   acquireDaemonLock,
   type DaemonLock,
-  isProcessAlive,
-  readDaemonInfo,
+  daemonInfoFileContent,
+  isRecordedProcessAlive,
+  type ProcessIdentityReader,
+  readDaemonRecord,
+  readProcessIdentity,
   writePrivateFile,
 } from "./runtime-files.ts";
 
@@ -155,6 +159,11 @@ export interface StartDaemonOptions {
   readonly startRun: StartRun;
   /** 箱の種類ごとのドライバー。既定は `{ vm: createGondolinDriver(), none: createHostDriver() }` */
   readonly drivers?: BoxDrivers;
+  /**
+   * pid のプロセスの印（二重起動の確かめで、使い回された pid を見分ける。8.6 の6、D-207）。
+   * 既定はこの PC の本物（Linux の boot_id と開始時刻。ほかの OS では null）。テストで差し替える
+   */
+  readonly processIdentity?: ProcessIdentityReader;
   /**
    * AI 社員専用の Claude のログイン（5.4.1、D-77・D-78・D-89）を見る場所。`aicoop daemon` は、`daemon.home` の
    * `claude/`（`defaultClaudeLoginHost`）を渡す。テストでは、偽のログインのファイルを置いた一時フォルダ
@@ -315,11 +324,16 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
   const basics: RepairBasics | null = loaded.ok ? null : readRepairBasics(home);
 
   // 2. 二重起動
-  const previous = readDaemonInfo(paths.daemonInfo);
-  if (previous !== null && isProcessAlive(previous.pid)) {
-    throw alreadyRunning(previous.pid, previous.port, paths.runtimeDir);
+  //    pid は使い回されるので、書いたときのプロセスの印も見る（8.6 の6、D-207）
+  const readIdentity = options.processIdentity ?? readProcessIdentity;
+  const previous = readDaemonRecord(paths.daemonInfo);
+  if (
+    previous !== null &&
+    isRecordedProcessAlive(previous.info.pid, previous.processIdentity, readIdentity)
+  ) {
+    throw alreadyRunning(previous.info.pid, previous.info.port, paths.runtimeDir);
   }
-  const acquired = acquireDaemonLock(lockPath);
+  const acquired = acquireDaemonLock(lockPath, readIdentity);
   if (!acquired.ok) throw alreadyRunning(acquired.pid, null, paths.runtimeDir);
   const lock: DaemonLock = acquired.lock;
 
@@ -1211,7 +1225,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       home,
       version: daemonVersion(),
     };
-    writePrivateFile(paths.daemonInfo, `${JSON.stringify(info, null, 2)}\n`);
+    writePrivateFile(paths.daemonInfo, daemonInfoFileContent(info, readIdentity(process.pid)));
     undo.push(() => rmSync(paths.daemonInfo, { force: true }));
 
     // 6. トリガー・順番待ち・中継・通知（修理モードでは動かさない。D-135 の4）
