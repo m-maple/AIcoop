@@ -27,6 +27,10 @@
   --warn: #8a5a12;
   --warn-bg: #f5efe4;
   --off: #b5b3ac;
+  /* 会社の構造の図（D-208）：青＝AI 社員、箱の枠と境目でない枠 */
+  --member: #2557c7;
+  --line-box: rgb(28 28 26 / 28%);
+  --line-soft: rgb(28 28 26 / 18%);
   /* 面 */
   --paper: #faf9f6;
   --surface: #ffffff;
@@ -86,6 +90,9 @@
     --warn: #e5bd7a;
     --warn-bg: rgb(229 189 122 / 12%);
     --off: #6b6963;
+    --member: #8fb2ff;
+    --line-box: rgb(255 255 255 / 30%);
+    --line-soft: rgb(255 255 255 / 18%);
     --paper: #161614;
     --surface: #23231f;
     --card: rgb(40 39 36 / 78%);
@@ -2183,6 +2190,168 @@ pre.data {
 .home-notify h2 {
   margin-top: 0;
   font-size: 14px;
+}
+
+/* 5.8 の13・D-208：ホームの会社の構造の図。実線の枠＝箱（隔ての境目）、点線の枠＝境目ではないまとまり */
+.org-map {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 28px;
+  box-shadow: inset 0 1px 0 var(--hairline);
+}
+
+.org-map-frame {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 14px 14px;
+  border: 1px dashed var(--line-soft);
+  border-radius: 12px;
+}
+
+.org-map-frame-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 10px;
+  margin: 0;
+}
+
+.org-map-frame-name {
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.org-map-frame-note,
+.org-map-lane-note {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.org-map-lanes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 18px;
+}
+
+.org-map-lane {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.org-map-lane h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.org-map-lane-note {
+  margin: 0;
+}
+
+.org-map-groups,
+.org-map-members {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.org-map-groups {
+  gap: 10px;
+}
+
+.org-map-members {
+  gap: 4px;
+}
+
+.org-map-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px dashed var(--line-soft);
+  border-radius: 10px;
+}
+
+.org-map-group.org-map-boxed {
+  border: 1px solid var(--line-box);
+}
+
+.org-map-group-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 8px;
+  margin: 0;
+}
+
+.org-map-group-name {
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.org-map-group-name a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.org-map-group-name a:hover {
+  text-decoration: underline;
+}
+
+.org-map-group-box {
+  color: var(--attention);
+  font-size: 12px;
+}
+
+.org-map-member {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 6px;
+  font-size: 13px;
+}
+
+.org-map-member-name {
+  color: var(--member);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  text-decoration: none;
+}
+
+.org-map-member-name:hover {
+  text-decoration: underline;
+}
+
+.org-map-member-role,
+.org-map-off,
+.org-map-empty {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.org-map-empty {
+  margin: 0;
+}
+
+.org-map-working {
+  color: var(--ok-text);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+@media (max-width: 480px) {
+  .org-map-frame {
+    padding: 10px 8px 10px;
+  }
 }
 
 @media (max-width: 720px) {
