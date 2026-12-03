@@ -170,6 +170,13 @@ describe("D-99：aicoop init の既定は CEO だけの会社", () => {
     expect(line).toContain("部署を作ったら");
   });
 
+  it("D-206：CEO に渡る雛形の指示（company.md と ceo.md）は、合わせて1000字以内", async () => {
+    await cli.run(["init"]);
+    const company = readFileSync(join(cli.home, "prompts", "company.md"), "utf8");
+    const ceo = readFileSync(join(cli.home, "prompts", "roles", "ceo.md"), "utf8");
+    expect([...company].length + [...ceo].length).toBeLessThanOrEqual(1000);
+  });
+
   it("D-183：雛形の ceo.md に、部署の require_review（必ず部長を通す）の考え方が書いてある", async () => {
     await cli.run(["init"]);
     const md = readFileSync(join(cli.home, "prompts", "roles", "ceo.md"), "utf8");
