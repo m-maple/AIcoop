@@ -2667,6 +2667,73 @@ pre.data {
   border-top: 1px solid var(--hairline);
 }
 
+/* D-209：表（縦の罫線なし、行の区切りの淡い線だけ。幅が足りなければ表の中だけ横に動かす） */
+.md-table {
+  margin: 8px 0;
+  overflow-x: auto;
+}
+
+.md-table table {
+  border-collapse: collapse;
+  font-size: 0.95em;
+}
+
+.md-table th,
+.md-table td {
+  padding: 6px 16px 6px 0;
+  border-bottom: 1px solid var(--hairline);
+  text-align: left;
+  vertical-align: top;
+}
+
+.md-table th:last-child,
+.md-table td:last-child {
+  padding-right: 0;
+}
+
+.md-table th {
+  color: var(--text-2);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.md-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+/* D-209：入れ子の箇条書き・チェックリスト（押せない印）・取り消し線・注の番号。
+   発言の一覧の中にあっても、返事のいちばん外の箇条書きを黒丸、入れ子を白丸にする */
+.md ul {
+  list-style: disc;
+}
+
+.md ul ul {
+  list-style: circle;
+}
+
+.md li > ul,
+.md li > ol {
+  margin: 2px 0;
+}
+
+.md li:has(> input[type="checkbox"]) {
+  list-style: none;
+}
+
+.md li > input[type="checkbox"] {
+  margin: 0 6px 0 -1.3em;
+  vertical-align: -1px;
+  accent-color: var(--ink);
+}
+
+.md del {
+  color: var(--muted);
+}
+
+.md sup {
+  font-size: 0.75em;
+}
+
 /* 動いているターン */
 .turns {
   display: flex;
