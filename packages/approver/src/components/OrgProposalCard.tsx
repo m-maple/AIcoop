@@ -8,6 +8,8 @@
  * - 指示書・やり方の md の全文は開け閉めで読む（はじめは閉じる）
  * - 承認・却下は `org_change` の今までの流れ（ApprovalPanel）。表示した要約 `{ proposal_id, reason, summary }`
  *   のハッシュを、署名・確定の前に payload と照らす
+ * - 承認を待つ案には、承認が要る理由（D-236 の3）を出す
+ * - 承認なしで効いた案（D-237）は「効いた（承認なし）」と同じ要約を出し、「元に戻す」（D-238。軽い確かめの窓）
  */
 import type {
   ApprovalAssertResponse,
@@ -17,28 +19,31 @@ import type {
   OrgProposalView,
 } from "@aicoop/shared/api";
 import { type ReactNode, useState } from "react";
+import type { ApiFailure } from "../api/client.ts";
 import { useApp } from "../lib/context.tsx";
-import { statusLabel } from "../lib/labels.ts";
 import {
+  canRevertProposal,
   changeTitle,
   effectiveParamsText,
   fieldLabel,
   fieldValueText,
   isRiskyPermission,
-  PROPOSAL_STATUS_LABELS,
   proposalApprovalSummary,
   proposalStatusAt,
+  proposalStatusLabel,
   TAG_LABELS,
   UNRESTRICTED_TEXT,
   weakensField,
 } from "../lib/org.ts";
 import { useNow } from "../lib/polling.ts";
+import { toFailure } from "../lib/resource.ts";
 import { hrefOf } from "../lib/router.ts";
 import { ApprovalPanel } from "./ApprovalPanel.tsx";
+import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { IssueList } from "./IssueList.tsx";
 import { Icon } from "./icons.tsx";
 import { SafeText, Untrusted } from "./text.tsx";
-import { DeadlineShort, RiskText, StatusText, TimeText, withoutMark } from "./ui.tsx";
+import { DeadlineShort, ErrorBox, RiskText, StatusText, TimeText, withoutMark } from "./ui.tsx";
 
 function Alerts({ alerts }: { readonly alerts: readonly string[] }) {
   if (alerts.length === 0) return null;
@@ -60,7 +65,21 @@ function Alerts({ alerts }: { readonly alerts: readonly string[] }) {
   );
 }
 
+/** 10.2・D-86：社員の記憶（ホーム）は部署をまたいで移るので、異動ではそれを見せる */
+function movesGroup(item: OrgChangeSummaryItem): boolean {
+  if (item.target_kind !== "member") return false;
+  const group = item.fields.find((f) => f.key === "group");
+  return (
+    group !== undefined &&
+    group.before !== null &&
+    group.after !== null &&
+    group.before !== group.after
+  );
+}
+
 function ChangeItem({ item }: { readonly item: OrgChangeSummaryItem }) {
+  // D-243：役職 ceo の Claude Code の道具は Web 検索だけなので、その可否で書く
+  const opts = { ceo: item.target_kind === "role" && item.target === "ceo" };
   return (
     <li className="org-change">
       <p className="org-change-title">
@@ -82,23 +101,30 @@ function ChangeItem({ item }: { readonly item: OrgChangeSummaryItem }) {
               <tr key={f.key}>
                 <th scope="row">{fieldLabel(f.key)}</th>
                 <td>
-                  <SafeText text={fieldValueText(f.key, f.before)} />
+                  <SafeText text={fieldValueText(f.key, f.before, opts)} />
                 </td>
                 <td>
                   {weakensField(f) ? (
                     <strong>
                       <RiskText>
-                        <SafeText text={fieldValueText(f.key, f.after)} />
+                        <SafeText text={fieldValueText(f.key, f.after, opts)} />
                       </RiskText>
                     </strong>
                   ) : (
-                    <SafeText text={fieldValueText(f.key, f.after)} />
+                    <SafeText text={fieldValueText(f.key, f.after, opts)} />
                   )}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
+      )}
+      {movesGroup(item) && (
+        <p className="small">
+          <SafeText
+            text={`${item.target} は、記憶を持ったまま移ります（前の部署で覚えたことを、新しい部署に持ち込みます）`}
+          />
+        </p>
       )}
       {item.instructions !== undefined && (
         <details className="org-instructions">
@@ -160,14 +186,18 @@ export function PermissionLine({ p }: { readonly p: OrgEffectivePermissionView }
 export function OrgSummaryView({
   summary,
   reason,
+  afterAlerts,
 }: {
   readonly summary: OrgChangeSummary;
   /** CEO の提案の理由（オーナーのフォームでは無い） */
   readonly reason?: string;
+  /** 先に確かめること（⚠）のすぐ後に出すもの（承認が要る理由。D-236 の3） */
+  readonly afterAlerts?: ReactNode;
 }) {
   return (
     <div className="org-summary">
       <Alerts alerts={summary.alerts} />
+      {afterAlerts}
       {summary.image_rebuild !== undefined && summary.image_rebuild.length > 0 && (
         <p className="notice notice-warn">
           <Icon name="alert" className="notice-icon" />
@@ -268,7 +298,116 @@ const RESULT_TEXT: Readonly<Record<string, string>> = {
     "あいだに設定が変わったので、何も書いていません（CEO に、もう一度案を出してもらってください）",
   expired: "期限が切れました。設定は変えていません",
   pending_owner: "まだ承認を待っています",
+  reverted: "あなたが元に戻しました（この案で書いたファイルを、書く前の中身に戻しました）",
 };
+/** 承認なしで効いた案（D-237・D-240 の1） */
+const AUTO_APPLIED_TEXT =
+  "部署の上限の中なので、あなたの承認なしで効きました（設定に書いて、読み直しました）。差分を見て、要らなければ元に戻せます。";
+/** 書いたファイルで戻らないもの（D-238 の5） */
+const NOT_RESTORED =
+  "解雇・異動で取り消したタスク、却下した保留と一時権限の申請、期限切れにした一時権限、消したセッション、効いていたあいだに社員がした仕事とその結果";
+
+/** 承認が要る理由（D-236 の3） */
+function ApprovalReasons({ reasons }: { readonly reasons: readonly string[] }) {
+  if (reasons.length === 0) return null;
+  return (
+    <div
+      className="notice notice-info org-approval-reasons"
+      role="note"
+      aria-label="承認が要る理由"
+    >
+      <p>
+        <Icon name="info" className="notice-icon" />
+        <strong>あなたの承認が要る理由</strong>
+      </p>
+      <ul>
+        {reasons.map((r, i) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: 並びは変わらない
+          <li key={i}>
+            <SafeText text={r} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/**
+ * 承認なしで効いた案を元に戻す（D-238）。D-110 と同じ軽い確かめの窓（署名なし・はじめのフォーカスは「やめる」）
+ */
+function RevertProposal({
+  proposal: p,
+  onReverted,
+}: {
+  readonly proposal: OrgProposalView;
+  readonly onReverted: (proposal: OrgProposalView) => void;
+}) {
+  const app = useApp();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ApiFailure | null>(null);
+  const confirm = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await app.api.revertOrgProposal(p.id);
+      setOpen(false);
+      onReverted(res.proposal);
+    } catch (e) {
+      setError(toFailure(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <p className="notice notice-ok">
+        <Icon name="check" className="notice-icon" />
+        {AUTO_APPLIED_TEXT}
+      </p>
+      <div className="actions">
+        <button type="button" onClick={() => setOpen(true)}>
+          元に戻す…
+        </button>
+      </div>
+      {open && (
+        <ConfirmDialog
+          title="この組織の提案を元に戻しますか？"
+          confirmLabel="元に戻す"
+          busy={busy}
+          onConfirm={() => void confirm()}
+          onCancel={() => {
+            setOpen(false);
+            setError(null);
+          }}
+        >
+          <p>
+            組織の提案 <span className="mono">{p.id}</span>{" "}
+            で書いた次のファイルを、書く前の中身に戻して読み直します。あいだにファイルが変わっていたら、何も書きません。
+          </p>
+          <ul>
+            {p.applied_paths.map((path) => (
+              <li key={path}>
+                <code>
+                  <SafeText text={path} />
+                </code>
+              </li>
+            ))}
+          </ul>
+          <p>
+            ファイルで戻らないもの：{NOT_RESTORED}
+            。解雇を戻すと、同じ社員が残っていた記憶とともに戻り、セッションは新しく始まります。
+          </p>
+          <p className="muted small">
+            会話から出た案なら、その会話に戻したことを書きます（CEO の返事は作りません。CEO
+            は次に組織を確かめたときに分かります）。もう一度効かせたいときは、CEO に頼んでください。
+          </p>
+          {error !== null && <ErrorBox error={error} title="元に戻せませんでした" />}
+        </ConfirmDialog>
+      )}
+    </>
+  );
+}
 
 export interface OrgProposalCardProps {
   readonly proposal: OrgProposalView;
@@ -281,13 +420,16 @@ export interface OrgProposalCardProps {
 }
 
 export function OrgProposalCard({
-  proposal: p,
+  proposal: given,
   onSettled,
   linkToDetail,
   afterDone,
 }: OrgProposalCardProps) {
   const app = useApp();
   const now = useNow(app.now);
+  // このカードで元に戻したら、親が読み直すまで、戻したあとの案を出す（D-238）
+  const [reverted, setReverted] = useState<OrgProposalView | null>(null);
+  const p = reverted !== null && reverted.id === given.id ? reverted : given;
   const status = proposalStatusAt(p, now);
   // このカードで決め始めたら、決まって状態が変わっても（SSE が先に届いても）決めた知らせを残す
   const [decidedHere, setDecidedHere] = useState(false);
@@ -297,7 +439,7 @@ export function OrgProposalCard({
       <header className="org-proposal-head">
         <h3>CEO の組織の提案</h3>
         <span className="org-proposal-count">変更 {p.summary.changes.length}件</span>
-        <StatusText status={statusLabel(PROPOSAL_STATUS_LABELS, status)} />
+        <StatusText status={proposalStatusLabel(p, status)} />
         {pending && (
           <span className="org-proposal-deadline">
             <DeadlineShort iso={p.expires_at} />
@@ -320,8 +462,20 @@ export function OrgProposalCard({
           </>
         )}
       </p>
-      <OrgSummaryView summary={p.summary} reason={p.reason} />
-      {pending || decidedHere ? (
+      <OrgSummaryView
+        summary={p.summary}
+        reason={p.reason}
+        afterAlerts={pending && <ApprovalReasons reasons={p.approval_reasons ?? []} />}
+      />
+      {canRevertProposal(p) && !decidedHere ? (
+        <RevertProposal
+          proposal={p}
+          onReverted={(view) => {
+            setReverted(view);
+            onSettled?.(null);
+          }}
+        />
+      ) : pending || decidedHere ? (
         <ApprovalPanel
           type="org_change"
           id={p.id}

@@ -45,8 +45,27 @@ describe("6.2 aicoop.yaml", () => {
       runtimes: { local_llm: "" },
       notifications: { desktop: true },
       approver: { local_passkey: false },
+      ceo: { org_changes: "auto_within_ceiling" },
     });
   });
+
+  it("6.2・D-239：ceo.org_changes は既定 auto_within_ceiling（部署の上限の中は承認なし）。approve にすると、すべての案をオーナーが承認する", () => {
+    expect(ok("aicoop.yaml", { company: COMPANY }).ceo.org_changes).toBe("auto_within_ceiling");
+    const c = ok("aicoop.yaml", { company: COMPANY, ceo: { org_changes: "approve" } });
+    expect(c.ceo.org_changes).toBe("approve");
+  });
+
+  it.each([
+    ["ceo.org_changes", { ceo: { org_changes: "auto" } }],
+    ["ceo.org_changes", { ceo: { org_changes: true } }],
+    ["ceo.org_changes", { ceo: { org_changes: "" } }],
+    ["ceo", { ceo: { orgChanges: "approve" } }],
+  ])(
+    "6.10 E-013・D-239：ceo の誤り（%s）は黙って無視しない（知らない値で承認なしに倒さない）",
+    (path, over) => {
+      expectE013("aicoop.yaml", { company: COMPANY, ...over }, path);
+    },
+  );
 
   it("5.8 の9・6.2・D-60：approver.local_passkey は既定 false（PC はパスキーなし）。true にすると PC でもパスキーが要る", () => {
     const c = ok("aicoop.yaml", { company: COMPANY, approver: { local_passkey: true } });
@@ -91,6 +110,7 @@ describe("6.2 aicoop.yaml", () => {
       runtimes: { local_llm: "" },
       notifications: { desktop: true },
       approver: { local_passkey: false },
+      ceo: { org_changes: "auto_within_ceiling" },
     });
     expect(c.daemon.home).toBe("~/.aicoop");
     expect(c.humans.intake_member).toBe("ceo");
@@ -316,7 +336,26 @@ describe("6.4 roles.yaml", () => {
       skills: [],
       plugins: [],
       can_request_humans: false,
+      // D-241：書かなければ、Claude Code の組み込みの道具は全部使える
+      claude_tools: {},
     });
+  });
+
+  it("6.4・D-241：claude_tools にまとまりごとの true・false を書ける（書いたものだけが残る）", () => {
+    const c = ok("roles.yaml", {
+      roles: { r: { name: "R", claude_tools: { web_search: false, agent: true } } },
+    });
+    expect(c.roles.r?.claude_tools).toEqual({ web_search: false, agent: true });
+  });
+
+  it.each([
+    ["roles.r.claude_tools", { web_serch: false }],
+    ["roles.r.claude_tools", { Bash: false }],
+    ["roles.r.claude_tools.bash", { bash: "false" }],
+    ["roles.r.claude_tools.read", { read: 0 }],
+    ["roles.r.claude_tools", ["web_search"]],
+  ])("6.10 E-013・D-241：claude_tools の形が違う（%s）", (path, claude_tools) => {
+    expectE013("roles.yaml", { roles: { r: { name: "R", claude_tools } } }, path);
   });
 
   it("6.4・D-218：plugins にプラグインの ID を書ける", () => {

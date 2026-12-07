@@ -4,6 +4,7 @@ import Database from "better-sqlite3";
 import { getTableConfig, type SQLiteTable } from "drizzle-orm/sqlite-core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type TempDir, tempDir } from "../testing/state-db.ts";
+import { MIGRATIONS } from "./migrations.ts";
 import { openStateDb, STATE_DB_VERSION } from "./open.ts";
 import * as schema from "./schema.ts";
 
@@ -177,7 +178,7 @@ const DESIGN_TABLES: Record<string, string[]> = {
     // 版9（D-123・D-124）
     "seen_message_id",
     "wake_paused_at",
-    // 版13（D-248：仕事のセッションから分けた会話の元）
+    // 版14（D-248：仕事のセッションから分けた会話の元）
     "source_thread",
     "source_task_id",
     "source_session_id",
@@ -228,6 +229,12 @@ const DESIGN_TABLES: Record<string, string[]> = {
     "expires_at",
     "decided_at",
     "decided_by",
+    // 版13（D-236〜D-238）
+    "approval",
+    "approval_reasons",
+    "applied_files",
+    "reverted_at",
+    "reverted_by",
   ],
   // 版12（5.18・D-196）
   group_backgrounds: [
@@ -363,6 +370,75 @@ describe("7.1・11.4：openStateDb", () => {
     expect(second.sqlite.prepare("SELECT nonce FROM used_nonces").all()).toEqual([{ nonce: "n1" }]);
     expect(second.sqlite.pragma("user_version", { simple: true })).toBe(STATE_DB_VERSION);
     second.close();
+  });
+
+  it("7.2・D-236 の版13：前からある組織の提案は、オーナーの承認で決めた案（approval = owner・理由なし・書いたファイルなし）になる", () => {
+    const path = join(dir.path, "state.db");
+    const raw = new Database(path);
+    for (const sql of MIGRATIONS.slice(0, 12)) raw.exec(sql);
+    raw.pragma("user_version = 12");
+    raw
+      .prepare(
+        `INSERT INTO org_proposals (id, task_id, run_id, thread, conversation_id, reason, changes, summary, status, created_at, expires_at, decided_at, decided_by)
+         VALUES ('o_1', 't_1', 'r_1', 'org-t_1', NULL, '理由', '[]', '{}', 'applied', '2026-12-01T00:00:00.000Z', '2026-12-02T00:00:00.000Z', '2026-12-01T01:00:00.000Z', 'owner:local')`,
+      )
+      .run();
+    raw.close();
+
+    const db = openStateDb(path);
+    expect(db.sqlite.pragma("user_version", { simple: true })).toBe(STATE_DB_VERSION);
+    expect(
+      db.sqlite
+        .prepare(
+          "SELECT approval, approval_reasons, applied_files, reverted_at, reverted_by FROM org_proposals",
+        )
+        .all(),
+    ).toEqual([
+      {
+        approval: "owner",
+        approval_reasons: "[]",
+        applied_files: null,
+        reverted_at: null,
+        reverted_by: null,
+      },
+    ]);
+    db.close();
+  });
+
+  it("7.2・D-248 の版14：版13 の state.db を開くと、前からある会話は分けていない会話（元の列がどれも NULL）になる", () => {
+    const path = join(dir.path, "state.db");
+    const raw = new Database(path);
+    for (const sql of MIGRATIONS.slice(0, 13)) raw.exec(sql);
+    raw.pragma("user_version = 13");
+    raw
+      .prepare(
+        `INSERT INTO conversations (id, kind, member_id, group_id, title, created_at, last_message_at)
+         VALUES ('c_1', 'direct', 'm_1', NULL, '会話', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')`,
+      )
+      .run();
+    raw.close();
+
+    const db = openStateDb(path);
+    expect(db.sqlite.pragma("user_version", { simple: true })).toBe(STATE_DB_VERSION);
+    expect(STATE_DB_VERSION).toBe(14);
+    expect(
+      db.sqlite
+        .prepare(
+          "SELECT id, source_thread, source_task_id, source_session_id, source_forked_at, source_group_id, source_role_id FROM conversations",
+        )
+        .all(),
+    ).toEqual([
+      {
+        id: "c_1",
+        source_thread: null,
+        source_task_id: null,
+        source_session_id: null,
+        source_forked_at: null,
+        source_group_id: null,
+        source_role_id: null,
+      },
+    ]);
+    db.close();
   });
 
   it("この aicoop より新しい版の state.db は開かない（中身に触らない）", () => {

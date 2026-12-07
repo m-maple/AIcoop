@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import type { OrgChange } from "../api-org.ts";
+import { ORG_LIMITS, type OrgChange } from "../api-org.ts";
 import type { CompanyConfig } from "../config/company.ts";
 import { type ConfigResult, validateConfig } from "../config/validate.ts";
 import { builtinServiceSources, COMPANY, HOME, USER_HOME } from "../testing/config-fixtures.ts";
@@ -871,6 +871,64 @@ describe("D-172：社員ID「rm」では雇えない（拒否側）", () => {
   });
 });
 
+describe("D-240 の9：許可項目の params の大きさの上限（拒否側）", () => {
+  const roleWith = (params: Record<string, string[]>) => [
+    { type: "role_update", role: "implementer", allow: [{ op: "github.repo.read", params }] },
+  ];
+  it.each<[string, Record<string, string[]>, RegExp]>([
+    [
+      `値が${ORG_LIMITS.paramValues + 1}個`,
+      { repo: Array.from({ length: ORG_LIMITS.paramValues + 1 }, (_, i) => `me/r${i}`) },
+      new RegExp(`${ORG_LIMITS.paramValues}個まで`),
+    ],
+    [
+      `値が${ORG_LIMITS.paramValueChars + 1}文字`,
+      { repo: [`me/${"a".repeat(ORG_LIMITS.paramValueChars - 2)}`] },
+      new RegExp(`${ORG_LIMITS.paramValueChars}文字まで`),
+    ],
+    ["値が空", { repo: [""] }, /空/],
+    [
+      `名前が${ORG_LIMITS.paramNames + 1}個`,
+      Object.fromEntries(
+        Array.from({ length: ORG_LIMITS.paramNames + 1 }, (_, i) => [`p${i}`, ["x"]]),
+      ),
+      new RegExp(`${ORG_LIMITS.paramNames}個まで`),
+    ],
+  ])("params の%s の案は読めない", (_label, params, message) => {
+    const parsed = parseOrgChanges(roleWith(params));
+    expect(parsed.ok).toBe(false);
+    if (!parsed.ok) expect(parsed.errors.join("\n")).toMatch(message);
+  });
+
+  it("上限ちょうどは読める", () => {
+    const parsed = parseOrgChanges(
+      roleWith({
+        repo: [
+          ...Array.from({ length: ORG_LIMITS.paramValues - 1 }, (_, i) => `me/r${i}`),
+          `me/${"a".repeat(ORG_LIMITS.paramValueChars - 3)}`,
+        ],
+      }),
+    );
+    expect(parsed.ok, JSON.stringify(parsed)).toBe(true);
+  });
+
+  it("部署の上限（ceiling）の params にも同じ上限がある", () => {
+    const parsed = parseOrgChanges([
+      {
+        type: "group_update",
+        group: "dev",
+        ceiling: [
+          {
+            op: "github.repo.read",
+            params: { repo: Array.from({ length: ORG_LIMITS.paramValues + 1 }, () => "me/*") },
+          },
+        ],
+      },
+    ]);
+    expect(parsed.ok).toBe(false);
+  });
+});
+
 describe("D-182〜D-184：部署の「必ず部長を通す」（require_review）を組織の変更で変える", () => {
   /** dev は「必ず部長を通す」（部長 mgr-dev がいる）、qa は部長のいない部署で「必ず部長を通す」 */
   const REVIEWED = {
@@ -1144,5 +1202,238 @@ describe("D-221：役職の plugins（オーナーのフォーム・CEO の提�
       { id: "draft", approved: false },
       { id: "review", approved: true },
     ]);
+  });
+});
+
+describe("D-244：役職の claude_tools（オーナーのフォーム・CEO の提案）", () => {
+  it("role_create・role_update で claude_tools を書け、roles.yaml のほかの行は変えない", () => {
+    const created = overlay([
+      {
+        type: "role_create",
+        role: "researcher",
+        name: "調査担当",
+        claude_tools: { bash: false, edit: false },
+        instructions: "調べる",
+      },
+    ]);
+    expect(created.after.ok).toBe(true);
+    expect(parse(created.writes.get("roles.yaml") ?? "").roles.researcher.claude_tools).toEqual({
+      bash: false,
+      edit: false,
+    });
+    if (created.after.ok) {
+      expect(created.after.config.roles.researcher?.claude_tools).toEqual({
+        bash: false,
+        edit: false,
+      });
+    }
+
+    const updated = overlay([
+      { type: "role_update", role: "implementer", claude_tools: { web_search: false } },
+    ]);
+    expect(updated.after.ok).toBe(true);
+    const roles = updated.writes.get("roles.yaml") ?? "";
+    expect(parse(roles).roles.implementer.claude_tools).toEqual({ web_search: false });
+    expect(roles).toContain('  manager:\n    name: "部長"\n    allow: []\n');
+  });
+
+  it("要約に、役職の claude_tools の前後が出る（外したまとまり）", () => {
+    const { summary } = summaryOf([
+      {
+        type: "role_update",
+        role: "implementer",
+        claude_tools: { web_search: false, bash: false },
+      },
+    ]);
+    expect(summary.changes[0]?.fields).toContainEqual({
+      key: "claude_tools",
+      before: {},
+      after: { web_search: false, bash: false },
+    });
+  });
+
+  it("CEO の提案でも、ふつうの役職の claude_tools を変えられる（オーナーの承認で効く）", () => {
+    expect(
+      scope([{ type: "role_update", role: "implementer", claude_tools: { web_search: false } }]),
+    ).toEqual([]);
+    expect(
+      scope([
+        {
+          type: "role_create",
+          role: "researcher",
+          name: "調査担当",
+          claude_tools: { web_fetch: false },
+          instructions: "調べる",
+        },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("オーナーのフォームは、消せない役職（ceo・manager）の claude_tools も変えられる（7 の5）", () => {
+    expect(
+      scope([{ type: "role_update", role: "ceo", claude_tools: { web_search: false } }], "owner"),
+    ).toEqual([]);
+    expect(
+      scope([{ type: "role_update", role: "manager", claude_tools: { bash: false } }], "owner"),
+    ).toEqual([]);
+    const { after } = overlay([
+      { type: "role_update", role: "ceo", claude_tools: { web_search: false } },
+    ]);
+    expect(after.ok).toBe(true);
+  });
+
+  it("拒否：CEO の提案では、消せない役職（ceo・manager）の claude_tools は変えられない", () => {
+    for (const role of ["ceo", "manager"]) {
+      expect(
+        scope([{ type: "role_update", role, claude_tools: { web_search: false } }]).join(""),
+      ).not.toBe("");
+    }
+  });
+
+  it("拒否：役職 ceo に bash などを付ける変更は、検証で通らない（E-013。D-243）", () => {
+    for (const group of ["bash", "read", "edit", "agent", "web_fetch"]) {
+      const { after } = overlay([
+        { type: "role_update", role: "ceo", claude_tools: { [group]: true } },
+      ]);
+      expect(after.ok, group).toBe(false);
+      if (!after.ok) {
+        expect(
+          after.issues.some((i) => i.code === "E-013" && (i.path ?? "").includes("claude_tools")),
+        ).toBe(true);
+      }
+    }
+  });
+
+  it("拒否：知らないまとまり・真偽値でない値・配列は、変更として読まない", () => {
+    for (const claude_tools of [
+      { websearch: false },
+      { WebSearch: false },
+      { web_search: "no" },
+      { web_search: 0 },
+      ["web_search"],
+      "web_search",
+    ]) {
+      const parsed = parseOrgChanges([{ type: "role_update", role: "implementer", claude_tools }]);
+      expect(parsed.ok, JSON.stringify(claude_tools)).toBe(false);
+    }
+  });
+
+  it("組織図の役職に claude_tools が出る（書いていなければ空）", () => {
+    const { config, warnings } = base({
+      ...TEXTS,
+      "roles.yaml": (TEXTS["roles.yaml"] ?? "").replace(
+        '    name: "実装担当"\n',
+        '    name: "実装担当"\n    claude_tools: { web_search: false }\n',
+      ),
+    });
+    const view = buildOrgView(config, {
+      warnings,
+      skills: [],
+      pendingProposals: 0,
+      now: new Date(),
+    });
+    expect(view.roles.find((r) => r.id === "implementer")?.claude_tools).toEqual({
+      web_search: false,
+    });
+    expect(view.roles.find((r) => r.id === "ceo")?.claude_tools).toEqual({});
+  });
+
+  /** 役職 implementer に claude_tools を書いた roles.yaml */
+  const withClaudeTools = (lines: string): typeof TEXTS => ({
+    ...TEXTS,
+    "roles.yaml": (TEXTS["roles.yaml"] ?? "").replace(
+      '    name: "実装担当"\n',
+      `    name: "実装担当"\n${lines}`,
+    ),
+  });
+
+  it("D-244：意味の変わらない true は roles.yaml に書かず、要約にも出さない（正規化）", () => {
+    const { summary, writes } = summaryOf([
+      {
+        type: "role_update",
+        role: "implementer",
+        claude_tools: { web_search: true, bash: false, read: true },
+      },
+    ]);
+    expect(parse(writes.get("roles.yaml") ?? "").roles.implementer.claude_tools).toEqual({
+      bash: false,
+    });
+    expect(summary.changes[0]?.fields).toContainEqual({
+      key: "claude_tools",
+      before: {},
+      after: { bash: false },
+    });
+
+    // 全部 true にするだけの変更：roles.yaml に claude_tools の行を足さない
+    const allOn = overlay([
+      { type: "role_update", role: "implementer", claude_tools: { web_search: true } },
+    ]);
+    expect(allOn.writes.get("roles.yaml") ?? TEXTS["roles.yaml"]).not.toContain("claude_tools");
+  });
+
+  it("D-244：手で書いた true と {} は同じ意味なので、要約に前後を出さない", () => {
+    const start = withClaudeTools("    claude_tools: { web_search: true }\n");
+    const { summary } = summaryOf(
+      [{ type: "role_update", role: "implementer", claude_tools: {} }],
+      start,
+    );
+    expect(summary.changes[0]?.fields.map((f) => f.key)).not.toContain("claude_tools");
+  });
+
+  it("D-244：{} に戻すと、claude_tools の行ごと消す（ブロックの形も1行の形も）。ほかの行は変えない", () => {
+    for (const lines of [
+      "    claude_tools: { web_search: false }\n",
+      "    claude_tools:\n      web_search: false\n      bash: false\n",
+    ]) {
+      const start = withClaudeTools(lines);
+      const { writes, after } = overlay(
+        [{ type: "role_update", role: "implementer", claude_tools: {} }],
+        start,
+      );
+      expect(after.ok).toBe(true);
+      const roles = writes.get("roles.yaml") ?? "";
+      expect(roles).not.toContain("claude_tools");
+      expect(roles).toBe(TEXTS["roles.yaml"]);
+    }
+  });
+
+  it("組織図の役職の claude_tools は、true を落とした形で出す", () => {
+    const { config, warnings } = base(
+      withClaudeTools("    claude_tools: { web_search: true, bash: false }\n"),
+    );
+    const view = buildOrgView(config, {
+      warnings,
+      skills: [],
+      pendingProposals: 0,
+      now: new Date(),
+    });
+    expect(view.roles.find((r) => r.id === "implementer")?.claude_tools).toEqual({
+      bash: false,
+    });
+  });
+
+  it("W-004（D-241 の6）：read だけを外す変更は、要約の新しい警告に出る", () => {
+    const { summary } = summaryOf([
+      { type: "role_update", role: "implementer", claude_tools: { read: false } },
+    ]);
+    expect(summary.new_warnings.map((w) => w.code)).toContain("W-004");
+  });
+
+  it("W-004（D-241 の6）：組織図では、その役職の社員の警告に出す（ほかの役職の社員には出さない）", () => {
+    const { config, warnings } = base(withClaudeTools("    claude_tools: { read: false }\n"));
+    expect(warnings.map((w) => w.code)).toContain("W-004");
+    const view = buildOrgView(config, {
+      warnings,
+      skills: [],
+      pendingProposals: 0,
+      now: new Date(),
+    });
+    const codes = (role: string) =>
+      view.members.filter((m) => m.role === role).flatMap((m) => m.warnings.map((w) => w.code));
+    expect(view.members.some((m) => m.role === "implementer")).toBe(true);
+    for (const m of view.members.filter((x) => x.role === "implementer")) {
+      expect(m.warnings.map((w) => w.code)).toContain("W-004");
+    }
+    expect(codes("ceo")).not.toContain("W-004");
   });
 });

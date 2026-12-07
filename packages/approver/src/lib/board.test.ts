@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { memoryStorage } from "../testing/fake-api.ts";
 import {
+  autoOrgProposal,
   grantView,
   HOUR,
   holdView,
@@ -69,6 +70,20 @@ describe("5.8 の7 ホームの分類", () => {
     expect(b.decide[1]?.kind).toBe("org_proposal");
     expect(b.attention).toBe(3);
     expect(b.decideCount).toBe(3);
+  });
+
+  test("D-240 の2：承認なしで効いた案・元に戻した案は、判断待ちにも件数にも入れない", () => {
+    const b = classifyBoard(
+      input({
+        orgProposals: [
+          autoOrgProposal(),
+          autoOrgProposal({ id: id("o", 6), status: "reverted", reverted_by: "owner:local" }),
+        ],
+      }),
+    );
+    expect(b.decide).toEqual([]);
+    expect(b.decideCount).toBe(0);
+    expect(b.attention).toBe(0);
   });
 
   test("D-119：判断待ちと対応待ちの件数を分けて持つ", () => {

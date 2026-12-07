@@ -5,20 +5,26 @@
  * - 部長とトリガーのフォームは OrgMoreForms.tsx（D-134）
  * - 消せない部署・役職（protected）は、変えられる項目だけのフォーム（5.15 の7の5、D-134 の3）
  */
-import type {
-  OrgCatalogView,
-  OrgChange,
-  OrgGroupView,
-  OrgMemberView,
-  OrgPermissionItem,
-  OrgResponse,
-  OrgRoleView,
+import {
+  CEO_CLAUDE_TOOL_GROUPS,
+  CLAUDE_TOOL_GROUPS,
+  CLAUDE_TOOL_LABELS,
+  type ClaudeToolGroup,
+  type ClaudeToolsConfig,
+  type OrgCatalogView,
+  type OrgChange,
+  type OrgGroupView,
+  type OrgMemberView,
+  type OrgPermissionItem,
+  type OrgResponse,
+  type OrgRoleView,
 } from "@aicoop/shared/api";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { Icon } from "../components/icons.tsx";
 import { SafeText } from "../components/text.tsx";
 import { RiskText } from "../components/ui.tsx";
 import {
+  claudeToolsFormOff,
   draftOf,
   draftUnrestricted,
   HOST_PARAM,
@@ -29,6 +35,7 @@ import {
   type PermissionDraft,
   permissionItems,
   TAG_LABELS,
+  toggleClaudeTool,
   UNRESTRICTED_TEXT,
 } from "../lib/org.ts";
 
@@ -58,9 +65,10 @@ const SPECIAL_ROLES = new Set(["ceo", "manager"]);
 
 /** 役職の tools に書ける組み込みの道具（D-225・D-230） */
 const BROWSER_TOOL = "browser";
+const IMAGE_TOOL = "generate_image";
 const TOOL_LABELS: Readonly<Record<string, string>> = {
   [BROWSER_TOOL]: "ブラウザを使う",
-  generate_image: "画像を作る（ComfyUI）",
+  [IMAGE_TOOL]: "画像を作る（ComfyUI）",
 };
 
 function Problems({ problems }: { readonly problems: readonly string[] }) {
@@ -783,8 +791,10 @@ export function RoleForm({
   onSubmit,
   onCancel,
 }: OrgFormProps & { readonly role: OrgRoleView | null }) {
-  /** 役職 ceo・manager：名前・モデル・ターン数・やり方の md だけ（5.15 の7の5） */
+  /** 役職 ceo・manager：名前・モデル・ターン数・やり方の md・Claude Code の道具だけ（5.15 の7の5、D-244 の2） */
   const nameOnly = r?.protected === true;
+  /** 役職 ceo：Claude Code の道具は Web 検索だけ（D-243） */
+  const isCeo = r?.id === "ceo";
   const [id, setId] = useState("");
   const [name, setName] = useState(r?.name ?? "");
   const [model, setModel] = useState(r?.model ?? "sonnet");
@@ -795,18 +805,24 @@ export function RoleForm({
   const [skills, setSkills] = useState<string[]>([...(r?.skills ?? [])]);
   // D-221：プラグイン（plugins.yaml）
   const [plugins, setPlugins] = useState<string[]>([...(r?.plugins ?? [])]);
+  // D-241・D-244：外した Claude Code の道具のまとまり（まとまりの順）。read を外していれば edit も外した形（D-241 の6）
+  const offBefore = claudeToolsFormOff(r?.claude_tools);
+  const [claudeOff, setClaudeOff] = useState<ClaudeToolGroup[]>(offBefore);
   const [problems, setProblems] = useState<string[]>([]);
-  // D-230：組み込みの道具（ブラウザ・画像）と、上流MCP の道具
-  const builtinTools = [BROWSER_TOOL, "generate_image"];
+  // D-230：MCP サーバーの道具（画像を作る道具と、上流・手元の MCP サーバーの道具）
   const toolChoices = [
-    ...builtinTools,
+    IMAGE_TOOL,
     ...org.catalog.upstream.map((u) => `${u}.*`),
     ...tools.filter(
-      (t) => !builtinTools.includes(t) && !org.catalog.upstream.some((u) => t === `${u}.*`),
+      (t) =>
+        t !== BROWSER_TOOL && t !== IMAGE_TOOL && !org.catalog.upstream.some((u) => t === `${u}.*`),
     ),
   ];
   const toggle = (list: string[], v: string, on: boolean) =>
     on ? [...list, v] : list.filter((x) => x !== v);
+  /** 外したまとまりだけを false で書く（全部使えるなら {}。D-244 の1） */
+  const claudeTools: ClaudeToolsConfig = Object.fromEntries(claudeOff.map((g) => [g, false]));
+  const claudeChanged = claudeOff.join(",") !== offBefore.join(",");
 
   const submit = () => {
     const p: string[] = [];
@@ -842,6 +858,7 @@ export function RoleForm({
         ...(tools.length > 0 ? { tools } : {}),
         ...(skills.length > 0 ? { skills } : {}),
         ...(plugins.length > 0 ? { plugins } : {}),
+        ...(claudeOff.length > 0 ? { claude_tools: claudeTools } : {}),
         instructions,
       });
       return;
@@ -853,6 +870,7 @@ export function RoleForm({
         ...(name.trim() !== r.name ? { name: name.trim() } : {}),
         ...(model.trim() !== r.model ? { model: model.trim() } : {}),
         ...(turns !== r.max_turns ? { max_turns: turns } : {}),
+        ...(claudeChanged ? { claude_tools: claudeTools } : {}),
         ...(instructions.trim() !== "" ? { instructions } : {}),
       };
       if (Object.keys(change).length <= 2) {
@@ -872,6 +890,7 @@ export function RoleForm({
       ...(tools.join(",") !== r.tools.join(",") ? { tools } : {}),
       ...(skills.join(",") !== r.skills.join(",") ? { skills } : {}),
       ...(plugins.join(",") !== r.plugins.join(",") ? { plugins } : {}),
+      ...(claudeChanged ? { claude_tools: claudeTools } : {}),
       ...(instructions.trim() !== "" ? { instructions } : {}),
     };
     if (Object.keys(change).length <= 2) {
@@ -914,11 +933,18 @@ export function RoleForm({
         <textarea rows={6} value={instructions} onChange={(e) => setInstructions(e.target.value)} />
       </label>
       {nameOnly ? (
-        <p className="muted small">
-          この役職（{r?.id}
-          ）は消せず、許可・道具・スキルは空のままです（名前・モデル・ターン数・やり方の md
-          だけを変えられます）。
-        </p>
+        <>
+          <p className="muted small">
+            この役職（{r?.id}
+            ）は消せず、許可・ブラウザ・MCP
+            サーバーの道具・スキル・プラグインは空のままです（名前・モデル・ターン数・やり方の
+            md・Claude Code の道具だけを変えられます）。
+          </p>
+          <fieldset>
+            <legend>道具</legend>
+            <ClaudeToolsField off={claudeOff} ceo={isCeo} onChange={setClaudeOff} />
+          </fieldset>
+        </>
       ) : (
         <>
           <PermissionEditor
@@ -927,26 +953,72 @@ export function RoleForm({
             catalog={org.catalog}
             onChange={setAllow}
           />
+          {/* D-244 の1：道具の欄を1か所にまとめる */}
           <fieldset>
-            <legend>道具（tools）</legend>
-            {toolChoices.map((t) => (
-              <label key={t} className="check">
+            <legend>道具</legend>
+            <ClaudeToolsField off={claudeOff} ceo={false} onChange={setClaudeOff} />
+            <fieldset>
+              <legend>ブラウザ</legend>
+              <label className="check">
                 <input
                   type="checkbox"
-                  checked={tools.includes(t)}
-                  onChange={(e) => setTools(toggle(tools, t, e.target.checked))}
+                  checked={tools.includes(BROWSER_TOOL)}
+                  onChange={(e) => setTools(toggle(tools, BROWSER_TOOL, e.target.checked))}
                 />
-                {TOOL_LABELS[t] !== undefined && <span>{TOOL_LABELS[t]}</span>}
-                <code>{t}</code>
+                <span>{TOOL_LABELS[BROWSER_TOOL]}</span>
+                <code>{BROWSER_TOOL}</code>
               </label>
-            ))}
-            {tools.includes(BROWSER_TOOL) && (
+              {tools.includes(BROWSER_TOOL) && (
+                <p className="muted small">
+                  ブラウザは箱の中で動き、通信は資格プロキシで判定されます。ページを読むには
+                  web.read、フォームを送るには
+                  web.send（送り先のホストを書く）も許可に要ります（5.19）。
+                </p>
+              )}
+            </fieldset>
+            <fieldset>
+              <legend>MCP サーバーの道具</legend>
+              {toolChoices.map((t) => (
+                <label key={t} className="check">
+                  <input
+                    type="checkbox"
+                    checked={tools.includes(t)}
+                    onChange={(e) => setTools(toggle(tools, t, e.target.checked))}
+                  />
+                  {TOOL_LABELS[t] !== undefined && <span>{TOOL_LABELS[t]}</span>}
+                  <code>{t}</code>
+                </label>
+              ))}
+            </fieldset>
+            <fieldset>
+              <legend>プラグイン</legend>
               <p className="muted small">
-                ブラウザは箱の中で動き、通信は資格プロキシで判定されます。ページを読むには
-                web.read、フォームを送るには
-                web.send（送り先のホストを書く）も許可に要ります（5.19）。
+                設定の画面の「MCP サーバーとプラグイン」で登録・承認したものから選びます。
               </p>
-            )}
+              {org.catalog.plugins.length === 0 && (
+                <p className="muted small">プラグインは登録されていません。</p>
+              )}
+              {[
+                ...org.catalog.plugins,
+                ...plugins
+                  .filter((id) => !org.catalog.plugins.some((p) => p.id === id))
+                  .map((id) => ({ id, approved: false })),
+              ].map((p) => (
+                <label key={p.id} className="check">
+                  <input
+                    type="checkbox"
+                    checked={plugins.includes(p.id)}
+                    onChange={(e) => setPlugins(toggle(plugins, p.id, e.target.checked))}
+                  />
+                  <code>{p.id}</code>
+                  {!p.approved && (
+                    <span className="muted small">
+                      （まだ承認していないので、付けても渡りません）
+                    </span>
+                  )}
+                </label>
+              ))}
+            </fieldset>
           </fieldset>
           <fieldset>
             <legend>スキル（skills/ のフォルダ）</legend>
@@ -962,37 +1034,66 @@ export function RoleForm({
               </label>
             ))}
           </fieldset>
-          <fieldset>
-            <legend>
-              プラグイン（設定の画面の「MCP サーバーとプラグイン」で登録・承認したもの）
-            </legend>
-            {org.catalog.plugins.length === 0 && (
-              <p className="muted small">プラグインは登録されていません。</p>
-            )}
-            {[
-              ...org.catalog.plugins,
-              ...plugins
-                .filter((id) => !org.catalog.plugins.some((p) => p.id === id))
-                .map((id) => ({ id, approved: false })),
-            ].map((p) => (
-              <label key={p.id} className="check">
-                <input
-                  type="checkbox"
-                  checked={plugins.includes(p.id)}
-                  onChange={(e) => setPlugins(toggle(plugins, p.id, e.target.checked))}
-                />
-                <code>{p.id}</code>
-                {!p.approved && (
-                  <span className="muted small">
-                    （まだ承認していないので、付けても渡りません）
-                  </span>
-                )}
-              </label>
-            ))}
-          </fieldset>
         </>
       )}
     </FormShell>
+  );
+}
+
+/**
+ * 役職の Claude Code の道具（D-241・D-244）。まとまりごとのチェックで、既定は全部オン。
+ * 役職 ceo は Web 検索だけを選べ、ほかは「CEO はいつも使えません」（D-243）
+ */
+function ClaudeToolsField({
+  off,
+  ceo,
+  onChange,
+}: {
+  readonly off: readonly ClaudeToolGroup[];
+  readonly ceo: boolean;
+  readonly onChange: (off: ClaudeToolGroup[]) => void;
+}) {
+  const fixed = (g: ClaudeToolGroup) => ceo && !CEO_CLAUDE_TOOL_GROUPS.includes(g);
+  // D-241 の6：read を外すと edit も使えない（Read の禁止が Edit・Write も止める）。書くだけはオンにできない
+  const editLocked = (g: ClaudeToolGroup) => !ceo && g === "edit" && off.includes("read");
+  // 6.4：ファイルの道具を外しても、コマンドが使えればファイルに触れる
+  const fileNote = !ceo && !off.includes("bash") && (off.includes("read") || off.includes("edit"));
+  return (
+    <fieldset>
+      <legend>Claude Code の道具（Web 検索など）</legend>
+      {CLAUDE_TOOL_GROUPS.map((g) => (
+        <label key={g} className="check">
+          <input
+            type="checkbox"
+            checked={!fixed(g) && !off.includes(g)}
+            disabled={fixed(g) || editLocked(g)}
+            onChange={(e) => onChange(toggleClaudeTool(off, g, e.target.checked))}
+          />
+          <span>{CLAUDE_TOOL_LABELS[g]}</span>
+          <code>{g}</code>
+          {fixed(g) && <span className="muted small">（CEO はいつも使えません）</span>}
+          {editLocked(g) && (
+            <span className="muted small">（読む道具を外すと、書く道具も使えません）</span>
+          )}
+        </label>
+      ))}
+      {ceo ? (
+        <p className="muted small">
+          外した道具は、CEO には使えません。Web 検索は Anthropic
+          の側で動き、検索の言葉は監査ログを通りません（検索の言葉は実行の記録には残ります）。社内のデータを検索の言葉に入れさせたくないなら、外すことも考えてください（10.2）。
+        </p>
+      ) : (
+        <p className="muted small">
+          外した道具は、この役職の社員には使えません。Web 検索は Anthropic
+          の側で動き、検索の言葉は資格プロキシの判定と監査ログを通りません（検索の言葉は実行の記録には残ります）。社内のデータを扱う役職では、外すことも考えてください（10.2）。
+        </p>
+      )}
+      {fileNote && (
+        <p className="muted small">
+          ファイルの道具を外しても、コマンドを動かす道具が使えれば、コマンドでファイルを読み書きできます。ファイルに触らせたくないなら、コマンドを動かす道具も外してください。
+        </p>
+      )}
+    </fieldset>
   );
 }
 

@@ -3,11 +3,14 @@
  *
  * - `get_org`：会社の今の形（部署・役職・社員・有効な許可・使えるサービスの操作・スキル・役職の雛形）を返す。
  *   資格の中身・資格の ID は返さない
- * - `propose_org_change`：組織の提案を出す。オーナーが承認するまで、設定は何も変わらない。
+ * - `propose_org_change`：組織の提案を出す。部署の上限の中の案は承認なしでその場で効き（D-236・D-237）、
+ *   ほかの案（と `ceo.org_changes: approve` のときのすべての案）は、オーナーが承認するまで何も変わらない。
  *   形・範囲・検証に通らない案は invalid_input で断り、何も残さない
  *
  * 引数は CEO（半分だけ信頼する）から来る。
  */
+import { CLAUDE_TOOL_GROUPS, CLAUDE_TOOL_LABELS } from "@aicoop/shared";
+import type { OrgProposalStatus } from "@aicoop/shared/api";
 import { ceoBackgroundsView } from "./background-tools.ts";
 import type { CeoToolsContext } from "./ceo-tools.ts";
 import type { GatewayTool, GatewayToolResult } from "./server.ts";
@@ -42,7 +45,7 @@ export function getOrgTool(ctx: CeoToolsContext): GatewayTool {
   return {
     name: "get_org",
     description:
-      "会社の今の形を読みます：部署（箱・受け手・上限）・役職（許可・道具・スキル・やり方の md の先頭）・社員（有効な許可）、使えるサービスの操作（host_limited は送り先のホストを params.host で絞る操作）、役職に付けられる組み込みの道具（role_tools。browser は箱の中のブラウザ）、スキル、上流MCP、ホストの道具、役職の雛形、承認を待つ組織の提案の数、部署ごとの背景（backgrounds：効いている背景・決めた者・あなたの割り当て）。組織の提案（propose_org_change）を考えるときに使います。",
+      "会社の今の形を読みます：部署（箱・受け手・上限）・役職（許可・道具・スキル・やり方の md の先頭）・社員（有効な許可）、使えるサービスの操作（host_limited は送り先のホストを params.host で絞る操作）、役職に付けられる組み込みの道具（role_tools。browser は箱の中のブラウザ）、役職ごとに外した Claude Code の道具（roles の claude_tools）、スキル、上流MCP、ホストの道具、役職の雛形、承認を待つ組織の提案の数、部署ごとの背景（backgrounds：効いている背景・決めた者・あなたの割り当て）。組織の提案（propose_org_change）を考えるときに使います。",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     call(args) {
       if (!ctx.active()) return notActive;
@@ -79,11 +82,22 @@ const PERMISSION_ITEM = {
   additionalProperties: false,
 };
 
+/** 案を出したときの CEO への文（D-237 の3） */
+function proposeMessage(status: OrgProposalStatus): string {
+  if (status === "applied") {
+    return "組織の提案を出しました。部署の上限の中なので、承認なしで効きました。オーナーは会話と組織の画面で差分を見て、元に戻すことがあります。続きの前に get_org で今の形を確かめてください。";
+  }
+  if (status === "stale") {
+    return "組織の提案を出しましたが、書くあいだに設定が変わったので効かせられませんでした。何も変わっていません。get_org で今の形を読み直して、出し直してください。";
+  }
+  return "組織の提案を出しました。オーナーが承認するまで、何も変わりません（承認が要る理由は approval_reasons）。オーナーには、増える権限（⚠）を先に見せています。結果は、あとで知らせます。";
+}
+
 export function proposeOrgChangeTool(ctx: CeoToolsContext): GatewayTool {
   return {
     name: "propose_org_change",
     description:
-      "組織の提案を出します。社員の採用（hire）・解雇（fire）・異動や変更（update）と、部署（group_create・group_update）・役職（role_create・role_update）を作る・変える案です。部署の require_review（必ず部長を通す）も変えられます。オーナーが承認するまで、何も変わりません。承認・却下は、あとでタスクか会話で知らせます。部署・役職を消すこと、CEO・部長・役員室・人間の社員・トリガーは扱えません。",
+      "組織の提案を出します。社員の採用（hire）・解雇（fire）・異動や変更（update）と、部署（group_create・group_update）・役職（role_create・role_update）を作る・変える案です。部署の require_review（必ず部長を通す）も変えられます。部署の上限の中の案は、オーナーの設定によっては承認なしですぐ効きます。部署を作る・部署の ceiling・box・memory_mib・cpus・packages・require_review・can_request を変える・役職の tools にリモートの上流 MCP の道具を足す・役職で外へ送る操作を mode: allow で使えるようにする（送り先の params を変えるのも）・リモートの上流 MCP の道具か人への依頼を持つ役職に社員を就ける案は、案ごとオーナーの承認を待ちます。効いたか承認を待つかは、答えの status（applied か pending_owner）で分かります。承認を待つ案の承認・却下は、あとでタスクか会話で知らせます。部署・役職を消すこと、CEO・部長・役員室・人間の社員・トリガーは扱えません。",
     inputSchema: {
       type: "object",
       properties: {
@@ -97,7 +111,7 @@ export function proposeOrgChangeTool(ctx: CeoToolsContext): GatewayTool {
           minItems: 1,
           maxItems: 10,
           description:
-            "組織の変更。type ごとの項目：hire {member, name, group, role, instructions?, intake?}、fire {member}、update {member, name?, group?, role?, instructions?, intake?}、group_create {group, name, box?, memory_mib?, cpus?, packages?, intake_member?, can_request?, require_review?, ceiling?}、group_update {group, …同じ項目}、role_create {role, name, instructions（やり方の md）, model?, max_turns?, allow?, tools?, skills?}、role_update {role, …同じ項目}",
+            "組織の変更。type ごとの項目：hire {member, name, group, role, instructions?, intake?}、fire {member}、update {member, name?, group?, role?, instructions?, intake?}、group_create {group, name, box?, memory_mib?, cpus?, packages?, intake_member?, can_request?, require_review?, ceiling?}、group_update {group, …同じ項目}、role_create {role, name, instructions（やり方の md）, model?, max_turns?, allow?, tools?, skills?, plugins?, claude_tools?}、role_update {role, …同じ項目}",
           items: {
             type: "object",
             properties: {
@@ -147,6 +161,18 @@ export function proposeOrgChangeTool(ctx: CeoToolsContext): GatewayTool {
                 description:
                   "役職に渡すプラグイン（役職だけ。get_org の plugins で、オーナーが登録・承認したもの。D-221）",
               },
+              claude_tools: {
+                type: "object",
+                properties: Object.fromEntries(
+                  CLAUDE_TOOL_GROUPS.map((g) => [
+                    g,
+                    { type: "boolean", description: CLAUDE_TOOL_LABELS[g] },
+                  ]),
+                ),
+                additionalProperties: false,
+                description:
+                  "役職の Claude Code の組み込みの道具の付け外し（役職だけ。D-241）。外すまとまりを false で書く（書かないまとまりは使える。全部使えるなら {}）。この値で役職の claude_tools の全体を置き換える。web_search は Web 検索（Anthropic の側で動き、検索の言葉は資格プロキシの判定と監査ログを通らない）、web_fetch は Web のページを読む、bash はコマンド、read はファイルを読む・探す、edit はファイルを書く、agent はサブエージェント。社内のデータを扱う役職では web_search を外すことも考える",
+              },
             },
             required: ["type"],
           },
@@ -185,10 +211,11 @@ export function proposeOrgChangeTool(ctx: CeoToolsContext): GatewayTool {
           ok: true,
           proposal_id: p.id,
           status: p.status,
+          approval: p.approval,
+          approval_reasons: p.approval_reasons,
           expires_at: p.expires_at,
           alerts: p.summary.alerts,
-          message:
-            "組織の提案を出しました。オーナーが承認するまで、何も変わりません。オーナーには、増える権限（⚠）を先に見せています。結果は、あとで知らせます。",
+          message: proposeMessage(p.status),
         },
       };
     },

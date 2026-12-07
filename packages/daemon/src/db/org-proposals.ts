@@ -1,14 +1,16 @@
 /**
- * CEO の組織の提案（5.11 の7、7.2 の org_proposals、D-65・D-98）。
+ * CEO の組織の提案（5.11 の7、7.2 の org_proposals、D-65・D-98・D-236〜D-238）。
  *
  * - 案は `pending_owner` で作り、72時間で `expired` にする
- * - 決まった案（`applied`・`rejected`・`expired`・`stale`）は変えない（状態は1回だけ変わる）
+ * - 決まった案（`applied`・`rejected`・`expired`・`stale`）は変えない（状態は1回だけ変わる）。
+ *   ただし、承認なしで効いた案（`approval: none`・`applied`）だけは、オーナーが `reverted` にできる（D-238）
  */
 import { isId, newId } from "@aicoop/shared";
 import {
   ORG_LIMITS,
   type OrgChange,
   type OrgChangeSummary,
+  type OrgProposalApproval,
   type OrgProposalStatus,
   type OrgProposalView,
 } from "@aicoop/shared/api";
@@ -24,7 +26,18 @@ export const ORG_PROPOSAL_STATUSES: readonly OrgProposalStatus[] = [
   "rejected",
   "expired",
   "stale",
+  "reverted",
 ];
+
+/** 承認なしで効かせたときに書いたファイル（D-237 の6）。戻すときに使う */
+export interface AppliedOrgFile {
+  /** ホームからの相対パス */
+  readonly path: string;
+  /** 書く前の中身（なかったファイルは null） */
+  readonly before: string | null;
+  /** 書いたあとの SHA-256（消したファイルは null） */
+  readonly after_sha256: string | null;
+}
 
 export interface NewOrgProposal {
   readonly taskId: string;
@@ -34,6 +47,10 @@ export interface NewOrgProposal {
   readonly reason: string;
   readonly changes: readonly OrgChange[];
   readonly summary: OrgChangeSummary;
+  /** 書かなければ `owner`（承認を待つ） */
+  readonly approval?: OrgProposalApproval;
+  /** 承認が要る理由（D-236 の3） */
+  readonly approvalReasons?: readonly string[];
 }
 
 export function createOrgProposal(db: StateDb, input: NewOrgProposal): OrgProposalRow {
@@ -56,6 +73,11 @@ export function createOrgProposal(db: StateDb, input: NewOrgProposal): OrgPropos
     expiresAt: new Date(now.getTime() + ORG_LIMITS.proposalHours * 3600_000).toISOString(),
     decidedAt: null,
     decidedBy: null,
+    approval: input.approval ?? "owner",
+    approvalReasons: JSON.stringify(input.approvalReasons ?? []),
+    appliedFiles: null,
+    revertedAt: null,
+    revertedBy: null,
   };
   db.orm.insert(orgProposals).values(row).run();
   return row;
@@ -91,7 +113,7 @@ export function countPendingOrgProposals(db: StateDb): number {
   return row?.n ?? 0;
 }
 
-/** その実行で出した案の数（1回の実行で3件まで） */
+/** その実行で出した案の数（1回の実行で3件まで。承認なしで効いた案も数える。D-237 の2） */
 export function countOrgProposalsOfTask(db: StateDb, taskId: string, runId: string | null): number {
   const where =
     runId === null
@@ -102,20 +124,53 @@ export function countOrgProposalsOfTask(db: StateDb, taskId: string, runId: stri
 }
 
 /**
- * `pending_owner` の案を決まった状態にする。もう決まっていれば false（何も変えない）
+ * `pending_owner` の案を決まった状態にする。もう決まっていれば false（何も変えない）。
+ * 承認なしで効かせた案は、書いたファイル（`appliedFiles`）も残す（D-237 の6）
  */
 export function decideOrgProposal(
   db: StateDb,
   id: string,
-  status: Exclude<OrgProposalStatus, "pending_owner">,
+  status: Exclude<OrgProposalStatus, "pending_owner" | "reverted">,
   by: string,
+  opts: { readonly appliedFiles?: readonly AppliedOrgFile[] } = {},
 ): boolean {
   const result = db.orm
     .update(orgProposals)
-    .set({ status, decidedAt: db.now().toISOString(), decidedBy: by })
+    .set({
+      status,
+      decidedAt: db.now().toISOString(),
+      decidedBy: by,
+      ...(opts.appliedFiles !== undefined && { appliedFiles: JSON.stringify(opts.appliedFiles) }),
+    })
     .where(and(eq(orgProposals.id, id), eq(orgProposals.status, "pending_owner")))
     .run();
   return result.changes > 0;
+}
+
+/**
+ * 承認なしで効いた案（`approval: none`・`applied`）を `reverted` にする（D-238 の4）。
+ * ほかの案・もう戻した案なら false（何も変えない）
+ */
+export function revertOrgProposal(db: StateDb, id: string, by: string): boolean {
+  const result = db.orm
+    .update(orgProposals)
+    .set({ status: "reverted", revertedAt: db.now().toISOString(), revertedBy: by })
+    .where(
+      and(
+        eq(orgProposals.id, id),
+        eq(orgProposals.status, "applied"),
+        eq(orgProposals.approval, "none"),
+      ),
+    )
+    .run();
+  return result.changes > 0;
+}
+
+/** 書いたファイルの記録（なければ空） */
+export function appliedFilesOf(row: OrgProposalRow): AppliedOrgFile[] {
+  if (row.appliedFiles === null) return [];
+  const value = JSON.parse(row.appliedFiles) as unknown;
+  return Array.isArray(value) ? (value as AppliedOrgFile[]) : [];
 }
 
 /** 期限を過ぎた `pending_owner` の案の ID */
@@ -130,10 +185,18 @@ export function overdueOrgProposals(db: StateDb, now: Date): string[] {
     .map((r) => r.id);
 }
 
+function reasonsOf(row: OrgProposalRow): string[] {
+  const value = JSON.parse(row.approvalReasons) as unknown;
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+}
+
+/** 画面・道具に返す形。書く前の中身（applied_files）は返さず、パスだけ返す */
 export function toOrgProposalView(row: OrgProposalRow): OrgProposalView {
   return {
     id: row.id,
     status: row.status,
+    approval: row.approval,
+    approval_reasons: reasonsOf(row),
     reason: row.reason,
     changes: JSON.parse(row.changes) as OrgChange[],
     summary: JSON.parse(row.summary) as OrgChangeSummary,
@@ -144,5 +207,8 @@ export function toOrgProposalView(row: OrgProposalRow): OrgProposalView {
     expires_at: row.expiresAt,
     decided_at: row.decidedAt,
     decided_by: row.decidedBy,
+    applied_paths: appliedFilesOf(row).map((f) => f.path),
+    reverted_at: row.revertedAt,
+    reverted_by: row.revertedBy,
   };
 }

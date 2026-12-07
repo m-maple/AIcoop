@@ -62,7 +62,7 @@ const SCREENS = [
   "#/host-tools",
   "#/memory",
   "#/ceo",
-  // 5.8 の11の11・D-250：社員のセッション・分けて話す画面（分けられる・分けられない）・新しいチャット
+  // 5.8 の11の12・D-250：社員のセッション・分けて話す画面（分けられる・分けられない）・新しいチャット
   "#/sessions/dev-implementer",
   "#/sessions/dev-implementer/issue-42",
   "#/sessions/dev-implementer/issue-57",

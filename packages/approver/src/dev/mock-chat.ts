@@ -11,7 +11,7 @@
  * - 開発部の部屋は、はじめから未読にしておく（サイドバーの印。D-124）
  * - 「必ず部長を通す」（D-182〜D-184）の見本：組織図の調査部（部長がいないのにオン）と、CEO の案2つ
  *   （会話の中の「開発部：オフ → オン」と、組織の画面だけの「調査部：オン → オフ」の ⚠）
- * - 社員のセッション（5.8 の11の11・D-246〜D-250）：実装AI・レビューAI の仕事のセッション（1つは動いていて
+ * - 社員のセッション（5.8 の11の12・D-246〜D-250）：実装AI・レビューAI の仕事のセッション（1つは動いていて
  *   分けられない）と、仕事のセッションから分けた会話。分けると、元のスレッドつきの1対1の会話ができる
  * - `?mock&phone` はスマホ（中継）の真似：取りに行き（`/updates`。D-158）で流し、SSE・消す・仕事のセッションは 404、
  *   組織の提案の姿は返さない（D-157・D-159・D-162）。会話は作れ、相手の一覧は最小限の形（`toDirectoryBrief`）で
@@ -29,7 +29,7 @@ import {
   type WorkSessionView,
 } from "@aicoop/shared/api";
 import type { EventSourceLike } from "../lib/conversation-events.ts";
-import { DIRECTORY, ORG, orgProposal, participant } from "../testing/fixtures.ts";
+import { autoOrgProposal, DIRECTORY, ORG, orgProposal, participant } from "../testing/fixtures.ts";
 
 type Listener = (e: { readonly data: string }) => void;
 
@@ -394,6 +394,25 @@ function seedOffice() {
   });
   // D-184：やめる案（オン → オフ）は ⚠。会話に結びつけず、組織の画面の一覧だけに出す
   store.proposals.push(reviewProposal(null, "research", true, false));
+  // D-236〜D-238：部署の上限の中なので承認なしで効いた案（会話のカードに「元に戻す」）
+  const auto: OrgProposalView = {
+    ...autoOrgProposal(),
+    id: nextId("o"),
+    conversation_id: ceo.id,
+    created_at: now(),
+    decided_at: now(),
+  };
+  store.proposals.push(auto);
+  addMessage({
+    conversation_id: ceo.id,
+    author: "system",
+    member_id: "ceo",
+    body: `組織の提案 ${auto.id} を出しました。部署の上限の中なので、オーナーの承認なしで効きました：${auto.reason}`,
+    to: null,
+    reply_to: null,
+    task_id: null,
+    proposal_id: auto.id,
+  });
 }
 
 /** 「必ず部長を通す」を変える CEO の案（D-183。⚠ の文は daemon の要約と同じ形。D-184） */
@@ -505,6 +524,7 @@ export const MOCK_ORG_ROLES: OrgResponse["roles"] = [
     tools: ["browser"],
     skills: [],
     plugins: [],
+    claude_tools: {},
     protected: false,
     members: [],
   },
@@ -520,7 +540,35 @@ export function mockOrgFetch(method: string, path: string, url: URL): Response |
       groups: MOCK_ORG_GROUPS,
       roles: MOCK_ORG_ROLES,
       pending_proposals: store.proposals.filter((p) => p.status === "pending_owner").length,
+      ceo_org_changes: "auto_within_ceiling",
     });
+  }
+  // D-238：承認なしで効いた案を元に戻す（モックはファイルを持たないので、状態だけ変える）
+  const revert = /^\/org\/proposals\/(o_[0-9A-Z]+)\/revert$/.exec(path);
+  if (method === "POST" && revert !== null) {
+    const p = store.proposals.find((x) => x.id === revert[1]);
+    if (p === undefined) return json(404, { error: "not_found", message: "その提案はありません" });
+    if (p.approval !== "none" || p.status !== "applied") {
+      return json(409, {
+        error: "invalid_state",
+        message: "元に戻せるのは、承認なしで効いた案だけです",
+      });
+    }
+    Object.assign(p, { status: "reverted", reverted_at: now(), reverted_by: "owner:local" });
+    if (p.conversation_id !== null) {
+      emit(p.conversation_id, { event: "proposal", data: { ...p } });
+      addMessage({
+        conversation_id: p.conversation_id,
+        author: "system",
+        member_id: "ceo",
+        body: `オーナーが組織の提案 ${p.id} を元に戻しました`,
+        to: null,
+        reply_to: null,
+        task_id: null,
+        proposal_id: p.id,
+      });
+    }
+    return json(200, { proposal: { ...p } });
   }
   if (method === "GET" && path === "/org/proposals") {
     const wanted = url.searchParams.get("status")?.split(",");

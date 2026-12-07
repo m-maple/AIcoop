@@ -5,7 +5,11 @@
  * 時刻は UTC の ISO 8601 文字列、JSON は文字列で保存する（7.1）。
  */
 import type { BoxKind, TaskStatus, TriggerKind } from "@aicoop/shared";
-import type { ApprovalTargetType, OrgProposalStatus } from "@aicoop/shared/api";
+import type {
+  ApprovalTargetType,
+  OrgProposalApproval,
+  OrgProposalStatus,
+} from "@aicoop/shared/api";
 import { index, integer, primaryKey, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 export const tasks = sqliteTable(
@@ -286,7 +290,7 @@ export const conversations = sqliteTable(
     seenMessageId: text("seen_message_id"),
     /** 自動で CEO を起こすのを止めた時刻（stop で入れ、オーナーの発言で消す。D-123） */
     wakePausedAt: text("wake_paused_at"),
-    /** 仕事のセッションから分けた会話の、元のスレッド（版13。D-248） */
+    /** 仕事のセッションから分けた会話の、元のスレッド（版14。D-248） */
     sourceThread: text("source_thread"),
     /** 分けたときの、元のスレッドのその社員のいちばん新しいタスク（D-248） */
     sourceTaskId: text("source_task_id"),
@@ -383,6 +387,14 @@ export const orgProposals = sqliteTable(
     expiresAt: text("expires_at").notNull(),
     decidedAt: text("decided_at"),
     decidedBy: text("decided_by"),
+    /** 効かせると決めたのがだれか（owner：オーナーの承認、none：部署の上限の中なので承認なし。D-237） */
+    approval: text("approval").$type<OrgProposalApproval>().notNull().default("owner"),
+    /** 承認が要る理由（JSON の文字列の並び。D-236 の3） */
+    approvalReasons: text("approval_reasons").notNull().default("[]"),
+    /** 承認なしで効かせたときに書いたファイル（JSON。書く前の中身と書いたあとの SHA-256。D-237 の6） */
+    appliedFiles: text("applied_files"),
+    revertedAt: text("reverted_at"),
+    revertedBy: text("reverted_by"),
   },
   (t) => [
     index("org_proposals_status").on(t.status, t.createdAt),

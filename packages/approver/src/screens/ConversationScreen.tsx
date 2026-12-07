@@ -4,6 +4,7 @@
  * 会話の画面だけを使い、つなぎ方は取りに行き（D-158）、会話を消す・組織の提案のカードは出さない
  * （D-157・D-159・D-162）。
  */
+
 import {
   CONVERSATION_LIMITS,
   type ConversationAssignmentView,
@@ -32,6 +33,7 @@ import {
   useState,
 } from "react";
 import type { ApiFailure } from "../api/client.ts";
+import { ConversationSettings } from "../components/ConversationSettings.tsx";
 import { DeleteConversationsDialog } from "../components/DeleteConversations.tsx";
 import { Icon } from "../components/icons.tsx";
 import { OrgProposalCard } from "../components/OrgProposalCard.tsx";
@@ -163,7 +165,7 @@ interface PaneProps {
   readonly target: TalkTarget | null;
   readonly office: boolean;
   /**
-   * 最初の発言で作る会話の作り方（5.8 の11の11）。なければ、相手との会話を題なしで作り、この画面のまま。
+   * 最初の発言で作る会話の作り方（5.8 の11の12）。なければ、相手との会話を題なしで作り、この画面のまま。
    * あれば、作って発言したあと、その会話の画面（`#/chat/<ID>`）に移る
    */
   readonly start?: PaneStart;
@@ -332,6 +334,16 @@ export function ConversationPane({ conversationId, target, office, start, intro 
       .map((m) => participantFromMember(m, g?.intake_member === m.member_id));
   }, [participants, resolvedTarget, dir]);
   const names = useMemo(() => new Map(people.map((p) => [p.member_id, p])), [people]);
+  // 5.8 の11の11・D-231：相手に効いている設定のファイル。PC のブラウザだけ（スマホには届かない）
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsMembers = useMemo(() => {
+    if (phone || dir === undefined) return [];
+    return people
+      .map((p) => findMember(dir, p.member_id))
+      .filter(
+        (m): m is DirectoryMemberView => m !== undefined && (m.config_files?.length ?? 0) > 0,
+      );
+  }, [phone, dir, people]);
 
   const isRoom = resolvedTarget?.kind === "group" || conversation?.kind === "room";
   const title = office
@@ -344,7 +356,7 @@ export function ConversationPane({ conversationId, target, office, start, intro 
           : resolvedTarget !== null
             ? targetName(dir, resolvedTarget)
             : "会話"));
-  // 5.8 の11の11の6・D-250 の3：1対1の会話の見出しには「セッション」と「新しいチャット」（相手がいるときだけ）
+  // 5.8 の11の12の6・D-250 の3：1対1の会話の見出しには「セッション」と「新しいチャット」（相手がいるときだけ）
   const sessionsOf =
     !isRoom &&
     resolvedTarget?.kind === "member" &&
@@ -527,6 +539,17 @@ export function ConversationPane({ conversationId, target, office, start, intro 
               新しい会話
             </a>
           )}
+          {settingsMembers.length > 0 && (
+            <button
+              type="button"
+              className="quiet"
+              aria-expanded={settingsOpen}
+              onClick={() => setSettingsOpen((v) => !v)}
+            >
+              <Icon name="file" size={14} />
+              この相手の設定
+            </button>
+          )}
           {conversation !== null && !phone && (
             <button
               type="button"
@@ -540,6 +563,12 @@ export function ConversationPane({ conversationId, target, office, start, intro 
           )}
         </div>
       </header>
+      {settingsOpen && settingsMembers.length > 0 && (
+        <ConversationSettings
+          members={settingsMembers}
+          onSaved={() => void chat?.directory.reload()}
+        />
+      )}
       {deleting && conversation !== null && (
         <DeleteConversationsDialog
           conversations={[{ ...conversation, active_turns: active.length }]}

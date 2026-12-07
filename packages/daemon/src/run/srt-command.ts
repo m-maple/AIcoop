@@ -5,7 +5,8 @@
  * claude -p "<タスク本文>" --output-format stream-json --verbose --model <model> --max-turns <n> \
  *   --mcp-config ~/.aicoop/runtime/<run_id>/etc/mcp.json --strict-mcp-config \
  *   --settings ~/.aicoop/runtime/<run_id>/etc/settings.json \
- *   --disallowedTools WebSearch --dangerously-skip-permissions [--resume <session_id> [--fork-session]]
+ *   [--disallowedTools <役職の claude_tools で外した道具…>] --dangerously-skip-permissions \
+ *   [--resume <session_id> [--fork-session]]
  * ```
  *
  * - srt はホストで動くので、ホストの管理設定は書き換えない。vm の箱の管理設定と同じ内容を `--settings` で渡す（5.3.8 の1）。
@@ -15,7 +16,7 @@
  */
 
 import { ceoExecEnv } from "./ceo-command.ts";
-import { type ClaudeCommandInput, claudeArgv } from "./claude-command.ts";
+import { type ClaudeCommandInput, checkedToolNames, claudeArgv } from "./claude-command.ts";
 import { browserAllowEntry, browserDenyEntries } from "./managed-settings.ts";
 import { GUEST_PATHS } from "./mounts.ts";
 
@@ -45,10 +46,12 @@ export function srtClaudeArgv(input: SrtCommandInput): string[] {
 export function srtClaudeSettings(
   gatewayPort: number,
   browserCommand?: readonly string[],
+  disallowedTools: readonly string[] = [],
 ): Record<string, unknown> {
   if (!Number.isInteger(gatewayPort) || gatewayPort < 1 || gatewayPort > 65535) {
     throw new RangeError("道具ゲートのポートが不正です");
   }
+  const denied = checkedToolNames(disallowedTools);
   return {
     strictKnownMarketplaces: [],
     allowedMcpServers: [
@@ -59,8 +62,9 @@ export function srtClaudeSettings(
     allowManagedMcpServersOnly: true,
     enableAllProjectMcpServers: false,
     disableAllHooks: true,
+    // D-241：役職の claude_tools で外した道具（起動の引数の --disallowedTools と同じもの）。
     // D-225 の3：ブラウザを使う実行では browser_run_code_unsafe も禁じる
-    permissions: { deny: ["WebSearch", ...browserDenyEntries(browserCommand)] },
+    permissions: { deny: [...denied, ...browserDenyEntries(browserCommand)] },
     env: {
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
       DISABLE_TELEMETRY: "1",

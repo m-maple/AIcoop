@@ -14,6 +14,7 @@ import {
   effectivePermissionsFor,
   isId,
   isTerminalTaskStatus,
+  memberConfigFilesFor,
   type ResolvedMember,
   resolveMember,
   type TaskStatus,
@@ -1162,6 +1163,8 @@ export function createConversationService(
           ceo,
           ...runState(id),
           permissions: [...seen].map(([op, mode]) => ({ op, mode })),
+          // D-231：会話の画面から開く、この社員に効いている設定のファイル
+          config_files: memberConfigFilesFor(config, id) ?? [],
         });
       }
       return { groups, members, ceo_member_id: ceoId };

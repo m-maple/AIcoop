@@ -7,7 +7,9 @@
  * - ファイルどうしの参照（存在しない部署など）は、ここでは見ない（`validate.ts`）。
  */
 import { z } from "zod";
+import { CEO_ORG_CHANGES_MODES } from "../api-org.ts";
 import type { BoxKind } from "../box.ts";
+import type { ClaudeToolGroup } from "../claude-tools.ts";
 import type { ParseResult } from "../config-issue.ts";
 import { permissionItemSchema } from "../permission.ts";
 import { configErrorMap, zodIssuesToConfigIssues } from "./messages.ts";
@@ -204,6 +206,15 @@ export const aicoopFileSchema = z.strictObject({
   notifications: z.strictObject({ desktop: z.boolean().default(true) }).prefault({}),
   /** 5.8 の9・D-60：true なら PC のブラウザでもパスキーが要る（既定はパスキーなし） */
   approver: z.strictObject({ local_passkey: z.boolean().default(false) }).prefault({}),
+  /**
+   * 5.11 の7・D-239：CEO の組織の提案。`auto_within_ceiling`（既定）は部署の上限の中の案を承認なしで効かせ、
+   * `approve` はすべての案をオーナーが承認する（D-236）
+   */
+  ceo: z
+    .strictObject({
+      org_changes: z.enum(CEO_ORG_CHANGES_MODES).default("auto_within_ceiling"),
+    })
+    .prefault({}),
 });
 export type AicoopFile = z.output<typeof aicoopFileSchema>;
 
@@ -267,6 +278,20 @@ const skillSchema = z
     "スキルは skills/ の下のフォルダ名を書いてください（英小文字・数字・ハイフン）",
   );
 
+/**
+ * 6.4・D-241：Claude Code の組み込みの道具の付け外し（まとまり → 真偽値）。書かないまとまりは使える。
+ * 知らないまとまり・真偽値でない値は E-013（打ち間違いで、外したつもりの道具が残らないように）
+ */
+const claudeToolFlag = z.boolean("claude_tools の値は true か false にしてください").optional();
+export const claudeToolsSchema = z.strictObject({
+  web_search: claudeToolFlag,
+  web_fetch: claudeToolFlag,
+  bash: claudeToolFlag,
+  read: claudeToolFlag,
+  edit: claudeToolFlag,
+  agent: claudeToolFlag,
+} satisfies Record<ClaudeToolGroup, unknown>);
+
 export const roleSchema = z.strictObject({
   name: displayNameSchema,
   model: modelSchema.default("sonnet"),
@@ -278,6 +303,8 @@ export const roleSchema = z.strictObject({
   /** 渡すプラグイン（`plugins.yaml` の ID。5.3.7、D-218） */
   plugins: z.array(pluginIdSchema).default([]),
   can_request_humans: z.boolean().default(false),
+  /** Claude Code の組み込みの道具の付け外し（D-241）。書かなければ全部使える */
+  claude_tools: claudeToolsSchema.default({}),
 });
 export type RoleConfig = z.output<typeof roleSchema>;
 

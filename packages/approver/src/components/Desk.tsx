@@ -49,7 +49,7 @@ const OTHER_ITEMS: ReadonlyArray<{
 export function useCurrentTarget(route: Route): TalkTarget | null {
   const chat = useChatData();
   if (route.name === "talk") return route.target;
-  // 5.8 の11の11：新しいチャット・社員のセッション・分けて話す画面は、その社員
+  // 5.8 の11の12：新しいチャット・社員のセッション・分けて話す画面は、その社員
   if (route.name === "new-chat" || route.name === "sessions" || route.name === "fork") {
     return { kind: "member", id: route.member };
   }
@@ -457,7 +457,7 @@ export function DetailsPane({ route }: { route: Route }) {
             )}
           </p>
         </div>
-        {/* 5.8 の11の11の1・D-250：社員のセッション（社員のセッションの画面では、真ん中に出すので出さない） */}
+        {/* 5.8 の11の12の1・D-250：社員のセッション（社員のセッションの画面では、真ん中に出すので出さない） */}
         {route.name !== "sessions" && (
           <MemberSessions
             key={m.member_id}

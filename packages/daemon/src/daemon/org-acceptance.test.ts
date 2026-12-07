@@ -131,8 +131,12 @@ const MARKETING = [
 beforeAll(async () => {
   t = await startTestDaemon({
     company: {
+      // このファイルは、承認を待つ案の流れ（署名・stale・却下・期限切れ）を確かめる。
+      // 承認なしで効く案（D-236〜D-238）は org-auto-acceptance.test.ts
       transform: (target, text) =>
-        withLaterPhaseMembers(target, text).replace(/^ {4}packages: .*\n/m, ""),
+        withLaterPhaseMembers(target, text)
+          .replace(/^ {4}packages: .*\n/m, "")
+          .replace("org_changes: auto_within_ceiling", "org_changes: approve"),
     },
     startRun: createStartRun({ stopWaitMs: 2000 }),
     daemon: {
@@ -499,6 +503,7 @@ describe("D-120：CEO の get_status に組織の提案", () => {
     expect(status.org_proposals.recent[0]).toEqual({
       proposal_id: proposed.proposal_id,
       status: "pending_owner",
+      approval: "owner",
       changes: 1,
       created_at: expect.any(String),
       expires_at: expect.any(String),

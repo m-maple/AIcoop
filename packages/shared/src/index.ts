@@ -54,6 +54,23 @@ export {
   maskClaudeTokens,
   parseClaudeAuthStatus,
 } from "./claude-login.ts";
+// Claude Code の組み込みの道具の付け外し（6.4 の claude_tools、D-241〜D-244）
+export {
+  CEO_CLAUDE_TOOL_GROUPS,
+  CLAUDE_TOOL_GROUPS,
+  CLAUDE_TOOL_LABELS,
+  CLAUDE_TOOL_NAMES,
+  type ClaudeToolGroup,
+  type ClaudeToolsConfig,
+  ceoAllowedClaudeTools,
+  ceoDeniedClaudeTools,
+  disabledClaudeToolGroups,
+  disabledClaudeToolNames,
+  isClaudeToolGroupEnabled,
+  isClaudeToolName,
+  normalizeClaudeTools,
+  readWithoutEditConflict,
+} from "./claude-tools.ts";
 export * from "./config/index.ts";
 export { type ConfigIssue, isError, type ParseResult } from "./config-issue.ts";
 export {

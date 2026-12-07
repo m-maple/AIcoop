@@ -1,5 +1,5 @@
 /**
- * 5.8 の11の11（D-246〜D-250）：社員のセッションの画面（`#/sessions/<社員ID>`）、新しいチャット
+ * 5.8 の11の12（D-246〜D-250）：社員のセッションの画面（`#/sessions/<社員ID>`）、新しいチャット
  * （`#/chat/new/<社員ID>`）、仕事のセッションから分けて話す画面（`#/sessions/<社員ID>/<スレッド>`）。
  * PC のブラウザだけで使う。スマホ（中継）では、道を直接開いても読まず・作らず、PC で使えると出す（D-250 の5）。
  */
@@ -40,7 +40,7 @@ function useMemberName(memberId: string): string {
   return findMember(chat?.directory.data, memberId)?.name ?? memberId;
 }
 
-// ---- 社員のセッションの画面（5.8 の11の11の2） ----
+// ---- 社員のセッションの画面（5.8 の11の12の2） ----
 
 export function SessionsScreen({ member }: { readonly member: string }) {
   const app = useApp();
@@ -70,7 +70,7 @@ function SessionsPage({ member }: { readonly member: string }) {
   );
 }
 
-// ---- 新しいチャット（5.8 の11の11の3・D-247） ----
+// ---- 新しいチャット（5.8 の11の12の3・D-247） ----
 
 export function NewChatScreen({ member }: { readonly member: string }) {
   const app = useApp();
@@ -86,7 +86,7 @@ export function NewChatScreen({ member }: { readonly member: string }) {
   );
 }
 
-// ---- 分けて話す画面（5.8 の11の11の4・D-248・D-250 の2） ----
+// ---- 分けて話す画面（5.8 の11の12の4・D-248・D-250 の2） ----
 
 export function ForkScreen({
   member,

@@ -10,6 +10,7 @@
  */
 import type {
   ApprovalAssertResponse,
+  CeoOrgChangesMode,
   CreateConfigChangeResponse,
   OrgChange,
   OrgMemberView,
@@ -34,11 +35,12 @@ import {
   TimeText,
 } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
-import { statusLabel } from "../lib/labels.ts";
 import {
-  PROPOSAL_STATUS_LABELS,
+  claudeToolsLabels,
+  claudeToolsOff,
   permissionItemText,
   proposalStatusAt,
+  proposalStatusLabel,
   TRIGGER_TYPE_LABELS,
 } from "../lib/org.ts";
 import { usePending } from "../lib/pending.tsx";
@@ -282,6 +284,22 @@ function OrgChart({ org, onForm }: { org: OrgResponse; onForm: (f: OrgForm) => v
   );
 }
 
+/** 役職の表の「道具・スキル」の欄：道具・スキルと、外した Claude Code の道具（D-244） */
+function roleToolsText(r: OrgResponse["roles"][number]): string {
+  // 古い daemon の応答には claude_tools がない（全部使える）
+  const off = claudeToolsOff(r.claude_tools ?? {});
+  const parts = [
+    ...r.tools,
+    ...r.skills,
+    ...(off === null
+      ? [`Claude Code の道具：${JSON.stringify(r.claude_tools)}`]
+      : off.length > 0
+        ? [`外した Claude Code の道具：${claudeToolsLabels(off)}`]
+        : []),
+  ];
+  return parts.join("・") || "なし";
+}
+
 function Roles({ org, onForm }: { org: OrgResponse; onForm: (f: OrgForm) => void }) {
   return (
     <section className="section" aria-labelledby="org-roles-heading">
@@ -327,18 +345,16 @@ function Roles({ org, onForm }: { org: OrgResponse; onForm: (f: OrgForm) => void
                   ? "なし"
                   : r.allow.map((a) => permissionItemText(a)).join("・")}
               </td>
-              <td className="small">{[...r.tools, ...r.skills].join("・") || "なし"}</td>
+              <td className="small">{roleToolsText(r)}</td>
               <td className="small">{r.members.join("・") || "なし"}</td>
               <td>
-                {r.id !== "ceo" && (
-                  <button
-                    type="button"
-                    className="button-small button-quiet"
-                    onClick={() => onForm({ kind: "role", role: r.id })}
-                  >
-                    {r.protected ? "名前・モデルを変える…" : "変える…"}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  className="button-small button-quiet"
+                  onClick={() => onForm({ kind: "role", role: r.id })}
+                >
+                  {r.protected ? "名前・モデル・道具を変える…" : "変える…"}
+                </button>
                 {!r.protected && (
                   <button
                     type="button"
@@ -476,7 +492,27 @@ function Triggers({
   );
 }
 
-function Proposals() {
+/** CEO の組織の提案の設定（D-239 の2）。知らない値・読めていないときは出さない */
+const CEO_ORG_CHANGES_TEXT: Record<CeoOrgChangesMode, string> = {
+  auto_within_ceiling:
+    "部署の上限の中の案は、承認なしですぐ効きます（効いた案は、ここと社長室の会話で差分を見て元に戻せます）。上限・箱・部署を作る・消す案は、あなたが承認するまで効きません。",
+  approve: "すべての案をあなたが承認します。承認するまで、何も変わりません。",
+};
+
+function ProposalMode({ mode }: { mode: CeoOrgChangesMode | undefined }) {
+  const text = mode === undefined ? undefined : CEO_ORG_CHANGES_TEXT[mode];
+  if (text === undefined) return null;
+  return (
+    <p className="muted">
+      {text}{" "}
+      <a href={hrefOf({ name: "settings", file: "aicoop.yaml" })}>
+        設定の画面で変える（aicoop.yaml の ceo.org_changes）
+      </a>
+    </p>
+  );
+}
+
+function Proposals({ mode }: { mode: CeoOrgChangesMode | undefined }) {
   const app = useApp();
   const now = useNow(app.now);
   const pending = usePending();
@@ -492,6 +528,7 @@ function Proposals() {
       <h2 id="org-proposals-heading">
         CEO の提案（承認を待っているもの {pending.ownerOrgProposals.length}件）
       </h2>
+      <ProposalMode mode={mode} />
       {pending.ownerOrgProposals.length === 0 ? (
         <p className="empty">
           いま、承認を待っている提案はありません。社長室で CEO と話すと、CEO が案を出します。
@@ -528,11 +565,7 @@ function Proposals() {
               <li key={p.id}>
                 <Row
                   href={hrefOf({ name: "org-proposal", id: p.id })}
-                  kind={
-                    <StatusText
-                      status={statusLabel(PROPOSAL_STATUS_LABELS, proposalStatusAt(p, now))}
-                    />
-                  }
+                  kind={<StatusText status={proposalStatusLabel(p, proposalStatusAt(p, now))} />}
                   title={<SafeText text={Array.from(p.reason).slice(0, 60).join("")} />}
                   end={<TimeText iso={p.created_at} relative={false} />}
                 />
@@ -779,14 +812,14 @@ function OrgScreenPc({ hire }: { readonly hire?: string }) {
     <>
       <h1>組織</h1>
       <p className="muted">
-        部署・役職・社員と、それぞれの社員ができることです。変更は、要約を見てあなたが承認したときだけ効きます（CEO
-        の提案も、あなたのフォームも同じ）。
+        部署・役職・社員と、それぞれの社員ができることです。あなたのフォームの変更は、要約を見てあなたが承認したときだけ効きます。CEO
+        の提案は、設定によっては、部署の上限の中なら承認なしで効きます（下の「CEO の提案」）。
       </p>
       {org.error !== undefined && data === undefined && (
         <LoadFailed error={org.error} what="組織" />
       )}
       {data === undefined && org.error === undefined && <Loading what="組織" />}
-      <Proposals />
+      <Proposals mode={data?.ceo_org_changes} />
       {saved !== null && (
         <>
           <p className="notice notice-ok" role="status">

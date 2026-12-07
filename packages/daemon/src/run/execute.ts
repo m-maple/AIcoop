@@ -34,6 +34,7 @@ import {
   buildTaskPrompt,
   buildToolsAndRules,
   type CompanyConfig,
+  disabledClaudeToolNames,
   type EffectivePermission,
   effectivePermissionsFor,
   excerptMemoryIndex,
@@ -645,6 +646,8 @@ class RunExecution {
     const hostHome = this.#env.paths.memberHome(member.id);
     // 5.19（D-225・D-229）：役職の tools に browser がある社員だけ、箱の中のブラウザを渡す
     const browser = this.#browser(kind, member, image, hostWork, run.id);
+    // D-241：役職の claude_tools で外した Claude Code の道具（起動の引数と管理設定・--settings の両方に並べる）
+    const disallowedTools = disabledClaudeToolNames(member.role.claude_tools);
     const toolsAndRules =
       kind === "none"
         ? buildCeoToolsAndRules({
@@ -652,6 +655,9 @@ class RunExecution {
             tools: [...ceoToolNamesFor(member.role.id), ...holdToolNamesFor(member.role.id)],
             workDir: hostWork,
             chat: this.#isChat(),
+            // D-237 の7：組織の提案の節は、実行のときの設定で書き分ける
+            orgChanges: this.#config.aicoop.ceo.org_changes,
+            claudeTools: member.role.claude_tools,
           })
         : buildToolsAndRules({
             catalog: this.#config.catalog,
@@ -668,6 +674,7 @@ class RunExecution {
             memoryDir: kind === "srt" ? memoryDir : GUEST_PATHS.memory,
             chat: this.#isChat(),
             ...(browser !== undefined && { browser: browser.prompt }),
+            claudeTools: member.role.claude_tools,
           }) + missingSecretsNote(prepared.missing);
     writeHomeClaudeFiles(
       hostHome,
@@ -691,6 +698,7 @@ class RunExecution {
       ceoFiles = prepareCeoRuntimeDir(this.#env.paths, run.id, {
         gatewayPort: this.#gateway.port,
         gatewayToken: this.#gateway.token,
+        claudeTools: member.role.claude_tools,
       });
     } else {
       // vm：runtime/<run_id>/ の mcp.json・管理設定・スキル（マウントする）。
@@ -702,6 +710,7 @@ class RunExecution {
           gatewayToken: this.#gateway.token,
           homeDir: hostHome,
           ...(browser?.run !== undefined && { browser: browser.run }),
+          disallowedTools,
         });
         srtFiles = files;
         skills = files;
@@ -709,6 +718,7 @@ class RunExecution {
         skills = prepareRuntimeDir(this.#env.paths, run.id, member.role.skills, {
           gatewayToken: this.#gateway.token,
           ...(browser?.run !== undefined && { browser: browser.run }),
+          disallowedTools,
         });
       }
       for (const skill of skills.missing) {
@@ -877,6 +887,7 @@ class RunExecution {
             forkSession,
             mcpConfigPath: ceoFiles.mcpConfigPath,
             settingsPath: ceoFiles.settingsPath,
+            claudeTools: member.role.claude_tools,
           })
         : srtFiles !== null
           ? srtClaudeArgv({
@@ -888,6 +899,7 @@ class RunExecution {
               mcpConfigPath: srtFiles.mcpConfigPath,
               settingsPath: srtFiles.settingsPath,
               pluginDirs,
+              disallowedTools,
             })
           : claudeArgv({
               prompt,
@@ -896,6 +908,7 @@ class RunExecution {
               resume: session,
               forkSession,
               pluginDirs,
+              disallowedTools,
             });
     const execEnv =
       kind === "none"

@@ -12,6 +12,7 @@ import type {
   GrantView,
   HoldDetailView,
   HoldView,
+  MemberConfigFile,
   MeResponse,
   OrgProposalView,
   OrgResponse,
@@ -347,6 +348,19 @@ export function auditEntry(seq: number, overrides: Partial<AuditEntryView> = {})
 // ---- 会話（5.17、5.8 の10・11） ----
 
 /** 会話の相手の一覧（D-103）：CEO・開発部（実装AI・レビューAI）・役員室の部長・営業部 */
+/** D-231：社員に効いている設定のファイル（個人の md は、まだないものとする） */
+export function configFilesOf(member: string, role: string, group: string): MemberConfigFile[] {
+  return [
+    { kind: "member", path: `prompts/members/${member}.md`, exists: false },
+    { kind: "role", path: `prompts/roles/${role}.md`, exists: true },
+    { kind: "group", path: `prompts/groups/${group}.md`, exists: group === "dev" },
+    { kind: "company", path: "prompts/company.md", exists: true },
+    { kind: "roles", path: "roles.yaml", exists: true },
+    { kind: "groups", path: "groups.yaml", exists: true },
+    { kind: "members", path: "members.yaml", exists: true },
+  ];
+}
+
 export const DIRECTORY: ConversationDirectoryResponse = {
   groups: [
     { id: "ceo", name: "CEO", box: "none", intake_member: null, room: false },
@@ -367,6 +381,7 @@ export const DIRECTORY: ConversationDirectoryResponse = {
       message: null,
       setup_step: null,
       permissions: [],
+      config_files: configFilesOf("ceo", "ceo", "ceo"),
     },
     {
       member_id: "mgr-dev",
@@ -380,6 +395,7 @@ export const DIRECTORY: ConversationDirectoryResponse = {
       message: "vm の箱を動かせません（KVM がありません）",
       setup_step: null,
       permissions: [],
+      config_files: configFilesOf("mgr-dev", "manager", "executives"),
     },
     {
       member_id: "dev-implementer",
@@ -397,6 +413,7 @@ export const DIRECTORY: ConversationDirectoryResponse = {
         { op: "github.git.push", mode: "allow" },
         { op: "github.pr.merge", mode: "hold" },
       ],
+      config_files: configFilesOf("dev-implementer", "implementer", "dev"),
     },
     {
       member_id: "dev-reviewer",
@@ -410,6 +427,7 @@ export const DIRECTORY: ConversationDirectoryResponse = {
       message: null,
       setup_step: null,
       permissions: [{ op: "github.repo.read", mode: "allow" }],
+      config_files: configFilesOf("dev-reviewer", "reviewer", "dev"),
     },
     {
       member_id: "sales-researcher",
@@ -423,6 +441,7 @@ export const DIRECTORY: ConversationDirectoryResponse = {
       message: null,
       setup_step: null,
       permissions: [{ op: "web.read", mode: "allow" }],
+      config_files: configFilesOf("sales-researcher", "researcher", "sales"),
     },
   ],
   ceo_member_id: "ceo",
@@ -608,8 +627,54 @@ export function orgProposal(overrides: Partial<OrgProposalView> = {}): OrgPropos
     expires_at: iso(NOW + 71 * HOUR),
     decided_at: null,
     decided_by: null,
+    approval: "owner",
+    approval_reasons: ["部署「growth」を作る（部署を作る・消すのはオーナーが決めます）"],
+    applied_paths: [],
+    reverted_at: null,
+    reverted_by: null,
     ...overrides,
   };
+}
+
+/** 承認なしで効いた CEO の組織の提案：調査担当を1人雇う（D-236・D-237） */
+export function autoOrgProposal(overrides: Partial<OrgProposalView> = {}): OrgProposalView {
+  return orgProposal({
+    id: id("o", 2),
+    status: "applied",
+    approval: "none",
+    approval_reasons: [],
+    reason: "調査を厚くするために、調査担当を1人雇います。",
+    changes: [
+      {
+        type: "hire",
+        member: "sales-researcher-2",
+        name: "調査AI 2",
+        group: "sales",
+        role: "researcher",
+      },
+    ],
+    summary: {
+      alerts: [],
+      changes: [
+        {
+          type: "hire",
+          target_kind: "member",
+          target: "sales-researcher-2",
+          fields: [
+            { key: "name", before: null, after: "調査AI 2" },
+            { key: "group", before: null, after: "sales" },
+            { key: "role", before: null, after: "researcher" },
+          ],
+        },
+      ],
+      permissions: [],
+      new_warnings: [],
+    },
+    decided_at: iso(NOW - HOUR),
+    decided_by: "member:ceo",
+    applied_paths: ["members.yaml", "prompts/members/sales-researcher-2.md"],
+    ...overrides,
+  });
 }
 
 /** `GET /org`：CEO・役員室（部長）・開発部（実装AI・レビューAI）と人間の社員 */
@@ -680,6 +745,7 @@ export const ORG: OrgResponse = {
       tools: [],
       skills: [],
       plugins: [],
+      claude_tools: {},
       protected: true,
       members: ["ceo"],
     },
@@ -694,6 +760,7 @@ export const ORG: OrgResponse = {
       tools: [],
       skills: [],
       plugins: [],
+      claude_tools: {},
       protected: true,
       members: ["mgr-dev"],
     },
@@ -711,6 +778,7 @@ export const ORG: OrgResponse = {
       tools: [],
       skills: ["review"],
       plugins: [],
+      claude_tools: {},
       protected: false,
       members: ["dev-implementer"],
     },
@@ -725,6 +793,7 @@ export const ORG: OrgResponse = {
       tools: [],
       skills: [],
       plugins: [],
+      claude_tools: {},
       protected: false,
       members: ["dev-reviewer"],
     },
@@ -895,4 +964,5 @@ export const ORG: OrgResponse = {
     ],
   },
   pending_proposals: 1,
+  ceo_org_changes: "auto_within_ceiling",
 };

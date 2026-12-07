@@ -167,6 +167,7 @@ describe("5.17 の7の5・D-189：中継（スマホ）に返す相手の一覧�
         message: null,
         setup_step: null,
         permissions: [{ op: "github.pr.create", mode: "allow" }],
+        config_files: [{ kind: "role", path: "prompts/roles/ceo.md", exists: true }],
       },
       {
         member_id: "dev-manager",
@@ -180,6 +181,7 @@ describe("5.17 の7の5・D-189：中継（スマホ）に返す相手の一覧�
         message: "AI 社員専用の Claude のログインがありません",
         setup_step: "claude",
         permissions: [{ op: "gmail.message.send", mode: "hold" }],
+        config_files: [{ kind: "member", path: "prompts/members/dev-manager.md", exists: false }],
       },
     ],
     ceo_member_id: "ceo",
@@ -217,11 +219,19 @@ describe("5.17 の7の5・D-189：中継（スマホ）に返す相手の一覧�
     });
   });
 
-  it("拒否：許可の要約・部長の担当・準備の段・箱の種類・受け手は写さない", () => {
+  it("拒否：許可の要約・部長の担当・準備の段・箱の種類・受け手・設定のファイル（D-231）は写さない", () => {
     const text = JSON.stringify(toDirectoryBrief(full));
-    for (const key of ["permissions", "manages", "setup_step", "box", "intake_member"]) {
+    for (const key of [
+      "permissions",
+      "manages",
+      "setup_step",
+      "box",
+      "intake_member",
+      "config_files",
+    ]) {
       expect(text, key).not.toContain(`"${key}"`);
     }
+    expect(text).not.toContain("prompts/");
     expect(text).not.toContain("github.pr.create");
     expect(text).not.toContain("gmail.message.send");
   });

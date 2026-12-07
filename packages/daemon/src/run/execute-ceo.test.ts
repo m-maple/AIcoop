@@ -79,6 +79,54 @@ function finishedTask(
   return transitionTask(t.db, task.id, "done");
 }
 
+describe("5.11 の2・D-243：CEO の Web 検索（役職 ceo の claude_tools の web_search）", () => {
+  it("web_search: false なら、WebSearch を --disallowedTools と ceo-settings.json の permissions.deny の両方に入れ、許さない", async () => {
+    t.reloadConfig({
+      ...CEO_FILES,
+      roles: {
+        ...CEO_FILES.roles,
+        ceo: { name: "CEO", model: "opus", allow: [], claude_tools: { web_search: false } },
+      },
+    });
+    let settings: { permissions: { allow: string[]; deny: string[] } } | null = null;
+    let claudeMd = "";
+    const { outcome } = await runCeo(async (claude) => {
+      const at = (flag: string) => claude.cmd[claude.cmd.indexOf(flag) + 1] as string;
+      settings = JSON.parse(readFileSync(at("--settings"), "utf8"));
+      claudeMd = readFileSync(join(t.paths.memberHome("ceo"), ".claude", "CLAUDE.md"), "utf8");
+      await claude.reportResult("確かめました");
+      return 0;
+    });
+    expect(outcome.status).toBe("done");
+    const cmd = none.lastBox.execCalls[0]?.cmd ?? [];
+    const from = cmd.indexOf("--disallowedTools") + 1;
+    expect(cmd.slice(from)).toContain("WebSearch");
+    const allowedAt = cmd.indexOf("--allowedTools");
+    expect(cmd.slice(allowedAt, allowedAt + 3)).toEqual([
+      "--allowedTools",
+      "mcp__aicoop__*",
+      "--disallowedTools",
+    ]);
+    // D-243 の5：組み込みの道具を1つも出さない
+    expect(cmd[cmd.indexOf("--tools") + 1]).toBe("");
+    const s = settings as unknown as { permissions: { allow: string[]; deny: string[] } };
+    expect(s.permissions.deny).toContain("WebSearch");
+    expect(s.permissions.allow).toEqual(["mcp__aicoop__*"]);
+    expect(claudeMd).not.toContain("Web 検索（`WebSearch`）が使えます");
+  });
+
+  it("web_search がオン（既定）なら、CEO の「あなたの立場」に Web 検索が使えることと、検索の言葉に入れてはならないものを書く", async () => {
+    let claudeMd = "";
+    await runCeo(async (claude) => {
+      claudeMd = readFileSync(join(t.paths.memberHome("ceo"), ".claude", "CLAUDE.md"), "utf8");
+      await claude.reportResult("確かめました");
+      return 0;
+    });
+    expect(claudeMd).toContain("Web 検索（`WebSearch`）が使えます");
+    expect(claudeMd).toContain("検索の言葉");
+  });
+});
+
 describe("5.11 の2：CEO（box: none）をホストで動かす", () => {
   it("実行ごとの mcp.json・ceo-settings.json・--allowedTools で起動し、--dangerously-skip-permissions は付けない", async () => {
     let seen: { settings: unknown; mcp: unknown } | null = null;
@@ -107,11 +155,23 @@ describe("5.11 の2：CEO（box: none）をホストで動かす", () => {
     expect(at("--model")).toBe("opus");
     expect(call?.cmd).toContain("--strict-mcp-config");
     expect(seen).not.toBeNull();
-    const settings = (seen as unknown as { settings: { permissions: { deny: string[] } } })
-      .settings;
-    for (const tool of ["Bash", "Read", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch"]) {
+    const settings = (
+      seen as unknown as { settings: { permissions: { allow: string[]; deny: string[] } } }
+    ).settings;
+    for (const tool of ["Bash", "Read", "Edit", "Write", "NotebookEdit", "WebFetch"]) {
       expect(settings.permissions.deny).toContain(tool);
     }
+    // D-243：役職 ceo の claude_tools を書かなければ、Web 検索は使える（許可の両方に足す）
+    expect(settings.permissions.allow).toEqual(["mcp__aicoop__*", "WebSearch"]);
+    expect(settings.permissions.deny).not.toContain("WebSearch");
+    const allowedAt = call?.cmd.indexOf("--allowedTools") ?? -1;
+    expect(call?.cmd.slice(allowedAt, allowedAt + 3)).toEqual([
+      "--allowedTools",
+      "mcp__aicoop__*",
+      "WebSearch",
+    ]);
+    // D-243 の5：組み込みの道具は WebSearch だけ（許可の要らない SendMessage・ToolSearch なども出さない）
+    expect(at("--tools")).toBe("WebSearch");
     const port = listRunsForTask(t.db, task.id)[0]?.gatewayPort;
     expect(seen).toMatchObject({
       mcp: { mcpServers: { aicoop: { url: `http://127.0.0.1:${port}/mcp` } } },

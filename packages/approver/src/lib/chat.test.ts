@@ -18,7 +18,7 @@ import {
   retryDelay,
 } from "./chat.ts";
 
-describe("5.8 の11の11・D-247 の2：新しいチャットの題（最初の発言の1行目）", () => {
+describe("5.8 の11の12・D-247 の2：新しいチャットの題（最初の発言の1行目）", () => {
   test("前後の空白を除いた1行目を題にする", () => {
     expect(newChatTitle("  README の誤字を直してください\n場所は2行目です")).toBe(
       "README の誤字を直してください",

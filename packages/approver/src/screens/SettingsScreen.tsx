@@ -12,43 +12,25 @@
  *   そのファイルを開いた状態にする（一覧にあるファイルだけ。道の値の形はルーターが確かめる）
  * - D-201：ファイルは行の一覧。幅の広い画面では、開いたファイルの編集を一覧の右に並べる
  */
-import {
-  type ApprovalAssertResponse,
-  CONFIG_FILE_PATH_PATTERN,
-  type ConfigIssue,
-  type CreateConfigChangeResponse,
-  UNDELETABLE_CONFIG_FILES,
-} from "@aicoop/shared/api";
+import { CONFIG_FILE_PATH_PATTERN } from "@aicoop/shared/api";
 import { useEffect, useId, useRef, useState } from "react";
-import type { ApiFailure } from "../api/client.ts";
 import { BackgroundSettings } from "../components/BackgroundSettings.tsx";
-import { ConfigChangeReview } from "../components/ChangeReview.tsx";
+import {
+  ConfigFileEditorPane,
+  ConfigFileEditorReview,
+  useConfigFileEditor,
+} from "../components/ConfigFileEditor.tsx";
 import { ExtensionsSettings } from "../components/ExtensionsSettings.tsx";
 import { IssueList } from "../components/IssueList.tsx";
 import { Icon } from "../components/icons.tsx";
 import { ServerControlSection } from "../components/StopServer.tsx";
 import { SafeText } from "../components/text.tsx";
-import { ErrorBox, LoadFailed, Loading, TimeText } from "../components/ui.tsx";
+import { LoadFailed, Loading, TimeText } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
 import { useRepair, useRepairRecheck } from "../lib/repair.tsx";
-import { toFailure, useResource } from "../lib/resource.ts";
+import { useResource } from "../lib/resource.ts";
 import { signPhrase } from "../lib/sign-words.ts";
 import { formatBytes } from "../lib/summary.ts";
-
-interface Editing {
-  readonly path: string;
-  /** もとにした中身の SHA-256（新しいファイルなら null） */
-  readonly base: string | null;
-  readonly original: string;
-  readonly draft: string;
-}
-
-type Check =
-  | { readonly kind: "none" }
-  | { readonly kind: "checking" }
-  | { readonly kind: "invalid"; readonly message: string; readonly issues: readonly ConfigIssue[] }
-  | { readonly kind: "failed"; readonly error: ApiFailure }
-  | { readonly kind: "change"; readonly change: CreateConfigChangeResponse };
 
 export function SettingsScreen({ file }: { readonly file?: string }) {
   const app = useApp();
@@ -58,28 +40,17 @@ export function SettingsScreen({ file }: { readonly file?: string }) {
   // D-203：いまの設定の警告（読めなければ出さない。修理モードのエラーは上の欄で出す）
   const status = useResource(() => app.api.status(), { key: "settings:status", poll: false });
   const warnings = status.data?.warnings ?? [];
-  const [editing, setEditing] = useState<Editing | null>(null);
-  const [opening, setOpening] = useState<{ path: string; error: ApiFailure | null } | null>(null);
-  const [check, setCheck] = useState<Check>({ kind: "none" });
-  const [saved, setSaved] = useState(false);
   const [newPath, setNewPath] = useState("");
   const [newPathError, setNewPathError] = useState<string | null>(null);
   const newPathId = useId();
-  const editorId = useId();
-
-  const open = async (path: string) => {
-    setCheck({ kind: "none" });
-    setSaved(false);
-    setEditing(null);
-    setOpening({ path, error: null });
-    try {
-      const got = await app.api.getConfigFile(path);
-      setEditing({ path, base: got.sha256, original: got.content, draft: got.content });
-      setOpening(null);
-    } catch (e) {
-      setOpening({ path, error: toFailure(e) });
-    }
-  };
+  const editor = useConfigFileEditor({
+    onSettled: () => {
+      void files.reload();
+      // D-136・D-137：修理モードなら、エラーが残っているか・動き始めたかを確かめ直す
+      void recheck();
+    },
+  });
+  const { editing, open } = editor;
 
   // D-203：道で指定されたファイルを、一覧を読めたら1回だけ開く（一覧にないものは開かない・作り始めない）
   const openedFromRoute = useRef<string | null>(null);
@@ -105,58 +76,8 @@ export function SettingsScreen({ file }: { readonly file?: string }) {
       void open(path);
       return;
     }
-    setCheck({ kind: "none" });
-    setSaved(false);
-    setOpening(null);
-    setEditing({ path, base: null, original: "", draft: "" });
+    editor.startNew(path);
   };
-
-  const runCheck = async () => {
-    if (editing === null) return;
-    setCheck({ kind: "checking" });
-    try {
-      const change = await app.api.createConfigChange({
-        files: [{ path: editing.path, content: editing.draft, base_sha256: editing.base }],
-      });
-      setCheck({ kind: "change", change });
-    } catch (e) {
-      const failure = toFailure(e);
-      if (failure.code === "config_invalid") {
-        setCheck({ kind: "invalid", message: failure.message, issues: failure.issues ?? [] });
-      } else {
-        setCheck({ kind: "failed", error: failure });
-      }
-    }
-  };
-
-  // D-152：開いているファイルを消す変更を作る（いまの中身の SHA-256 を送る）
-  const runDelete = async () => {
-    if (editing === null || editing.base === null) return;
-    setCheck({ kind: "checking" });
-    try {
-      const change = await app.api.createConfigChange({
-        files: [{ path: editing.path, delete: true, base_sha256: editing.base }],
-      });
-      setCheck({ kind: "change", change });
-    } catch (e) {
-      const failure = toFailure(e);
-      if (failure.code === "config_invalid") {
-        setCheck({ kind: "invalid", message: failure.message, issues: failure.issues ?? [] });
-      } else {
-        setCheck({ kind: "failed", error: failure });
-      }
-    }
-  };
-
-  const onSettled = (response: ApprovalAssertResponse | null) => {
-    if (response?.subject_status === "applied") setSaved(true);
-    void files.reload();
-    // D-136・D-137：修理モードなら、エラーが残っているか・動き始めたかを確かめ直す
-    void recheck();
-  };
-
-  const changed = editing !== null && editing.draft !== editing.original;
-  const locked = check.kind === "change" || check.kind === "checking" || saved;
 
   return (
     <>
@@ -281,123 +202,11 @@ export function SettingsScreen({ file }: { readonly file?: string }) {
           </div>
         </section>
         <div className="settings-editor">
-          {opening !== null &&
-            (opening.error === null ? (
-              <Loading what={`${opening.path} の中身`} />
-            ) : (
-              <ErrorBox error={opening.error} title={`${opening.path} を開けませんでした`} />
-            ))}
-
-          {editing !== null && (
-            <section aria-labelledby="editor-heading">
-              <h2 id="editor-heading">
-                <code>
-                  <SafeText text={editing.path} />
-                </code>
-                {editing.base === null && <span className="muted">（新しいファイル）</span>}
-              </h2>
-              <label htmlFor={editorId}>{editing.path} の中身</label>
-              <textarea
-                id={editorId}
-                className="editor"
-                value={editing.draft}
-                rows={20}
-                spellCheck={false}
-                readOnly={locked}
-                onChange={(e) => {
-                  setEditing({ ...editing, draft: e.target.value });
-                  setCheck({ kind: "none" });
-                }}
-              />
-              <div className="actions">
-                <button
-                  type="button"
-                  className="button-primary"
-                  disabled={!changed || locked}
-                  onClick={() => void runCheck()}
-                >
-                  確かめる
-                </button>
-                {editing !== null && check.kind !== "change" && (
-                  <button
-                    type="button"
-                    className="button-quiet"
-                    disabled={check.kind === "checking"}
-                    onClick={() => {
-                      setEditing(null);
-                      setCheck({ kind: "none" });
-                    }}
-                  >
-                    閉じる
-                  </button>
-                )}
-                {editing.base !== null &&
-                  !UNDELETABLE_CONFIG_FILES.includes(editing.path) &&
-                  check.kind !== "change" && (
-                    <button
-                      type="button"
-                      className="button-quiet quiet-danger"
-                      disabled={changed || locked}
-                      title={changed ? "編集を戻してから消してください" : undefined}
-                      onClick={() => void runDelete()}
-                    >
-                      このファイルを消す変更を作る
-                    </button>
-                  )}
-                {check.kind === "change" && !saved && (
-                  <button
-                    type="button"
-                    onClick={() => setCheck({ kind: "none" })}
-                    title="この変更は使わずに、編集に戻ります（作った変更は10分で消えます）"
-                  >
-                    編集に戻る
-                  </button>
-                )}
-              </div>
-              {editing.base !== null && UNDELETABLE_CONFIG_FILES.includes(editing.path) && (
-                <p className="muted small">このファイルは必須のファイルなので消せません（6.1）。</p>
-              )}
-              {check.kind === "checking" && (
-                <p className="muted" role="status">
-                  設定の全体を確かめています…
-                </p>
-              )}
-              {check.kind === "invalid" && (
-                <>
-                  <p className="notice notice-error">
-                    <Icon name="alert" className="notice-icon" />
-                    {check.message}
-                  </p>
-                  <IssueList issues={check.issues} />
-                </>
-              )}
-              {check.kind === "failed" && (
-                <ErrorBox error={check.error} title="確かめられませんでした" />
-              )}
-            </section>
-          )}
+          <ConfigFileEditorPane editor={editor} />
         </div>
       </div>
 
-      {check.kind === "change" && (check.change.errors?.length ?? 0) > 0 && (
-        <div className="notice notice-warn" role="status">
-          <p>
-            <Icon name="alert" className="notice-icon" />
-            保存しても、まだエラーが残ります（修理モードのままです）。
-          </p>
-          <IssueList issues={check.change.errors ?? []} errorNote="保存したあとも残ります" />
-        </div>
-      )}
-      {check.kind === "change" && (
-        <ConfigChangeReview
-          key={check.change.id}
-          id={check.change.id}
-          summary={check.change.summary}
-          warnings={check.change.warnings}
-          expiresAt={check.change.expires_at}
-          onSettled={onSettled}
-        />
-      )}
+      <ConfigFileEditorReview editor={editor} />
       {/* 5.3.10・D-220：手元の MCP サーバーとプラグイン（PC のブラウザだけ） */}
       {repair === null && <ExtensionsSettings />}
       <BackgroundSettings />

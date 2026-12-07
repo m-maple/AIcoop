@@ -18,3 +18,103 @@ describe("D-183：CEO の propose_org_change で、部署の「必ず部長を�
     expect(tool.description).toContain("必ず部長を通す");
   });
 });
+
+describe("5.11 の7・D-237 の3：propose_org_change の答えで、効いたか承認を待つかを返す", () => {
+  const base = {
+    id: "o_01JABCDEFGHJKMNPQRSTVWXYZ0",
+    reason: "r",
+    changes: [],
+    summary: { alerts: ["⚠ x"], items: [], permissions: [], warnings: [] },
+    task_id: "t_x",
+    run_id: null,
+    conversation_id: null,
+    created_at: "2026-12-08T00:00:00.000Z",
+    expires_at: "2026-12-11T00:00:00.000Z",
+    decided_at: null,
+    decided_by: null,
+    applied_paths: [],
+    reverted_at: null,
+    reverted_by: null,
+  };
+  const call = (proposal: Record<string, unknown>) => {
+    const tool = proposeOrgChangeTool({
+      active: () => true,
+      taskId: "t_x",
+      memberId: "ceo",
+      runId: () => null,
+      org: () => ({ propose: () => ({ ok: true, proposal }) }),
+    } as unknown as CeoToolsContext);
+    // biome-ignore lint/suspicious/noExplicitAny: 道具の答えを読むため
+    return tool.call({ reason: "r", changes: [{ type: "fire", member: "x" }] }) as any;
+  };
+
+  it("承認なしで効いた案は status: applied・approval: none と「承認なしで効きました」を返す", () => {
+    const r = call({ ...base, status: "applied", approval: "none", approval_reasons: [] });
+    expect(r.ok).toBe(true);
+    expect(r.value).toMatchObject({
+      ok: true,
+      proposal_id: base.id,
+      status: "applied",
+      approval: "none",
+      approval_reasons: [],
+      alerts: ["⚠ x"],
+    });
+    expect(r.value.message).toContain("部署の上限の中なので、承認なしで効きました");
+    expect(r.value.message).toContain("元に戻す");
+  });
+
+  it("承認を待つ案は status: pending_owner・approval: owner と理由を返し、効いたとは書かない", () => {
+    const r = call({
+      ...base,
+      status: "pending_owner",
+      approval: "owner",
+      approval_reasons: ["部署「dev」の上限（ceiling）を変える"],
+    });
+    expect(r.value).toMatchObject({
+      status: "pending_owner",
+      approval: "owner",
+      approval_reasons: ["部署「dev」の上限（ceiling）を変える"],
+    });
+    expect(r.value.message).toContain("オーナーが承認するまで、何も変わりません");
+    expect(r.value.message).not.toContain("効きました");
+  });
+
+  it("書けなかった案（stale）は、何も変わっていないと返す", () => {
+    const r = call({ ...base, status: "stale", approval: "none", approval_reasons: [] });
+    expect(r.value.status).toBe("stale");
+    expect(r.value.message).toContain("何も変わっていません");
+  });
+
+  it("道具の説明に、上限の中の案はすぐ効きうることと、答えの status で分かることを書く", () => {
+    const tool = proposeOrgChangeTool({} as CeoToolsContext);
+    expect(tool.description).toContain(
+      "部署の上限の中の案は、オーナーの設定によっては承認なしですぐ効きます",
+    );
+    expect(tool.description).toContain("答えの status");
+  });
+});
+
+describe("D-244：CEO の propose_org_change で、役職の claude_tools（Claude Code の道具の付け外し）を書ける", () => {
+  const tool = proposeOrgChangeTool({} as CeoToolsContext);
+  // biome-ignore lint/suspicious/noExplicitAny: 道具の入力の形（JSON Schema）を読むため
+  const schema = tool.inputSchema as any;
+
+  it("変更の項目に claude_tools（6つのまとまりの真偽値だけ）があり、説明に role_create・role_update の項目として書いてある", () => {
+    const prop = schema.properties.changes.items.properties.claude_tools;
+    expect(prop.type).toBe("object");
+    expect(prop.additionalProperties).toBe(false);
+    expect(Object.keys(prop.properties)).toEqual([
+      "web_search",
+      "web_fetch",
+      "bash",
+      "read",
+      "edit",
+      "agent",
+    ]);
+    for (const p of Object.values(prop.properties)) expect(p).toMatchObject({ type: "boolean" });
+    expect(prop.description).toContain("false");
+    expect(schema.properties.changes.description).toMatch(
+      /role_create \{[^}]*claude_tools\?[^}]*\}/,
+    );
+  });
+});

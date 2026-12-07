@@ -1,3 +1,9 @@
+export {
+  APPROVE_MODE_REASON,
+  type CeoOrgApproval,
+  type CeoOrgApprovalInput,
+  ceoOrgApproval,
+} from "./approval.ts";
 export { checkOrgReason, type ParseOrgChangesResult, parseOrgChanges } from "./parse.ts";
 export {
   memberPromptPath,

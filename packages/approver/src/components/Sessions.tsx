@@ -1,5 +1,5 @@
 /**
- * 5.8 の11の11・D-246〜D-250：社員のセッション（その社員との1対1の会話と、その社員の仕事のセッション）の一覧。
+ * 5.8 の11の12・D-246〜D-250：社員のセッション（その社員との1対1の会話と、その社員の仕事のセッション）の一覧。
  * 右の詳細（5つずつ）と、社員のセッションの画面（すべて）で使う。仕事のセッションは PC のブラウザだけで読む
  * （中継からは 404。D-246）。題・スレッドは制御サーバーから来た文字列なので、`SafeText` で出す。
  */
@@ -204,7 +204,7 @@ function WorkSessionsBlock({
 }
 
 /**
- * 右の詳細の「セッション」（5.8 の11の11の1・D-250 の1）：新しいチャット、1対1の会話（新しい順に5つ）、
+ * 右の詳細の「セッション」（5.8 の11の12の1・D-250 の1）：新しいチャット、1対1の会話（新しい順に5つ）、
  * 仕事のセッション（最後に使った順に5つ）、すべてのセッション
  */
 export function MemberSessions({
@@ -246,7 +246,7 @@ export function MemberSessions({
   );
 }
 
-/** 社員のセッションの画面の中身（5.8 の11の11の2）：1対1の会話と仕事のセッションをすべて */
+/** 社員のセッションの画面の中身（5.8 の11の12の2）：1対1の会話と仕事のセッションをすべて */
 export function AllMemberSessions({ memberId }: { readonly memberId: string }) {
   const chat = useChatData();
   const work = useWorkSessions(memberId, ALL_WORK_SESSIONS);
@@ -281,7 +281,7 @@ export function AllMemberSessions({ memberId }: { readonly memberId: string }) {
   );
 }
 
-/** 分けて話す画面の、元の仕事のセッション（5.8 の11の11の4・D-250 の2） */
+/** 分けて話す画面の、元の仕事のセッション（5.8 の11の12の4・D-250 の2） */
 export function ForkOrigin({ session }: { readonly session: WorkSessionView }) {
   const headingId = useId();
   return (

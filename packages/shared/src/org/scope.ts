@@ -26,7 +26,8 @@ const OWNER_PROTECTED_GROUP_KEYS: Readonly<Record<string, readonly string[]>> = 
   ceo: ["name"],
   executives: ["name", "memory_mib", "cpus"],
 };
-const OWNER_PROTECTED_ROLE_KEYS = ["name", "model", "max_turns", "instructions"];
+/** D-244：`claude_tools` も変えられる（役職 ceo に書けるのは web_search だけ。ほかは検証の E-013。D-243） */
+const OWNER_PROTECTED_ROLE_KEYS = ["name", "model", "max_turns", "instructions", "claude_tools"];
 
 export interface OrgScopeContext {
   readonly actor: OrgActor;

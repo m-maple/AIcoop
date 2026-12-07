@@ -32,11 +32,11 @@ export type Route =
   | { readonly name: "chat"; readonly id: string }
   /** 相手（社員・部署）といちばん新しく話した会話（なければ最初の発言で作る） */
   | { readonly name: "talk"; readonly target: TalkTarget }
-  /** 5.8 の11の11・D-247：その社員との新しいチャット（最初の発言で、題を1行目にした会話を作る） */
+  /** 5.8 の11の12・D-247：その社員との新しいチャット（最初の発言で、題を1行目にした会話を作る） */
   | { readonly name: "new-chat"; readonly member: string }
-  /** 5.8 の11の11・D-250：社員のセッション（1対1の会話と仕事のセッション）。PC だけ */
+  /** 5.8 の11の12・D-250：社員のセッション（1対1の会話と仕事のセッション）。PC だけ */
   | { readonly name: "sessions"; readonly member: string }
-  /** 5.8 の11の11・D-248：仕事のセッション（`thread`）から分けて話す画面。PC だけ */
+  /** 5.8 の11の12・D-248：仕事のセッション（`thread`）から分けて話す画面。PC だけ */
   | { readonly name: "fork"; readonly member: string; readonly thread: string }
   | { readonly name: "secrets" }
   /** D-88：社員の記憶（一覧と、社員ごと） */
