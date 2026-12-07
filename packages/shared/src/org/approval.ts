@@ -52,7 +52,12 @@ const GROUP_KEY_LABELS: Readonly<Record<string, string>> = {
   can_request: "依頼を出せる先（can_request）",
 };
 
-/** 承認なしで変えてよい役職の項目（D-236 の1。`tools` は足す道具を別に見る） */
+/**
+ * 承認なしで変えてよい役職の項目（D-236 の1。`tools` は足す道具を別に見る）。
+ * `claude_tools`（Claude Code の組み込みの道具の付け外し）も入れる：書かないときの既定が「全部使える」
+ * なので、付け直しても既定より広がらない（D-240 の13）。守られた役職と、守られた社員が使う役職は、
+ * 項目によらず承認（D-236 の(h)、D-240 の8）
+ */
 const FREE_ROLE_KEYS: ReadonlySet<string> = new Set([
   "name",
   "model",
@@ -61,6 +66,7 @@ const FREE_ROLE_KEYS: ReadonlySet<string> = new Set([
   "tools",
   "skills",
   "plugins",
+  "claude_tools",
 ]);
 
 /** 新しい役職と比べる、承認なしで書けない項目の既定 */

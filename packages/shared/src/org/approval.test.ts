@@ -70,6 +70,8 @@ const PROMPTS: Record<string, string> = {
   "roles/remote-user.md": "# 上流\n",
   "roles/liaison.md": "# 人に頼む\n",
   "roles/advisor.md": "# 相談役\n",
+  // D-240 の13 の確かめで足す役職
+  "roles/limited.md": "# 道具を絞った担当\n",
 };
 
 function load(texts: Record<string, string>, prompts: Record<string, string>): ConfigResult {
@@ -172,6 +174,28 @@ describe("5.11 の7・D-236：部署の上限の中の案は承認なしで効�
           model: "opus",
           max_turns: 50,
           instructions: "新しいやり方",
+        },
+      ],
+    ],
+    [
+      "D-240 の13：役職の claude_tools で道具を外す",
+      [
+        {
+          type: "role_update",
+          role: "implementer",
+          claude_tools: { web_search: false, bash: false },
+        },
+      ],
+    ],
+    [
+      "D-240 の13：役職を作り、claude_tools で道具を外す",
+      [
+        {
+          type: "role_create",
+          role: "reader",
+          name: "読む担当",
+          claude_tools: { edit: false, agent: false },
+          instructions: "読む",
         },
       ],
     ],
@@ -663,5 +687,93 @@ describe("D-240 の8：守られた社員の使う役職は、承認なしで変
     );
     expect(r.ownerRequired).toBe(true);
     expect(r.reasons.join("\n")).toMatch(/守られた社員.*役職「advisor」/);
+  });
+});
+
+const LIMITED = `  limited:
+    name: "道具を絞った担当"
+    claude_tools: { web_search: false, bash: false }
+`;
+
+describe("D-240 の13：役職の Claude Code の道具（claude_tools）は、守られた役職のほかは承認なし", () => {
+  it("外した道具を付け直す（全部使える形に戻す）案も承認なし（書かないときの既定より広がらない）", () => {
+    const start = withRoles(LIMITED, `  dev-l: { name: "L", group: "dev", role: "limited" }\n`);
+    expect(
+      judge(
+        [{ type: "role_update", role: "limited", claude_tools: {} }],
+        "auto_within_ceiling",
+        start,
+      ),
+    ).toEqual({ ownerRequired: false, reasons: [] });
+  });
+
+  it("claude_tools を変える案と、上限の外の変更が混ざれば、理由は上限の外のものだけ", () => {
+    const r = judge([
+      { type: "role_update", role: "implementer", claude_tools: { agent: false } },
+      { type: "group_update", group: "dev", require_review: true },
+    ]);
+    expect(r.ownerRequired).toBe(true);
+    expect(r.reasons.join("\n")).not.toContain("claude_tools");
+  });
+});
+
+describe("D-240 の13：守られた役職の claude_tools は、承認なしで変えない（拒否される側）", () => {
+  it.each<[string, OrgChange, Record<string, string>, RegExp]>([
+    [
+      "CEO の役職（ceo）の Web 検索を外す",
+      { type: "role_update", role: "ceo", claude_tools: { web_search: false } },
+      TEXTS,
+      /守られた役職「ceo」/,
+    ],
+    [
+      "部長の役職（manager）のコマンドを外す",
+      { type: "role_update", role: "manager", claude_tools: { bash: false } },
+      TEXTS,
+      /守られた役職「manager」/,
+    ],
+    [
+      "役員室の社員が使う役職の道具を付け直す",
+      { type: "role_update", role: "limited", claude_tools: {} },
+      withRoles(LIMITED, `  exec-l: { name: "役員L", group: "executives", role: "limited" }\n`),
+      /守られた社員（exec-l）が使う役職「limited」/,
+    ],
+  ])("%s 案は承認を待つ", (_label, change, start, reason) => {
+    const r = judge([change], "auto_within_ceiling", start);
+    expect(r.ownerRequired).toBe(true);
+    expect(r.reasons.join("\n")).toMatch(reason);
+  });
+
+  it("CEO の役職の Web 検索を付け直す案も承認を待つ", () => {
+    const start = {
+      ...TEXTS,
+      "roles.yaml": TEXTS["roles.yaml"].replace(
+        `  ceo:
+    name: "CEO"
+    allow: []
+`,
+        `  ceo:
+    name: "CEO"
+    allow: []
+    claude_tools: { web_search: false }
+`,
+      ),
+    };
+    expect(start["roles.yaml"]).toContain("web_search: false");
+    const r = judge(
+      [{ type: "role_update", role: "ceo", claude_tools: { web_search: true } }],
+      "auto_within_ceiling",
+      start,
+    );
+    expect(r.ownerRequired).toBe(true);
+    expect(r.reasons.join("\n")).toMatch(/守られた役職「ceo」/);
+  });
+
+  it("ceo.org_changes: approve なら、claude_tools だけを変える案も承認を待つ", () => {
+    expect(
+      judge(
+        [{ type: "role_update", role: "implementer", claude_tools: { web_fetch: false } }],
+        "approve",
+      ),
+    ).toEqual({ ownerRequired: true, reasons: [APPROVE_MODE_REASON] });
   });
 });

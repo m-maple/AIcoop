@@ -315,6 +315,45 @@ describe("5.11 の7・D-236・D-237：部署の上限の中の案は、承認な
     expect(after.turns.some((x: { message_id: string }) => x.message_id === notice.id)).toBe(false);
   }, 60_000);
 
+  it("D-240 の13：役職の claude_tools（Claude Code の道具の付け外し）を変える案も承認なしで効き、外した道具だけを書く。付け直すと行を消す", async () => {
+    const { result } = await propose("レビュー担当は Web を見なくてよい", [
+      {
+        type: "role_update",
+        role: "reviewer",
+        claude_tools: { web_search: false, web_fetch: false, bash: true },
+      },
+    ]);
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    expect(result).toMatchObject({ status: "applied", approval: "none", approval_reasons: [] });
+    expect(parseYaml(read("roles.yaml")).roles.reviewer.claude_tools).toEqual({
+      web_search: false,
+      web_fetch: false,
+    });
+    const role = (await owner.get("/org")).json.roles.find(
+      (r: { id: string }) => r.id === "reviewer",
+    );
+    expect(role.claude_tools).toEqual({ web_search: false, web_fetch: false });
+
+    // 付け直す（全部使える形に戻す）のも承認なし。claude_tools の行を消す（D-244 の4）
+    const back = await propose("やはり Web も見る", [
+      { type: "role_update", role: "reviewer", claude_tools: {} },
+    ]);
+    expect(back.result).toMatchObject({ status: "applied", approval: "none" });
+    expect(parseYaml(read("roles.yaml")).roles.reviewer).not.toHaveProperty("claude_tools");
+  }, 60_000);
+
+  it("D-240 の13（拒否側）：CEO の役職そのものの claude_tools は、CEO の案では変えられず（invalid_input）、何も書かず、何も残さない", async () => {
+    const before = snapshot();
+    const listBefore = (await owner.get("/org/proposals")).json.proposals.length;
+    const { result } = await propose("CEO の道具を変える", [
+      { type: "role_update", role: "ceo", claude_tools: { web_search: false } },
+    ]);
+    expect(result).toMatchObject({ error: "invalid_input" });
+    expect(result.message).toContain("役職「ceo」は CEO の提案では変えられません");
+    expect(snapshot()).toEqual(before);
+    expect((await owner.get("/org/proposals")).json.proposals.length).toBe(listBefore);
+  }, 60_000);
+
   it("CEO の get_status の最近の案に approval が出る", async () => {
     toolResults.length = 0;
     ceoBehavior = ceoCalls([
