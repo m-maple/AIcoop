@@ -110,6 +110,12 @@ try {
   results.push({ tools: (list.result?.tools ?? []).map((t) => t.name) });
   let snapshot = "";
   for (const step of plan) {
+    await runStep(step);
+    // 手順に label があれば、その結果に付ける（テストは label で結果を探す）
+    const last = results.at(-1);
+    if (step.label !== undefined && last !== undefined) last.label = step.label;
+  }
+  async function runStep(step) {
     if (step.call !== undefined) {
       const res = await rpc("tools/call", { name: step.call, arguments: step.args ?? {} });
       const text = res.error?.message ?? textOf(res);
@@ -130,7 +136,7 @@ try {
           isError: true,
           text: `見つからない：${snapshot.slice(0, 2000)}`,
         });
-        continue;
+        return;
       }
       const res = await rpc("tools/call", {
         name: "browser_click",

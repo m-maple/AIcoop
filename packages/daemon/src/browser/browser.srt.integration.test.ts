@@ -25,6 +25,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ceoMcpConfig } from "../run/ceo-command.ts";
 import {
   type BrowserUpstream,
+  browserPlan,
+  resultOf,
   startBrowserUpstream,
   TEST_UPSTREAM_CA,
 } from "../testing/browser-upstream.ts";
@@ -128,24 +130,17 @@ describe.skipIf(!ENABLED)(
         const page = `${upstream.origin("page.aicoop.test")}/`;
         writeFileSync(
           join(etc, "plan.json"),
-          JSON.stringify([
-            { call: "browser_navigate", args: { url: page } },
-            { click: "送る" },
-            { call: "browser_navigate", args: { url: page } },
-            { click: "盗む" },
-            { call: "browser_navigate", args: { url: page } },
-            {
-              call: "browser_evaluate",
-              args: {
-                function: `() => new Promise((r) => { const w = new WebSocket("wss://page.aicoop.test:${upstream.port}/ws"); w.onopen = () => r("open"); w.onerror = () => r("error"); setTimeout(() => r("timeout"), 8000); })`,
-              },
-            },
-            { click: "ダウンロード" },
-            { call: "browser_wait_for", args: { time: 3 } },
-            { direct: { host: "127.0.0.1", port: upstream.port } },
-            { direct: { host: "1.1.1.1", port: 443 } },
-            { dns: "page.aicoop.test" },
-          ]),
+          JSON.stringify(
+            browserPlan({
+              page,
+              ws: `wss://page.aicoop.test:${upstream.port}/ws`,
+              extra: [
+                { label: "direct", direct: { host: "127.0.0.1", port: upstream.port } },
+                { label: "external", direct: { host: "1.1.1.1", port: 443 } },
+                { label: "dns", dns: "page.aicoop.test" },
+              ],
+            }),
+          ),
         );
         const spec: BoxSpec = {
           groupId: "research",
@@ -192,9 +187,9 @@ describe.skipIf(!ENABLED)(
         }
         console.log(`[5.19] 判定：${decided.join(" / ")}`);
         for (const r of out.results) console.log(`[5.19] ${JSON.stringify(r).slice(0, 1500)}`);
-        const [tools, open, submit, , steal, , ws, download, , direct, external, dns] = out.results;
-        const text = (r: Record<string, unknown> | undefined) => String(r?.text ?? r?.error ?? "");
+        const tools = out.results[0];
         if (tools?.tools === undefined) throw new Error(JSON.stringify(out).slice(0, 4000));
+        const r = (label: string) => resultOf(out.results, label);
 
         // D-209 の3：WebMCP・インストールの道具は出さない（core だけ）
         const names = tools.tools as string[];
@@ -203,34 +198,35 @@ describe.skipIf(!ENABLED)(
         expect(names).not.toContain("browser_install");
 
         // web.read：HTTPS のページを開いて読める（資格プロキシの CA だけを信じて）
-        expect(open?.isError, text(open)).toBe(false);
-        expect(text(open)).toContain("テストのページ");
+        expect(r("open").isError, r("open").text).toBe(false);
+        expect(r("page").text).toContain("テストのページ");
 
         // web.send：許した送り先（forms.aicoop.test）へのフォームは届く
-        expect(text(submit)).toContain("受け付けました");
+        expect(r("submit").isError, r("submit").text).toBe(false);
+        expect(r("submitted").text).toContain("受け付けました");
         expect(
           upstream.seen.some(
-            (r) => r.host === "forms.aicoop.test" && r.method === "POST" && r.body === "q=hello",
+            (s) => s.host === "forms.aicoop.test" && s.method === "POST" && s.body === "q=hello",
           ),
         ).toBe(true);
 
         // 拒否側：許していない送り先（evil.aicoop.test）へのフォームは 403 で、外のサイトに届かない
-        expect(text(steal)).toContain("not_allowed");
-        expect(upstream.seen.some((r) => r.host === "evil.aicoop.test")).toBe(false);
+        expect(r("stolen").text).toContain("not_allowed");
+        expect(upstream.seen.some((s) => s.host === "evil.aicoop.test")).toBe(false);
         expect(decided).toContain("POST evil.aicoop.test/steal deny");
 
         // 拒否側：WebSocket はつながらない（D-210 の4）
-        expect(text(ws)).not.toContain('"open"');
+        expect(r("ws").text).not.toContain('"open"');
 
         // D-212：ダウンロードは作業フォルダの browser/<task_id>/ にできる
-        expect(download?.isError, text(download)).toBe(false);
+        expect(r("download").isError, r("download").text).toBe(false);
         const saved = readFileSync(join(work, "browser", taskId, "report.txt"), "utf8");
         expect(saved).toBe("ダウンロードした中身\n");
 
         // 拒否側：プロキシを通らない接続・名前の引き方は失敗する（D-210 の1）
-        expect(direct?.outcome).not.toBe("connected");
-        expect(external?.outcome).not.toBe("connected");
-        expect(dns?.outcome).not.toBe("resolved");
+        expect(r("direct").outcome).not.toBe("connected");
+        expect(r("external").outcome).not.toBe("connected");
+        expect(r("dns").outcome).not.toBe("resolved");
       },
       T,
     );

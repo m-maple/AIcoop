@@ -91,6 +91,47 @@ export function respondTo(
   return { status: 404, headers: html, body: "<h1>ありません</h1>" };
 }
 
+/** 結合テストの手順（testing/browser-mcp-client.mjs が順に行う）。結果は label で探す */
+export function browserPlan(input: {
+  /** テストのページの URL（`https://page.aicoop.test[:port]/`） */
+  readonly page: string;
+  /** WebSocket の URL（つながってはならない） */
+  readonly ws: string;
+  /** そのあとに足す手順（プロキシを通らない接続など） */
+  readonly extra?: readonly Record<string, unknown>[];
+}): Record<string, unknown>[] {
+  const ws = `() => new Promise((r) => { const w = new WebSocket(${JSON.stringify(input.ws)}); w.onopen = () => r("open"); w.onerror = () => r("error"); setTimeout(() => r("timeout"), 8000); })`;
+  return [
+    { label: "open", call: "browser_navigate", args: { url: input.page } },
+    { label: "page", call: "browser_snapshot" },
+    { label: "submit", click: "送る" },
+    { label: "submitted", call: "browser_snapshot" },
+    { call: "browser_navigate", args: { url: input.page } },
+    { call: "browser_snapshot" },
+    { label: "steal", click: "盗む" },
+    { label: "stolen", call: "browser_snapshot" },
+    { call: "browser_navigate", args: { url: input.page } },
+    { label: "ws", call: "browser_evaluate", args: { function: ws } },
+    { call: "browser_snapshot" },
+    { label: "download", click: "ダウンロード" },
+    { call: "browser_wait_for", args: { time: 3 } },
+    ...(input.extra ?? []),
+  ];
+}
+
+/** 手順の結果を label で探す */
+export function resultOf(
+  results: ReadonlyArray<Record<string, unknown>>,
+  label: string,
+): { readonly text: string; readonly isError: boolean; readonly outcome: unknown } {
+  const r = results.find((x) => x.label === label);
+  return {
+    text: String(r?.text ?? r?.error ?? `${label} の結果がない`),
+    isError: r?.isError === true || r === undefined,
+    outcome: r?.outcome,
+  };
+}
+
 export interface BrowserUpstream {
   readonly port: number;
   readonly seen: SeenBrowserRequest[];

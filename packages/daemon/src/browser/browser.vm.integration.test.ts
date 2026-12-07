@@ -25,7 +25,12 @@ import {
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { GATEWAY_SERVER_NAME } from "../run/managed-settings.ts";
-import { respondTo, type SeenBrowserRequest } from "../testing/browser-upstream.ts";
+import {
+  browserPlan,
+  respondTo,
+  resultOf,
+  type SeenBrowserRequest,
+} from "../testing/browser-upstream.ts";
 import {
   DEFAULT_GROUPS,
   DEFAULT_MEMBERS,
@@ -189,23 +194,14 @@ describe.skipIf(!ENABLED)(
         const page = `${origin("page.aicoop.test")}/`;
         writeFileSync(
           join(etc, "plan.json"),
-          JSON.stringify([
-            { call: "browser_navigate", args: { url: page } },
-            { click: "送る" },
-            { call: "browser_navigate", args: { url: page } },
-            { click: "盗む" },
-            { call: "browser_navigate", args: { url: page } },
-            {
-              call: "browser_evaluate",
-              args: {
-                function:
-                  '() => new Promise((r) => { const w = new WebSocket("wss://page.aicoop.test/ws"); w.onopen = () => r("open"); w.onerror = () => r("error"); setTimeout(() => r("timeout"), 8000); })',
-              },
-            },
-            { click: "ダウンロード" },
-            { call: "browser_wait_for", args: { time: 3 } },
-            { direct: { host: "1.1.1.1", port: 9999 } },
-          ]),
+          JSON.stringify(
+            browserPlan({
+              page,
+              ws: "wss://page.aicoop.test/ws",
+              // vm は 80・443 の TCP を Gondolin が受けるので、ほかのポートで確かめる
+              extra: [{ label: "direct", direct: { host: "1.1.1.1", port: 9999 } }],
+            }),
+          ),
         );
         const r = await run([
           "node",
@@ -219,26 +215,29 @@ describe.skipIf(!ENABLED)(
           r.stdout.filter((l) => l.startsWith("{")).at(-1) ?? "{}",
         ) as ClientOut;
         console.log(`[5.19] 判定：${decided.join(" / ")}`);
-        const [tools, open, submit, , steal, , ws, download, , direct] = out.results;
-        const text = (x: Record<string, unknown> | undefined) => String(x?.text ?? x?.error ?? "");
-        if (tools?.tools === undefined) throw new Error(JSON.stringify(out).slice(0, 4000));
+        for (const x of out.results) console.log(`[5.19] ${JSON.stringify(x).slice(0, 1500)}`);
+        if (out.results?.[0]?.tools === undefined) {
+          throw new Error(JSON.stringify(out).slice(0, 4000));
+        }
+        const res = (label: string) => resultOf(out.results, label);
 
-        expect(open?.isError, text(open)).toBe(false);
-        expect(text(open)).toContain("テストのページ");
-        expect(text(submit)).toContain("受け付けました");
+        expect(res("open").isError, res("open").text).toBe(false);
+        expect(res("page").text).toContain("テストのページ");
+        expect(res("submit").isError, res("submit").text).toBe(false);
+        expect(res("submitted").text).toContain("受け付けました");
         expect(
           seen.some(
             (s) => s.host === "forms.aicoop.test" && s.method === "POST" && s.body === "q=hello",
           ),
         ).toBe(true);
-        expect(text(steal)).toContain("not_allowed");
+        expect(res("stolen").text).toContain("not_allowed");
         expect(seen.some((s) => s.host === "evil.aicoop.test")).toBe(false);
-        expect(text(ws)).not.toContain('"open"');
-        expect(download?.isError, text(download)).toBe(false);
+        expect(res("ws").text).not.toContain('"open"');
+        expect(res("download").isError, res("download").text).toBe(false);
         expect(readFileSync(join(work, "browser", taskId, "report.txt"), "utf8")).toBe(
           "ダウンロードした中身\n",
         );
-        expect(direct?.outcome).not.toBe("connected");
+        expect(res("direct").outcome).not.toBe("connected");
         // 箱の外へ出た宛先は、資格プロキシの判定を通ったものだけ
         expect(seen.every((s) => decided.some((d) => d.startsWith(`${s.method} ${s.host}`)))).toBe(
           true,
