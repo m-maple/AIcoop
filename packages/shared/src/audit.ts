@@ -102,6 +102,8 @@ export interface AuditDataMap {
       /** 消したファイルは null（組織の変更。D-97 の4） */
       readonly after_sha256: string | null;
     }>;
+    /** 承認なしで効いた組織の提案を、オーナーが元に戻した書き換え（D-238 の4） */
+    readonly reverted?: true;
   };
   /** 資格のIDと、登録か削除か（中身は書かない） */
   "secret.change": { readonly secret_id: string; readonly change: "set" | "rm" };
@@ -144,9 +146,16 @@ export interface AuditDataMap {
   "daemon.restart": { readonly by: string; readonly login_token: boolean };
   /**
    * CEO の組織の提案（subject は提案の ID。5.11 の7）の状態の変化と、決めた者。
-   * 書いたファイルは、同じ提案の ID を change にした `config.change` に残す
+   * 書いたファイルは、同じ提案の ID を change にした `config.change` に残す。
+   * `approval` は効かせると決めたのがだれか（`owner`：オーナーの承認、`none`：部署の上限の中なので
+   * 承認なし。D-237 の5）。書いていない記録は `owner`（D-237 より前）
    */
-  "org_proposal.state": { readonly from: string | null; readonly to: string; readonly by: string };
+  "org_proposal.state": {
+    readonly from: string | null;
+    readonly to: string;
+    readonly by: string;
+    readonly approval?: "owner" | "none";
+  };
   /**
    * オーナーが社員の記憶を消した（D-88。subject は社員）。消す前と消したあとの記録（git のコミット。変わって
    * いなければ null）

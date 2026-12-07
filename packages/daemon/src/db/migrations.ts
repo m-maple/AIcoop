@@ -332,4 +332,13 @@ CREATE TABLE group_backgrounds (
   ceo_set_at TEXT
 );
 `,
+  // 版13（P5）：CEO の組織の提案を承認なしで効かせる・元に戻す（5.11 の7、7.2・D-236〜D-238）。
+  // 前からある案は、オーナーの承認で決めた案（approval = owner）
+  `
+ALTER TABLE org_proposals ADD COLUMN approval TEXT NOT NULL DEFAULT 'owner';
+ALTER TABLE org_proposals ADD COLUMN approval_reasons TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE org_proposals ADD COLUMN applied_files TEXT;
+ALTER TABLE org_proposals ADD COLUMN reverted_at TEXT;
+ALTER TABLE org_proposals ADD COLUMN reverted_by TEXT;
+`,
 ];

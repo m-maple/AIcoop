@@ -855,20 +855,58 @@ describe("5.17 の3・D-92：会話のターンのタスク本文と、仕事の
     expect(() => buildChatPrompt({ message: "  \n" })).toThrow();
   });
 
-  it("5.11 の7・D-96・D-99：CEO に propose_org_change があれば、案の範囲と承認まで効かないことを書く", () => {
+  it("5.11 の7・D-96・D-99・D-239：ceo.org_changes: approve なら、案の範囲と承認まで効かないことを書く", () => {
     const text = buildCeoToolsAndRules({
       tools: ["assign_task", "get_status", "read_task_result", "get_org", "propose_org_change"],
       workDir: "/home/me/.aicoop/data/groups/ceo/work",
       chat: true,
+      orgChanges: "approve",
     });
     expect(text).toContain("## 会社の形を変える（組織の提案）");
     expect(text).toContain("オーナーが承認するまで何も変えません");
+    expect(text).not.toContain("承認なしですぐ効きます");
     expect(text).toContain("部署・役職を消すこと");
     expect(text).toContain("`mcp__aicoop__get_org`");
     expect(text).toContain("同じ会話で知らせます");
     const without = buildCeoToolsAndRules({ tools: ["assign_task"], workDir: "/w" });
     expect(without).not.toContain("組織の提案");
   });
+
+  it.each([
+    ["会話のターン", true],
+    ["タスク", false],
+  ])(
+    "5.11 の7・D-237 の7：既定（auto_within_ceiling）では、上限の中の案はすぐ効くこと・承認が要る案・戻されうることを書く（%s）",
+    (_label, chat) => {
+      const text = buildCeoToolsAndRules({
+        tools: ["assign_task", "get_org", "propose_org_change"],
+        workDir: "/w",
+        chat,
+      });
+      expect(text).toContain("部署の上限の中の案は、オーナーの承認なしですぐ効きます");
+      expect(text).not.toContain("オーナーが承認するまで何も変えません");
+      // 承認が要る案（D-236 の1）
+      for (const s of [
+        "部署を作る",
+        "`ceiling`",
+        "`box`",
+        "`require_review`",
+        "`can_request`",
+        "リモートの上流 MCP",
+      ]) {
+        expect(text).toContain(s);
+      }
+      expect(text).toContain("オーナーが元に戻すことがあります");
+      expect(text).toContain("`status`");
+      const explicit = buildCeoToolsAndRules({
+        tools: ["assign_task", "get_org", "propose_org_change"],
+        workDir: "/w",
+        chat,
+        orgChanges: "auto_within_ceiling",
+      });
+      expect(explicit).toBe(text);
+    },
+  );
 
   it("ターンの「使える道具とルール」は、report_result を必須にせず、返事の文で終えると書く（社員・CEO）", () => {
     const member = buildToolsAndRules({ catalog, effective: [], tools: [], chat: true });

@@ -10,6 +10,10 @@
  *    後始末（5.15 の4）をして `applied`。違う・書けない・読み直せないなら、何も書かずに `stale`
  * 3. 決まったら（afterApply）、会話に結果を残し、CEO のターン（会話がなければ CEO のタスク）を作る
  *
+ * 部署の上限の中の案（D-236。`ceoOrgApproval` が決める）は、1 のあと同じ道（確かめて書き、読み直し、失敗なら
+ * 元に戻し、後始末）で、その場で `applied` にする（`approval: none`。D-237）。CEO のターンは作らない。
+ * オーナーは、その案を `revert` で元に戻せる（書いたファイルがその案のままのときだけ。D-238）。
+ *
  * オーナーのフォーム（`POST /org/changes`）は、同じ確かめのあと、設定の変更（`config_change`）として署名を待つ。
  * 部長の解雇・担当の変更を書いたら、レビュー待ちを回し直す（D-129。reroute.ts）。
  */
@@ -22,6 +26,7 @@ import {
   type ConfigIssue,
   type ConfigResult,
   canonicalJson,
+  ceoOrgApproval,
   checkCronSchedule,
   checkOrgReason,
   checkOrgScope,
@@ -59,6 +64,8 @@ import { activeGrantsFor, listGrants, transitionGrant } from "../db/grants.ts";
 import { listHolds, transitionHold } from "../db/holds.ts";
 import type { StateDb } from "../db/open.ts";
 import {
+  type AppliedOrgFile,
+  appliedFilesOf,
   countOrgProposalsOfTask,
   countPendingOrgProposals,
   createOrgProposal,
@@ -68,6 +75,7 @@ import {
   ORG_PROPOSAL_STATUSES,
   type OrgProposalRow,
   overdueOrgProposals,
+  revertOrgProposal,
   toOrgProposalView,
 } from "../db/org-proposals.ts";
 import { conversations, sessions } from "../db/schema.ts";
@@ -84,13 +92,17 @@ const RESULT_TEXT: Readonly<Record<"applied" | "rejected" | "stale", string>> = 
   rejected: "却下されました",
   stale: "あいだに設定が変わったので使えなくなりました",
 };
-/** 会話に残す決まった文（D-98） */
-const NOTICE_TEXT: Readonly<Record<Exclude<OrgProposalStatus, "pending_owner">, string>> = {
+/** 会話に残す決まった文（D-98）。`reverted` は notify を通らない（revert が自分で知らせる。D-238 の4） */
+const NOTICE_TEXT: Readonly<
+  Record<Exclude<OrgProposalStatus, "pending_owner" | "reverted">, string>
+> = {
   applied: "オーナーが承認し、効きました",
   rejected: "オーナーが却下しました",
   stale: "承認を待つあいだに設定が変わったので、使えなくなりました（何も書いていません）",
   expired: "期限（72時間）を過ぎたので、使えなくなりました（何も書いていません）",
 };
+/** 承認なしで効いた案の、CEO の道具の答えと会話の文（D-237 の3・4） */
+const AUTO_APPLIED_TEXT = "部署の上限の中なので、オーナーの承認なしで効きました";
 const CEO_DONE_WHEN = "組織の提案の結果を確かめ、続きを進めて報告した";
 
 /** 解雇・異動したとき、まだ始まっていないタスクとして取り消す状態（5.15 の4の1） */
@@ -104,8 +116,11 @@ export interface OrgServiceDeps {
   readonly now: () => Date;
   config(): CompanyConfig;
   warnings(): readonly ConfigIssue[];
-  /** 変えたファイルを重ねた設定を検証する（空なら、いまのファイルそのもの） */
-  validate(overrides: ReadonlyMap<string, string>): ConfigResult;
+  /**
+   * 変えたファイルを重ねた設定を検証する（空なら、いまのファイルそのもの）。
+   * `removed` は消したものとして読むファイル（元に戻すとき。D-238 の3）
+   */
+  validate(overrides: ReadonlyMap<string, string>, removed?: ReadonlySet<string>): ConfigResult;
   /** 書いたあとに読み直す */
   reload(actor: AuditActor): ReloadOutcome;
   readonly settings: Settings;
@@ -165,8 +180,13 @@ export interface OrgService {
   listProposals(status: string | undefined): ListOrgProposalsResponse;
   /** `GET /org/proposals/{id}` */
   getProposal(id: string): OrgProposalView;
-  /** CEO の `propose_org_change`（5.11 の7） */
+  /** CEO の `propose_org_change`（5.11 の7。上限の中の案はその場で効かせる。D-236・D-237） */
   propose(input: ProposeInput): ProposeResult;
+  /**
+   * `POST /org/proposals/{id}/revert`（D-238）：承認なしで効いた案を元に戻す。ない案は 404、
+   * 戻せない案・あいだに設定が変わった案は 409、戻した設定が検証に通らなければ 422（どれも何も書かない）
+   */
+  revert(id: string, by: `owner:${string}`): OrgProposalView;
   /** `POST /org/changes`（オーナーのフォーム。D-97） */
   createOwnerChange(body: unknown): CreateConfigChangeResponse;
   /** `GET /org/cron?schedule=`（次の3回の時刻。D-132） */
@@ -183,6 +203,9 @@ export interface OrgService {
 type Prepared =
   | {
       readonly ok: true;
+      /** 重ねる前と後の設定（承認が要るかを決める。D-236） */
+      readonly before: CompanyConfig;
+      readonly after: CompanyConfig;
       readonly writes: ReadonlyMap<string, string | null>;
       readonly bases: ReadonlyMap<string, string | null>;
       readonly summary: OrgChangeSummary;
@@ -292,6 +315,8 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
     });
     return {
       ok: true,
+      before,
+      after: after.config,
       writes,
       bases,
       summary,
@@ -301,12 +326,20 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
   };
 
   /** 解雇・異動（部署か役職を変えた）社員の後始末（5.15 の4の1〜3） */
-  const settleMembers = (changes: readonly OrgChange[], by: `owner:${string}`) => {
-    const members = changes.flatMap((c) =>
-      c.type === "fire" || (c.type === "update" && (c.group !== undefined || c.role !== undefined))
-        ? [c.member]
-        : [],
+  const settleMembers = (changes: readonly OrgChange[], by: AuditActor) => {
+    settleMemberIds(
+      changes.flatMap((c) =>
+        c.type === "fire" ||
+        (c.type === "update" && (c.group !== undefined || c.role !== undefined))
+          ? [c.member]
+          : [],
+      ),
+      by,
     );
+  };
+
+  /** 社員ごとの後始末：始まっていないタスクを取り消し、保留・申請を却下し、一時権限を切り、セッションを消す */
+  const settleMemberIds = (members: readonly string[], by: AuditActor) => {
     for (const memberId of members) {
       for (const t of listTasks(db, { status: [...NOT_STARTED] })) {
         if (t.memberId === memberId) cancelTask(db, t.id, { actor: by });
@@ -341,16 +374,21 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
     }
   };
 
-  /** 書いて読み直す。読み直せなければ元に戻して false */
-  const writeAndReload = (
-    prepared: Extract<Prepared, { ok: true }>,
+  /**
+   * ファイルが確かめたときのままか確かめて書き、読み直す。書けない・読み直せなければ元に戻して undefined。
+   * 書けたら、書いたファイルごとの書く前の中身と書いたあとの SHA-256（D-237 の6）を返す
+   */
+  const writeFiles = (
+    files: readonly { readonly path: string; readonly content: string | null }[],
+    bases: ReadonlyMap<string, string | null>,
     changeId: string,
-    by: `owner:${string}`,
-  ): boolean => {
-    for (const [path, base] of prepared.bases) {
-      if (readText(path).sha256 !== base) return false;
+    by: AuditActor,
+    opts: { readonly reverted?: true } = {},
+  ): AppliedOrgFile[] | undefined => {
+    for (const [path, base] of bases) {
+      if (readText(path).sha256 !== base) return undefined;
     }
-    const files = [...prepared.writes].map(([path, content]) => ({ path, content }));
+    const before = new Map(files.map((f) => [f.path, readText(f.path).content] as const));
     let written: ReturnType<typeof writeConfigFiles>;
     try {
       written = writeConfigFiles(home, files);
@@ -359,7 +397,7 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
         { err: error, change: changeId },
         "組織の提案のファイルを書けませんでした（元に戻しました）",
       );
-      return false;
+      return undefined;
     }
     const reloaded = deps.reload(by);
     if (!reloaded.ok) {
@@ -368,35 +406,55 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
         { change: changeId, failed },
         "組織の提案を書いたあと読み直せなかったので、元に戻しました",
       );
-      return false;
+      return undefined;
     }
+    const applied = files.map((f) => ({
+      path: f.path,
+      before: before.get(f.path) ?? null,
+      after_sha256: f.content === null ? null : readText(f.path).sha256,
+    }));
     appendAudit(db, {
       actor: by,
       kind: "config.change",
       subject: changeId,
       data: {
         change: changeId,
-        files: files.map((f) => ({
+        files: applied.map((f) => ({
           path: f.path,
-          before_sha256: prepared.bases.get(f.path) ?? null,
-          after_sha256: f.content === null ? null : readText(f.path).sha256,
+          before_sha256: bases.get(f.path) ?? null,
+          after_sha256: f.after_sha256,
         })),
+        ...opts,
       },
     });
-    return true;
+    return applied;
   };
+
+  /** 案を書いて読み直す（承認・承認なしで同じ道。D-237 の1） */
+  const writeAndReload = (
+    prepared: Extract<Prepared, { ok: true }>,
+    changeId: string,
+    by: AuditActor,
+  ): AppliedOrgFile[] | undefined =>
+    writeFiles(
+      [...prepared.writes].map(([path, content]) => ({ path, content })),
+      prepared.bases,
+      changeId,
+      by,
+    );
 
   const decide = (
     row: OrgProposalRow,
-    status: Exclude<OrgProposalStatus, "pending_owner">,
-    by: string,
+    status: Exclude<OrgProposalStatus, "pending_owner" | "reverted">,
+    by: "system" | AuditActor,
+    opts: { readonly appliedFiles?: readonly AppliedOrgFile[] } = {},
   ): boolean => {
-    if (!decideOrgProposal(db, row.id, status, by)) return false;
+    if (!decideOrgProposal(db, row.id, status, by, opts)) return false;
     appendAudit(db, {
-      actor: by === "system" ? "system" : (by as `owner:${string}`),
+      actor: by,
       kind: "org_proposal.state",
       subject: row.id,
-      data: { from: "pending_owner", to: status, by },
+      data: { from: "pending_owner", to: status, by, approval: row.approval },
     });
     return true;
   };
@@ -404,7 +462,7 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
   /** 決まった案を、会話と CEO に知らせる（5.11 の7、D-98） */
   const notify = (id: string) => {
     const row = getOrgProposal(db, id);
-    if (row === undefined || row.status === "pending_owner") return;
+    if (row === undefined || row.status === "pending_owner" || row.status === "reverted") return;
     const view = toOrgProposalView(row);
     const ceoTask = getTask(db, row.taskId);
     const ceoId = ceoTask?.memberId;
@@ -490,7 +548,7 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
       const prepared = prepare(changes, "ceo");
       const same =
         prepared.ok && canonicalJson(prepared.summary) === canonicalJson(JSON.parse(row.summary));
-      if (!prepared.ok || !same || !writeAndReload(prepared, row.id, by)) {
+      if (!prepared.ok || !same || writeAndReload(prepared, row.id, by) === undefined) {
         decide(row, "stale", by);
         logger.info(
           { proposal: id, by, reason: prepared.ok ? (same ? "write" : "summary") : "invalid" },
@@ -515,14 +573,19 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
   const service: OrgService = {
     view() {
       service.expireOverdue();
-      return buildOrgView(deps.config(), {
-        warnings: deps.warnings(),
-        skills: service.skills(),
-        pendingProposals: countPendingOrgProposals(db),
-        grants: (memberId) => activeGrantsFor(db, memberId),
-        rooms: groupRooms,
-        now: now(),
-      });
+      const config = deps.config();
+      return {
+        ...buildOrgView(config, {
+          warnings: deps.warnings(),
+          skills: service.skills(),
+          pendingProposals: countPendingOrgProposals(db),
+          grants: (memberId) => activeGrantsFor(db, memberId),
+          rooms: groupRooms,
+          now: now(),
+        }),
+        // D-239 の2：組織の画面に、CEO の提案の効かせ方を出す
+        ceo_org_changes: config.aicoop.ceo.org_changes,
+      };
     },
 
     ceoView() {
@@ -605,7 +668,20 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
           errors: [],
         };
       }
-      if (countPendingOrgProposals(db) >= ORG_LIMITS.pendingProposals) {
+      const pendingFull = countPendingOrgProposals(db) >= ORG_LIMITS.pendingProposals;
+      const prepared = prepare(parsed.changes, "ceo");
+      if (!prepared.ok) {
+        return bad("この組織の変更は作れません（何も残していません）", prepared.errors);
+      }
+      // D-236・D-239：承認が要るかは、案を受けたときの設定と、重ねる前と後の設定・書くファイルで決める
+      const approval = ceoOrgApproval({
+        mode: prepared.before.aicoop.ceo.org_changes,
+        before: prepared.before,
+        after: prepared.after,
+        writes: prepared.writes,
+      });
+      // 承認を待つ案は会社で5件まで（承認なしで効く案は数えない。D-237 の2）
+      if (approval.ownerRequired && pendingFull) {
         return {
           ok: false,
           code: "not_allowed",
@@ -613,13 +689,10 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
           errors: [],
         };
       }
-      const prepared = prepare(parsed.changes, "ceo");
-      if (!prepared.ok) {
-        return bad("この組織の変更は作れません（何も残していません）", prepared.errors);
-      }
       const task = getTask(db, input.taskId);
       const turn = getConversationTurn(db, input.taskId);
-      const row = createOrgProposal(db, {
+      const ceo: AuditActor = `member:${input.memberId}`;
+      let row = createOrgProposal(db, {
         taskId: input.taskId,
         runId: input.runId,
         thread: task?.thread ?? `org-${input.taskId}`,
@@ -627,30 +700,160 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
         reason: input.reason as string,
         changes: parsed.changes,
         summary: prepared.summary,
+        approval: approval.ownerRequired ? "owner" : "none",
+        approvalReasons: approval.reasons,
       });
       appendAudit(db, {
-        actor: `member:${input.memberId}`,
+        actor: ceo,
         kind: "org_proposal.state",
         subject: row.id,
-        data: { from: null, to: "pending_owner", by: `member:${input.memberId}` },
+        data: { from: null, to: "pending_owner", by: ceo, approval: row.approval },
       });
+      if (!approval.ownerRequired) {
+        // D-237 の1：承認と同じ道で、その場で書いて読み直し、後始末をする
+        const applied = writeAndReload(prepared, row.id, ceo);
+        if (applied === undefined) {
+          decide(row, "stale", "system");
+          logger.info(
+            { proposal: row.id, task: input.taskId },
+            "CEO の組織の提案を承認なしで効かせようとしましたが、書けなかったので何も書いていません（stale）",
+          );
+        } else {
+          settleMembers(parsed.changes, ceo);
+          decide(row, "applied", ceo, { appliedFiles: applied });
+          logger.info(
+            { proposal: row.id, task: input.taskId, changes: parsed.changes.length },
+            "CEO の組織の提案は部署の上限の中なので、承認なしで書いて読み直しました",
+          );
+        }
+        row = getOrgProposal(db, row.id) ?? row;
+      } else {
+        logger.info(
+          { proposal: row.id, task: input.taskId, changes: parsed.changes.length },
+          "CEO が組織の提案を出しました（オーナーの承認を待っています）",
+        );
+      }
       const view = toOrgProposalView(row);
       if (row.conversationId !== null) {
         const firstLine = (input.reason as string).split("\n")[0]?.slice(0, 200) ?? "";
-        deps
-          .conversations?.()
-          ?.noticeProposal(
-            row.conversationId,
-            view,
-            `組織の提案 ${row.id} を出しました。オーナーの承認を待っています：${firstLine}`,
-            input.memberId,
-          );
+        const body =
+          row.status === "applied"
+            ? `組織の提案 ${row.id} を出しました。${AUTO_APPLIED_TEXT}：${firstLine}`
+            : row.status === "stale"
+              ? `組織の提案 ${row.id} を出しましたが、書くあいだに設定が変わったので、効かせられませんでした（何も書いていません）：${firstLine}`
+              : `組織の提案 ${row.id} を出しました。オーナーの承認を待っています：${firstLine}`;
+        deps.conversations?.()?.noticeProposal(row.conversationId, view, body, input.memberId);
+      }
+      return { ok: true, proposal: view };
+    },
+
+    revert(id, by) {
+      const row = getOrgProposal(db, id);
+      if (row === undefined) {
+        throw new ApprovalFailure(404, "not_found", "その組織の提案はありません");
+      }
+      if (row.approval !== "none" || row.status !== "applied") {
+        throw new ApprovalFailure(
+          409,
+          "invalid_state",
+          row.approval !== "none"
+            ? "元に戻せるのは、承認なしで効いた案だけです（オーナーが承認した案は、組織の画面のフォームで直してください）"
+            : `この案は元に戻せません（いまの状態：${row.status}）`,
+        );
+      }
+      const files = appliedFilesOf(row);
+      // D-238 の2：書いたファイルが、どれも今もその案が書いた中身のときだけ戻す
+      const changed = files.filter((f) => readText(f.path).sha256 !== f.after_sha256);
+      if (changed.length > 0 || files.length === 0) {
+        throw new ApprovalFailure(
+          409,
+          "conflict",
+          `あいだに設定が変わったので戻せません（変わったファイル：${changed.map((f) => f.path).join("・") || "記録なし"}）。何も書いていません`,
+        );
+      }
+      const current = deps.validate(new Map());
+      const overrides = new Map<string, string>();
+      const removed = new Set<string>();
+      for (const f of files) {
+        if (f.before === null) removed.add(f.path);
+        else overrides.set(f.path, f.before);
+      }
+      const restored = deps.validate(overrides, removed);
+      if (!restored.ok) {
+        throw new ApprovalFailure(
+          422,
+          "config_invalid",
+          "元に戻した設定にエラーがあるので、戻せません（何も書いていません）",
+          restored.issues,
+        );
+      }
+      // D-238 の3：戻したことでいなくなる社員と、部署か役職の変わる社員は、解雇・異動と同じ後始末をする
+      const settle: string[] = [];
+      if (current.ok) {
+        for (const [memberId, m] of Object.entries(current.config.members)) {
+          if (m.kind !== "ai") continue;
+          const next = Object.hasOwn(restored.config.members, memberId)
+            ? restored.config.members[memberId]
+            : undefined;
+          if (
+            next === undefined ||
+            next.kind !== "ai" ||
+            next.group !== m.group ||
+            next.role !== m.role
+          ) {
+            settle.push(memberId);
+          }
+        }
+      }
+      const written = writeFiles(
+        files.map((f) => ({ path: f.path, content: f.before })),
+        new Map(files.map((f) => [f.path, f.after_sha256] as const)),
+        row.id,
+        by,
+        { reverted: true },
+      );
+      if (written === undefined) {
+        throw new ApprovalFailure(
+          409,
+          "conflict",
+          "あいだに設定が変わったか、戻したあと読み直せなかったので、戻せませんでした（書く前に戻しています）",
+        );
+      }
+      settleMemberIds(settle, by);
+      if (!revertOrgProposal(db, row.id, by)) {
+        // 同じ案を同時に戻した（ファイルはもう戻っている）
+        logger.warn({ proposal: row.id }, "組織の提案は、もう元に戻されていました");
+      } else {
+        appendAudit(db, {
+          actor: by,
+          kind: "org_proposal.state",
+          subject: row.id,
+          data: { from: "applied", to: "reverted", by, approval: "none" },
+        });
       }
       logger.info(
-        { proposal: row.id, task: input.taskId, changes: parsed.changes.length },
-        "CEO が組織の提案を出しました（オーナーの承認を待っています）",
+        { proposal: row.id, by, files: files.length },
+        "承認なしで効いた組織の提案を元に戻しました",
       );
-      return { ok: true, proposal: view };
+      const view = toOrgProposalView(getOrgProposal(db, row.id) ?? row);
+      if (row.conversationId !== null) {
+        try {
+          deps
+            .conversations?.()
+            ?.noticeProposal(
+              row.conversationId,
+              view,
+              `オーナーが組織の提案 ${row.id} を元に戻しました`,
+              getTask(db, row.taskId)?.memberId ?? null,
+            );
+        } catch (error) {
+          logger.warn(
+            { err: error, proposal: row.id },
+            "元に戻したことを会話に知らせられませんでした",
+          );
+        }
+      }
+      return view;
     },
 
     createOwnerChange(body) {

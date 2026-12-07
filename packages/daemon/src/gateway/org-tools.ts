@@ -3,11 +3,13 @@
  *
  * - `get_org`：会社の今の形（部署・役職・社員・有効な許可・使えるサービスの操作・スキル・役職の雛形）を返す。
  *   資格の中身・資格の ID は返さない
- * - `propose_org_change`：組織の提案を出す。オーナーが承認するまで、設定は何も変わらない。
+ * - `propose_org_change`：組織の提案を出す。部署の上限の中の案は承認なしでその場で効き（D-236・D-237）、
+ *   ほかの案（と `ceo.org_changes: approve` のときのすべての案）は、オーナーが承認するまで何も変わらない。
  *   形・範囲・検証に通らない案は invalid_input で断り、何も残さない
  *
  * 引数は CEO（半分だけ信頼する）から来る。
  */
+import type { OrgProposalStatus } from "@aicoop/shared/api";
 import { ceoBackgroundsView } from "./background-tools.ts";
 import type { CeoToolsContext } from "./ceo-tools.ts";
 import type { GatewayTool, GatewayToolResult } from "./server.ts";
@@ -79,11 +81,22 @@ const PERMISSION_ITEM = {
   additionalProperties: false,
 };
 
+/** 案を出したときの CEO への文（D-237 の3） */
+function proposeMessage(status: OrgProposalStatus): string {
+  if (status === "applied") {
+    return "組織の提案を出しました。部署の上限の中なので、承認なしで効きました。オーナーは会話と組織の画面で差分を見て、元に戻すことがあります。続きの前に get_org で今の形を確かめてください。";
+  }
+  if (status === "stale") {
+    return "組織の提案を出しましたが、書くあいだに設定が変わったので効かせられませんでした。何も変わっていません。get_org で今の形を読み直して、出し直してください。";
+  }
+  return "組織の提案を出しました。オーナーが承認するまで、何も変わりません（承認が要る理由は approval_reasons）。オーナーには、増える権限（⚠）を先に見せています。結果は、あとで知らせます。";
+}
+
 export function proposeOrgChangeTool(ctx: CeoToolsContext): GatewayTool {
   return {
     name: "propose_org_change",
     description:
-      "組織の提案を出します。社員の採用（hire）・解雇（fire）・異動や変更（update）と、部署（group_create・group_update）・役職（role_create・role_update）を作る・変える案です。部署の require_review（必ず部長を通す）も変えられます。オーナーが承認するまで、何も変わりません。承認・却下は、あとでタスクか会話で知らせます。部署・役職を消すこと、CEO・部長・役員室・人間の社員・トリガーは扱えません。",
+      "組織の提案を出します。社員の採用（hire）・解雇（fire）・異動や変更（update）と、部署（group_create・group_update）・役職（role_create・role_update）を作る・変える案です。部署の require_review（必ず部長を通す）も変えられます。部署の上限の中の案は、オーナーの設定によっては承認なしですぐ効きます。部署を作る・部署の ceiling・box・memory_mib・cpus・packages・require_review・can_request を変える・役職の tools にリモートの上流 MCP の道具を足す案は、案ごとオーナーの承認を待ちます。効いたか承認を待つかは、答えの status（applied か pending_owner）で分かります。承認を待つ案の承認・却下は、あとでタスクか会話で知らせます。部署・役職を消すこと、CEO・部長・役員室・人間の社員・トリガーは扱えません。",
     inputSchema: {
       type: "object",
       properties: {
@@ -185,10 +198,11 @@ export function proposeOrgChangeTool(ctx: CeoToolsContext): GatewayTool {
           ok: true,
           proposal_id: p.id,
           status: p.status,
+          approval: p.approval,
+          approval_reasons: p.approval_reasons,
           expires_at: p.expires_at,
           alerts: p.summary.alerts,
-          message:
-            "組織の提案を出しました。オーナーが承認するまで、何も変わりません。オーナーには、増える権限（⚠）を先に見せています。結果は、あとで知らせます。",
+          message: proposeMessage(p.status),
         },
       };
     },

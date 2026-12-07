@@ -608,6 +608,8 @@ class RunExecution {
             tools: [...ceoToolNamesFor(member.role.id), ...holdToolNamesFor(member.role.id)],
             workDir: hostWork,
             chat: this.#isChat(),
+            // D-237 の7：組織の提案の節は、実行のときの設定で書き分ける
+            orgChanges: this.#config.aicoop.ceo.org_changes,
           })
         : buildToolsAndRules({
             catalog: this.#config.catalog,

@@ -468,10 +468,12 @@ function getStatusTool(ctx: CeoToolsContext): GatewayTool {
         )
         .all() as Array<{ status: string; n: number }>;
       const usage = getUsageState(db);
-      // D-120：組織の提案の状態だけ（理由・変更の中身は返さない。会社の形は get_org で読む）
+      // D-120：組織の提案の状態だけ（理由・変更の中身は返さない。会社の形は get_org で読む）。
+      // approval は承認なしで効いた案か（none）。オーナーが元に戻すと status が reverted になる（D-237・D-238）
       const proposals = listOrgProposals(db, { limit: RECENT_PROPOSALS }).map((p) => ({
         proposal_id: p.id,
         status: p.status,
+        approval: p.approval,
         changes: changeCount(p.changes),
         created_at: p.createdAt,
         expires_at: p.expiresAt,
