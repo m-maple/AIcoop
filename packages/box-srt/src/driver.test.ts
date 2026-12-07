@@ -6,6 +6,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -439,4 +440,131 @@ describe.skipIf(!POSIX)("D-54：srt の箱の資格プロキシ", () => {
     expect(await canConnect(port)).toBe(false);
     expect(existsSync(caPath)).toBe(false);
   });
+});
+
+const ECHO_STDIO = fileURLToPath(new URL("./testing/echo-stdio.mjs", import.meta.url));
+
+describe("D-216：手元の MCP サーバーの箱（purpose: mcp_server）", () => {
+  let serverHome: string;
+  let installDir: string;
+  let script: string;
+
+  beforeEach(() => {
+    serverHome = join(root, "aicoop", "runtime", "r_1", "mcp", "gh");
+    installDir = join(root, "aicoop", "extensions", "mcp", "gh", "a".repeat(64));
+    mkdirSync(serverHome, { recursive: true });
+    mkdirSync(installDir, { recursive: true });
+    script = join(installDir, "server.mjs");
+    writeFileSync(script, readFileSync(ECHO_STDIO));
+  });
+
+  function mcpSpec(over: Partial<BoxSpec> = {}): BoxSpec {
+    return spec({
+      purpose: "mcp_server",
+      mounts: [
+        { hostPath: serverHome, guestPath: serverHome, readOnly: false },
+        { hostPath: installDir, guestPath: installDir, readOnly: true },
+      ],
+      env: { HOME: serverHome, LOG_LEVEL: "info" },
+      secrets: [{ env: "SERVER_TOKEN", hosts: ["api.example.com"], value: "REAL_SERVER_SECRET" }],
+      network: {
+        passthroughHosts: [],
+        gatewayPort: null,
+        onRequest: async () => ({ action: "forward" }),
+      },
+      ...over,
+    });
+  }
+
+  it("拒否：ホストに claude がなくても作れる（MCP サーバーの箱では claude を動かさない）が、exec は断る", async () => {
+    const box = await create(
+      { platform: POSIX ? process.platform : "linux", claudeCommand: ["aicoop-no-such-claude"] },
+      mcpSpec(),
+    ).catch((e: unknown) => e);
+    if (!POSIX) {
+      // Windows では srt の箱そのものを作らない（4.3 の4）
+      expect(box).toBeInstanceOf(Error);
+      return;
+    }
+    expect(box).not.toBeInstanceOf(Error);
+    expect(() => (box as Box).exec(["claude"], { cwd: serverHome })).toThrow(/MCP サーバー/);
+  });
+
+  it.skipIf(!POSIX)("拒否：claude の箱では spawnStdio を断る", async () => {
+    const box = await create();
+    expect(() => box.spawnStdio?.([process.execPath, script], { cwd: work })).toThrow(
+      /MCP サーバー/,
+    );
+  });
+
+  it.skipIf(!POSIX)("拒否：vm・道具ゲートのない vm の種類では作らない", async () => {
+    await expect(createSrtDriver(options()).create(mcpSpec({ kind: "vm" }))).rejects.toThrow();
+  });
+
+  it.skipIf(!POSIX)(
+    "標準入出力をつないで node でサーバーを動かし、仮の札だけを渡す（本物は渡さない）。道具ゲートの宛先は許可リストに入れない",
+    async () => {
+      const box = await create({}, mcpSpec());
+      const handle = box.spawnStdio?.([process.execPath, script, "--flag"], {
+        cwd: serverHome,
+        env: { AICOOP_FAKE_SRT_RECORD: record },
+      });
+      if (handle === undefined) throw new Error("spawnStdio がありません");
+      const lines: ExecLine[] = [];
+      const iterator = handle[Symbol.asyncIterator]();
+      const next = async () => {
+        for (;;) {
+          const r = await iterator.next();
+          if (r.done) throw new Error(`終わってしまった: ${JSON.stringify(lines)}`);
+          lines.push(r.value);
+          if (r.value.stream === "stdout") return JSON.parse(r.value.line);
+        }
+      };
+      const hello = await next();
+      expect(hello.type).toBe("hello");
+      expect(hello.args).toEqual(["--flag"]);
+      expect(hello.cwd).toBe(serverHome);
+      expect(hello.env.HOME).toBe(serverHome);
+      expect(hello.env.LOG_LEVEL).toBe("info");
+      expect(hello.env.NO_PROXY).toBeNull();
+      expect(hello.env.NODE_EXTRA_CA_CERTS).toMatch(/aicoop-box-ca\.pem$/);
+      // 5.2.1・D-217：仮の札だけ
+      expect(hello.env.SERVER_TOKEN).toMatch(/^GONDOLIN_SECRET_[0-9a-f]{48}$/);
+      expect(JSON.stringify(hello)).not.toContain("REAL_SERVER_SECRET");
+
+      handle.write('{"jsonrpc":"2.0","id":1,"method":"ping"}\n');
+      expect(await next()).toEqual({
+        type: "echo",
+        line: '{"jsonrpc":"2.0","id":1,"method":"ping"}',
+      });
+
+      const [rec] = records();
+      expect(rec?.settings.network.allowedDomains).toEqual([]);
+      expect(rec?.settings.filesystem.allowWrite[0]).toBe(serverHome);
+      expect(rec?.settings.filesystem.allowRead).toContain(installDir);
+      expect(rec?.settings.filesystem.allowWrite).not.toContain(installDir);
+
+      await box.kill();
+      expect(await handle.exitCode).not.toBe(0);
+    },
+  );
+
+  it.skipIf(!POSIX)(
+    "拒否：動かせるのは daemon の node と、読み取り専用のマウントの中のファイルだけ",
+    async () => {
+      const box = await create({}, mcpSpec());
+      const bad: string[][] = [
+        ["/bin/sh", "-c", "id"],
+        ["node", script],
+        [process.execPath],
+        [process.execPath, "-e", "1"],
+        [process.execPath, join(serverHome, "x.mjs")],
+        [process.execPath, `${installDir}/../x.mjs`],
+        [],
+      ];
+      for (const cmd of bad) {
+        expect(() => box.spawnStdio?.(cmd, { cwd: serverHome }), JSON.stringify(cmd)).toThrow();
+      }
+    },
+  );
 });

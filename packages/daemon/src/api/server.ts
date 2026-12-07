@@ -41,6 +41,7 @@ import { listRunsForTask } from "../db/runs.ts";
 import { tasks } from "../db/schema.ts";
 import { cancelTask, createTask, getTask, InvalidTaskTransitionError } from "../db/tasks.ts";
 import { getUsageState, type UsageState } from "../db/usage.ts";
+import type { ExtensionsService } from "../extensions/service.ts";
 import type { HostToolInfo, HostToolManager } from "../host-tools/manager.ts";
 import { MemoryHistory } from "../memory/history.ts";
 import type { OrgService } from "../org/service.ts";
@@ -89,6 +90,7 @@ import { appRoutes } from "./routes/app.ts";
 import { protectedApprovalRoutes, publicApprovalRoutes } from "./routes/approvals.ts";
 import { registerBackgroundRoutes } from "./routes/backgrounds.ts";
 import { registerConversationRoutes } from "./routes/conversations.ts";
+import { extensionsRoutes } from "./routes/extensions.ts";
 import { registerHoldRoutes } from "./routes/holds.ts";
 import { registerMemoryRoutes } from "./routes/memory.ts";
 import { orgRoutes } from "./routes/org.ts";
@@ -180,6 +182,8 @@ export interface ApiControl {
   readonly org?: OrgService;
   /** 部署の背景（5.18、D-197）。なければ背景の道は 404 */
   readonly backgrounds?: BackgroundService;
+  /** 手元の MCP サーバーとプラグイン（5.3.10、D-220）。なければ拡張の道は 404 */
+  readonly extensions?: ExtensionsService;
   /** 会話の SSE のコメントの行の間隔（ミリ秒。テストで短くする） */
   readonly conversationPingMs?: number;
 }
@@ -1029,6 +1033,11 @@ function registerApiRoutes(api: Hono, control: ApiControl): void {
 
   // 組織（5.15・5.11 の7、D-97）。PC のブラウザのセッションだけ（requireLocalSession）
   if (control.org !== undefined) api.route("/", orgRoutes({ org: control.org, logger }));
+
+  // 手元の MCP サーバーとプラグイン（5.3.10、D-220）。PC のブラウザのセッションだけ（requireLocalSession）
+  if (control.extensions !== undefined) {
+    api.route("/", extensionsRoutes({ extensions: control.extensions, logger }));
+  }
 
   // 部署の背景（5.18、D-197）。見た目だけなので、CLI の Bearer・PC のブラウザ・中継（スマホ）から受ける
   if (control.backgrounds !== undefined) {

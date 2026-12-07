@@ -85,6 +85,7 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
   max_turns: "ターン数の上限",
   tools: "道具",
   skills: "スキル",
+  plugins: "プラグイン",
   manages: "担当",
   prompt: "指示書のファイル",
   type: "種類",

@@ -7,12 +7,20 @@
 
 export type BoxKind = "vm" | "srt" | "none";
 
+/** 箱で動かすもの（D-216） */
+export type BoxPurpose = "claude" | "mcp_server";
+
 export interface BoxSpec {
   readonly groupId: string;
   /** この実行で動く社員（箱の中で同時に動くのは1人だけ。5.1.3） */
   readonly memberId: string;
   readonly runId: string;
   readonly kind: BoxKind;
+  /**
+   * 箱で動かすもの。既定 `claude`（社員の Claude Code。`exec` だけ）。`mcp_server` は手元の MCP サーバー
+   * （srt だけ。`spawnStdio` だけ。D-216）。違うほうを呼ぶと、ドライバーは断る
+   */
+  readonly purpose?: BoxPurpose;
   /** vm のみ */
   readonly memoryMiB?: number;
   /** vm のみ */
@@ -60,8 +68,11 @@ export interface BoxSecret {
 export interface NetworkPolicy {
   /** Anthropic 宛て（5.2.7）。中身を開かずに素通しする */
   readonly passthroughHosts: readonly string[];
-  /** 道具ゲートのポート（5.3.1）。vm では `aicoop.internal:80` を、srt では `127.0.0.1:<ポート>` をここへ向ける */
-  readonly gatewayPort: number;
+  /**
+   * 道具ゲートのポート（5.3.1）。vm では `aicoop.internal:80` を、srt では `127.0.0.1:<ポート>` をここへ向ける。
+   * `null` は道具ゲートに届かない箱（手元の MCP サーバーの箱。D-216）。vm のドライバーは `null` を断る
+   */
+  readonly gatewayPort: number | null;
   /** 資格プロキシ（vm・srt。D-54）。箱から外へ出る HTTP/HTTPS のリクエストごとに呼ばれる */
   readonly onRequest: (req: ProxiedRequest) => Promise<ProxyDecision>;
 }
@@ -104,11 +115,25 @@ export interface ExecLine {
 
 export type ExecHandle = AsyncIterable<ExecLine> & { readonly exitCode: Promise<number> };
 
+/** 標準入出力をつないだまま動かすコマンド（手元の MCP サーバー。D-216） */
+export type StdioHandle = ExecHandle & {
+  /** 標準入力へ書く（そのまま。改行は書く側が付ける）。終わったあとは捨てる */
+  write(chunk: string): void;
+};
+
 export interface Box {
   exec(
     cmd: readonly string[],
     opts: { readonly cwd: string; readonly env?: Readonly<Record<string, string>> },
   ): ExecHandle;
+  /**
+   * 標準入出力をつないだまま1つのコマンドを動かす（`purpose: "mcp_server"` の箱だけ。srt のドライバーだけが持つ。
+   * D-216）。標準出力・標準エラーは行ごとに読む
+   */
+  spawnStdio?(
+    cmd: readonly string[],
+    opts: { readonly cwd: string; readonly env?: Readonly<Record<string, string>> },
+  ): StdioHandle;
   /** 動いているコマンドを止める（時間切れ・取り消し。5.5.5） */
   kill(): Promise<void>;
   /** 箱を壊す（5.1.7）。何度呼んでもよい */

@@ -43,6 +43,8 @@ export const memberIdSchema = idSchema("社員ID").refine((id) => !RESERVED_MEMB
 const triggerIdSchema = idSchema("トリガーのID");
 const mcpServerIdSchema = idSchema("上流MCPのID");
 const secretIdSchema = idSchema("資格のID");
+/** プラグインの ID（`plugins.yaml` のキー。D-218） */
+export const pluginIdSchema = idSchema("プラグインのID");
 
 /** 会社のID（7.1）：`c_` + ULID */
 export const COMPANY_ID_PATTERN = /^c_[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -273,6 +275,8 @@ export const roleSchema = z.strictObject({
   allow: z.array(permissionItemSchema).default([]),
   tools: z.array(toolSchema).default([]),
   skills: z.array(skillSchema).default([]),
+  /** 渡すプラグイン（`plugins.yaml` の ID。5.3.7、D-218） */
+  plugins: z.array(pluginIdSchema).default([]),
   can_request_humans: z.boolean().default(false),
 });
 export type RoleConfig = z.output<typeof roleSchema>;
@@ -396,14 +400,178 @@ export const triggersFileSchema = z.strictObject({
   triggers: z.array(triggerSchema).default([]),
 });
 
-// ---- 6.8 mcp_servers.yaml [P3] ----
+// ---- 6.8 mcp_servers.yaml [P3: url] [P5: npm] ----
 
-export const mcpServerSchema = z.strictObject({
-  // 上流の資格を載せて送るので、ホストの外へは https だけ
-  url: urlSchema({ https: true, http: "loopback" }),
-  secret: secretIdSchema.nullable().default(null),
-});
-export type McpServerConfig = z.output<typeof mcpServerSchema>;
+/**
+ * npm のパッケージと決まった版（D-216）：`<名前>@<版>`。版は `1.2.3` か `1.2.3-pre.1` の形だけ
+ * （範囲・タグ・ビルドの印・git の URL・ファイルのパスは書けない。入れるたびに中身が変わらないように）
+ */
+export const NPM_SPEC_PATTERN =
+  /^(?=.{1,214}@)(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*@(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?$/;
+/** パッケージの bin の名前 */
+export const NPM_BIN_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+/** 中身のハッシュ（D-215 の3）：64桁の16進の小文字 */
+export const EXTENSION_SHA256_PATTERN = /^[0-9a-f]{64}$/;
+/** 手元の MCP サーバーの環境変数の名前 */
+const MCP_ENV_NAME = /^[A-Z_][A-Z0-9_]{0,63}$/;
+/**
+ * 手元の MCP サーバーの箱が使う名前（D-217 の5）。書けない。プロキシ・CA は箱のドライバーが入れ、
+ * PATH・HOME・TMPDIR はサーバーの箱の場所を決める
+ */
+export const RESERVED_MCP_ENV: readonly string[] = [
+  "PATH",
+  "HOME",
+  "TMPDIR",
+  "LANG",
+  "NODE_OPTIONS",
+  "NODE_PATH",
+  "NODE_EXTRA_CA_CERTS",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "CURL_CA_BUNDLE",
+  "REQUESTS_CA_BUNDLE",
+  "GIT_SSL_CAINFO",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "CLAUDE_CODE_TMPDIR",
+  "LD_PRELOAD",
+  "LD_LIBRARY_PATH",
+];
+const isReservedMcpEnv = (name: string) =>
+  RESERVED_MCP_ENV.includes(name) ||
+  name.startsWith("AICOOP_") ||
+  name.startsWith("GIT_CONFIG_") ||
+  name.startsWith("DYLD_");
+// biome-ignore lint/suspicious/noControlCharactersInRegex: 改行・制御文字を拒否するため
+const CONTROL = /[\u0000-\u001f\u007f]/;
+
+const extensionSha256Schema = z
+  .string()
+  .regex(
+    EXTENSION_SHA256_PATTERN,
+    "sha256 は64桁の16進の小文字です。承認アプリの「承認して使えるようにする」で書いてください（D-215）",
+  );
+
+const mcpEnvValueSchema = z.union([
+  z
+    .string()
+    .max(4000)
+    .refine((v) => !CONTROL.test(v), "環境変数の値に改行・制御文字は書けません"),
+  z.strictObject({
+    secret_of: z.string().regex(/^[a-z0-9-]+$/, "secret_of にはサービスの ID を書いてください"),
+  }),
+]);
+
+const mcpServerInputSchema = z
+  .strictObject({
+    // 上流の資格を載せて送るので、ホストの外へは https だけ
+    url: urlSchema({ https: true, http: "loopback" }).optional(),
+    secret: secretIdSchema.nullable().optional(),
+    npm: z
+      .string()
+      .regex(
+        NPM_SPEC_PATTERN,
+        "npm には <パッケージ>@<版> を、版は 1.2.3 の形の決まった版で書いてください（範囲・latest などのタグは書けません。D-216）",
+      )
+      .optional(),
+    bin: z
+      .string()
+      .regex(NPM_BIN_PATTERN, "bin にはパッケージの bin の名前だけを書いてください")
+      .optional(),
+    args: z
+      .array(
+        z
+          .string()
+          .max(1000)
+          .refine((v) => !CONTROL.test(v), "引数に改行・制御文字は書けません"),
+      )
+      .max(32, "args は32個までです")
+      .optional(),
+    env: z
+      .record(
+        z
+          .string()
+          .regex(MCP_ENV_NAME, "環境変数の名前は英大文字・数字・_ で書いてください")
+          .refine((name) => !isReservedMcpEnv(name), {
+            error: (issue) => `環境変数 ${String(issue.input)} は箱が使うので書けません（D-217）`,
+          }),
+        mcpEnvValueSchema,
+      )
+      .transform(withoutPrototype)
+      .optional(),
+    services: z
+      .array(z.string().regex(/^[a-z0-9-]+$/, "services にはサービスの ID を書いてください"))
+      .optional(),
+    sha256: extensionSha256Schema.optional(),
+  })
+  .superRefine((server, ctx) => {
+    const hasUrl = server.url !== undefined;
+    const hasNpm = server.npm !== undefined;
+    if (hasUrl === hasNpm) {
+      ctx.addIssue({
+        code: "custom",
+        message: hasUrl
+          ? "url と npm は一緒に書けません。リモートの上流なら url、手元で動かすなら npm のどちらか1つを書いてください（D-216）"
+          : "url（リモートの上流）か npm（手元で動かす MCP サーバー）のどちらかを書いてください（D-216）",
+      });
+      return;
+    }
+    const wrong = hasUrl
+      ? (["bin", "args", "env", "services", "sha256"] as const).filter(
+          (k) => server[k] !== undefined,
+        )
+      : (["secret"] as const).filter((k) => server[k] !== undefined);
+    if (wrong.length > 0) {
+      ctx.addIssue({
+        code: "custom",
+        message: hasUrl
+          ? `url の項目には ${wrong.join("・")} を書けません（npm の項目だけのキーです）`
+          : "npm の項目には secret を書けません。資格は env の { secret_of: <サービス> } で、仮の札として渡します（D-217）",
+      });
+    }
+  });
+
+/** リモートの上流 MCP（Streamable HTTP。D-41） */
+export interface RemoteMcpServerConfig {
+  readonly url: string;
+  readonly secret: string | null;
+}
+
+/** 手元の MCP サーバーの環境変数の値：文字列か、サービスの資格の仮の札（D-217） */
+export type McpEnvValue = string | { readonly secret_of: string };
+
+/** 手元で動く MCP サーバー（stdio。D-216） */
+export interface NpmMcpServerConfig {
+  readonly npm: string;
+  readonly bin: string | null;
+  readonly args: readonly string[];
+  readonly env: Readonly<Record<string, McpEnvValue>>;
+  readonly services: readonly string[];
+  readonly sha256: string | null;
+}
+
+export type McpServerConfig = RemoteMcpServerConfig | NpmMcpServerConfig;
+
+export const mcpServerSchema = mcpServerInputSchema.transform(
+  (s): McpServerConfig =>
+    s.url !== undefined
+      ? { url: s.url, secret: s.secret ?? null }
+      : {
+          npm: s.npm as string,
+          bin: s.bin ?? null,
+          args: s.args ?? [],
+          env: s.env ?? {},
+          services: s.services ?? [],
+          sha256: s.sha256 ?? null,
+        },
+);
+
+/** 手元で動く MCP サーバー（npm）の項目か */
+export function isNpmMcpServer(server: McpServerConfig): server is NpmMcpServerConfig {
+  return "npm" in server;
+}
 
 export const mcpServersFileSchema = z.strictObject({
   servers: z.record(mcpServerIdSchema, mcpServerSchema).transform(withoutPrototype).prefault({}),
@@ -482,6 +650,53 @@ export const hostToolsFileSchema = z.strictObject({
 });
 export type HostToolsConfig = z.output<typeof hostToolsFileSchema>["tools"];
 
+// ---- 6.11 plugins.yaml [P5] ----
+
+/** git のコミット（40桁の16進の小文字。D-218） */
+export const GIT_COMMIT_PATTERN = /^[0-9a-f]{40}$/;
+/** marketplace.json の中のプラグインの名前 */
+export const PLUGIN_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+const gitUrlSchema = z.string().refine(
+  (value) => {
+    const url = parseUrl(value);
+    return (
+      url !== undefined &&
+      url.protocol === "https:" &&
+      url.username === "" &&
+      url.password === "" &&
+      url.search === "" &&
+      url.hash === "" &&
+      !LOOPBACK_HOSTS.has(url.hostname) &&
+      !CONTROL.test(value)
+    );
+  },
+  {
+    error: () =>
+      "git には https:// の URL を書いてください（ユーザー名・パスワード・クエリ・#・ループバックの宛先は書けません。D-218）",
+  },
+);
+
+export const pluginSchema = z.strictObject({
+  git: gitUrlSchema,
+  commit: z
+    .string()
+    .regex(GIT_COMMIT_PATTERN, "commit には40桁の16進の小文字のコミットを書いてください（D-218）"),
+  plugin: z
+    .string()
+    .regex(
+      PLUGIN_NAME_PATTERN,
+      "plugin には marketplace.json の中のプラグインの名前を書いてください",
+    )
+    .optional(),
+  sha256: extensionSha256Schema.nullable().default(null),
+});
+export type PluginConfig = z.output<typeof pluginSchema>;
+
+export const pluginsFileSchema = z.strictObject({
+  plugins: z.record(pluginIdSchema, pluginSchema).transform(withoutPrototype).prefault({}),
+});
+
 // ---- ファイルごとの読み方 ----
 
 export const CONFIG_FILE_SCHEMAS = {
@@ -492,6 +707,7 @@ export const CONFIG_FILE_SCHEMAS = {
   "triggers.yaml": triggersFileSchema,
   "mcp_servers.yaml": mcpServersFileSchema,
   "host_tools.yaml": hostToolsFileSchema,
+  "plugins.yaml": pluginsFileSchema,
 } as const;
 
 export type ConfigFileName = keyof typeof CONFIG_FILE_SCHEMAS;

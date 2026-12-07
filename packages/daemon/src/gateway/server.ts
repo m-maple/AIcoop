@@ -96,6 +96,11 @@ export interface Gateway {
    * mcp.json に書いて箱へ渡す。ログには書かない（伏せ字にする）
    */
   readonly token: string;
+  /**
+   * 道具を足す（手元の MCP サーバーの道具。D-216）。資格を用意したあと・箱を起こす前（Claude Code がつなぐ前）に
+   * だけ呼ぶ。同じ名前の道具があれば投げる
+   */
+  addTools(tools: readonly GatewayTool[]): void;
   /** ポートを閉じる。何度呼んでもよい */
   close(): Promise<void>;
 }
@@ -103,7 +108,10 @@ export interface Gateway {
 const REPORT_RESULT = "report_result";
 const MAX_TOOL_NAME = 128;
 
-export async function openGateway(options: GatewayOptions): Promise<Gateway> {
+export async function openGateway(input: GatewayOptions): Promise<Gateway> {
+  // 道具の並びは、addTools で足せるように、この中の写しを使う
+  const tools: GatewayTool[] = [...(input.tools ?? [])];
+  const options: GatewayOptions = { ...input, tools };
   let port = 0;
   const token = randomBytes(32).toString("base64url");
   const expected = digest(`Bearer ${token}`);
@@ -166,6 +174,14 @@ export async function openGateway(options: GatewayOptions): Promise<Gateway> {
   return {
     port,
     token,
+    addTools(more) {
+      for (const tool of more) {
+        if (tool.name === REPORT_RESULT || tools.some((t) => t.name === tool.name)) {
+          throw new Error(`道具 ${tool.name} はもうあります`);
+        }
+        tools.push(tool);
+      }
+    },
     close() {
       closing ??= new Promise<void>((resolve) => {
         http.close(() => resolve());

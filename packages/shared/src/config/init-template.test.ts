@@ -140,7 +140,16 @@ describe("aicoop init の雛形（6.1、9.1）", () => {
       .split("\n")
       .map((l) => l.trim())
       .filter((l) => l !== "" && !l.startsWith("#"));
-    for (const entry of ["secrets.json", "state.db", "state/", "data/", "runtime/", "logs/"]) {
+    for (const entry of [
+      "secrets.json",
+      "state.db",
+      "state/",
+      "data/",
+      "runtime/",
+      "logs/",
+      // D-215：入れた拡張は、設定の sha256 から入れ直せる
+      "extensions/",
+    ]) {
       expect(lines).toContain(entry);
     }
   });

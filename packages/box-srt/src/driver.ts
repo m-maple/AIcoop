@@ -13,12 +13,16 @@
  * - 箱ごとに資格プロキシ（proxy.ts、D-54）を開き、srt の `httpProxyPort`・`socksProxyPort` にそのポートを渡す。
  *   箱の環境変数には、仮の札・CA の証明書のパス・git の資格ヘルパー（5.1.8 の5）を入れる
  * - 壊すときは、仮の札を無効にしてプロキシを閉じ、箱の一時フォルダ（設定ファイル・CA の証明書を含む）を消す
+ * - 手元の MCP サーバーの箱（`purpose: "mcp_server"`。D-216）：claude は探さず、`spawnStdio` で、この daemon の
+ *   node と、読み取り専用のマウント（入れたフォルダ）の中のファイルだけを、標準入出力をつないで動かす。`exec` は断る。
+ *   道具ゲートのポートが `null` なら、srt の許可リストにも、資格プロキシの素通しにも入れない
  */
 import { type ChildProcess, spawn } from "node:child_process";
 import {
   accessSync,
   chmodSync,
   constants,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -30,7 +34,7 @@ import { createRequire } from "node:module";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { rootCertificates } from "node:tls";
-import type { Box, BoxDriver, BoxSpec, ExecHandle, ExecLine } from "@aicoop/shared";
+import type { Box, BoxDriver, BoxSpec, ExecHandle, ExecLine, StdioHandle } from "@aicoop/shared";
 import { type SrtProxy, type SrtProxyOptions, startSrtProxy } from "./proxy.ts";
 import { systemReadPaths } from "./readable.ts";
 import { assertSafePath, buildSrtSettings } from "./settings.ts";
@@ -115,7 +119,15 @@ export function createSrtDriver(options: SrtDriverOptions): BoxDriver {
           } などで入れてください`,
         );
       }
-      const claude = resolveClaude(options.claudeCommand ?? ["claude"]);
+      const purpose = spec.purpose ?? "claude";
+      if (purpose !== "claude" && purpose !== "mcp_server") {
+        throw new TypeError(`箱で動かすものが不正です（${String(purpose)}）`);
+      }
+      // D-216：MCP サーバーの箱では claude を動かさないので、探さない
+      const claude =
+        purpose === "claude"
+          ? resolveClaude(options.claudeCommand ?? ["claude"])
+          : { argv: [] as string[], readDirs: [] as string[] };
       const srt = options.srtCommand ?? defaultSrtCommand();
 
       const allowRead = unique([
@@ -166,6 +178,7 @@ export function createSrtDriver(options: SrtDriverOptions): BoxDriver {
         writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
         return new SrtBox({
           spec,
+          purpose,
           srt,
           claude: claude.argv,
           settingsPath,
@@ -188,6 +201,8 @@ export function createSrtDriver(options: SrtDriverOptions): BoxDriver {
 
 interface SrtBoxInit {
   readonly spec: BoxSpec;
+  /** 箱で動かすもの（D-216） */
+  readonly purpose: "claude" | "mcp_server";
   readonly srt: readonly string[];
   readonly claude: readonly string[];
   readonly settingsPath: string;
@@ -238,7 +253,55 @@ class SrtBox implements Box {
     opts: { readonly cwd: string; readonly env?: Readonly<Record<string, string>> },
   ): ExecHandle {
     if (this.#destroying !== null) throw new Error("箱はもう壊されています");
+    if (this.#init.purpose !== "claude") {
+      throw new Error("MCP サーバーの箱では claude を動かせません（spawnStdio を使います。D-216）");
+    }
     if (cmd[0] !== "claude") throw new Error("srt の箱で動かせるのは claude だけです");
+    return this.#start([...this.#init.claude, ...cmd.slice(1)], opts, false).handle;
+  }
+
+  /**
+   * D-216：手元の MCP サーバーを、標準入出力をつないで動かす。動かせるのは、この daemon の node と、
+   * 読み取り専用のマウントの中のふつうのファイル（入れたフォルダの bin）だけ
+   */
+  spawnStdio(
+    cmd: readonly string[],
+    opts: { readonly cwd: string; readonly env?: Readonly<Record<string, string>> },
+  ): StdioHandle {
+    if (this.#destroying !== null) throw new Error("箱はもう壊されています");
+    if (this.#init.purpose !== "mcp_server") {
+      throw new Error(
+        "spawnStdio は MCP サーバーの箱（purpose: mcp_server）でだけ使えます（D-216）",
+      );
+    }
+    const [node, script] = cmd;
+    if (node === undefined || !isDaemonNode(node)) {
+      throw new Error("MCP サーバーの箱で動かせるのは、この daemon の node だけです");
+    }
+    if (script === undefined || !this.#isReadOnlyFile(script)) {
+      throw new Error(
+        "MCP サーバーのファイルは、読み取り専用のマウント（入れたフォルダ）の中のふつうのファイルにしてください",
+      );
+    }
+    const started = this.#start([node, ...cmd.slice(1)], opts, true);
+    const stdin = started.child.stdin;
+    // 書けなくなった（サーバーが終わった）ときのエラーで daemon を落とさない
+    stdin?.on("error", () => {});
+    return {
+      ...started.handle,
+      [Symbol.asyncIterator]: started.handle[Symbol.asyncIterator],
+      write(chunk: string) {
+        if (stdin === null || stdin.destroyed || !stdin.writable) return;
+        stdin.write(chunk);
+      },
+    };
+  }
+
+  #start(
+    argv: readonly string[],
+    opts: { readonly cwd: string; readonly env?: Readonly<Record<string, string>> },
+    withStdin: boolean,
+  ): { child: ChildProcess; handle: ExecHandle } {
     for (const name of Object.keys(opts.env ?? {})) {
       if (Object.hasOwn(this.#init.proxy.placeholders, name)) {
         throw new Error(`環境変数 ${name} は資格（secrets）と同じ名前なので渡せません`);
@@ -262,13 +325,12 @@ class SrtBox implements Box {
         "NO_PROXY",
         "-u",
         "no_proxy",
-        ...init.claude,
-        ...cmd.slice(1),
+        ...argv,
       ],
       {
         cwd: opts.cwd,
         env,
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: [withStdin ? "pipe" : "ignore", "pipe", "pipe"],
         // プロセスのグループを作り、止めるときはグループごと止める
         detached: true,
         shell: false,
@@ -316,7 +378,7 @@ class SrtBox implements Box {
       });
     });
 
-    return { exitCode, [Symbol.asyncIterator]: () => lines.iterator() };
+    return { child, handle: { exitCode, [Symbol.asyncIterator]: () => lines.iterator() } };
   }
 
   async kill(): Promise<void> {
@@ -337,6 +399,24 @@ class SrtBox implements Box {
       }
     })();
     return this.#destroying;
+  }
+
+  /** 読み取り専用のマウントの中の、ふつうのファイル（リンクでない）か */
+  #isReadOnlyFile(path: string): boolean {
+    try {
+      assertSafePath(path, "ファイルのパス");
+    } catch {
+      return false;
+    }
+    const inside = this.#init.spec.mounts.some(
+      (m) => m.readOnly && path.startsWith(`${m.hostPath}/`),
+    );
+    if (!inside) return false;
+    try {
+      return lstatSync(path).isFile();
+    } catch {
+      return false;
+    }
   }
 
   #isWorkDir(cwd: string): boolean {
@@ -383,6 +463,16 @@ class SrtBox implements Box {
     } finally {
       clearTimeout(timer);
     }
+  }
+}
+
+/** この daemon の node（`process.execPath` か、その実体）か */
+function isDaemonNode(path: string): boolean {
+  if (path === process.execPath) return true;
+  try {
+    return path === realpathSync(process.execPath);
+  } catch {
+    return false;
   }
 }
 

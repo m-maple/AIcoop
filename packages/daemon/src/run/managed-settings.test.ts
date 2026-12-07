@@ -18,6 +18,10 @@ describe("5.3.8：vm の箱の Claude Code の管理設定（V-8）", () => {
     expect(settings.disableAllHooks).toBe(true);
   });
 
+  it("D-219：プラグインのフックも止める（管理設定のフックだけを許す）", () => {
+    expect(settings.allowManagedHooksOnly).toBe(true);
+  });
+
   it("不要な通信（テレメトリ・エラー報告など）を止める", () => {
     expect(settings.env).toEqual({
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
@@ -33,6 +37,7 @@ describe("5.3.8：vm の箱の Claude Code の管理設定（V-8）", () => {
   it("決めたキーのほかは書かない（知らないキーで設定を緩めない）", () => {
     expect(Object.keys(settings).sort()).toEqual(
       [
+        "allowManagedHooksOnly",
         "allowManagedMcpServersOnly",
         "allowedMcpServers",
         "disableAllHooks",

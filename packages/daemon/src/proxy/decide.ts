@@ -93,6 +93,13 @@ export interface ProxyContext {
   readonly repoBoundServices?: ReadonlySet<string>;
   /** GitHub CLI のログイン（D-81）。保留の要約で PR を取りに行くときに使う */
   readonly ghCli?: GhCli;
+  /**
+   * 手元の MCP サーバーの箱（D-217 の2）：届いてよいホスト（`services` のサービスの hosts。`web` の `*` を含めば
+   * `"any"`）。ほかのホストは判定に渡さずに 403（not_allowed）。社員の箱ではなし
+   */
+  readonly allowedHosts?: ReadonlySet<string> | "any";
+  /** 監査ログに添える、通信の出どころ（手元の MCP サーバーなら `mcp:<ID>`） */
+  readonly via?: string;
 }
 
 export function createProxyHandler(
@@ -141,11 +148,22 @@ export function createProxyHandler(
           decision,
           reason,
           body_bytes: bodyBytes,
+          ...(ctx.via !== undefined && { via: ctx.via }),
         },
       });
 
     if (!ctx.active()) {
       audit("deny", null, "run_not_active", req.bodyBytes);
+      return denyResponse(null, "not_allowed");
+    }
+
+    // D-217 の2：手元の MCP サーバーの箱は、services のホストだけ（判定に渡さない）
+    if (
+      ctx.allowedHosts !== undefined &&
+      ctx.allowedHosts !== "any" &&
+      !ctx.allowedHosts.has(req.host)
+    ) {
+      audit("deny", null, "not_allowed", req.bodyBytes);
       return denyResponse(null, "not_allowed");
     }
 

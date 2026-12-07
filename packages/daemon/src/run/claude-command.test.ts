@@ -42,6 +42,42 @@ describe("5.4.2：claude -p の起動のしかた（vm の箱）", () => {
     expect(argv.slice(-2)).toEqual(["--resume", "0b1c2d3e-aaaa-bbbb-cccc-1234567890ab"]);
   });
 
+  it("D-218 の4：役職のプラグインは --plugin-dir で1つずつ渡す（ないときは付けない）", () => {
+    const argv = claudeArgv({
+      prompt: "p",
+      model: "sonnet",
+      maxTurns: 1,
+      resume: null,
+      pluginDirs: ["/etc/aicoop/plugins/review", "/etc/aicoop/plugins/draft"],
+    });
+    const at = argv.indexOf("--plugin-dir");
+    expect(argv.slice(at, at + 4)).toEqual([
+      "--plugin-dir",
+      "/etc/aicoop/plugins/review",
+      "--plugin-dir",
+      "/etc/aicoop/plugins/draft",
+    ]);
+    expect(claudeArgv({ prompt: "p", model: "sonnet", maxTurns: 1, resume: null })).not.toContain(
+      "--plugin-dir",
+    );
+  });
+
+  it("拒否：プラグインのフォルダは絶対パスだけ（オプションに見えるもの・相対パスは渡さない）", () => {
+    for (const dir of ["plugins/x", "--settings=/x", "", "/etc/aicoop/plugins/../x"]) {
+      expect(
+        () =>
+          claudeArgv({
+            prompt: "p",
+            model: "sonnet",
+            maxTurns: 1,
+            resume: null,
+            pluginDirs: [dir],
+          }),
+        dir,
+      ).toThrow();
+    }
+  });
+
   it("オプションに見えるセッションID・モデルは使わない（引数の取り違えを防ぐ）", () => {
     expect(() =>
       claudeArgv({ prompt: "p", model: "sonnet", maxTurns: 5, resume: "--settings=/x" }),
