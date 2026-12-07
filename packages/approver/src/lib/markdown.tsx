@@ -1,115 +1,60 @@
 /**
- * 5.8 の11の1・D-101：社員の返事を、Markdown の一部だけ読んで React の要素として出す。
+ * 5.8 の11の1・D-101・D-209：社員の返事の Markdown を、react-markdown（構文の木 → React の要素）で出す。
  *
- * - 読むのは、段落・改行・見出し・箇条書き・番号つき・引用・コードのかたまり・区切り線・インラインのコード・
- *   太字・斜体・`http`・`https` のリンクだけ
+ * - 読み方は CommonMark と GFM（remark-gfm：表・取り消し線・チェックリスト・注・URL の自動リンク）。
+ *   段落の中の改行は、そのまま改行にする（remark-breaks）。取り消し線は `~~` だけ（`10~20` を消さない）
+ * - 出す要素は `ALLOWED` だけ。一覧にない要素は中の文字だけを残す。属性は要素ごとに決めたものだけを写す
+ *   （`id`・`class`・`data-*`・`style` は写さない。表のセルの寄せだけは写す）
  * - HTML は読まない（`innerHTML` を使わない。`<script>` も文字のまま）。画像は出さない（読み込むだけで外に知らせる）
- * - リンクは `http`・`https` だけ。新しいタブで開き、行き先の URL を見せる
- * - 文字は SafeText で出す（見えない文字・向きを変える文字を印にする）
+ * - リンクは `http`・`https` だけ。新しいタブで開き、行き先の URL を見せる。ほかは `[文字](URL)` の文字のまま
+ * - 文字はすべて SafeText で出す（見えない文字・向きを変える文字を印にする）
  */
-import type { ReactNode } from "react";
+import { Children, type ComponentProps, type CSSProperties, memo, type ReactNode } from "react";
+import ReactMarkdown, { type Components, type ExtraProps, type Options } from "react-markdown";
+import remarkBreaks from "remark-breaks";
+import remarkGfm from "remark-gfm";
 import { SafeText } from "../components/text.tsx";
 
-type Block =
-  | { readonly kind: "p"; readonly lines: readonly string[] }
-  | { readonly kind: "heading"; readonly text: string }
-  | { readonly kind: "ul"; readonly items: readonly string[] }
-  | { readonly kind: "ol"; readonly start: number; readonly items: readonly string[] }
-  | { readonly kind: "quote"; readonly lines: readonly string[] }
-  | { readonly kind: "code"; readonly text: string }
-  | { readonly kind: "hr" };
-
-const FENCE = /^\s{0,3}(`{3,}|~{3,})/;
-const HEADING = /^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/;
-const UL = /^\s{0,3}[-*+]\s+(.*)$/;
-const OL = /^\s{0,3}(\d{1,9})[.)]\s+(.*)$/;
-const QUOTE = /^\s{0,3}>\s?(.*)$/;
-const HR = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
-
-/** ブロックに分ける（入れ子の箇条書きは、平らな項目として読む） */
-export function parseBlocks(text: string): Block[] {
-  const lines = text.replace(/\r\n?/g, "\n").split("\n");
-  const blocks: Block[] = [];
-  let i = 0;
-  const isBlank = (l: string) => l.trim() === "";
-  const startsBlock = (l: string) =>
-    FENCE.test(l) || HEADING.test(l) || UL.test(l) || OL.test(l) || QUOTE.test(l) || HR.test(l);
-
-  while (i < lines.length) {
-    const line = lines[i] ?? "";
-    if (isBlank(line)) {
-      i++;
-      continue;
-    }
-    const fence = FENCE.exec(line);
-    if (fence !== null) {
-      const mark = fence[1] ?? "```";
-      const body: string[] = [];
-      i++;
-      while (i < lines.length && !(lines[i] ?? "").trimStart().startsWith(mark)) {
-        body.push(lines[i] ?? "");
-        i++;
-      }
-      i++; // 閉じの行（なければ終わりまで）
-      blocks.push({ kind: "code", text: body.join("\n") });
-      continue;
-    }
-    if (HR.test(line)) {
-      blocks.push({ kind: "hr" });
-      i++;
-      continue;
-    }
-    const heading = HEADING.exec(line);
-    if (heading !== null) {
-      blocks.push({ kind: "heading", text: heading[1] ?? "" });
-      i++;
-      continue;
-    }
-    if (UL.test(line)) {
-      const items: string[] = [];
-      while (i < lines.length) {
-        const m = UL.exec(lines[i] ?? "");
-        if (m === null) break;
-        items.push(m[1] ?? "");
-        i++;
-      }
-      blocks.push({ kind: "ul", items });
-      continue;
-    }
-    const ol = OL.exec(line);
-    if (ol !== null) {
-      const items: string[] = [];
-      while (i < lines.length) {
-        const m = OL.exec(lines[i] ?? "");
-        if (m === null) break;
-        items.push(m[2] ?? "");
-        i++;
-      }
-      blocks.push({ kind: "ol", start: Number(ol[1]), items });
-      continue;
-    }
-    if (QUOTE.test(line)) {
-      const quoted: string[] = [];
-      while (i < lines.length) {
-        const m = QUOTE.exec(lines[i] ?? "");
-        if (m === null) break;
-        quoted.push(m[1] ?? "");
-        i++;
-      }
-      blocks.push({ kind: "quote", lines: quoted });
-      continue;
-    }
-    const para: string[] = [];
-    while (i < lines.length) {
-      const l = lines[i] ?? "";
-      if (isBlank(l) || (para.length > 0 && startsBlock(l))) break;
-      para.push(l);
-      i++;
-    }
-    blocks.push({ kind: "p", lines: para });
-  }
-  return blocks;
+/** 構文の木（hast）の節。必要なところだけ */
+interface HastNode {
+  type: string;
+  value?: string;
+  tagName?: string;
+  properties?: Record<string, unknown>;
+  children?: HastNode[];
 }
+
+/** 出す要素（D-209 の2）。`img` は画像にせず文字にするために入れる。`section` などは中の文字だけ残す */
+const ALLOWED: readonly string[] = [
+  "p",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "ul",
+  "ol",
+  "li",
+  "blockquote",
+  "pre",
+  "code",
+  "hr",
+  "br",
+  "strong",
+  "em",
+  "del",
+  "a",
+  "img",
+  "table",
+  "thead",
+  "tbody",
+  "tr",
+  "th",
+  "td",
+  "input",
+  "sup",
+];
 
 /** リンクにしてよい URL（http・https だけ。空白・山かっこ・引用符を含まない） */
 export function safeHref(url: string): string | null {
@@ -123,155 +68,185 @@ export function safeHref(url: string): string | null {
 }
 
 /**
- * インラインの読み方。順に：コード、画像（文字のまま）、リンク、太字、斜体、そのままの URL。
- * 1つも当たらなければ文字
+ * URL の属性：`a` と `img` は元の値のまま部品に渡し、部品が決める（リンクにするのは safeHref だけ、
+ * 画像は文字にする）。ほかの要素の URL の属性は消す
  */
-const INLINE =
-  /(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)|!\[[^\]\n]*\]\([^)\n]*\)|\[([^\]\n]+)\]\(([^)\s]+)\)|\*\*(?=\S)([^*\n]*?\S)\*\*|__(?=\S)([^_\n]*?\S)__|\*(?=[^\s*])([^*\n]*?[^\s*])\*|(https?:\/\/[^\s<>()"'`]*[^\s<>()"'`.,;:!?、。）」』])/g;
-
-function Text({ text }: { readonly text: string }) {
-  return text === "" ? null : <SafeText text={text} />;
+function urlTransform(url: string, _key: string, node: { readonly tagName: string }) {
+  return node.tagName === "a" || node.tagName === "img" ? url : null;
 }
 
-export function inline(text: string, depth = 0): ReactNode[] {
-  const out: ReactNode[] = [];
-  let last = 0;
-  let key = 0;
-  const re = new RegExp(INLINE.source, "g");
-  for (let m = re.exec(text); m !== null; m = re.exec(text)) {
-    const [whole] = m;
-    if (m.index > last) out.push(<Text key={key++} text={text.slice(last, m.index)} />);
-    last = m.index + whole.length;
-    if (m[1] !== undefined) {
-      out.push(
-        <code key={key++}>
-          <SafeText text={(m[2] ?? "").replace(/^ (.*) $/, "$1")} />
-        </code>,
-      );
-    } else if (whole.startsWith("!")) {
-      // 画像は出さない（文字のまま）
-      out.push(<Text key={key++} text={whole} />);
-    } else if (m[3] !== undefined) {
-      const href = safeHref(m[4] ?? "");
-      if (href === null) {
-        out.push(<Text key={key++} text={whole} />);
-      } else {
-        out.push(
-          <span key={key++}>
-            <a href={href} target="_blank" rel="noopener noreferrer">
-              {depth < 3 ? inline(m[3], depth + 1) : <SafeText text={m[3]} />}
-            </a>
-            {m[3] !== href && (
-              <span className="md-url">
-                （<SafeText text={href} />）
-              </span>
-            )}
-          </span>,
-        );
+/**
+ * Markdown の中の HTML（`raw`）を文字にする。段落の外にあるもの（HTML のかたまり）は段落に入れ、
+ * 行ごとに改行する（文字がすべて部品を通って SafeText で出るように）
+ */
+function rawAsText() {
+  const walk = (node: HastNode, top: boolean) => {
+    if (node.children === undefined) return;
+    node.children = node.children.map((child): HastNode => {
+      if (child.type !== "raw") {
+        walk(child, false);
+        return child;
       }
-    } else if (m[5] !== undefined || m[6] !== undefined) {
-      const inner = m[5] ?? m[6] ?? "";
-      out.push(
-        <strong key={key++}>
-          {depth < 3 ? inline(inner, depth + 1) : <SafeText text={inner} />}
-        </strong>,
-      );
-    } else if (m[7] !== undefined) {
-      out.push(
-        <em key={key++}>{depth < 3 ? inline(m[7], depth + 1) : <SafeText text={m[7]} />}</em>,
-      );
-    } else if (m[8] !== undefined) {
-      const href = safeHref(m[8]);
-      out.push(
-        href === null ? (
-          <Text key={key++} text={whole} />
-        ) : (
-          <a key={key++} href={href} target="_blank" rel="noopener noreferrer">
-            <SafeText text={href} />
-          </a>
-        ),
-      );
-    }
-  }
-  if (last < text.length) out.push(<Text key={key++} text={text.slice(last)} />);
-  return out;
+      const value = child.value ?? "";
+      if (!top) return { type: "text", value };
+      const parts: HastNode[] = [];
+      value.split("\n").forEach((line, i) => {
+        if (i > 0) parts.push({ type: "element", tagName: "br", properties: {}, children: [] });
+        parts.push({ type: "text", value: line });
+      });
+      return { type: "element", tagName: "p", properties: {}, children: parts };
+    });
+  };
+  return (tree: HastNode) => walk(tree, true);
 }
 
-function Lines({ lines }: { readonly lines: readonly string[] }) {
+/** 子の文字を SafeText にする。ブロックのあいだの改行だけの文字は捨てる */
+function safe(children: ReactNode): ReactNode {
+  return Children.map(children, (child) => {
+    if (typeof child !== "string") return child;
+    if (child.includes("\n") && child.trim() === "") return null;
+    return <SafeText text={child} />;
+  });
+}
+
+function textOf(node: HastNode | undefined): string {
+  if (node === undefined) return "";
+  if (node.type === "text") return node.value ?? "";
+  return (node.children ?? []).map(textOf).join("");
+}
+
+function Link({ href, children, node }: ComponentProps<"a"> & ExtraProps) {
+  const url = href ?? "";
+  const ok = safeHref(url);
+  const label = textOf(node as HastNode | undefined);
+  if (ok === null) {
+    // 注の行き来（# で始まる）と、メールアドレスの自動リンクは、リンクにせず文字だけ
+    if (url === "" || url.startsWith("#") || url === label || url === `mailto:${label}`) {
+      return <>{safe(children)}</>;
+    }
+    return (
+      <>
+        [{safe(children)}](
+        <SafeText text={url} />)
+      </>
+    );
+  }
   return (
     <>
-      {lines.map((l, i) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: 並びは変わらない
-        <span key={i}>
-          {i > 0 && <br />}
-          {inline(l)}
+      <a href={ok} target="_blank" rel="noopener noreferrer">
+        {safe(children)}
+      </a>
+      {label !== ok && (
+        <span className="md-url">
+          （<SafeText text={ok} />）
         </span>
-      ))}
+      )}
     </>
   );
 }
 
-export function Markdown({ text }: { readonly text: string }) {
-  const blocks = parseBlocks(text);
+/** 画像は読み込まず、`![説明](URL)` の文字のまま出す */
+function Image({ alt, src }: ComponentProps<"img"> & ExtraProps) {
   return (
-    <div className="md">
-      {blocks.map((b, i) => {
-        switch (b.kind) {
-          case "p":
-            // biome-ignore lint/suspicious/noArrayIndexKey: 並びは変わらない
-            return <p key={i}>{<Lines lines={b.lines} />}</p>;
-          case "heading":
-            return (
-              // biome-ignore lint/suspicious/noArrayIndexKey: 並びは変わらない
-              <p key={i} className="md-heading">
-                <strong>{inline(b.text)}</strong>
-              </p>
-            );
-          case "ul":
-            return (
-              // biome-ignore lint/suspicious/noArrayIndexKey: 並びは変わらない
-              <ul key={i}>
-                {b.items.map((item, j) => (
-                  // biome-ignore lint/suspicious/noArrayIndexKey: 並びは変わらない
-                  <li key={j}>{inline(item)}</li>
-                ))}
-              </ul>
-            );
-          case "ol":
-            return (
-              // biome-ignore lint/suspicious/noArrayIndexKey: 並びは変わらない
-              <ol key={i} start={b.start}>
-                {b.items.map((item, j) => (
-                  // biome-ignore lint/suspicious/noArrayIndexKey: 並びは変わらない
-                  <li key={j}>{inline(item)}</li>
-                ))}
-              </ol>
-            );
-          case "quote":
-            return (
-              // biome-ignore lint/suspicious/noArrayIndexKey: 並びは変わらない
-              <blockquote key={i}>
-                <Lines lines={b.lines} />
-              </blockquote>
-            );
-          case "code":
-            return (
-              // biome-ignore lint/suspicious/noArrayIndexKey: 並びは変わらない
-              <pre key={i} className="md-code">
-                <code>
-                  <SafeText text={b.text} />
-                </code>
-              </pre>
-            );
-          case "hr":
-            // biome-ignore lint/suspicious/noArrayIndexKey: 並びは変わらない
-            return <hr key={i} />;
-        }
-        return null;
-      })}
-    </div>
+    <>
+      ![
+      <SafeText text={alt ?? ""} />
+      ](
+      <SafeText text={typeof src === "string" ? src : ""} />)
+    </>
   );
 }
+
+function Heading({ children }: { readonly children?: ReactNode }) {
+  return (
+    <p className="md-heading">
+      <strong>{safe(children)}</strong>
+    </p>
+  );
+}
+
+/** 表のセル：寄せ（`text-align`）だけを写す */
+function cellStyle(style: CSSProperties | undefined): CSSProperties | undefined {
+  const align = style?.textAlign;
+  return align === "left" || align === "center" || align === "right"
+    ? { textAlign: align }
+    : undefined;
+}
+
+const COMPONENTS: Components = {
+  p: ({ children }) => <p>{safe(children)}</p>,
+  h1: Heading,
+  h2: Heading,
+  h3: Heading,
+  h4: Heading,
+  h5: Heading,
+  h6: Heading,
+  ul: ({ children }) => <ul>{safe(children)}</ul>,
+  ol: ({ children, start }) => <ol start={start}>{safe(children)}</ol>,
+  li: ({ children }) => <li>{safe(children)}</li>,
+  blockquote: ({ children }) => <blockquote>{safe(children)}</blockquote>,
+  pre: ({ children }) => <pre className="md-code">{safe(children)}</pre>,
+  // コードのかたまりの終わりの改行は、構文の木が足したものなので外す
+  code: ({ children }) => (
+    <code>
+      {Children.map(children, (child) =>
+        typeof child === "string" ? <SafeText text={child.replace(/\n$/, "")} /> : child,
+      )}
+    </code>
+  ),
+  hr: () => <hr />,
+  br: () => <br />,
+  strong: ({ children }) => <strong>{safe(children)}</strong>,
+  em: ({ children }) => <em>{safe(children)}</em>,
+  del: ({ children }) => <del>{safe(children)}</del>,
+  sup: ({ children }) => <sup>{safe(children)}</sup>,
+  a: Link,
+  img: Image,
+  table: ({ children }) => (
+    <div className="md-table">
+      <table>{safe(children)}</table>
+    </div>
+  ),
+  thead: ({ children }) => <thead>{safe(children)}</thead>,
+  tbody: ({ children }) => <tbody>{safe(children)}</tbody>,
+  tr: ({ children }) => <tr>{safe(children)}</tr>,
+  th: ({ children, style }) => <th style={cellStyle(style)}>{safe(children)}</th>,
+  td: ({ children, style }) => <td style={cellStyle(style)}>{safe(children)}</td>,
+  // チェックリストの印：押せない
+  input: ({ type, checked }) =>
+    type === "checkbox" ? (
+      <input type="checkbox" checked={checked === true} disabled readOnly />
+    ) : null,
+};
+
+const REMARK_PLUGINS: Options["remarkPlugins"] = [
+  [remarkGfm, { singleTilde: false }],
+  remarkBreaks,
+];
+const REHYPE_PLUGINS: Options["rehypePlugins"] = [rawAsText];
+const REMARK_REHYPE_OPTIONS: Options["remarkRehypeOptions"] = {
+  // 注の見出しは「注」。注から本文へ戻る印（↩）は出さない
+  footnoteLabel: "注",
+  footnoteBackContent: () => [],
+};
+
+export const Markdown = memo(function Markdown({ text }: { readonly text: string }) {
+  return (
+    <div className="md">
+      <ReactMarkdown
+        remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={REHYPE_PLUGINS}
+        remarkRehypeOptions={REMARK_REHYPE_OPTIONS}
+        allowedElements={ALLOWED}
+        unwrapDisallowed
+        urlTransform={urlTransform}
+        components={COMPONENTS}
+      >
+        {text}
+      </ReactMarkdown>
+    </div>
+  );
+});
 
 /** オーナー・system の発言：ただの文字（改行だけ保つ） */
 export function PlainText({ text }: { readonly text: string }) {
