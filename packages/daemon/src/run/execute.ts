@@ -92,7 +92,7 @@ import { deliverStagedInbox } from "../tickets/inbox.ts";
 import { checkRunnableMember } from "../triggers/runnable.ts";
 import { ceoClaudeArgv, ceoExecEnv } from "./ceo-command.ts";
 import { BOX_ENV, claudeArgv, claudeExecEnv, isSafeSessionId } from "./claude-command.ts";
-import { cleanupBeforeRun } from "./cleanup.ts";
+import { cleanupBeforeRun, ensureOwnDir } from "./cleanup.ts";
 import { GUEST_PATHS, srtMounts, vmMounts } from "./mounts.ts";
 import { createRedactor, type Redactor } from "./redact.ts";
 import {
@@ -1212,8 +1212,13 @@ class RunExecution {
       });
       outputDir = browserOutputDir(hostWork, taskId);
     }
-    // D-228：ダウンロードの置き場所（作業フォルダの browser/<task_id>/）を、箱を起こす前に作る
-    mkdirSync(join(hostWork, "browser", taskId), { recursive: true });
+    // D-228：ダウンロードの置き場所（作業フォルダの browser/<task_id>/）を、箱を起こす前に作る。
+    // 作業フォルダは箱の中の者も書けるので、リンクを辿らない（リンク・ファイルがあれば、この実行では渡さない）
+    if (ensureOwnDir(hostWork, ["browser", taskId]) === null) {
+      return unavailable(
+        `作業フォルダの browser/${taskId} を作れない（リンクかファイルが置かれている。中身を確かめてから消すと、次の実行で使える）`,
+      );
+    }
     return { run, prompt: { available: true, outputDir } };
   }
 

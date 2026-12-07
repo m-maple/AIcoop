@@ -165,7 +165,7 @@ export async function startSrtProxy(options: SrtProxyOptions): Promise<SrtProxy>
     // 本文の区切り（Transfer-Encoding）は中継用のヘッダーなので外したが、本文があることは判定に見せる
     // （本文のある GET を POST として判定するため。5.2.4 の8）。外へ送るときも区切りを保つ（下の send）
     const rawTe = req.headers["transfer-encoding"];
-    const framing =
+    const framing: Record<string, string> =
       rawTe === undefined
         ? {}
         : { "transfer-encoding": Array.isArray(rawTe) ? rawTe.join(", ") : rawTe };

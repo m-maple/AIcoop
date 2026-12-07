@@ -2,7 +2,15 @@
  * 5.19（D-225・D-228・D-229）：役職の tools に browser がある社員の実行だけに、箱の中のブラウザを渡す。
  * 偽の箱で、MCP の設定・管理設定（許可）・マウント・プロンプト・ダウンロードの置き場所を確かめる。
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { IMAGE_METADATA_FILE, imageDir } from "@aicoop/box-gondolin";
 import { afterEach, describe, expect, it } from "vitest";
@@ -141,6 +149,31 @@ describe("5.19・D-225：srt の箱のブラウザ", () => {
       expect(srt.lastBox.spec.mounts.map((m) => m.hostPath)).not.toContain(dir);
     }
     expect(seen.claudeMd).not.toContain("## ブラウザ");
+    expect(seen.claudeMd).not.toContain("mcp__browser__");
+  });
+
+  it("拒否側：D-228：作業フォルダの browser がリンク（箱の中の者が置いたもの）なら、リンクの先に作らず、ブラウザを渡さない", async (ctx) => {
+    setup();
+    const outside = join(t.paths.home, "..", "outside-of-work");
+    mkdirSync(outside, { recursive: true });
+    const work = t.paths.groupWork("research");
+    mkdirSync(work, { recursive: true });
+    try {
+      symlinkSync(
+        outside,
+        join(work, "browser"),
+        process.platform === "win32" ? "junction" : "dir",
+      );
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "EPERM") ctx.skip();
+      throw e;
+    }
+    const { seen } = await run(srt, "research-browser");
+    expect(readdirSync(outside)).toEqual([]);
+    expect(lstatSync(join(work, "browser")).isSymbolicLink()).toBe(true);
+    expect(Object.keys(seen.mcp.mcpServers)).toEqual(["aicoop"]);
+    expect(JSON.stringify(seen.settings)).not.toContain("serverCommand");
+    expect(seen.claudeMd).toContain("使えません");
     expect(seen.claudeMd).not.toContain("mcp__browser__");
   });
 

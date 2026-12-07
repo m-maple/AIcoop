@@ -212,21 +212,23 @@ describe("5.7.3 の1・2：request_access", () => {
 });
 
 describe("5.7.3 の1・D-227 の2・3：request_access の宛先のホスト（host）", () => {
-  const withWeb = () =>
-    t.reload({
+  const withWeb = () => {
+    const groups = P2_FILES.groups as Record<string, { ceiling?: unknown[] }>;
+    return t.reload({
       ...P2_FILES,
       groups: {
-        ...P2_FILES.groups,
+        ...groups,
         dev: {
-          ...(P2_FILES.groups.dev as object),
+          ...groups.dev,
           ceiling: [
-            ...((P2_FILES.groups.dev as { ceiling: unknown[] }).ceiling ?? []),
+            ...(groups.dev?.ceiling ?? []),
             { op: "web.read" },
             { op: "web.send", params: { host: ["*.example.com"] } },
           ],
         },
       },
     });
+  };
   const web = (operation: string, host: unknown) => ({
     service: "web",
     operation,
