@@ -136,6 +136,12 @@ export function proposeOrgChangeTool(ctx: CeoToolsContext): GatewayTool {
               allow: { type: "array", items: PERMISSION_ITEM },
               tools: { type: "array", items: { type: "string" } },
               skills: { type: "array", items: { type: "string" } },
+              plugins: {
+                type: "array",
+                items: { type: "string" },
+                description:
+                  "役職に渡すプラグイン（役職だけ。get_org の plugins で、オーナーが登録・承認したもの。D-221）",
+              },
             },
             required: ["type"],
           },

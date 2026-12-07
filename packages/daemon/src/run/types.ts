@@ -27,6 +27,11 @@ export interface RunEnvironment {
   readonly paths: AicoopPaths;
   readonly drivers: BoxDrivers;
   /**
+   * 手元の MCP サーバーの箱（`purpose: "mcp_server"`。D-216）のドライバー。なければ `drivers.srt`。
+   * どちらもなければ、手元の MCP サーバーは動かさない（箱の外では動かさない）
+   */
+  readonly mcpDriver?: BoxDriver;
+  /**
    * オーナーの Claude のログイン（5.4.1、D-77・D-78）の場所。実行のたびに、社員のホームの
    * `.claude/.credentials.json` にハードリンクを作る（中身は開かない）
    */

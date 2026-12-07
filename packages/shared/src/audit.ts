@@ -52,6 +52,8 @@ export interface AuditDataMap {
     readonly decision: "allow" | "hold" | "deny";
     readonly reason: string | null;
     readonly body_bytes: number | null;
+    /** 通信の出どころ（手元の MCP サーバーの箱なら `mcp:<ID>`。D-217）。社員の箱ではない */
+    readonly via?: string;
   };
   /** 社員、ホスト、接続の開始と終了の時刻（記録できる場合だけ。5.2.7） */
   "proxy.passthrough": {
@@ -204,6 +206,18 @@ export interface AuditDataMap {
     readonly chooser: "owner" | "ceo";
     readonly background: BackgroundId | null;
     readonly previous: BackgroundId | null;
+    readonly by: string;
+  };
+  /**
+   * オーナーが拡張（手元の MCP サーバー・プラグイン）を入れた（5.3.10 の2、D-220。subject は `<mcp|plugin>:<ID>`）。
+   * 中身・資格は書かない
+   */
+  "extension.install": {
+    readonly kind: "mcp" | "plugin";
+    readonly id: string;
+    readonly sha256: string;
+    readonly files: number;
+    readonly bytes: number;
     readonly by: string;
   };
   /** 保存期間で消した範囲（5.10 の5） */

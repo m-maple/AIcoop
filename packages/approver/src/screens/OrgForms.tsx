@@ -751,6 +751,8 @@ export function RoleForm({
   const [allow, setAllow] = useState<PermissionDraft[]>((r?.allow ?? []).map(draftOf));
   const [tools, setTools] = useState<string[]>([...(r?.tools ?? [])]);
   const [skills, setSkills] = useState<string[]>([...(r?.skills ?? [])]);
+  // D-221：プラグイン（plugins.yaml）
+  const [plugins, setPlugins] = useState<string[]>([...(r?.plugins ?? [])]);
   const [problems, setProblems] = useState<string[]>([]);
   const toolChoices = [
     "generate_image",
@@ -795,6 +797,7 @@ export function RoleForm({
         allow: al.items,
         ...(tools.length > 0 ? { tools } : {}),
         ...(skills.length > 0 ? { skills } : {}),
+        ...(plugins.length > 0 ? { plugins } : {}),
         instructions,
       });
       return;
@@ -824,6 +827,7 @@ export function RoleForm({
       ...(!sameItems(al.items, r.allow) ? { allow: al.items } : {}),
       ...(tools.join(",") !== r.tools.join(",") ? { tools } : {}),
       ...(skills.join(",") !== r.skills.join(",") ? { skills } : {}),
+      ...(plugins.join(",") !== r.plugins.join(",") ? { plugins } : {}),
       ...(instructions.trim() !== "" ? { instructions } : {}),
     };
     if (Object.keys(change).length <= 2) {
@@ -903,6 +907,34 @@ export function RoleForm({
                   onChange={(e) => setSkills(toggle(skills, s, e.target.checked))}
                 />
                 <code>{s}</code>
+              </label>
+            ))}
+          </fieldset>
+          <fieldset>
+            <legend>
+              プラグイン（設定の画面の「MCP サーバーとプラグイン」で登録・承認したもの）
+            </legend>
+            {org.catalog.plugins.length === 0 && (
+              <p className="muted small">プラグインは登録されていません。</p>
+            )}
+            {[
+              ...org.catalog.plugins,
+              ...plugins
+                .filter((id) => !org.catalog.plugins.some((p) => p.id === id))
+                .map((id) => ({ id, approved: false })),
+            ].map((p) => (
+              <label key={p.id} className="check">
+                <input
+                  type="checkbox"
+                  checked={plugins.includes(p.id)}
+                  onChange={(e) => setPlugins(toggle(plugins, p.id, e.target.checked))}
+                />
+                <code>{p.id}</code>
+                {!p.approved && (
+                  <span className="muted small">
+                    （まだ承認していないので、付けても渡りません）
+                  </span>
+                )}
               </label>
             ))}
           </fieldset>

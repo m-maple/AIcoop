@@ -134,7 +134,7 @@ const e2eClaude: FakeClaude = async (claude) => {
   };
   record.gatewayAuthorization = mcpJson.mcpServers.aicoop.headers.Authorization;
   const mcp = (body: unknown, authorization: string | null) =>
-    apiRequest(claude.spec.network.gatewayPort, {
+    apiRequest(claude.spec.network.gatewayPort ?? 0, {
       raw: true,
       method: "POST",
       path: "/mcp",

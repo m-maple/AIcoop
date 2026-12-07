@@ -136,6 +136,9 @@ export function orgCatalog(config: CompanyConfig, skills: readonly string[]): Or
     operations,
     skills: [...skills].sort(),
     upstream: Object.keys(config.mcpServers).sort(),
+    plugins: Object.entries(config.plugins ?? {})
+      .map(([id, p]) => ({ id, approved: p.sha256 !== null }))
+      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
     host_tools: Object.keys(config.hostTools ?? {}).sort(),
     timezone: config.aicoop.timezone,
     relay_configured: config.aicoop.relay.url !== "",
@@ -180,6 +183,7 @@ export function buildOrgView(config: CompanyConfig, opts: OrgViewOptions): OrgRe
       allow: items(r.allow),
       tools: [...r.tools],
       skills: [...r.skills],
+      plugins: [...r.plugins],
       protected: PROTECTED_ROLES.has(id),
       members: Object.entries(config.members)
         .filter(([, m]) => m.kind === "ai" && m.role === id)

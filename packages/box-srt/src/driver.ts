@@ -8,17 +8,24 @@
  *   srt は箱の中の `NO_PROXY` に `127.0.0.1` を入れるが、箱の中は別のネットワーク名前空間なので、
  *   道具ゲート（`127.0.0.1:<ポート>`）には srt のプロキシを通さないと届かない（D-52、16章 V-5）
  * - 動かせるのは `claude` だけ。作業ディレクトリは書き込めるマウント（作業フォルダ・ホーム）の中だけ
- * - 環境変数は、渡されたものと PATH・LANG だけ。daemon の環境変数は引き継がない
+ * - 環境変数は、渡されたものと PATH・LANG だけ。daemon の環境変数は引き継がない。BoxSpec.env と exec の環境変数は、
+ *   箱の中のコマンドにだけ（`/usr/bin/env` の引数で）渡し、箱の外で動く srt のプロセスには渡さない（D-216 の7）
+ * - 手元の MCP サーバーの箱では、出力の1行（4 MiB）と、読み手に渡す前にためる量（16 MiB）に上限を置き、
+ *   ためている途中で超えたら止める（D-216 の4）
  * - 止めるときは、子のプロセスのグループごと止める（SIGTERM、待っても終わらなければ SIGKILL）
  * - 箱ごとに資格プロキシ（proxy.ts、D-54）を開き、srt の `httpProxyPort`・`socksProxyPort` にそのポートを渡す。
  *   箱の環境変数には、仮の札・CA の証明書のパス・git の資格ヘルパー（5.1.8 の5）を入れる
  * - 壊すときは、仮の札を無効にしてプロキシを閉じ、箱の一時フォルダ（設定ファイル・CA の証明書を含む）を消す
+ * - 手元の MCP サーバーの箱（`purpose: "mcp_server"`。D-216）：claude は探さず、`spawnStdio` で、この daemon の
+ *   node と、読み取り専用のマウント（入れたフォルダ）の中のファイルだけを、標準入出力をつないで動かす。`exec` は断る。
+ *   道具ゲートのポートが `null` なら、srt の許可リストにも、資格プロキシの素通しにも入れない
  */
 import { type ChildProcess, spawn } from "node:child_process";
 import {
   accessSync,
   chmodSync,
   constants,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -29,8 +36,10 @@ import {
 import { createRequire } from "node:module";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
+import type { Readable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 import { rootCertificates } from "node:tls";
-import type { Box, BoxDriver, BoxSpec, ExecHandle, ExecLine } from "@aicoop/shared";
+import type { Box, BoxDriver, BoxSpec, ExecHandle, ExecLine, StdioHandle } from "@aicoop/shared";
 import { type SrtProxy, type SrtProxyOptions, startSrtProxy } from "./proxy.ts";
 import { systemReadPaths } from "./readable.ts";
 import { assertSafePath, buildSrtSettings } from "./settings.ts";
@@ -87,7 +96,13 @@ const GIT_CREDENTIAL_HELPER =
 
 /** daemon の環境変数のうち、srt に引き継ぐもの（コマンドを探すためだけ） */
 const INHERITED_ENV = ["PATH", "LANG"] as const;
+/** ドライバーが srt のプロセスに入れる一時フォルダの名前（BoxSpec.env・exec の環境変数では変えられない） */
+const DRIVER_TMP_ENV: readonly string[] = ["CLAUDE_CODE_TMPDIR", "TMPDIR"];
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** D-216 の4：MCP サーバーの出力の1行の長さの上限（文字） */
+export const MCP_MAX_LINE_CHARS = 4 * 1024 * 1024;
+/** D-216 の4：MCP サーバーの出力を、読み手に渡す前にためておける量（文字） */
+export const MCP_MAX_PENDING_CHARS = 16 * 1024 * 1024;
 /** kill で止めたコマンドの終了コード（128 + SIGTERM） */
 const KILLED_EXIT_CODE = 143;
 
@@ -115,7 +130,15 @@ export function createSrtDriver(options: SrtDriverOptions): BoxDriver {
           } などで入れてください`,
         );
       }
-      const claude = resolveClaude(options.claudeCommand ?? ["claude"]);
+      const purpose = spec.purpose ?? "claude";
+      if (purpose !== "claude" && purpose !== "mcp_server") {
+        throw new TypeError(`箱で動かすものが不正です（${String(purpose)}）`);
+      }
+      // D-216：MCP サーバーの箱では claude を動かさないので、探さない
+      const claude =
+        purpose === "claude"
+          ? resolveClaude(options.claudeCommand ?? ["claude"])
+          : { argv: [] as string[], readDirs: [] as string[] };
       const srt = options.srtCommand ?? defaultSrtCommand();
 
       const allowRead = unique([
@@ -166,6 +189,7 @@ export function createSrtDriver(options: SrtDriverOptions): BoxDriver {
         writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
         return new SrtBox({
           spec,
+          purpose,
           srt,
           claude: claude.argv,
           settingsPath,
@@ -188,6 +212,8 @@ export function createSrtDriver(options: SrtDriverOptions): BoxDriver {
 
 interface SrtBoxInit {
   readonly spec: BoxSpec;
+  /** 箱で動かすもの（D-216） */
+  readonly purpose: "claude" | "mcp_server";
   readonly srt: readonly string[];
   readonly claude: readonly string[];
   readonly settingsPath: string;
@@ -238,7 +264,55 @@ class SrtBox implements Box {
     opts: { readonly cwd: string; readonly env?: Readonly<Record<string, string>> },
   ): ExecHandle {
     if (this.#destroying !== null) throw new Error("箱はもう壊されています");
+    if (this.#init.purpose !== "claude") {
+      throw new Error("MCP サーバーの箱では claude を動かせません（spawnStdio を使います。D-216）");
+    }
     if (cmd[0] !== "claude") throw new Error("srt の箱で動かせるのは claude だけです");
+    return this.#start([...this.#init.claude, ...cmd.slice(1)], opts, false).handle;
+  }
+
+  /**
+   * D-216：手元の MCP サーバーを、標準入出力をつないで動かす。動かせるのは、この daemon の node と、
+   * 読み取り専用のマウントの中のふつうのファイル（入れたフォルダの bin）だけ
+   */
+  spawnStdio(
+    cmd: readonly string[],
+    opts: { readonly cwd: string; readonly env?: Readonly<Record<string, string>> },
+  ): StdioHandle {
+    if (this.#destroying !== null) throw new Error("箱はもう壊されています");
+    if (this.#init.purpose !== "mcp_server") {
+      throw new Error(
+        "spawnStdio は MCP サーバーの箱（purpose: mcp_server）でだけ使えます（D-216）",
+      );
+    }
+    const [node, script] = cmd;
+    if (node === undefined || !isDaemonNode(node)) {
+      throw new Error("MCP サーバーの箱で動かせるのは、この daemon の node だけです");
+    }
+    if (script === undefined || !this.#isReadOnlyFile(script)) {
+      throw new Error(
+        "MCP サーバーのファイルは、読み取り専用のマウント（入れたフォルダ）の中のふつうのファイルにしてください",
+      );
+    }
+    const started = this.#start([node, ...cmd.slice(1)], opts, true);
+    const stdin = started.child.stdin;
+    // 書けなくなった（サーバーが終わった）ときのエラーで daemon を落とさない
+    stdin?.on("error", () => {});
+    return {
+      ...started.handle,
+      [Symbol.asyncIterator]: started.handle[Symbol.asyncIterator],
+      write(chunk: string) {
+        if (stdin === null || stdin.destroyed || !stdin.writable) return;
+        stdin.write(chunk);
+      },
+    };
+  }
+
+  #start(
+    argv: readonly string[],
+    opts: { readonly cwd: string; readonly env?: Readonly<Record<string, string>> },
+    withStdin: boolean,
+  ): { child: ChildProcess; handle: ExecHandle } {
     for (const name of Object.keys(opts.env ?? {})) {
       if (Object.hasOwn(this.#init.proxy.placeholders, name)) {
         throw new Error(`環境変数 ${name} は資格（secrets）と同じ名前なので渡せません`);
@@ -247,7 +321,7 @@ class SrtBox implements Box {
     if (!this.#isWorkDir(opts.cwd)) {
       throw new Error("作業ディレクトリは、箱の作業フォルダかホームの中にしてください");
     }
-    const env = this.#env(opts.env);
+    const { host, inner } = this.#env(opts.env);
     const init = this.#init;
     const [file, ...prefix] = init.srt as [string, ...string[]];
     const child = spawn(
@@ -262,13 +336,14 @@ class SrtBox implements Box {
         "NO_PROXY",
         "-u",
         "no_proxy",
-        ...init.claude,
-        ...cmd.slice(1),
+        // D-216 の7：BoxSpec.env と exec の環境変数は、箱の中のコマンドにだけ渡す
+        ...inner,
+        ...argv,
       ],
       {
         cwd: opts.cwd,
-        env,
-        stdio: ["ignore", "pipe", "pipe"],
+        env: host,
+        stdio: [withStdin ? "pipe" : "ignore", "pipe", "pipe"],
         // プロセスのグループを作り、止めるときはグループごと止める
         detached: true,
         shell: false,
@@ -276,7 +351,26 @@ class SrtBox implements Box {
     );
     this.#children.add(child);
 
-    const lines = new Lines();
+    // D-216 の4：MCP サーバーの出力は、1行の長さと、読み手に渡す前にためる量に上限を置く（超えたら止める）
+    const limited = init.purpose === "mcp_server";
+    let overflowed = false;
+    const overflow = (why: string) => {
+      if (overflowed) return;
+      overflowed = true;
+      lines.notice({ stream: "stderr", line: why });
+      void this.#stop(child);
+    };
+    const lines = new Lines(
+      limited
+        ? {
+            maxPendingChars: MCP_MAX_PENDING_CHARS,
+            onOverflow: () =>
+              overflow(
+                `MCP サーバーの出力が、読み手に渡す前にためておける量（${MCP_MAX_PENDING_CHARS / 1024 / 1024} MiB）を超えたので、サーバーを止めました（D-216 の4）`,
+              ),
+          }
+        : null,
+    );
     let open = 2;
     const closeOne = () => {
       open -= 1;
@@ -288,6 +382,19 @@ class SrtBox implements Box {
     ] as const) {
       if (stream === null) {
         closeOne();
+        continue;
+      }
+      if (limited) {
+        readBoundedLines(stream, MCP_MAX_LINE_CHARS, {
+          line: (line) => {
+            if (!overflowed) lines.push({ stream: name, line });
+          },
+          tooLong: () =>
+            overflow(
+              `MCP サーバーの出力の1行が長すぎる（${MCP_MAX_LINE_CHARS / 1024 / 1024} MiB を超えた）ので、サーバーを止めました（D-216 の4）`,
+            ),
+          close: closeOne,
+        });
         continue;
       }
       const reader = createInterface({ input: stream, crlfDelay: Number.POSITIVE_INFINITY });
@@ -316,7 +423,7 @@ class SrtBox implements Box {
       });
     });
 
-    return { exitCode, [Symbol.asyncIterator]: () => lines.iterator() };
+    return { child, handle: { exitCode, [Symbol.asyncIterator]: () => lines.iterator() } };
   }
 
   async kill(): Promise<void> {
@@ -339,6 +446,24 @@ class SrtBox implements Box {
     return this.#destroying;
   }
 
+  /** 読み取り専用のマウントの中の、ふつうのファイル（リンクでない）か */
+  #isReadOnlyFile(path: string): boolean {
+    try {
+      assertSafePath(path, "ファイルのパス");
+    } catch {
+      return false;
+    }
+    const inside = this.#init.spec.mounts.some(
+      (m) => m.readOnly && path.startsWith(`${m.hostPath}/`),
+    );
+    if (!inside) return false;
+    try {
+      return lstatSync(path).isFile();
+    } catch {
+      return false;
+    }
+  }
+
   #isWorkDir(cwd: string): boolean {
     try {
       assertSafePath(cwd, "作業ディレクトリ");
@@ -348,28 +473,49 @@ class SrtBox implements Box {
     return this.#init.writable.some((dir) => cwd === dir || cwd.startsWith(`${dir}/`));
   }
 
-  /** srt に渡す環境変数：PATH・LANG ＋ 箱の環境変数 ＋ ドライバーの環境変数 ＋ exec の環境変数 ＋ 箱の一時フォルダ */
-  #env(execEnv: Readonly<Record<string, string>> | undefined): Record<string, string> {
-    const env: Record<string, string> = {};
-    for (const name of INHERITED_ENV) {
-      const value = process.env[name];
-      if (typeof value === "string") env[name] = value;
-    }
-    for (const [name, value] of [
-      ...Object.entries(this.#init.spec.env),
-      ...Object.entries(this.#init.boxEnv),
-      ...Object.entries(execEnv ?? {}),
-    ]) {
+  /**
+   * 環境変数を2つに分ける（D-216 の7）。
+   * - `host`：srt のプロセス（箱の外で動く node）の環境変数。PATH・LANG ＋ ドライバーの環境変数（仮の札・CA・git の
+   *   資格ヘルパー）＋ 箱の HOME ＋ 一時フォルダ。srt はこれを箱の中へも引き継ぐ
+   * - `inner`：箱の中のコマンドにだけ渡す `NAME=VALUE`（`/usr/bin/env` の引数）。BoxSpec.env ＋ exec の環境変数。
+   *   ドライバーが入れる名前は、BoxSpec.env では上書きできない
+   */
+  #env(execEnv: Readonly<Record<string, string>> | undefined): {
+    host: Record<string, string>;
+    inner: string[];
+  } {
+    const check = (name: string, value: unknown) => {
       if (!ENV_NAME.test(name) || typeof value !== "string" || value.includes("\u0000")) {
         throw new Error(`環境変数 ${JSON.stringify(name)} の名前か値が不正です`);
       }
-      env[name] = value;
+    };
+    const host: Record<string, string> = {};
+    for (const name of INHERITED_ENV) {
+      const value = process.env[name];
+      if (typeof value === "string") host[name] = value;
     }
+    for (const [name, value] of Object.entries(this.#init.boxEnv)) {
+      check(name, value);
+      host[name] = value;
+    }
+    const driverNames = new Set([...Object.keys(this.#init.boxEnv), ...DRIVER_TMP_ENV]);
+    const inner = new Map<string, string>();
+    for (const [name, value] of Object.entries(this.#init.spec.env)) {
+      check(name, value);
+      if (!driverNames.has(name)) inner.set(name, value);
+    }
+    for (const [name, value] of Object.entries(execEnv ?? {})) {
+      check(name, value);
+      if (!DRIVER_TMP_ENV.includes(name)) inner.set(name, value);
+    }
+    // srt は HOME から既定の書ける場所（~/.npm/_logs・~/.claude/debug）を決めるので、箱の HOME を srt にも渡す
+    const home = inner.get("HOME");
+    if (home !== undefined) host.HOME = home;
     // srt は箱の中の TMPDIR を CLAUDE_CODE_TMPDIR にする（既定の /tmp/claude は箱どうしで共有になる。D-51）
-    env.CLAUDE_CODE_TMPDIR = this.#init.tmpDir;
+    host.CLAUDE_CODE_TMPDIR = this.#init.tmpDir;
     // srt のプロセス自身の一時フォルダ（D-56）。箱の中の TMPDIR は srt が CLAUDE_CODE_TMPDIR に替える
-    env.TMPDIR = this.#init.srtTmpDir;
-    return env;
+    host.TMPDIR = this.#init.srtTmpDir;
+    return { host, inner: [...inner].map(([name, value]) => `${name}=${value}`) };
   }
 
   async #stop(child: ChildProcess): Promise<void> {
@@ -383,6 +529,16 @@ class SrtBox implements Box {
     } finally {
       clearTimeout(timer);
     }
+  }
+}
+
+/** この daemon の node（`process.execPath` か、その実体）か */
+function isDaemonNode(path: string): boolean {
+  if (path === process.execPath) return true;
+  try {
+    return path === realpathSync(process.execPath);
+  } catch {
+    return false;
   }
 }
 
@@ -488,13 +644,96 @@ function signalNumber(signal: NodeJS.Signals): number {
   return signal === "SIGKILL" ? 9 : signal === "SIGTERM" ? 15 : signal === "SIGINT" ? 2 : 1;
 }
 
-/** 出力の行を、読み手が来るまでためておく */
+/**
+ * 標準出力・標準エラーを1行ずつ読む（D-216 の4）。改行を待ってためている途中で `maxChars` を超えたら、
+ * それ以上ためずに `tooLong` を呼び、以後の出力は捨てる
+ */
+function readBoundedLines(
+  stream: Readable,
+  maxChars: number,
+  on: { line(line: string): void; tooLong(): void; close(): void },
+): void {
+  const decoder = new StringDecoder("utf8");
+  let parts: string[] = [];
+  let partChars = 0;
+  let dead = false;
+  const emit = (line: string) => {
+    if (line.length > maxChars) {
+      dead = true;
+      on.tooLong();
+      return;
+    }
+    on.line(line.endsWith("\r") ? line.slice(0, -1) : line);
+  };
+  stream.on("data", (chunk: Buffer) => {
+    if (dead) return;
+    const text = decoder.write(chunk);
+    let start = 0;
+    for (;;) {
+      const at = text.indexOf("\n", start);
+      if (at === -1) break;
+      const piece = text.slice(start, at);
+      const line = parts.length === 0 ? piece : parts.join("") + piece;
+      parts = [];
+      partChars = 0;
+      emit(line);
+      if (dead) return;
+      start = at + 1;
+    }
+    const rest = text.slice(start);
+    if (rest === "") return;
+    partChars += rest.length;
+    if (partChars > maxChars) {
+      dead = true;
+      parts = [];
+      on.tooLong();
+      return;
+    }
+    parts.push(rest);
+  });
+  let closed = false;
+  stream.once("close", () => {
+    if (closed) return;
+    closed = true;
+    if (!dead) {
+      const rest = parts.join("") + decoder.end();
+      if (rest !== "") emit(rest);
+    }
+    on.close();
+  });
+}
+
+/** 出力の行を、読み手が来るまでためておく（`limit` があれば、ためる量の上限を超えたら `onOverflow`。D-216 の4） */
 class Lines {
   readonly #items: ExecLine[] = [];
   readonly #waiters: ((result: IteratorResult<ExecLine>) => void)[] = [];
+  readonly #limit: { readonly maxPendingChars: number; onOverflow(): void } | null;
+  #pendingChars = 0;
   #done = false;
 
+  constructor(limit: { readonly maxPendingChars: number; onOverflow(): void } | null = null) {
+    this.#limit = limit;
+  }
+
   push(item: ExecLine): void {
+    if (this.#done) return;
+    const waiter = this.#waiters.shift();
+    if (waiter) {
+      waiter({ value: item, done: false });
+      return;
+    }
+    if (this.#limit !== null) {
+      this.#pendingChars += item.line.length;
+      if (this.#pendingChars > this.#limit.maxPendingChars) {
+        this.#limit.onOverflow();
+        return;
+      }
+    }
+    this.#items.push(item);
+  }
+
+  /** 上限に関わらず足す（止めた理由を知らせる1行） */
+  notice(item: ExecLine): void {
     if (this.#done) return;
     const waiter = this.#waiters.shift();
     if (waiter) waiter({ value: item, done: false });
@@ -511,7 +750,10 @@ class Lines {
     return {
       next: () => {
         const item = this.#items.shift();
-        if (item !== undefined) return Promise.resolve({ value: item, done: false });
+        if (item !== undefined) {
+          if (this.#limit !== null) this.#pendingChars -= item.line.length;
+          return Promise.resolve({ value: item, done: false });
+        }
         if (this.#done) return Promise.resolve({ value: undefined, done: true });
         return new Promise((resolve) => this.#waiters.push(resolve));
       },

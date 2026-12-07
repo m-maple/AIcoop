@@ -30,6 +30,7 @@ export type {
   Box,
   BoxDriver,
   BoxKind,
+  BoxPurpose,
   BoxSecret,
   BoxSpec,
   ExecHandle,
@@ -38,6 +39,7 @@ export type {
   NetworkPolicy,
   ProxiedRequest,
   ProxyDecision,
+  StdioHandle,
 } from "./box.ts";
 export { canonicalJson } from "./canonical-json.ts";
 // Claude のログイン（公式の Claude Code に、オーナーが AI 社員専用の場所へログインしたもの。5.4.1、D-77〜D-79・D-89〜D-91）

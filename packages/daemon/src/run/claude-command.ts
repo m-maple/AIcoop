@@ -33,6 +33,11 @@ export interface ClaudeCommandInput {
   readonly maxTurns: number;
   /** 続きから始めるセッションID（5.4.5 の4）。なければ null */
   readonly resume: string | null;
+  /**
+   * 役職のプラグイン（D-218 の4）：箱の中から見た、承認した中身の複製のフォルダ（絶対パス）。
+   * 1つずつ `--plugin-dir` で渡す
+   */
+  readonly pluginDirs?: readonly string[];
 }
 
 /** セッションID：UUID などの英数字・`-`・`_`（先頭は英数字）、128文字まで */
@@ -52,6 +57,10 @@ export function claudeArgv(input: ClaudeCommandInput): string[] {
   if (input.resume !== null && !isSafeSessionId(input.resume)) {
     throw new TypeError("セッションIDの形が不正です");
   }
+  const pluginDirs = input.pluginDirs ?? [];
+  for (const dir of pluginDirs) {
+    if (!isSafePluginDir(dir)) throw new TypeError("プラグインのフォルダのパスが不正です");
+  }
   return [
     "claude",
     "-p",
@@ -69,8 +78,20 @@ export function claudeArgv(input: ClaudeCommandInput): string[] {
     "--disallowedTools",
     "WebSearch",
     "--dangerously-skip-permissions",
+    ...pluginDirs.flatMap((dir) => ["--plugin-dir", dir]),
     ...(input.resume === null ? [] : ["--resume", input.resume]),
   ];
+}
+
+/** `--plugin-dir` に渡してよいパス：絶対パスで、`.`・`..`・制御文字を含まない */
+function isSafePluginDir(dir: string): boolean {
+  return (
+    typeof dir === "string" &&
+    dir.startsWith("/") &&
+    !dir.split("/").some((part) => part === "." || part === "..") &&
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: 制御文字を拒否するため
+    !/[\u0000-\u001f\u007f]/.test(dir)
+  );
 }
 
 /**

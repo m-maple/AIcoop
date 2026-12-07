@@ -3,7 +3,8 @@
 // - `--settings <path> -- <command...>` を受け取り、設定と引数を AICOOP_FAKE_SRT_RECORD のファイルに1行の JSON で足す
 // - 本物の srt と同じく、箱の中の NO_PROXY に 127.0.0.1 を入れる（ドライバーが外すことを確かめるため）
 // - 本物の srt と同じく、HTTP_PROXY を設定の httpProxyPort に向ける
-// - コマンドの先頭の `/usr/bin/env -u A -u B` は、ここで同じことをする（Windows・macOS でも動くように）
+// - コマンドの先頭の `/usr/bin/env -u A -u B NAME=VALUE ...` は、ここで同じことをする（Windows・macOS でも動くように）
+// - 記録のファイルは、srt のプロセスの環境変数か、箱の中に渡す `AICOOP_FAKE_SRT_RECORD=...` で受け取る
 import { spawn } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 
@@ -24,16 +25,23 @@ const env = {
   no_proxy: "localhost,127.0.0.1",
   HTTP_PROXY: `http://localhost:${settings.network?.httpProxyPort ?? 3128}`,
 };
+const assigned = {};
 if (command[0] === "/usr/bin/env") {
   let i = 1;
   while (command[i] === "-u") {
     delete env[command[i + 1]];
     i += 2;
   }
+  for (; i < command.length; i += 1) {
+    const m = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/.exec(command[i]);
+    if (m === null) break;
+    env[m[1]] = m[2];
+    assigned[m[1]] = m[2];
+  }
   command = command.slice(i);
 }
 
-const record = process.env.AICOOP_FAKE_SRT_RECORD;
+const record = process.env.AICOOP_FAKE_SRT_RECORD ?? assigned.AICOOP_FAKE_SRT_RECORD;
 if (record) {
   appendFileSync(
     record,

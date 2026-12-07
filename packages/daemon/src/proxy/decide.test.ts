@@ -77,6 +77,45 @@ const push = (repo: string) =>
     bodyBytes: 100,
   });
 
+describe("D-217：手元の MCP サーバーの箱の通信（services のホストだけ・社員の許可で判定）", () => {
+  function mcpHandler(config: CompanyConfig, hosts: readonly string[]) {
+    return createProxyHandler({
+      db,
+      paths,
+      config,
+      runId: newId("run"),
+      taskId: newId("task"),
+      memberId: "dev-implementer",
+      thread: "task-x",
+      active: () => true,
+      allowHost: (host) => hosts.includes(host),
+      via: "mcp:gh",
+    });
+  }
+
+  it("拒否：services にないホストへは、許可していても判定に渡さずに 403（not_allowed）。監査ログに残す", async () => {
+    const config = loadTestCompany(paths.home);
+    const onRequest = mcpHandler(config, ["api.example.com"]);
+    const denied = await onRequest(push("myorg/app"));
+    expect(denied).toMatchObject({ status: 403, headers: { "X-Aicoop-Decision": "deny" } });
+    expect(bodyOf(denied)).toEqual({ aicoop: "deny", operation: null, reason: "not_allowed" });
+    expect(decisions().at(-1)).toMatchObject({
+      decision: "deny",
+      reason: "not_allowed",
+      host: "github.com",
+      via: "mcp:gh",
+    });
+  });
+
+  it("services のホストでも、呼んだ社員の有効な許可にない操作は 403。許可した操作だけ forward", async () => {
+    const config = loadTestCompany(paths.home);
+    const onRequest = mcpHandler(config, ["github.com", "api.github.com"]);
+    expect(await onRequest(push("myorg/other"))).toMatchObject({ status: 403 });
+    expect(await onRequest(push("myorg/app"))).toEqual({ action: "forward" });
+    expect(decisions().at(-1)).toMatchObject({ decision: "allow", via: "mcp:gh" });
+  });
+});
+
 describe("P1 完了条件2：許可していないリポジトリへの push は 403 になる", () => {
   it("部署の上限の中でも、役職が許可していないリポジトリへの push は 403（X-Aicoop-Decision: deny）", async () => {
     const config = loadTestCompany(paths.home);

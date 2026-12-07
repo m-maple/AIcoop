@@ -285,6 +285,84 @@ describe("6.10 設定の検証", () => {
       expect(issue?.message).toContain("mcp_servers.yaml");
     });
 
+    it("D-216：役職の tools が手元の MCP サーバー（npm）を指していても通る", () => {
+      const roles = { ...baseRoles, researcher: { name: "調査担当", tools: ["gh.*"] } };
+      expectClean(
+        check({
+          roles,
+          mcpServers: {
+            gh: {
+              npm: "@modelcontextprotocol/server-github@2025.4.8",
+              env: { GITHUB_PERSONAL_ACCESS_TOKEN: { secret_of: "github" } },
+              services: ["github"],
+            },
+          },
+        }),
+      );
+    });
+
+    it("D-217：手元の MCP サーバーの services に、ないサービスを書いた", () => {
+      const [issue] = expectError(
+        check({ mcpServers: { gh: { npm: "a@1.0.0", services: ["nothing"] } } }),
+        "E-001",
+      );
+      expect(issue?.source).toBe("mcp_servers.yaml");
+      expect(issue?.path).toBe("servers.gh.services.0");
+    });
+
+    it("D-217：secret_of に、ないサービスを書いた", () => {
+      const [issue] = expectError(
+        check({ mcpServers: { gh: { npm: "a@1.0.0", env: { T: { secret_of: "nothing" } } } } }),
+        "E-001",
+      );
+      expect(issue?.path).toBe("servers.gh.env.T");
+    });
+
+    it("D-217：secret_of のサービスが services にない（E-013。書いていない宛先へ資格を渡さない）", () => {
+      const [issue] = expectError(
+        check({
+          mcpServers: { gh: { npm: "a@1.0.0", env: { T: { secret_of: "github" } }, services: [] } },
+        }),
+        "E-013",
+      );
+      expect(issue?.path).toBe("servers.gh.env.T");
+      expect(issue?.message).toContain("services");
+    });
+
+    it("D-217：secret_of のサービスが資格を持たない（E-013）", () => {
+      const [issue] = expectError(
+        check({
+          mcpServers: {
+            w: { npm: "a@1.0.0", env: { T: { secret_of: "web" } }, services: ["web"] },
+          },
+        }),
+        "E-013",
+      );
+      expect(issue?.path).toBe("servers.w.env.T");
+    });
+
+    it("D-218：役職の plugins が plugins.yaml にない", () => {
+      const roles = { ...baseRoles, researcher: { name: "調査担当", plugins: ["review"] } };
+      const [issue] = expectError(check({ roles }), "E-001");
+      expect(issue?.path).toBe("roles.researcher.plugins.0");
+      expect(issue?.message).toContain("plugins.yaml");
+    });
+
+    it("D-218：役職の plugins が plugins.yaml にあれば通る", () => {
+      const roles = { ...baseRoles, researcher: { name: "調査担当", plugins: ["review"] } };
+      expectClean(
+        check({
+          roles,
+          plugins: {
+            review: {
+              git: "https://github.com/example/market.git",
+              commit: "0123456789abcdef0123456789abcdef01234567",
+            },
+          },
+        }),
+      );
+    });
+
     it("役職の tools の上流MCPが mcp_servers.yaml にあれば通る", () => {
       const roles = {
         ...baseRoles,

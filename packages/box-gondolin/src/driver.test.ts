@@ -88,6 +88,12 @@ describe("4.4：createGondolinDriver", () => {
     expect(vms).toHaveLength(0);
   });
 
+  it("D-216：拒否：手元の MCP サーバーの箱（purpose: mcp_server）は作らない（srt だけ）", async () => {
+    const { driver, vms } = setup();
+    await expect(driver.create(spec({ purpose: "mcp_server" }))).rejects.toThrow(/MCP サーバー/);
+    expect(vms).toHaveLength(0);
+  });
+
   it("VM を起こしてから Box を返す", async () => {
     const { driver, vms } = setup();
     await driver.create(spec());
@@ -406,7 +412,7 @@ describe("5.1.4・5.2.7・5.3.1：通信", () => {
     ).rejects.toThrow();
   });
 
-  it.each([0, 65536, 1.5, -80])("gatewayPort %s は作らない", async (gatewayPort) => {
+  it.each([0, 65536, 1.5, -80, null])("gatewayPort %s は作らない", async (gatewayPort) => {
     const { driver } = setup();
     await expect(
       driver.create(spec({ network: { ...spec().network, gatewayPort } })),

@@ -26,4 +26,11 @@ export {
   triggerView,
   warningsForMember,
 } from "./view.ts";
-export { OrgYamlError } from "./yaml-edit.ts";
+export {
+  DELETE_KEY,
+  deleteYamlEntry,
+  OrgYamlError,
+  upsertYamlEntry,
+  type YamlPatch,
+  type YamlValue,
+} from "./yaml-edit.ts";

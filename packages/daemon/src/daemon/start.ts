@@ -25,6 +25,7 @@ import { resolve } from "node:path";
 import { createGondolinDriver } from "@aicoop/box-gondolin";
 import {
   type AuditActor,
+  type BoxDriver,
   COMPANY_ID_PATTERN,
   type CompanyConfig,
   type ConfigIssue,
@@ -60,6 +61,8 @@ import { appendAudit, pruneAuditLog } from "../db/audit.ts";
 import { unreadConversationHeads } from "../db/conversations.ts";
 import { openStateDb, type StateDb } from "../db/open.ts";
 import { recoverAfterRestart } from "../db/restart.ts";
+import type { CommandRunner } from "../extensions/command.ts";
+import { createExtensionsService } from "../extensions/service.ts";
 import { createToolPinTarget } from "../gateway/tool-pin-approvals.ts";
 import type { HoldDeps } from "../holds/deps.ts";
 import { expireDue } from "../holds/expire.ts";
@@ -226,6 +229,13 @@ export interface StartDaemonOptions {
    * （`POST /restart` は 409）。`aicoop daemon` が、`aicoop start` と同じ形で裏に起こすものを差し込む
    */
   readonly relauncher?: DaemonRelauncher;
+  /**
+   * 拡張（手元の MCP サーバー・プラグイン。D-215〜D-220）を入れるときに npm・git を動かすもの。
+   * 既定は本物（シェルを通さずに動かす）。テストでは偽物にする（本物の npm・git・ネットワークを使わない）
+   */
+  readonly extensionRunner?: CommandRunner;
+  /** 手元の MCP サーバーの箱のドライバー（D-216。既定は drivers.srt）。テスト用 */
+  readonly mcpDriver?: BoxDriver;
 }
 
 /** 起動し直すときに、止まったあとで新しい制御サーバーを起こすもの（D-112） */
@@ -854,6 +864,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         db,
         paths,
         drivers,
+        ...(options.mcpDriver !== undefined && { mcpDriver: options.mcpDriver }),
         memoryHistory,
         claudeLogin: options.claudeLogin,
         groupBusy,
@@ -1071,6 +1082,16 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         conversations: conversationService,
         org,
         backgrounds: backgroundService,
+        // 5.3.10・D-220：手元の MCP サーバーとプラグイン（入れる・登録・承認・消す）
+        extensions: createExtensionsService({
+          home,
+          db,
+          logger,
+          now,
+          config: cfg,
+          settings,
+          ...(options.extensionRunner !== undefined && { run: options.extensionRunner }),
+        }),
         ...(options.conversationPingMs !== undefined && {
           conversationPingMs: options.conversationPingMs,
         }),

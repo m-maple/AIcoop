@@ -314,8 +314,22 @@ describe("6.4 roles.yaml", () => {
       allow: [],
       tools: [],
       skills: [],
+      plugins: [],
       can_request_humans: false,
     });
+  });
+
+  it("6.4・D-218：plugins にプラグインの ID を書ける", () => {
+    const c = ok("roles.yaml", { roles: { r: { name: "R", plugins: ["code-review"] } } });
+    expect(c.roles.r?.plugins).toEqual(["code-review"]);
+  });
+
+  it.each([
+    ["roles.r.plugins.0", ["Code Review"]],
+    ["roles.r.plugins.0", ["-x"]],
+    ["roles.r.plugins", "code-review"],
+  ])("6.10 E-013・D-218：plugins の形が違う（%s）", (path, plugins) => {
+    expectE013("roles.yaml", { roles: { r: { name: "R", plugins } } }, path);
   });
 
   it("6.4：設計書の例の書き方を読める", () => {
@@ -581,8 +595,8 @@ describe("6.8 mcp_servers.yaml", () => {
         local: { url: "http://127.0.0.1:3000/mcp" },
       },
     });
-    expect(c.servers.notion?.secret).toBe("notion");
-    expect(c.servers.local?.secret).toBeNull();
+    expect(c.servers.notion).toEqual({ url: "https://mcp.notion.com/mcp", secret: "notion" });
+    expect(c.servers.local).toEqual({ url: "http://127.0.0.1:3000/mcp", secret: null });
   });
 
   it.each([
@@ -591,6 +605,180 @@ describe("6.8 mcp_servers.yaml", () => {
     ["servers.notion", { url: "https://mcp.notion.com/mcp", token: "x" }],
   ])("6.10 E-013：%s（資格を載せる通信なので、外へは https だけ）", (path, server) => {
     expectE013("mcp_servers.yaml", { servers: { notion: server } }, path);
+  });
+
+  it("6.8・D-216：設計書の例の手元の MCP サーバー（npm）を読み、書いていないキーは既定にする", () => {
+    const c = ok("mcp_servers.yaml", {
+      servers: {
+        "github-local": {
+          npm: "@modelcontextprotocol/server-github@2025.4.8",
+          bin: "mcp-server-github",
+          args: [],
+          env: { GITHUB_PERSONAL_ACCESS_TOKEN: { secret_of: "github" }, LOG_LEVEL: "info" },
+          services: ["github"],
+          sha256: "a".repeat(64),
+        },
+        plain: { npm: "some-mcp@1.0.0-beta.2" },
+      },
+    });
+    expect(c.servers["github-local"]).toEqual({
+      npm: "@modelcontextprotocol/server-github@2025.4.8",
+      bin: "mcp-server-github",
+      args: [],
+      env: { GITHUB_PERSONAL_ACCESS_TOKEN: { secret_of: "github" }, LOG_LEVEL: "info" },
+      services: ["github"],
+      sha256: "a".repeat(64),
+    });
+    expect(c.servers.plain).toEqual({
+      npm: "some-mcp@1.0.0-beta.2",
+      bin: null,
+      args: [],
+      env: {},
+      services: [],
+      sha256: null,
+    });
+  });
+
+  it.each([
+    ["servers.x", { url: "https://a.example/mcp", npm: "a@1.0.0" }, "url と npm"],
+    ["servers.x", {}, "どちらもない"],
+    ["servers.x", { npm: "a@1.0.0", secret: "a" }, "npm の項目に secret"],
+    ["servers.x", { url: "https://a.example/mcp", services: ["web"] }, "url の項目に services"],
+    ["servers.x", { url: "https://a.example/mcp", sha256: "a".repeat(64) }, "url の項目に sha256"],
+    ["servers.x.npm", { npm: "a@^1.0.0" }, "版の範囲"],
+    ["servers.x.npm", { npm: "a@latest" }, "タグ"],
+    ["servers.x.npm", { npm: "a" }, "版なし"],
+    ["servers.x.npm", { npm: "-a@1.0.0" }, "オプションに見える名前"],
+    ["servers.x.npm", { npm: "a@1.0.0+build" }, "ビルドの印"],
+    ["servers.x.npm", { npm: "git+https://example.com/a.git" }, "git の URL"],
+    ["servers.x.bin", { npm: "a@1.0.0", bin: "../evil" }, "bin のパス"],
+    [
+      "servers.x.args",
+      { npm: "a@1.0.0", args: Array.from({ length: 33 }, () => "x") },
+      "引数が多すぎる",
+    ],
+    ["servers.x.args.0", { npm: "a@1.0.0", args: [`a${String.fromCharCode(10)}b`] }, "引数の改行"],
+    ["servers.x.env.PATH", { npm: "a@1.0.0", env: { PATH: "/tmp" } }, "箱が使う名前"],
+    ["servers.x.env.HTTPS_PROXY", { npm: "a@1.0.0", env: { HTTPS_PROXY: "http://x" } }, "プロキシ"],
+    [
+      "servers.x.env.NODE_OPTIONS",
+      { npm: "a@1.0.0", env: { NODE_OPTIONS: "-r x" } },
+      "NODE_OPTIONS",
+    ],
+    ["servers.x.env.AICOOP_X", { npm: "a@1.0.0", env: { AICOOP_X: "1" } }, "AICOOP_ で始まる"],
+    ["servers.x.env.lower", { npm: "a@1.0.0", env: { lower: "1" } }, "小文字の名前"],
+    ["servers.x.env.A", { npm: "a@1.0.0", env: { A: `a${String.fromCharCode(10)}b` } }, "値の改行"],
+    [
+      "servers.x.env.A",
+      { npm: "a@1.0.0", env: { A: { secret_of: "github", x: 1 } } },
+      "知らないキー",
+    ],
+    ["servers.x.sha256", { npm: "a@1.0.0", sha256: "A".repeat(64) }, "大文字のハッシュ"],
+    ["servers.x.services.0", { npm: "a@1.0.0", services: ["Web"] }, "サービスの ID の形"],
+  ])("6.10 E-013・D-216・D-217：%s（%s）", (path, server, _what) => {
+    expectE013("mcp_servers.yaml", { servers: { x: server } }, path);
+  });
+
+  it.each([
+    "LD_AUDIT",
+    "LD_PRELOAD",
+    "DYLD_INSERT_LIBRARIES",
+    "NODE_TLS_REJECT_UNAUTHORIZED",
+    "NODE_REPL_EXTERNAL_MODULE",
+    "NPM_CONFIG_REGISTRY",
+    "GIT_SSH_COMMAND",
+    "GIT_DIR",
+    "SSH_AUTH_SOCK",
+    "OPENSSL_CONF",
+    "OPENSSL_MODULES",
+    "SSL_CERT_DIR",
+    "XDG_CONFIG_HOME",
+    "LC_ALL",
+    "CLAUDE_CONFIG_DIR",
+    "SRT_DEBUG",
+    "TMP",
+    "TEMP",
+    "LANGUAGE",
+    "SHELL",
+    "ENV",
+    "BASH_ENV",
+    "IFS",
+    "PWD",
+    "USER",
+    "LOGNAME",
+    "CURL_CA_BUNDLE",
+    "_UNDERSCORE",
+  ])(
+    "6.10 E-013・D-217 の5：箱・Node.js・npm・git・動的リンカー・TLS の動きを変えうる名前 %s は書けない",
+    (name) => {
+      expectE013(
+        "mcp_servers.yaml",
+        { servers: { x: { npm: "a@1.0.0", env: { [name]: "1" } } } },
+        `servers.x.env.${name}`,
+      );
+    },
+  );
+
+  it.each([
+    "GITHUB_PERSONAL_ACCESS_TOKEN",
+    "NOTION_TOKEN",
+    "LOG_LEVEL",
+    "API_BASE_URL",
+    "NODEJS_X",
+    "GITHUB_TOKEN",
+  ])("D-217 の5：サーバーの名前 %s は書ける", (name) => {
+    const c = ok("mcp_servers.yaml", { servers: { x: { npm: "a@1.0.0", env: { [name]: "1" } } } });
+    expect(c.servers.x).toMatchObject({ env: { [name]: "1" } });
+  });
+});
+
+// 6.11 plugins.yaml
+describe("6.11 plugins.yaml（D-218）", () => {
+  const commit = "0123456789abcdef0123456789abcdef01234567";
+
+  it("6.11：設計書の例を読み、plugin は任意・sha256 の既定は null", () => {
+    const c = ok("plugins.yaml", {
+      plugins: {
+        "code-review": {
+          git: "https://github.com/anthropics/claude-code.git",
+          commit,
+          plugin: "code-review",
+          sha256: "b".repeat(64),
+        },
+        other: { git: "https://example.com/m.git", commit },
+      },
+    });
+    expect(c.plugins["code-review"]?.sha256).toBe("b".repeat(64));
+    expect(c.plugins.other).toEqual({ git: "https://example.com/m.git", commit, sha256: null });
+  });
+
+  it("6.11：plugins.yaml が空なら、プラグインはない", () => {
+    expect(ok("plugins.yaml", {}).plugins).toEqual({});
+  });
+
+  it.each([
+    ["plugins.p.git", { git: "http://example.com/m.git", commit }, "http"],
+    ["plugins.p.git", { git: "https://u:p@example.com/m.git", commit }, "ユーザー名とパスワード"],
+    ["plugins.p.git", { git: "https://example.com/m.git?x=1", commit }, "クエリ"],
+    ["plugins.p.git", { git: "ssh://git@example.com/m.git", commit }, "ssh"],
+    ["plugins.p.git", { git: "https://127.0.0.1/m.git", commit }, "ループバック"],
+    ["plugins.p.commit", { git: "https://example.com/m.git", commit: "0123456" }, "短いコミット"],
+    [
+      "plugins.p.commit",
+      { git: "https://example.com/m.git", commit: commit.toUpperCase() },
+      "大文字",
+    ],
+    ["plugins.p.plugin", { git: "https://example.com/m.git", commit, plugin: "../x" }, "名前の形"],
+    ["plugins.p", { git: "https://example.com/m.git", commit, ref: "main" }, "知らないキー"],
+  ])("6.10 E-013：%s（%s）", (path, plugin, _what) => {
+    expectE013("plugins.yaml", { plugins: { p: plugin } }, path);
+  });
+
+  it("6.10 E-013：プラグインの ID の形が違う", () => {
+    const found = issues("plugins.yaml", {
+      plugins: { "Bad ID": { git: "https://example.com/m.git", commit } },
+    });
+    expect(found.map((i) => i.code)).toEqual(["E-013"]);
   });
 });
 

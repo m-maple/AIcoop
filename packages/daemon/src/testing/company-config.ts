@@ -30,6 +30,8 @@ export interface CompanyFiles {
   readonly mcpServers?: Record<string, Yaml>;
   /** host_tools.yaml の tools（書かなければ host_tools.yaml を置かない） */
   readonly hostTools?: Yaml;
+  /** plugins.yaml の plugins（書かなければ置かない。6.11） */
+  readonly plugins?: Record<string, Yaml>;
   /** スキル名 → （スキルのフォルダからの相対パス → 中身） */
   readonly skills?: Record<string, Record<string, string>>;
 }
@@ -275,6 +277,11 @@ export function writeCompanyFiles(home: string, files: CompanyFiles = {}): void 
     writeText(join(home, "mcp_servers.yaml"), stringify({ servers: files.mcpServers }));
   } else {
     rmSync(join(home, "mcp_servers.yaml"), { force: true });
+  }
+  if (files.plugins !== undefined) {
+    writeText(join(home, "plugins.yaml"), stringify({ plugins: files.plugins }));
+  } else {
+    rmSync(join(home, "plugins.yaml"), { force: true });
   }
 
   const prompts: Record<string, string> = {
