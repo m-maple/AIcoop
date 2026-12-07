@@ -408,6 +408,43 @@ describe("5.15 の7・D-126〜D-134：部長とトリガーのフォーム", () 
     });
   });
 
+  test("D-214：役職の「ブラウザを使う」を付け、web.send は送り先のホストを書かせて承認を要るにしておく", async () => {
+    const api = base();
+    api.on("POST /org/changes", ok(CHANGE));
+    renderApp({ api, hash: "#/org" });
+    const table = await screen.findByRole("table");
+    const row = within(table).getByText("実装").closest("tr") as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: "変える…" }));
+    const form = screen.getByRole("region", { name: "役職「実装」を変える" });
+    const tools = within(form).getByRole("group", { name: "道具（tools）" });
+    fireEvent.click(within(tools).getByRole("checkbox", { name: /ブラウザを使う/ }));
+    expect(tools.textContent).toContain("web.send");
+    const editor = within(form).getByRole("group", { name: /許可（allow）/ });
+    fireEvent.click(within(editor).getByRole("button", { name: "許可を足す" }));
+    const ops = within(editor).getAllByLabelText("操作") as HTMLSelectElement[];
+    fireEvent.change(ops.at(-1) as HTMLSelectElement, { target: { value: "web.send" } });
+    const modes = within(editor).getAllByLabelText("承認") as HTMLSelectElement[];
+    expect((modes.at(-1) as HTMLSelectElement).value).toBe("hold");
+    // 拒否側：送り先のホストがなければ送らない
+    fireEvent.click(within(form).getByRole("button", { name: "変更を作る" }));
+    expect((await within(form).findByRole("alert")).textContent).toContain("送り先のホスト");
+    expect(api.count("POST /org/changes")).toBe(0);
+    fireEvent.change(within(editor).getByLabelText(/送り先のホスト/), {
+      target: { value: "forms.example.com" },
+    });
+    fireEvent.click(within(form).getByRole("button", { name: "変更を作る" }));
+    await waitFor(() => expect(api.count("POST /org/changes")).toBe(1));
+    const sent = api.calls.find((c) => c.path === "/org/changes")?.body as {
+      changes: Array<{ tools?: string[]; allow?: unknown[] }>;
+    };
+    expect(sent.changes[0]?.tools).toEqual(["browser"]);
+    expect(sent.changes[0]?.allow?.at(-1)).toEqual({
+      op: "web.send",
+      mode: "hold",
+      params: { host: ["forms.example.com"] },
+    });
+  });
+
   test("D-133：要約に image_rebuild があれば、準備の画面へのリンクを出す", async () => {
     const api = base();
     const change: CreateConfigChangeResponse = {

@@ -438,6 +438,11 @@ export interface OrgCatalogView {
   readonly upstream: readonly string[];
   /** ホストの道具の ID */
   readonly host_tools: readonly string[];
+  /**
+   * 役職の `tools` に書ける組み込みの道具（`browser`（5.19、D-214）、ComfyUI があれば `generate_image`）。
+   * 前の版の制御サーバーは返さない
+   */
+  readonly role_tools?: readonly string[];
   /** aicoop.yaml の timezone（cron の時刻。D-132） */
   readonly timezone: string;
   /** relay.url があるか（なければ github のトリガーは動かない。D-40） */

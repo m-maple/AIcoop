@@ -77,6 +77,69 @@ const push = (repo: string) =>
     bodyBytes: 100,
   });
 
+describe("5.19・D-211：ブラウザのフォームの送信（web.send）を資格プロキシで判定する", () => {
+  const files: CompanyFiles = {
+    groups: {
+      ...DEFAULT_GROUPS,
+      research: { name: "調査部", box: "srt", ceiling: [{ op: "web.read" }, { op: "web.send" }] },
+    },
+    roles: {
+      ...DEFAULT_ROLES,
+      browsing: {
+        name: "ブラウザ担当",
+        allow: [{ op: "web.read" }, { op: "web.send", params: { host: ["forms.example.com"] } }],
+        tools: ["browser"],
+      },
+    },
+    members: {
+      ...DEFAULT_MEMBERS,
+      "research-browser": { name: "ブラウザAI", group: "research", role: "browsing" },
+    },
+  };
+  const post = (host: string) =>
+    request({ method: "POST", host, path: "/submit", bodyBytes: 7, headers: {} });
+
+  it("ページを読む GET は通り、許したホストへの POST だけが forward になる", async () => {
+    const onRequest = handlerFor(loadTestCompany(paths.home, files), "research-browser");
+    expect(await onRequest(request({ host: "news.example.com", path: "/a" }))).toEqual({
+      action: "forward",
+    });
+    expect(await onRequest(post("forms.example.com"))).toEqual({ action: "forward" });
+  });
+
+  it("拒否側：許していないホストへの POST は 403（not_allowed）で、監査ログに残る", async () => {
+    const onRequest = handlerFor(loadTestCompany(paths.home, files), "research-browser");
+    const denied = await onRequest(post("evil.example.net"));
+    expect(denied).toMatchObject({ status: 403, headers: { "X-Aicoop-Decision": "deny" } });
+    expect(bodyOf(denied)).toEqual({
+      aicoop: "deny",
+      operation: "web.send",
+      reason: "not_allowed",
+    });
+    expect(decisions().at(-1)).toMatchObject({
+      member: "research-browser",
+      operation: "web.send",
+      host: "evil.example.net",
+      decision: "deny",
+      reason: "not_allowed",
+    });
+  });
+
+  it("拒否側：web.send を持たない社員（web.read だけ）の POST は 403", async () => {
+    const config = loadTestCompany(paths.home, {
+      ...files,
+      members: { ...DEFAULT_MEMBERS, "research-browser": files.members?.["research-browser"] },
+      roles: { ...DEFAULT_ROLES, browsing: { name: "読むだけ", allow: [{ op: "web.read" }] } },
+    } as CompanyFiles);
+    const denied = await handlerFor(config, "research-browser")(post("forms.example.com"));
+    expect(bodyOf(denied)).toEqual({
+      aicoop: "deny",
+      operation: "web.send",
+      reason: "not_allowed",
+    });
+  });
+});
+
 describe("P1 完了条件2：許可していないリポジトリへの push は 403 になる", () => {
   it("部署の上限の中でも、役職が許可していないリポジトリへの push は 403（X-Aicoop-Decision: deny）", async () => {
     const config = loadTestCompany(paths.home);

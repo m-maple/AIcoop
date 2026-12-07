@@ -512,7 +512,17 @@ export function mockFetch(): typeof fetch {
             {
               id: "image",
               ok: false,
-              items: [{ id: "image:base", ok: false, message: "vm の箱のイメージがありません" }],
+              items: [
+                { id: "image:base", ok: false, message: "vm の箱のイメージがありません" },
+                // D-213 の3：ブラウザを使う社員がいるときだけ出る
+                {
+                  id: "browser:chromium",
+                  ok: false,
+                  message:
+                    "この PC（制御サーバーが動く場所）に Chromium が見つからないので、research-browser はブラウザを使えません",
+                  hint: "Ubuntu（制御サーバーが動く場所）で npx -y playwright@1.66.0-alpha-2026-11-18 install --with-deps chromium-headless-shell を実行してください（snap の Chromium は使えません）",
+                },
+              ],
             },
           ],
           others: [],

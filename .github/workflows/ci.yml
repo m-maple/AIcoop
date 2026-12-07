@@ -153,3 +153,63 @@ jobs:
         env:
           AICOOP_SRT_IT: "1"
         run: pnpm vitest run packages/box-srt packages/daemon/src/run/execute-srt.integration.test.ts --reporter=verbose
+
+  # 箱の中のブラウザ（5.19、D-209〜D-213）を、本物の srt の箱と本物の Chromium で動かす結合テスト。
+  # Chromium はオーナーへの案内（aicoop check の browser:chromium）と同じ入れ方で入れる
+  srt-browser:
+    name: srt browser (5.19, Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: bubblewrap・socat・ripgrep を入れる
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap socat ripgrep
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          if [ -f /etc/apparmor.d/bwrap-userns-restrict ]; then
+            sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict || true
+          fi
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Chromium（headless shell）を入れる
+        run: |
+          PW=$(node -p "require('./packages/daemon/node_modules/@playwright/mcp/package.json').dependencies.playwright")
+          npx -y "playwright@${PW}" install --with-deps chromium-headless-shell
+      - name: 結合テスト
+        env:
+          AICOOP_BROWSER_IT: "1"
+        run: pnpm vitest run packages/daemon/src/browser/browser.srt.integration.test.ts --reporter=verbose
+
+  # ブラウザ入りの vm のイメージ（5.1.8 の6）を組み立て、本物の Gondolin の箱でブラウザを動かす結合テスト（5.19）
+  vm-browser:
+    name: vm browser (5.19, Gondolin, KVM)
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+      - name: KVM を使えるようにする
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      - name: QEMU と mke2fs を入れる
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils e2fsprogs
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: イメージの組み立てと結合テスト
+        env:
+          AICOOP_VM_IT_IMAGE: "1"
+          AICOOP_BROWSER_IT: "1"
+        run: pnpm vitest run packages/daemon/src/browser/browser.vm.integration.test.ts --reporter=verbose

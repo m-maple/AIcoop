@@ -159,6 +159,63 @@ describe("5.15 の7の4・D-118 の2：許可の欄", () => {
   });
 });
 
+describe("D-211・D-214：送り先のホストを名前で絞る操作（web.send）の許可の欄", () => {
+  const SEND: OrgOperationView = {
+    op: "web.send",
+    service: "web",
+    path_params: [],
+    tags: ["sends_external"],
+    host_limited: true,
+  };
+  const ops = [...OPS, SEND];
+
+  test("役職の allow：送り先のホストを書けば params.host になる", () => {
+    const { items, problems } = permissionItems(
+      [
+        {
+          op: "web.send",
+          mode: "hold",
+          params: { host: "forms.example.com\n*.example.org" },
+        },
+      ],
+      ops,
+    );
+    expect(problems).toEqual([]);
+    expect(items).toEqual([
+      { op: "web.send", mode: "hold", params: { host: ["forms.example.com", "*.example.org"] } },
+    ]);
+  });
+
+  test("拒否側：役職の allow で送り先のホストがない・名前で絞っていないものは問題にする", () => {
+    for (const host of ["", "*", "*.com", "forms.*.com", "https://forms.example.com", "a b"]) {
+      const { items, problems } = permissionItems(
+        [{ op: "web.send", mode: "hold", params: { host } }],
+        ops,
+      );
+      expect(problems, host).toHaveLength(1);
+      expect(items).toEqual([]);
+    }
+  });
+
+  test("部署の ceiling：送り先のホストは書かなくてよい（書くなら名前で絞った形だけ）", () => {
+    expect(
+      permissionItems([{ op: "web.send", mode: "allow", params: {} }], ops, "ceiling"),
+    ).toEqual({ items: [{ op: "web.send" }], problems: [] });
+    expect(
+      permissionItems([{ op: "web.send", mode: "allow", params: { host: "*" } }], ops, "ceiling")
+        .problems,
+    ).toHaveLength(1);
+  });
+
+  test("ホストを名前で絞る操作でない操作に host を書くと、今までどおり問題にする", () => {
+    const { problems } = permissionItems(
+      [{ op: "web.read", mode: "allow", params: { host: "docs.example.com" } }],
+      OPS,
+    );
+    expect(problems).toHaveLength(1);
+  });
+});
+
 describe("D-182：「必ず部長を通す」の前後の書き方", () => {
   test("項目の名前は「必ず部長を通す」、値はオン・オフ（なければ「なし」）", () => {
     expect(fieldLabel("require_review")).toBe("必ず部長を通す");

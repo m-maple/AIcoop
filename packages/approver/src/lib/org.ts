@@ -275,12 +275,35 @@ export function draftOf(item: OrgPermissionItem): PermissionDraft {
   return { op: item.op, mode: item.mode ?? "allow", params };
 }
 
+/** 送り先のホストの欄の名前（予約のパラメーター host。D-211） */
+export const HOST_PARAM = "host";
+
 /**
- * 許可の行を項目にする。知らない操作・パスにないパラメーター・E-005 は、問題として返す（拒否側）
+ * D-211：送り先のホストを「名前で絞った」形か（`example.com`・`*.example.com`）。
+ * 制御サーバーの判定（`@aicoop/shared` の isNamedHostGlob）と同じ形。最後の判定は制御サーバー（E-013）
+ */
+export function isNamedHostGlob(glob: string): boolean {
+  return (
+    glob.length <= 253 &&
+    /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(
+      glob,
+    )
+  );
+}
+
+/** 許可の行で書けるパラメーター（パスのパラメーターと、送り先のホストを名前で絞る操作の host） */
+export function draftParamNames(op: OrgOperationView): string[] {
+  return [...op.path_params, ...(op.host_limited === true ? [HOST_PARAM] : [])];
+}
+
+/**
+ * 許可の行を項目にする。知らない操作・パスにないパラメーター・E-005 は、問題として返す（拒否側）。
+ * 送り先のホストを名前で絞る操作（web.send）は、役職の allow では送り先のホストが要る（D-211）
  */
 export function permissionItems(
   drafts: readonly PermissionDraft[],
   operations: readonly OrgOperationView[],
+  where: "allow" | "ceiling" = "allow",
 ): { readonly items: OrgPermissionItem[]; readonly problems: string[] } {
   const items: OrgPermissionItem[] = [];
   const problems: string[] = [];
@@ -295,11 +318,28 @@ export function permissionItems(
       problems.push(`${d.op} は「承認が要る」にできません（E-005）`);
       continue;
     }
+    if (op.host_limited === true) {
+      const hosts = splitGlobs(d.params[HOST_PARAM] ?? "");
+      const bad = hosts.filter((h) => !isNamedHostGlob(h));
+      if (bad.length > 0) {
+        problems.push(
+          `${d.op} の送り先のホストは example.com か *.example.com の形で書いてください（${bad.join("、")}）`,
+        );
+        continue;
+      }
+      if (where === "allow" && hosts.length === 0) {
+        problems.push(
+          `${d.op} は、送ってよい送り先のホストを書いてください（例：forms.example.com）`,
+        );
+        continue;
+      }
+    }
+    const allowed = draftParamNames(op);
     const params: Record<string, string[]> = {};
     let bad = false;
     for (const [k, text] of Object.entries(d.params)) {
       const globs = splitGlobs(text);
-      if (!op.path_params.includes(k)) {
+      if (!allowed.includes(k)) {
         if (globs.length > 0) {
           problems.push(`${d.op} にパラメーター「${k}」はありません`);
           bad = true;

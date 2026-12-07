@@ -26,6 +26,7 @@ import {
 import { nextCronRun } from "../config/cron.ts";
 import type { TriggerConfig } from "../config/schema.ts";
 import { GITHUB_TEMPLATE_VARIABLES } from "../config/template.ts";
+import { BROWSER_TOOL } from "../config/validate.ts";
 import type { ConfigIssue } from "../config-issue.ts";
 import type { GrantInput, PermissionItem } from "../permission.ts";
 import { rolePromptPath } from "./render.ts";
@@ -139,6 +140,11 @@ export function orgCatalog(config: CompanyConfig, skills: readonly string[]): Or
     skills: [...skills].sort(),
     upstream: Object.keys(config.mcpServers).sort(),
     host_tools: Object.keys(config.hostTools ?? {}).sort(),
+    // D-214：役職の tools に書ける組み込みの道具（generate_image は ComfyUI があるときだけ）
+    role_tools: [
+      BROWSER_TOOL,
+      ...(config.hostTools?.comfyui !== undefined ? ["generate_image"] : []),
+    ],
     timezone: config.aicoop.timezone,
     relay_configured: config.aicoop.relay.url !== "",
     github_events: Object.entries(GITHUB_TEMPLATE_VARIABLES).map(([event, vars]) => ({

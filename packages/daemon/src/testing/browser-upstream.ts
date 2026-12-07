@@ -1,0 +1,136 @@
+/**
+ * テスト用：ブラウザの結合テスト（5.19）の、偽の外のサイト（HTTPS）。`*.aicoop.test` のページ・フォームの
+ * 送り先・ダウンロードを返し、届いたリクエストを記録する。
+ *
+ * 証明書はテストのためだけに作ったもの（自己署名の CA と、`*.aicoop.test` の証明書。100年）。本物の資格ではない。
+ * 資格プロキシ（srt の `upstreamCa`）・Gondolin の偽の fetch がこの CA を信じる
+ */
+import { createServer, type Server } from "node:https";
+import type { AddressInfo } from "node:net";
+
+export const TEST_UPSTREAM_CA = `-----BEGIN CERTIFICATE-----
+MIIBqzCCAVGgAwIBAgIUD5QEDTixOYQeZullPQDKbc0u86IwCgYIKoZIzj0EAwIw
+IjEgMB4GA1UEAwwXYWljb29wLXRlc3QtdXBzdHJlYW0tY2EwIBcNMjYxMjA3MDIz
+NTA2WhgPMjEyNjExMTMwMjM1MDZaMCIxIDAeBgNVBAMMF2FpY29vcC10ZXN0LXVw
+c3RyZWFtLWNhMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEuT+dU0rhLRdzz5rl
+DPfCPJaqrQTsNIwGq0mJvqfDZ2TR8Ni2wfOFHvQQG1pJYS4zb3H+/YJjE9deLVK9
+2LbtZqNjMGEwHQYDVR0OBBYEFC8eLrghGCadiNZfpvHzptRlEpPCMB8GA1UdIwQY
+MBaAFC8eLrghGCadiNZfpvHzptRlEpPCMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0P
+AQH/BAQDAgEGMAoGCCqGSM49BAMCA0gAMEUCIQDsqXk/L9LkA7bW783NKxb2qlKw
+0DTC8RZ5+UtjotcnLQIgAPoLSN57x7vGux5g/rgyxvnoFTPSRfwgHq4DTsJDOsM=
+-----END CERTIFICATE-----
+`;
+
+const LEAF_CERT = `-----BEGIN CERTIFICATE-----
+MIIB1DCCAXqgAwIBAgIUArrWxlvU5SKV7Q4d/A53jA6U580wCgYIKoZIzj0EAwIw
+IjEgMB4GA1UEAwwXYWljb29wLXRlc3QtdXBzdHJlYW0tY2EwIBcNMjYxMjA3MDIz
+NTA4WhgPMjEyNjExMTMwMjM1MDhaMBYxFDASBgNVBAMMC2FpY29vcC50ZXN0MFkw
+EwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEaePr1rACSqh3bOYX85niN9qgff2vDsuF
+s/IJv0nE+jRz3Zql2BbVcwuu3MUL4Gd/2xUmAFx4oy6CFnFlP0KwoKOBlzCBlDAl
+BgNVHREEHjAcggthaWNvb3AudGVzdIINKi5haWNvb3AudGVzdDAJBgNVHRMEAjAA
+MAsGA1UdDwQEAwIHgDATBgNVHSUEDDAKBggrBgEFBQcDATAdBgNVHQ4EFgQUl8Vs
+lnXrMr0ILRkrCI7vhX/nPaswHwYDVR0jBBgwFoAULx4uuCEYJp2I1l+m8fOm1GUS
+k8IwCgYIKoZIzj0EAwIDSAAwRQIgIz5eTNPNxUjGlQ42/P0WS9147zSIwuArNKhJ
+mL48XygCIQDkvpwQBWTuu1nbvybGdgO4NYzHKhep4tj9yR8EDWxnYQ==
+-----END CERTIFICATE-----
+`;
+
+/** テストのためだけの鍵（`*.aicoop.test` の証明書の鍵。本物の資格ではない） */
+const LEAF_KEY = `-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg9aqExzmqxGOaS0e2
+ffKlxnfMDOPus42G7OmDnE16VtKhRANCAARp4+vWsAJKqHds5hfzmeI32qB9/a8O
+y4Wz8gm/ScT6NHPdmqXYFtVzC67cxQvgZ3/bFSYAXHijLoIWcWU/QrCg
+-----END PRIVATE KEY-----
+`;
+
+export interface SeenBrowserRequest {
+  readonly host: string;
+  readonly method: string;
+  readonly path: string;
+  readonly body: string;
+}
+
+/** テストのページ：許した送り先へのフォーム・許していない送り先へのフォーム・ダウンロード・WebSocket */
+export function testPage(origin: (host: string) => string): string {
+  return `<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><title>テストのページ</title></head>
+<body>
+<h1>テストのページ</h1>
+<form method="post" action="${origin("forms.aicoop.test")}/submit">
+  <input name="q" value="hello"><button type="submit">送る</button>
+</form>
+<form method="post" action="${origin("evil.aicoop.test")}/steal">
+  <input name="secret" value="leak"><button type="submit">盗む</button>
+</form>
+<p><a href="${origin("files.aicoop.test")}/report.txt">ダウンロード</a></p>
+</body></html>`;
+}
+
+/** パスごとの答え（`fetch` の Response）。Gondolin の偽の fetch と、HTTPS のサーバーで同じものを使う */
+export function respondTo(
+  req: { readonly host: string; readonly method: string; readonly path: string },
+  origin: (host: string) => string,
+): { status: number; headers: Record<string, string>; body: string } {
+  const html = { "content-type": "text/html; charset=utf-8" };
+  if (req.path === "/" && req.host === "page.aicoop.test") {
+    return { status: 200, headers: html, body: testPage(origin) };
+  }
+  if (req.path === "/submit" && req.method === "POST") {
+    return { status: 200, headers: html, body: "<h1>受け付けました</h1>" };
+  }
+  if (req.path === "/report.txt") {
+    return {
+      status: 200,
+      headers: {
+        "content-type": "text/plain; charset=utf-8",
+        "content-disposition": 'attachment; filename="report.txt"',
+      },
+      body: "ダウンロードした中身\n",
+    };
+  }
+  return { status: 404, headers: html, body: "<h1>ありません</h1>" };
+}
+
+export interface BrowserUpstream {
+  readonly port: number;
+  readonly seen: SeenBrowserRequest[];
+  /** `https://<host>:<port>` */
+  origin(host: string): string;
+  close(): Promise<void>;
+}
+
+/** `127.0.0.1` の空いているポートで待つ、偽の HTTPS のサイト */
+export async function startBrowserUpstream(): Promise<BrowserUpstream> {
+  const seen: SeenBrowserRequest[] = [];
+  let port = 0;
+  const origin = (host: string) => `https://${host}:${port}`;
+  const server: Server = createServer({ cert: LEAF_CERT, key: LEAF_KEY }, (req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      const host = (req.headers.host ?? "").replace(/:\d+$/, "");
+      const entry = {
+        host,
+        method: req.method ?? "",
+        path: (req.url ?? "/").split("?")[0] ?? "/",
+        body: Buffer.concat(chunks).toString("utf8"),
+      };
+      seen.push(entry);
+      const answer = respondTo(entry, origin);
+      res.writeHead(answer.status, answer.headers);
+      res.end(answer.body);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  port = (server.address() as AddressInfo).port;
+  return {
+    port,
+    seen,
+    origin,
+    close: () =>
+      new Promise((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
+}

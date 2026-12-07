@@ -32,6 +32,12 @@ import {
 /** 5.1.8 の1 で足すパッケージ */
 export const BASE_PACKAGES = ["git", "ripgrep", "libgcc", "libstdc++", "ca-certificates"] as const;
 
+/** 5.1.8 の6（D-213 の1）：箱の中のブラウザ（5.19）のために足すパッケージ（Chromium と、日本語を含む字体） */
+export const BROWSER_PACKAGES = ["chromium", "font-noto", "font-noto-cjk"] as const;
+
+/** 5.1.8 の6：ブラウザの起動の台と Playwright MCP を置くところ */
+export const IMAGE_BROWSER_DIR = "/opt/aicoop/browser";
+
 /** Claude Code の配布元（公式のインストーラー `https://claude.ai/install.sh` と同じ） */
 export const CLAUDE_CODE_DOWNLOAD_BASE = "https://downloads.claude.ai/claude-code-releases";
 
@@ -150,6 +156,11 @@ export interface ImageBuildConfigInput {
   readonly claudeBinaryPath: string;
   /** ホストに置いた git の設定（`GIT_CONFIG`） */
   readonly gitConfigPath: string;
+  /**
+   * 5.1.8 の6（D-213 の1）：ブラウザの起動の台と Playwright MCP を組み立てたホストのフォルダ。
+   * 渡せば `BROWSER_PACKAGES` を足し、`IMAGE_BROWSER_DIR` に置く
+   */
+  readonly browserBundleDir?: string;
 }
 
 export function createImageBuildConfig(input: ImageBuildConfigInput): BuildConfig {
@@ -160,8 +171,14 @@ export function createImageBuildConfig(input: ImageBuildConfigInput): BuildConfi
   }
   const defaults = getDefaultBuildConfig();
   const alpine = defaults.alpine ?? { version: "3.23.7" };
+  const browser = input.browserBundleDir !== undefined;
   const rootfsPackages = [
-    ...new Set([...(alpine.rootfsPackages ?? []), ...BASE_PACKAGES, ...(input.packages ?? [])]),
+    ...new Set([
+      ...(alpine.rootfsPackages ?? []),
+      ...BASE_PACKAGES,
+      ...(browser ? BROWSER_PACKAGES : []),
+      ...(input.packages ?? []),
+    ]),
   ];
   return {
     ...defaults,
@@ -173,6 +190,9 @@ export function createImageBuildConfig(input: ImageBuildConfigInput): BuildConfi
       copy: [
         { src: input.claudeBinaryPath, dest: "/usr/local/bin/claude" },
         { src: input.gitConfigPath, dest: "/etc/gitconfig" },
+        ...(input.browserBundleDir === undefined
+          ? []
+          : [{ src: input.browserBundleDir, dest: IMAGE_BROWSER_DIR }]),
       ],
     },
   };
@@ -188,6 +208,8 @@ export interface BuildImageOptions {
   readonly arch?: Architecture;
   /** 進み具合を標準エラーに出す（既定 true） */
   readonly verbose?: boolean;
+  /** 5.1.8 の6：ブラウザの起動の台と Playwright MCP を組み立てたフォルダ（`aicoop image build` が用意する） */
+  readonly browserBundleDir?: string;
   /** テスト用 */
   readonly fetch?: FetchLike;
   /** テスト用 */
@@ -225,6 +247,9 @@ export async function buildImage(options: BuildImageOptions): Promise<BuildImage
       claudeBinaryPath,
       gitConfigPath,
       ...(options.packages === undefined ? {} : { packages: options.packages }),
+      ...(options.browserBundleDir === undefined
+        ? {}
+        : { browserBundleDir: options.browserBundleDir }),
     });
     mkdirSync(dirname(options.outputDir), { recursive: true });
     await build(config, {
@@ -241,6 +266,8 @@ export async function buildImage(options: BuildImageOptions): Promise<BuildImage
           claudeCodeSha256: claude.sha256,
           arch,
           packages,
+          // D-213 の1：ブラウザ（5.19）が入っている
+          ...(options.browserBundleDir === undefined ? {} : { browser: true }),
           builtAt: new Date().toISOString(),
         },
         null,

@@ -160,6 +160,21 @@ function packageDirs(pkgDir: string): { readonly real: string; readonly nodeModu
   return { real, nodeModules: real.slice(0, at + marker.length - 1) };
 }
 
+/**
+ * Playwright MCP が使う Playwright の版（Chromium の入れ方の案内に書く。D-213 の3）。読めなければ `latest`
+ */
+export function playwrightVersion(): string {
+  try {
+    const manifest = JSON.parse(
+      readFileSync(join(playwrightMcpPackageDir(), "package.json"), "utf8"),
+    ) as { dependencies?: Record<string, string> };
+    const version = manifest.dependencies?.playwright;
+    return typeof version === "string" && /^[0-9A-Za-z.+-]+$/.test(version) ? version : "latest";
+  } catch {
+    return "latest";
+  }
+}
+
 /** この制御サーバーの依存の `@playwright/mcp` のフォルダ（実体のパス） */
 export function playwrightMcpPackageDir(): string {
   const require = createRequire(import.meta.url);
