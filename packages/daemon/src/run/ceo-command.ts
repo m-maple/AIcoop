@@ -55,7 +55,7 @@ export interface CeoCommandInput {
   readonly maxTurns: number;
   /** 続きから始めるセッションID。なければ null */
   readonly resume: string | null;
-  /** `resume` の続きを新しいセッション ID で始める（`--fork-session`。5.4.5 の7、D-233） */
+  /** `resume` の続きを新しいセッション ID で始める（`--fork-session`。5.4.5 の7、D-248） */
   readonly forkSession?: boolean;
   /** `runtime/<run_id>/etc/mcp.json` のホストのパス */
   readonly mcpConfigPath: string;

@@ -35,7 +35,7 @@ export interface ClaudeCommandInput {
   readonly resume: string | null;
   /**
    * `resume` のセッションの続きを、新しいセッション ID で始める（`--fork-session`。仕事のセッションから
-   * 分けた会話の最初のターン。5.4.5 の7、D-233）。`resume` がなければ使えない
+   * 分けた会話の最初のターン。5.4.5 の7、D-248）。`resume` がなければ使えない
    */
   readonly forkSession?: boolean;
   /**
@@ -86,7 +86,7 @@ export function claudeArgv(input: ClaudeCommandInput): string[] {
   ];
 }
 
-/** `--resume` に渡すセッションIDと、`--fork-session`（D-233）を確かめる。だめなら例外 */
+/** `--resume` に渡すセッションIDと、`--fork-session`（D-248）を確かめる。だめなら例外 */
 export function checkResume(resume: string | null, forkSession: boolean | undefined): void {
   if (resume !== null && !isSafeSessionId(resume)) {
     throw new TypeError("セッションIDの形が不正です");

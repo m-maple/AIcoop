@@ -11,7 +11,7 @@
  * - 開発部の部屋は、はじめから未読にしておく（サイドバーの印。D-124）
  * - 「必ず部長を通す」（D-182〜D-184）の見本：組織図の調査部（部長がいないのにオン）と、CEO の案2つ
  *   （会話の中の「開発部：オフ → オン」と、組織の画面だけの「調査部：オン → オフ」の ⚠）
- * - 社員のセッション（5.8 の11の11・D-231〜D-235）：実装AI・レビューAI の仕事のセッション（1つは動いていて
+ * - 社員のセッション（5.8 の11の11・D-246〜D-250）：実装AI・レビューAI の仕事のセッション（1つは動いていて
  *   分けられない）と、仕事のセッションから分けた会話。分けると、元のスレッドつきの1対1の会話ができる
  * - `?mock&phone` はスマホ（中継）の真似：取りに行き（`/updates`。D-158）で流し、SSE・消す・仕事のセッションは 404、
  *   組織の提案の姿は返さない（D-157・D-159・D-162）。会話は作れ、相手の一覧は最小限の形（`toDirectoryBrief`）で
@@ -252,7 +252,7 @@ function seed() {
     reply_to: null,
     task_id: nextId("t"),
   });
-  // D-234：仕事のセッション issue-42 から分けた会話
+  // D-249：仕事のセッション issue-42 から分けた会話
   const forked = addConversation({
     id: nextId("v"),
     kind: "direct",
@@ -729,7 +729,7 @@ function ago(minutes: number): string {
   return new Date(Date.now() - minutes * 60_000).toISOString();
 }
 
-/** 5.17 の14・D-231：社員の仕事のセッション（最後に使った順） */
+/** 5.17 の14・D-246：社員の仕事のセッション（最後に使った順） */
 function mockWorkSessions(memberId: string): WorkSessionView[] {
   const session = (
     thread: string,
@@ -805,7 +805,7 @@ export function mockChatFetch(
     return json(200, mockPhone ? toDirectoryBrief(DIRECTORY) : DIRECTORY);
   }
   if (method === "POST" && path === "/conversations/delete") return deleteConversations(body);
-  // 5.17 の14・D-231・D-233：社員の仕事のセッションと、分けた会話（スマホ（中継）からは 404）
+  // 5.17 の14・D-246・D-248：社員の仕事のセッションと、分けた会話（スマホ（中継）からは 404）
   if (path === "/conversations/work-sessions" || path === "/conversations/fork") {
     if (mockPhone) return json(404, { error: "not_found", message: "その道はありません" });
     if (method === "GET" && path === "/conversations/work-sessions") {

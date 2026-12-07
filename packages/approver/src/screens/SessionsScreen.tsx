@@ -1,7 +1,7 @@
 /**
- * 5.8 の11の11（D-231〜D-235）：社員のセッションの画面（`#/sessions/<社員ID>`）、新しいチャット
+ * 5.8 の11の11（D-246〜D-250）：社員のセッションの画面（`#/sessions/<社員ID>`）、新しいチャット
  * （`#/chat/new/<社員ID>`）、仕事のセッションから分けて話す画面（`#/sessions/<社員ID>/<スレッド>`）。
- * PC のブラウザだけで使う。スマホ（中継）では、道を直接開いても読まず・作らず、PC で使えると出す（D-235 の5）。
+ * PC のブラウザだけで使う。スマホ（中継）では、道を直接開いても読まず・作らず、PC で使えると出す（D-250 の5）。
  */
 import { Icon } from "../components/icons.tsx";
 import {
@@ -18,7 +18,7 @@ import { useApp } from "../lib/context.tsx";
 import { hrefOf } from "../lib/router.ts";
 import { ConversationPane } from "./ConversationScreen.tsx";
 
-/** D-235 の5：スマホ（中継）で開いたとき */
+/** D-250 の5：スマホ（中継）で開いたとき */
 function PcOnly({ title }: { readonly title: string }) {
   return (
     <>
@@ -70,7 +70,7 @@ function SessionsPage({ member }: { readonly member: string }) {
   );
 }
 
-// ---- 新しいチャット（5.8 の11の11の3・D-232） ----
+// ---- 新しいチャット（5.8 の11の11の3・D-247） ----
 
 export function NewChatScreen({ member }: { readonly member: string }) {
   const app = useApp();
@@ -86,7 +86,7 @@ export function NewChatScreen({ member }: { readonly member: string }) {
   );
 }
 
-// ---- 分けて話す画面（5.8 の11の11の4・D-233・D-235 の2） ----
+// ---- 分けて話す画面（5.8 の11の11の4・D-248・D-250 の2） ----
 
 export function ForkScreen({
   member,
@@ -133,7 +133,7 @@ function ForkPage({ member, thread }: { readonly member: string; readonly thread
     );
   }
   if (!session.forkable) {
-    // D-233 の3：動いている・記録がない・社員を動かせないものは分けない（送る欄を出さない）
+    // D-248 の3：動いている・記録がない・社員を動かせないものは分けない（送る欄を出さない）
     return (
       <div className="sessions-page">
         <h1>{forkHeading(thread)}</h1>

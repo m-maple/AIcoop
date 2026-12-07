@@ -457,7 +457,7 @@ export function DetailsPane({ route }: { route: Route }) {
             )}
           </p>
         </div>
-        {/* 5.8 の11の11の1・D-235：社員のセッション（社員のセッションの画面では、真ん中に出すので出さない） */}
+        {/* 5.8 の11の11の1・D-250：社員のセッション（社員のセッションの画面では、真ん中に出すので出さない） */}
         {route.name !== "sessions" && (
           <MemberSessions
             key={m.member_id}

@@ -61,7 +61,7 @@ export function touchSession(db: StateDb, memberId: string, thread: string): boo
   return changed === 1;
 }
 
-/** その社員のセッション（最後に使った順。新しいものが先。5.17 の14、D-231） */
+/** その社員のセッション（最後に使った順。新しいものが先。5.17 の14、D-246） */
 export function listMemberSessions(db: StateDb, memberId: string): Session[] {
   return db.orm
     .select()

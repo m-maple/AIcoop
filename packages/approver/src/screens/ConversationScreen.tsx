@@ -170,8 +170,8 @@ interface PaneProps {
 }
 
 /**
- * - `new-chat`：新しいチャット（D-232）。題は最初の発言の1行目
- * - `fork`：仕事のセッションから分けた会話（D-233。`POST /conversations/fork`）
+ * - `new-chat`：新しいチャット（D-247）。題は最初の発言の1行目
+ * - `fork`：仕事のセッションから分けた会話（D-248。`POST /conversations/fork`）
  */
 export type PaneStart =
   | { readonly kind: "new-chat" }
@@ -342,7 +342,7 @@ export function ConversationPane({ conversationId, target, office, start, intro 
           : resolvedTarget !== null
             ? targetName(dir, resolvedTarget)
             : "会話"));
-  // 5.8 の11の11の6・D-235 の3：1対1の会話の見出しには「セッション」と「新しいチャット」（相手がいるときだけ）
+  // 5.8 の11の11の6・D-250 の3：1対1の会話の見出しには「セッション」と「新しいチャット」（相手がいるときだけ）
   const sessionsOf =
     !isRoom &&
     resolvedTarget?.kind === "member" &&
@@ -350,7 +350,7 @@ export function ConversationPane({ conversationId, target, office, start, intro 
     findMember(dir, resolvedTarget.id) !== undefined
       ? resolvedTarget.id
       : null;
-  // D-234：分けた会話の元
+  // D-249：分けた会話の元
   const source = conversation?.source ?? null;
 
   const unknownTarget =
@@ -380,7 +380,7 @@ export function ConversationPane({ conversationId, target, office, start, intro 
     if (cid === null) {
       let created: ConversationView;
       if (start?.kind === "fork") {
-        // D-233：分けた会話を作ってから発言する（分けられなければ、発言しない）
+        // D-248：分けた会話を作ってから発言する（分けられなければ、発言しない）
         created = (
           await app.api.forkConversation({
             member: start.session.member_id,
@@ -389,7 +389,7 @@ export function ConversationPane({ conversationId, target, office, start, intro 
         ).conversation;
       } else {
         if (resolvedTarget === null) return false;
-        // D-232 の2：新しいチャットの題は、最初の発言の1行目
+        // D-247 の2：新しいチャットの題は、最初の発言の1行目
         const chatTitle = start?.kind === "new-chat" ? newChatTitle(text) : null;
         created = (
           await app.api.createConversation(
@@ -411,7 +411,7 @@ export function ConversationPane({ conversationId, target, office, start, intro 
     const res = await app.api.postConversationMessage(cid, { text });
     dispatch({ type: "posted", message: res.message, turns: res.turns });
     if (start !== undefined) {
-      // D-232 の3・D-233：作った会話の画面に移る（一覧を読み直してから。社長室かどうかを見分けるため）
+      // D-247 の3・D-248：作った会話の画面に移る（一覧を読み直してから。社長室かどうかを見分けるため）
       await chat?.conversations.reload();
       navigate({ name: "chat", id: cid });
       return true;
@@ -498,7 +498,7 @@ export function ConversationPane({ conversationId, target, office, start, intro 
             </span>
           )}
           {phone ? (
-            // D-162：スマホでは、会話を作る・消すは出さない（中継からは 404。D-157）。社員のセッションも出さない（D-235）
+            // D-162：スマホでは、会話を作る・消すは出さない（中継からは 404。D-157）。社員のセッションも出さない（D-250）
             <a className="quiet" href={hrefOf({ name: "chats" })}>
               <Icon name="chat" size={14} />
               会話の一覧

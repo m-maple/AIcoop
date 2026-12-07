@@ -60,7 +60,7 @@ export function conversationIdOfThread(thread: string): string | null {
   return isId(id, "conversation") ? id : null;
 }
 
-/** 仕事のセッションから分けた会話の元（5.17 の14、D-233） */
+/** 仕事のセッションから分けた会話の元（5.17 の14、D-248） */
 export interface ConversationSource {
   readonly thread: string;
   readonly taskId: string | null;
@@ -72,7 +72,7 @@ export type NewConversationInput =
       readonly kind: "direct";
       readonly memberId: string;
       readonly title: string;
-      /** 仕事のセッションから分けた会話なら、その元（D-233） */
+      /** 仕事のセッションから分けた会話なら、その元（D-248） */
       readonly source?: ConversationSource;
     }
   | { readonly kind: "room"; readonly groupId: string; readonly title: string };
@@ -597,7 +597,7 @@ export const DELETED_TURN_PURPOSE = "（消した会話の発言）";
  * 会話と、その発言・ターン・振った仕事の結びつき・`chat-<会話ID>` のセッションの行を消し、
  * 組織の提案の `conversation_id` を空にする（D-165）。タスク・実行（runs）・監査ログは消さない。
  * 返すセッション（ファイルを消すもの）からは、その会話の元のセッション（分けた会話）・`sessions` のほかの
- * スレッドの行が指すセッション・ほかの会話の元のセッションを除く（D-234 の1）。
+ * スレッドの行が指すセッション・ほかの会話の元のセッションを除く（D-249 の1）。
  * 1つのトランザクションで行う（呼ぶ側のトランザクションの中でもよい）
  */
 export function deleteConversationRecords(
@@ -629,7 +629,7 @@ export function deleteConversationRecords(
         add(r.memberId, r.sessionId);
       }
     }
-    // D-234 の1：元の仕事のセッションと、ほかのスレッド・ほかの会話が使うセッションは消さない
+    // D-249 の1：元の仕事のセッションと、ほかのスレッド・ほかの会話が使うセッションは消さない
     const ids = [...new Set([...found.values()].map((f) => f.sessionId))];
     const kept = new Set<string>();
     if (ids.length > 0) {

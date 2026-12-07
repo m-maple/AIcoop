@@ -1386,7 +1386,7 @@ describe("5.17 の3・4・D-92・D-93：会話のターンの実行", () => {
   });
 });
 
-describe("5.4.5 の7・D-233：仕事のセッションから分けた会話のターン（--fork-session）", () => {
+describe("5.4.5 の7・D-248：仕事のセッションから分けた会話のターン（--fork-session）", () => {
   const SOURCE = "sess-issue-42";
   /** dev-implementer の仕事のセッション issue-42 と、そこから分けた会話 */
   function forked(memberId = "dev-implementer") {

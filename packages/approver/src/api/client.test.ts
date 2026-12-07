@@ -86,7 +86,7 @@ describe("API の呼び出し（9.2。承認アプリでの呼び出しはここ
     });
   });
 
-  test("5.17 の14・D-231・D-233：社員の仕事のセッションを読み、仕事のセッションから会話を分ける", async () => {
+  test("5.17 の14・D-246・D-248：社員の仕事のセッションを読み、仕事のセッションから会話を分ける", async () => {
     const f = fakeFetch((url) =>
       url.includes("/fork")
         ? json(201, { conversation: { id: "v_1" } })

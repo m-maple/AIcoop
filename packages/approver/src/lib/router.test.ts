@@ -255,7 +255,7 @@ describe("D-203：よく使う操作へ直接行く道（設定のファイル�
   });
 });
 
-describe("5.8 の11の11・D-232・D-235：社員のセッション・新しいチャット・分けて話す画面の道", () => {
+describe("5.8 の11の11・D-247・D-250：社員のセッション・新しいチャット・分けて話す画面の道", () => {
   test("新しいチャット（#/chat/new/<社員ID>）・社員のセッション（#/sessions/<社員ID>）", () => {
     expect(parseRoute("#/chat/new/dev-implementer")).toEqual({
       name: "new-chat",

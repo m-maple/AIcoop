@@ -172,12 +172,12 @@ export interface ConversationService {
   /** 5.8 の10・D-103：会話の相手の一覧（部署と AI の社員） */
   directory(now: Date): ConversationDirectoryResponse;
   /**
-   * 5.17 の14・D-231：社員の仕事のセッション（最後に使った順。`limit` 個まで）。members.yaml にいない社員は 404
+   * 5.17 の14・D-246：社員の仕事のセッション（最後に使った順。`limit` 個まで）。members.yaml にいない社員は 404
    */
   workSessions(memberId: string, limit: number): { member_id: string; sessions: WorkSessionView[] };
   /**
-   * 5.17 の14・D-233：仕事のセッションから分けた1対1の会話を作る。監査ログ `conversation.create` に元の
-   * スレッドとタスクを書く（D-234）。分けられなければ ConversationError（会話を作らない）
+   * 5.17 の14・D-248：仕事のセッションから分けた1対1の会話を作る。監査ログ `conversation.create` に元の
+   * スレッドとタスクを書く（D-249）。分けられなければ ConversationError（会話を作らない）
    */
   fork(req: ForkConversationRequest, actor: AuditActor): ConversationView;
   messages(
@@ -369,7 +369,7 @@ function checkTitle(title: unknown): string | undefined {
   return title;
 }
 
-/** D-233 の1：分けた会話の既定の題「<スレッド>の続き」（60文字まで） */
+/** D-248 の1：分けた会話の既定の題「<スレッド>の続き」（60文字まで） */
 export function forkTitle(thread: string): string {
   const suffix = "の続き";
   const room = CONVERSATION_LIMITS.titleChars - [...suffix].length;
@@ -663,7 +663,7 @@ export function createConversationService(
     }
   };
 
-  /** D-233 の3：その社員の仕事のセッションを分けられるかの確かめ */
+  /** D-248 の3：その社員の仕事のセッションを分けられるかの確かめ */
   const forkChecks = (memberId: string): ForkChecks => ({
     canRun: () => {
       const check = options.canRun(memberId);
@@ -692,7 +692,7 @@ export function createConversationService(
           member: row.memberId,
           group: row.groupId,
           by: actor,
-          // D-234 の2：分けた会話だけ、元のスレッドとタスク（セッション ID と題は書かない）
+          // D-249 の2：分けた会話だけ、元のスレッドとタスク（セッション ID と題は書かない）
           ...(row.sourceThread !== null && {
             source_thread: row.sourceThread,
             source_task: row.sourceTaskId,

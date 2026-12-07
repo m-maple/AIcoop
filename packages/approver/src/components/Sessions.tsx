@@ -1,7 +1,7 @@
 /**
- * 5.8 の11の11・D-231〜D-235：社員のセッション（その社員との1対1の会話と、その社員の仕事のセッション）の一覧。
+ * 5.8 の11の11・D-246〜D-250：社員のセッション（その社員との1対1の会話と、その社員の仕事のセッション）の一覧。
  * 右の詳細（5つずつ）と、社員のセッションの画面（すべて）で使う。仕事のセッションは PC のブラウザだけで読む
- * （中継からは 404。D-231）。題・スレッドは制御サーバーから来た文字列なので、`SafeText` で出す。
+ * （中継からは 404。D-246）。題・スレッドは制御サーバーから来た文字列なので、`SafeText` で出す。
  */
 import {
   CONVERSATION_LIMITS,
@@ -19,7 +19,7 @@ import { Busy, Icon, Unread } from "./icons.tsx";
 import { SafeText } from "./text.tsx";
 import { AgoText, StatusText, TimeText } from "./ui.tsx";
 
-/** 右の詳細に出す数（D-235 の1） */
+/** 右の詳細に出す数（D-250 の1） */
 export const DETAIL_SESSIONS = 5;
 /** 社員のセッションの画面で読む仕事のセッションの数（API の上限） */
 export const ALL_WORK_SESSIONS = 500;
@@ -47,7 +47,7 @@ export function useWorkSessions(
   });
 }
 
-/** D-233 の1：分けた会話の題（制御サーバーの既定と同じ「<スレッド>の続き」。60文字まで） */
+/** D-248 の1：分けた会話の題（制御サーバーの既定と同じ「<スレッド>の続き」。60文字まで） */
 export function forkHeading(thread: string): string {
   const suffix = "の続き";
   const room = CONVERSATION_LIMITS.titleChars - Array.from(suffix).length;
@@ -110,7 +110,7 @@ export function ConversationSessionList({
 
 /**
  * 仕事のセッションの行（題・スレッド・いちばん新しいタスクの状態・最後に使った時刻・動いていれば印）。
- * 分けられるものは分けて話す画面へのリンク、分けられないもの（D-233 の3）は押せない行にして理由を出す
+ * 分けられるものは分けて話す画面へのリンク、分けられないもの（D-248 の3）は押せない行にして理由を出す
  */
 export function WorkSessionList({
   sessions,
@@ -204,7 +204,7 @@ function WorkSessionsBlock({
 }
 
 /**
- * 右の詳細の「セッション」（5.8 の11の11の1・D-235 の1）：新しいチャット、1対1の会話（新しい順に5つ）、
+ * 右の詳細の「セッション」（5.8 の11の11の1・D-250 の1）：新しいチャット、1対1の会話（新しい順に5つ）、
  * 仕事のセッション（最後に使った順に5つ）、すべてのセッション
  */
 export function MemberSessions({
@@ -281,7 +281,7 @@ export function AllMemberSessions({ memberId }: { readonly memberId: string }) {
   );
 }
 
-/** 分けて話す画面の、元の仕事のセッション（5.8 の11の11の4・D-235 の2） */
+/** 分けて話す画面の、元の仕事のセッション（5.8 の11の11の4・D-250 の2） */
 export function ForkOrigin({ session }: { readonly session: WorkSessionView }) {
   const headingId = useId();
   return (

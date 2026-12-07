@@ -1,11 +1,11 @@
 /**
- * 社員の仕事のセッション（5.17 の14、D-231・D-233）。
+ * 社員の仕事のセッション（5.17 の14、D-246・D-248）。
  *
  * - 仕事のセッションは、`sessions` のその社員の行のうち、会話のスレッド（名前が `chat-` で始まるか、その社員の
  *   トリガー `chat` のタスクがある。D-174 と同じ決め方）でないもの
  * - 題は、そのスレッドのその社員の最初のタスクの目的の1行目（D-174 の `threadTitle`。外から来た文章が入る
  *   ことがあるので、見えない文字・向きを変える文字は `?` にする）
- * - 分けられないもの（D-233 の3）：社員を動かせない・そのスレッドが動いている・元のセッションの記録がない
+ * - 分けられないもの（D-248 の3）：社員を動かせない・そのスレッドが動いている・元のセッションの記録がない
  */
 import type { WorkSessionTaskView, WorkSessionView } from "@aicoop/shared/api";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
@@ -86,7 +86,7 @@ export function latestThreadTask(
     : { id: t.id, trigger_kind: t.triggerKind, status: t.status, created_at: t.createdAt };
 }
 
-/** 分けられない理由（分けられるなら null）。D-233 の3 の順に確かめる */
+/** 分けられない理由（分けられるなら null）。D-248 の3 の順に確かめる */
 export function forkProblem(db: StateDb, session: Session, checks: ForkChecks): ForkProblem | null {
   const runnable = checks.canRun();
   if (!runnable.ok) return { status: 422, message: runnable.message };

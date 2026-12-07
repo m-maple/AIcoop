@@ -286,11 +286,11 @@ export const conversations = sqliteTable(
     seenMessageId: text("seen_message_id"),
     /** 自動で CEO を起こすのを止めた時刻（stop で入れ、オーナーの発言で消す。D-123） */
     wakePausedAt: text("wake_paused_at"),
-    /** 仕事のセッションから分けた会話の、元のスレッド（版13。D-233） */
+    /** 仕事のセッションから分けた会話の、元のスレッド（版13。D-248） */
     sourceThread: text("source_thread"),
-    /** 分けたときの、元のスレッドのその社員のいちばん新しいタスク（D-233） */
+    /** 分けたときの、元のスレッドのその社員のいちばん新しいタスク（D-248） */
     sourceTaskId: text("source_task_id"),
-    /** 分けたときの、元のスレッドのセッション ID（最初のターンの --resume <これ> --fork-session。D-233） */
+    /** 分けたときの、元のスレッドのセッション ID（最初のターンの --resume <これ> --fork-session。D-248） */
     sourceSessionId: text("source_session_id"),
   },
   (t) => [index("conversations_recent").on(t.lastMessageAt)],

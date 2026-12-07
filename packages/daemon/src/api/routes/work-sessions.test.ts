@@ -1,5 +1,5 @@
 /**
- * 9.2・5.17 の14・D-231・D-233：社員の仕事のセッションの一覧（`GET /conversations/work-sessions`）と、
+ * 9.2・5.17 の14・D-246・D-248：社員の仕事のセッションの一覧（`GET /conversations/work-sessions`）と、
  * 仕事のセッションから分けた会話（`POST /conversations/fork`）の道。
  *
  * 道の前の確かめ（Host・認証）は本物の `createApiFrame` を通し、呼び手は CLI の Bearer・PC のブラウザの
@@ -146,7 +146,7 @@ const FORK = { member: "dev-implementer", thread: "issue-42" };
 const creates = () =>
   listAuditLog(db, { limit: 100 }).filter((e) => e.kind === "conversation.create");
 
-describe("5.17 の14の2・D-231：GET /conversations/work-sessions", () => {
+describe("5.17 の14の2・D-246：GET /conversations/work-sessions", () => {
   it("CLI の Bearer と PC のブラウザ（パスキーあり・なし）から読める。会話の ID の道としては読まない", async () => {
     for (const caller of [
       { kind: "bearer" },
@@ -185,7 +185,7 @@ describe("5.17 の14の2・D-231：GET /conversations/work-sessions", () => {
   });
 });
 
-describe("5.17 の14の4・D-233：POST /conversations/fork", () => {
+describe("5.17 の14の4・D-248：POST /conversations/fork", () => {
   it("CLI の Bearer で分けると 201 で会話を返し、監査ログの actor は owner:cli。PC のブラウザからは、その端末", async () => {
     const res = await call({ kind: "bearer" }, "POST", "/conversations/fork", FORK);
     expect(res.status, JSON.stringify(res.json)).toBe(201);

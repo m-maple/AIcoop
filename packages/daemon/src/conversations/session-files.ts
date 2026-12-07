@@ -51,7 +51,7 @@ export function removeSessionFiles(homeDir: string, sessionId: string): number {
 
 /**
  * そのセッションの記録（`.claude/projects/<プロジェクト>/<セッションID>.jsonl`）が、社員のホームにふつうの
- * ファイルとしてあるか（5.17 の14、D-233 の3）。形の違う ID・リンク・ホームがないときは false
+ * ファイルとしてあるか（5.17 の14、D-248 の3）。形の違う ID・リンク・ホームがないときは false
  */
 export function hasSessionFile(homeDir: string, sessionId: string): boolean {
   if (!SESSION_FILE_ID.test(sessionId)) return false;

@@ -464,7 +464,7 @@ export function conversation(overrides: Partial<ConversationView> = {}): Convers
   };
 }
 
-/** 5.17 の14・D-231：社員の仕事のセッション（既定：実装AI の issue-42。終わっていて分けられる） */
+/** 5.17 の14・D-246：社員の仕事のセッション（既定：実装AI の issue-42。終わっていて分けられる） */
 export function workSession(overrides: Partial<WorkSessionView> = {}): WorkSessionView {
   return {
     member_id: "dev-implementer",

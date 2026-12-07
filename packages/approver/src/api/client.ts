@@ -319,7 +319,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
     /** 5.17 の13・D-165〜D-167：会話を消す（まとめて。動いているターンは止めてから） */
     deleteConversations: (ids: readonly string[]) =>
       post<DeleteConversationsResponse>("/conversations/delete", { ids }),
-    // 5.17 の14・D-231・D-233：社員の仕事のセッションと、そこから分けた会話（PC だけ。中継からは 404）
+    // 5.17 の14・D-246・D-248：社員の仕事のセッションと、そこから分けた会話（PC だけ。中継からは 404）
     workSessions: (member: string, limit?: number) =>
       get<ListWorkSessionsResponse>(`/conversations/work-sessions${query({ member, limit })}`),
     forkConversation: (req: ForkConversationRequest) =>

@@ -246,10 +246,10 @@ class RunExecution {
   #resumed: string | null = null;
   /**
    * 仕事のセッションから分けた会話の最初のターンなら、元のセッションID（`--resume <これ> --fork-session`。
-   * 5.4.5 の7、D-233）。分けないなら null
+   * 5.4.5 の7、D-248）。分けないなら null
    */
   #forkFrom: string | null = null;
-  /** init の ID が元のセッションと同じだった（--fork-session が効いていない。止めて failed にする。D-233 の5） */
+  /** init の ID が元のセッションと同じだった（--fork-session が効いていない。止めて failed にする。D-248 の5） */
   #forkRefused = false;
   /** Claude Code が「セッションが見つからない」と言った（5.4.5 の5 の考え方でやり直す） */
   #sawSessionNotFound = false;
@@ -474,7 +474,7 @@ class RunExecution {
       logger: this.#log,
     });
     const resume = this.#resumeSessionId();
-    // D-233：分けた会話の最初のターンは、元の仕事のセッションの続きを新しい ID で始める。実行の記録には
+    // D-248：分けた会話の最初のターンは、元の仕事のセッションの続きを新しい ID で始める。実行の記録には
     // 元の ID を書かない（会話を消すときに、元のセッションを集めないように。init の ID だけを書く）
     const fork = resume === null ? this.#forkSourceId() : null;
     this.#resumed = resume ?? fork;
@@ -874,7 +874,7 @@ class RunExecution {
     this.#execCwd = kind === "vm" ? GUEST_PATHS.work : hostWork;
     await this.#runClaude(this.#box, argv(resume ?? fork, fork !== null), execEnv);
     // 5.4.5 の5 の考え方：前のセッションのファイルが無い・読めないなら、新しいセッションで1回だけやり直す。
-    // 分けた会話の最初のターン（fork）はやり直さない（元の仕事の文脈がないまま答えさせない。D-233 の5）
+    // 分けた会話の最初のターン（fork）はやり直さない（元の仕事の文脈がないまま答えさせない。D-248 の5）
     if (resume !== null && this.#resumeMissing()) {
       this.#log.warn(
         "前のセッションから再開できなかったので、新しいセッションで1回だけやり直します",
@@ -896,7 +896,7 @@ class RunExecution {
           this.#loginWatcher = watchClaudeLogin(this.#env.claudeLogin, claudeDir, relinked);
         }
         const session = this.#savedSessionId ?? this.#resumed;
-        // まだ新しいセッションが始まっていなければ、もう一度元から分ける（D-233）
+        // まだ新しいセッションが始まっていなければ、もう一度元から分ける（D-248）
         const forkAgain = this.#savedSessionId === null && this.#forkFrom !== null;
         this.#resetAttempt();
         await this.#runClaude(this.#box, argv(session, forkAgain), execEnv);
@@ -1007,7 +1007,7 @@ class RunExecution {
   /** 7. 結果を決める */
   #decide(): Outcome {
     if (this.#cancel !== null) return this.#stoppedOutcome();
-    // D-233 の5：--fork-session が効かずに元のセッションを続けようとしたので止めた
+    // D-248 の5：--fork-session が効かずに元のセッションを続けようとしたので止めた
     if (this.#forkRefused) return { status: "failed", error: FORK_NOT_FORKED_TEXT };
     // 5.12 の6：ホストの道具が止まっていたら、道具待ち（利用枠で止まったなら、利用枠を先に。HT-9）
     if (this.#hostToolMissing !== null) {
@@ -1046,7 +1046,7 @@ class RunExecution {
     if (this.#reported) return { status: "done" };
     const limited = this.#usageLimit();
     if (limited !== null) return limited;
-    // D-233 の5：分けた会話の最初のターンで、元のセッションが見つからなかった（会話に出すので、理由を先に書く）
+    // D-248 の5：分けた会話の最初のターンで、元のセッションが見つからなかった（会話に出すので、理由を先に書く）
     if (this.#forkFrom !== null && !this.#sessionSaved && this.#sawSessionNotFound) {
       return { status: "failed", error: FORK_MISSING_TEXT };
     }
@@ -1209,7 +1209,7 @@ class RunExecution {
       this.#log.warn("形の不正なセッションIDなので、記録しません");
       return;
     }
-    // D-233 の5：分けたのに元と同じ ID なら、元の仕事のセッションに書き足している。記録せずにすぐ止める
+    // D-248 の5：分けたのに元と同じ ID なら、元の仕事のセッションに書き足している。記録せずにすぐ止める
     if (this.#forkFrom !== null && sessionId === this.#forkFrom) {
       if (!this.#forkRefused) {
         this.#forkRefused = true;
@@ -1347,7 +1347,7 @@ class RunExecution {
   }
 
   /**
-   * 5.4.5 の7・D-233：仕事のセッションから分けた会話の最初のターンなら、元のセッションID。
+   * 5.4.5 の7・D-248：仕事のセッションから分けた会話の最初のターンなら、元のセッションID。
    * 会話のスレッドにセッションの行がまだなく、その会話の相手（direct）がこの社員のときだけ
    */
   #forkSourceId(): string | null {
@@ -1632,13 +1632,13 @@ class RunExecution {
  */
 const SESSION_NOT_FOUND = /No conversation found with session ID/i;
 
-/** D-233 の5：分けた会話の最初のターンで、元のセッションが見つからなかった（新しいセッションでやり直さない） */
+/** D-248 の5：分けた会話の最初のターンで、元のセッションが見つからなかった（新しいセッションでやり直さない） */
 export const FORK_MISSING_TEXT =
   "元の仕事のセッションから続けられませんでした（セッションの記録が消えた・壊れたなど）。新しいチャットで始めてください";
-/** D-233 の5：分けた会話の最初のターンが、セッションを始める前に失敗した */
+/** D-248 の5：分けた会話の最初のターンが、セッションを始める前に失敗した */
 const FORK_HINT =
   "。元の仕事のセッションから続けられなかったのかもしれません。続けて失敗するときは、新しいチャットで始めてください";
-/** D-233 の5：--fork-session が効かず、元のセッションに書き足し始めた（すぐ止めた） */
+/** D-248 の5：--fork-session が効かず、元のセッションに書き足し始めた（すぐ止めた） */
 export const FORK_NOT_FORKED_TEXT =
   "Claude Code が新しいセッションを作らずに元の仕事のセッションを続けようとしたので、止めました（--fork-session が効いていません。Claude Code の版を確かめてください）";
 

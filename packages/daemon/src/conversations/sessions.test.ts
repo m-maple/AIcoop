@@ -1,5 +1,5 @@
 /**
- * 社員のセッション（5.17 の14、D-231〜D-234）を、会話のサービスと本物の state.db（メモリの中）・一時ディレクトリの
+ * 社員のセッション（5.17 の14、D-246〜D-249）を、会話のサービスと本物の state.db（メモリの中）・一時ディレクトリの
  * 社員のホームで確かめる。実行は動かさず、タスクの状態とセッションの行を直接作る。
  * 中継からの道（404）は api/routes/work-sessions.test.ts、実行の --fork-session は run/execute.test.ts。
  */
@@ -119,7 +119,7 @@ function rejects(fn: () => unknown, status: number, code?: string): Conversation
   throw new Error("拒否されませんでした");
 }
 
-describe("5.17 の14の2・D-231：仕事のセッションの一覧", () => {
+describe("5.17 の14の2・D-246：仕事のセッションの一覧", () => {
   it("その社員の仕事のセッションを最後に使った順に返す。会話のスレッド・ほかの社員のスレッドは出さず、セッション ID も返さない", () => {
     const first = worked("dev-implementer", "issue-42", SID_ISSUE, {
       purpose: "Issue #42 のログインの不具合を直す\n再現の手順…",
@@ -185,7 +185,7 @@ describe("5.17 の14の2・D-231：仕事のセッションの一覧", () => {
   });
 });
 
-describe("5.17 の14の4・D-233・D-234：仕事のセッションから分けた会話", () => {
+describe("5.17 の14の4・D-248・D-249：仕事のセッションから分けた会話", () => {
   it("分けた1対1の会話を作り、元のスレッド・タスク・セッション ID を残す。題がなければ「<スレッド>の続き」。社員は動かさない", () => {
     const task = worked("dev-implementer", "issue-42", SID_ISSUE);
     const view = svc.fork({ member: "dev-implementer", thread: "issue-42" }, "owner:cli");
@@ -214,7 +214,7 @@ describe("5.17 の14の4・D-233・D-234：仕事のセッションから分け�
     expect(titled.title).toBe("テストの書き方を聞く");
   });
 
-  it("D-234 の2：監査ログ conversation.create に元のスレッドとタスクを書く（題とセッション ID は書かない）。分けていない会話の形は変わらない", () => {
+  it("D-249 の2：監査ログ conversation.create に元のスレッドとタスクを書く（題とセッション ID は書かない）。分けていない会話の形は変わらない", () => {
     const task = worked("dev-implementer", "issue-42", SID_ISSUE);
     const plain = svc.create({ kind: "direct", member: "dev-implementer" }, "owner:local");
     const forked = svc.fork(
@@ -337,7 +337,7 @@ describe("5.17 の14の4・D-233・D-234：仕事のセッションから分け�
   });
 });
 
-describe("5.17 の13の1・D-234 の1：分けた会話を消しても、元の仕事のセッションは消さない", () => {
+describe("5.17 の13の1・D-249 の1：分けた会話を消しても、元の仕事のセッションは消さない", () => {
   it("会話のセッションの行とファイルは消え、元のスレッドのセッションの行とファイルは残る", async () => {
     worked("dev-implementer", "issue-42", SID_ISSUE);
     const view = svc.fork({ member: "dev-implementer", thread: "issue-42" }, "owner:cli");
