@@ -15,6 +15,7 @@ import {
   type CompanyConfig,
   effectivePermissionsFor,
   managerOf,
+  memberConfigFilesFor,
   membersOfGroup,
   promptFilesFor,
   resolveMember,
@@ -162,5 +163,44 @@ describe("promptFilesFor（5.4.3 の1）", () => {
       role: "shared/dev.md",
       member: "people/x.md",
     });
+  });
+});
+
+describe("memberConfigFilesFor（5.8 の11の11、D-231）", () => {
+  it("個人・役職・部署・会社の md と、役職・部署・社員の yaml を、近い順に返す。ない md は exists: false", () => {
+    const prompts = promptsFor(baseRoles);
+    expect(memberConfigFilesFor(load({}, { prompts }), "dev-implementer")).toEqual([
+      { kind: "member", path: "prompts/members/dev-implementer.md", exists: false },
+      { kind: "role", path: "prompts/roles/implementer.md", exists: true },
+      { kind: "group", path: "prompts/groups/dev.md", exists: false },
+      { kind: "company", path: "prompts/company.md", exists: true },
+      { kind: "roles", path: "roles.yaml", exists: true },
+      { kind: "groups", path: "groups.yaml", exists: true },
+      { kind: "members", path: "members.yaml", exists: true },
+    ]);
+
+    prompts.set("groups/dev.md", "x");
+    prompts.set("members/dev-implementer.md", "x");
+    const files = memberConfigFilesFor(load({}, { prompts }), "dev-implementer");
+    expect(files?.filter((f) => !f.exists)).toEqual([]);
+  });
+
+  it("役職・社員の prompt に書いたファイルを指す", () => {
+    const roles = {
+      ...baseRoles,
+      implementer: { ...baseRoles.implementer, prompt: "shared/dev.md" } as RoleInput,
+    };
+    const prompts = promptsFor(baseRoles);
+    prompts.set("shared/dev.md", "x");
+    const files = memberConfigFilesFor(load({ roles }, { prompts }), "dev-implementer");
+    expect(files?.find((f) => f.kind === "role")).toEqual({
+      kind: "role",
+      path: "prompts/shared/dev.md",
+      exists: true,
+    });
+  });
+
+  it("拒否：設定にいない社員は undefined", () => {
+    expect(memberConfigFilesFor(load(), "nobody")).toBeUndefined();
   });
 });

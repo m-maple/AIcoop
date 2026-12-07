@@ -2439,6 +2439,52 @@ pre.data {
   margin: 0 auto 10px;
 }
 
+/* 5.8 の11の11・D-231：この相手の設定（見出しの下に開く。会話は下に残す） */
+.chat-settings {
+  flex: none;
+  width: min(720px, calc(100% - 56px));
+  max-height: 60%;
+  margin: 0 auto 10px;
+  overflow-y: auto;
+}
+
+.chat-settings h2 {
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+
+.chat-settings .editor {
+  min-height: 160px;
+}
+
+.chat-settings-files {
+  margin: 8px 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-settings-file {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 0;
+}
+
+.chat-settings-file-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.chat-settings-file-main .row-sub {
+  overflow-wrap: anywhere;
+}
+
+.chat-settings-file-end {
+  flex: none;
+}
+
 .chat-log {
   flex: 1;
   min-height: 0;
@@ -3001,6 +3047,11 @@ main:not(.main-chat) .chat > .notice,
 main:not(.main-chat) .chat > [role="alert"],
 main:not(.main-chat) .turn-bar {
   width: 100%;
+}
+
+main:not(.main-chat) .chat-settings {
+  width: 100%;
+  max-height: none;
 }
 
 main:not(.main-chat) .chat-log {

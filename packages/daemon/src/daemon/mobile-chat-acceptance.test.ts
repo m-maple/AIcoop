@@ -448,10 +448,20 @@ describe("5.17 の7・D-188〜D-190：スマホ（中継）から新しい会話
     expect(fromPhone.json.members.map((m: { member_id: string }) => m.member_id)).toContain("ceo");
     expect(fromPhone.json.ceo_member_id).toBe("ceo");
     const text = JSON.stringify(fromPhone.json);
-    for (const key of ["permissions", "manages", "setup_step", "box", "intake_member"]) {
+    for (const key of [
+      "permissions",
+      "manages",
+      "setup_step",
+      "box",
+      "intake_member",
+      "config_files",
+    ]) {
       expect(text, key).not.toContain(`"${key}"`);
     }
     for (const op of ops) expect(text, op).not.toContain(op);
+    // D-231：PC には設定のファイルが入り、スマホには入らない
+    expect(full.members.every((m) => m.config_files.length > 0)).toBe(true);
+    expect(text).not.toContain("prompts/");
   });
 
   it("D-188・D-190：スマホから CEO を選んで会話を作ると PC と同じ会話になり、そのまま発言して返事が届く。監査ログの actor はその端末で、題は監査ログにも中継にも出ない", async () => {

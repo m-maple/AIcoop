@@ -512,6 +512,24 @@ export interface DirectoryMemberBrief {
   readonly message: string | null;
 }
 
+/** 社員に効いている設定のファイルの種類（5.8 の11の11、D-231） */
+export type MemberConfigFileKind =
+  | "member"
+  | "role"
+  | "group"
+  | "company"
+  | "roles"
+  | "groups"
+  | "members";
+
+/** 社員に効いている設定のファイル。`path` は設定の画面で扱うパス（`~/.aicoop` からの相対。5.14 の4） */
+export interface MemberConfigFile {
+  readonly kind: MemberConfigFileKind;
+  readonly path: string;
+  /** いまファイルがあるか（個人・部署の md は、なくてもよい。5.4.3 の1） */
+  readonly exists: boolean;
+}
+
 /** 会話の相手の一覧の AI の社員（5.8 の10、D-103） */
 export interface DirectoryMemberView extends DirectoryMemberBrief {
   /** 部長が担当する部署（ほかは null） */
@@ -519,6 +537,11 @@ export interface DirectoryMemberView extends DirectoryMemberBrief {
   /** 準備の画面のこの段で直せる理由なら、その段（Claude へのログインがないなら claude。D-154） */
   readonly setup_step: SetupStepId | null;
   readonly permissions: readonly DirectoryPermissionView[];
+  /**
+   * この社員に効いている設定のファイル（5.8 の11の11、D-231）。会話の画面から開いて編集する。
+   * 中継（スマホ）には返さない（`toDirectoryBrief` が写さない）
+   */
+  readonly config_files: readonly MemberConfigFile[];
 }
 
 /**
