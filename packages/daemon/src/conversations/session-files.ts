@@ -206,10 +206,13 @@ function restoreOne(homeDir: string, file: SessionFileSnapshot["files"][number])
 /**
  * `--fork-session` が効かなかった（init の ID が元と同じ）ときに、元のセッションの記録を、起動する前に
  * 覚えた長さまで切り詰める（D-248 の5）。箱を壊したあと（もう書かれない）に呼ぶ。
- * リンク・覚えたときと違うファイル（デバイスか inode が違う）・短くなったもの・読めないものは触らず failed
+ * リンク・覚えたときと違うファイル（デバイスか inode が違う）・短くなったもの・読めないもの・覚えた記録が
+ * 1つもないときは触らず failed
  */
 export function restoreSessionFile(homeDir: string, snapshot: SessionFileSnapshot): RestoreResult {
-  if (!snapshot.readable) return "failed";
+  // 覚えた記録が1つもない（なかった・プロジェクトのフォルダがリンクで辿らなかった）なら、Claude Code が何に
+  // 書き足したか分からないので、「書き足されていない」とは言わない
+  if (!snapshot.readable || snapshot.files.length === 0) return "failed";
   // 1つ戻せなくても、ほかは戻す
   let failed = false;
   let restored = false;

@@ -114,10 +114,24 @@ describe("D-248 の5：--fork-session が効かなかったときに、元の記
     expect(readFileSync(file, "utf8")).toBe('{"type":"user"}\n');
   });
 
-  it("記録がなかったなら何もしない（unchanged）", () => {
-    const snap = snapshotSessionFile(home, SID);
+  it("拒否：覚えた記録が0件（なかった・プロジェクトのフォルダが外へのリンクで辿らなかった）なら、触らず failed（unchanged にしない）", (ctx) => {
+    const empty = snapshotSessionFile(home, SID);
+    expect(empty).toEqual({ readable: true, files: [] });
     writeFileSync(join(project, `${SID}.jsonl`), "{}\n");
-    expect(restoreSessionFile(home, snap)).toBe("unchanged");
+    expect(restoreSessionFile(home, empty)).toBe("failed");
+    expect(readFileSync(join(project, `${SID}.jsonl`), "utf8")).toBe("{}\n");
+
+    // 外へのリンクのフォルダの中の記録は、覚えるときに辿らない（0件）。戻すときも触らない
+    rmSync(project, { recursive: true, force: true });
+    const outside = join(dir.path, "outside");
+    mkdirSync(outside);
+    writeFileSync(join(outside, `${SID}.jsonl`), "{}\n");
+    link(ctx, outside, project, "dir");
+    const linked = snapshotSessionFile(home, SID);
+    expect(linked.files).toEqual([]);
+    appendFileSync(join(outside, `${SID}.jsonl`), '{"type":"user"}\n');
+    expect(restoreSessionFile(home, linked)).toBe("failed");
+    expect(readFileSync(join(outside, `${SID}.jsonl`), "utf8")).toBe('{}\n{"type":"user"}\n');
   });
 
   it("拒否：別のファイルに差し替えられていたら切り詰めず failed", () => {

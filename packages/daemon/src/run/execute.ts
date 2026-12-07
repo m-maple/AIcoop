@@ -64,6 +64,7 @@ import {
   snapshotSessionFile,
 } from "../conversations/session-files.ts";
 import { cleanDisplayText } from "../conversations/text.ts";
+import { FORK_UNREADABLE_TEXT } from "../conversations/work-sessions.ts";
 import { appendAudit } from "../db/audit.ts";
 import {
   conversationIdOfThread,
@@ -920,6 +921,10 @@ class RunExecution {
     if (fork !== null) {
       // D-248 の5：--fork-session が効かずに元の記録に書き足されたら戻せるよう、起動する前の長さを覚える
       const snapshot = snapshotSessionFile(hostHome, fork);
+      // 作るとき（D-248 の3）と同じく、読めない・1つもない記録からは分けない。覚えるときはリンクを辿らないが、
+      // Claude Code は辿って読む（プロジェクトのフォルダが外へのリンクなら、覚えた0件と違うものを続けうる）
+      if (!snapshot.readable) throw new RunFailure(FORK_UNREADABLE_TEXT);
+      if (snapshot.files.length === 0) throw new RunFailure(FORK_MISSING_TEXT);
       // ハードリンク（ほかの名前がある）の記録は、書き足されたら戻せない（ほかの名前のファイルを切り詰めうる）
       if (snapshot.files.some((f) => f.nlink !== 1n)) throw new RunFailure(FORK_LINKED_TEXT);
       this.#forkSnapshot = { home: hostHome, snapshot };
@@ -1278,19 +1283,18 @@ class RunExecution {
   /** 5.4.5 の3：最初の init の session_id を、実行とセッション（社員, スレッド）に記録する */
   #onInit(sessionId: string): void {
     if (this.#sessionSaved || this.runId === null) return;
+    // D-248 の5：分けるのに失敗して止めたあと（止まるまで）に来た init は、別の ID でも記録しない。
+    // stream の行は箱から来る（Z3）ので、止めたあとの行で分けた印・会話のセッションを書かない
+    if (this.#forkStopped()) return;
     if (!isSafeSessionId(sessionId)) {
       this.#log.warn("形の不正なセッションIDなので、記録しません");
       return;
     }
     // D-248 の5：分けたのに元と同じ ID なら、元の仕事のセッションに書き足している。記録せずにすぐ止める
     if (this.#forkFrom !== null && sessionId === this.#forkFrom) {
-      if (!this.#forkRefused) {
-        this.#forkRefused = true;
-        this.#log.error(
-          "--fork-session が効かず、元の仕事のセッションを続けようとしたので止めます",
-        );
-        this.#onStop?.();
-      }
+      this.#forkRefused = true;
+      this.#log.error("--fork-session が効かず、元の仕事のセッションを続けようとしたので止めます");
+      this.#onStop?.();
       return;
     }
     this.#sessionSaved = true;
