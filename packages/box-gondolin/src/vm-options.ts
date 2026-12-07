@@ -46,6 +46,10 @@ export function toVmOptions(input: VmOptionsInput): VMOptions {
   if (spec.kind !== "vm") {
     throw new Error(`この箱のドライバーは vm だけを作ります（kind: ${String(spec.kind)}）`);
   }
+  // D-216：手元の MCP サーバーの箱は srt だけ
+  if ((spec.purpose ?? "claude") !== "claude") {
+    throw new Error("vm の箱では、手元の MCP サーバーを動かしません（srt の箱だけ。D-216）");
+  }
   const memoryMiB = spec.memoryMiB ?? DEFAULT_MEMORY_MIB;
   if (!Number.isInteger(memoryMiB) || memoryMiB < 128 || memoryMiB > 1_048_576) {
     throw new Error(`memoryMiB が不正です：${String(memoryMiB)}`);
@@ -104,7 +108,7 @@ export function assertEnvEntry(name: string, value: unknown): void {
 function toTcpHosts(spec: Pick<BoxSpec, "network" | "secrets">): Record<string, string> {
   const { network } = spec;
   const port = network.gatewayPort;
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  if (port === null || !Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error(`gatewayPort が不正です：${String(port)}`);
   }
   // 資格を使う宛先を素通しにすると、資格プロキシの判定を通らずに外へ出てしまう（P-3）

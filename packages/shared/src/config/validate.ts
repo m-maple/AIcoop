@@ -27,6 +27,7 @@ import {
   type ConfigFileContents,
   type ConfigFileName,
   type GroupConfig,
+  isNpmMcpServer,
   type MemberConfig,
   parseConfigFile,
   REQUIRED_CONFIG_FILES,
@@ -148,6 +149,7 @@ export function validateConfig(input: ConfigInput): ConfigResult {
       triggers: files["triggers.yaml"].triggers,
       mcpServers: files["mcp_servers.yaml"].servers,
       hostTools: files["host_tools.yaml"].tools,
+      plugins: files["plugins.yaml"].plugins,
       services: services.definitions,
       catalog: services.catalog,
       prompts: input.prompts,
@@ -250,6 +252,7 @@ class Checker {
     this.checkSecrets();
     this.checkGroups();
     this.checkRoles();
+    this.checkMcpServers();
     this.checkMembers();
     this.checkPrompts();
     this.checkTriggers();
@@ -568,6 +571,69 @@ class Checker {
           );
         }
       });
+
+      // D-218：プラグインは plugins.yaml に登録したものだけ
+      const plugins = this.files["plugins.yaml"].plugins;
+      role.plugins.forEach((plugin, i) => {
+        if (!Object.hasOwn(plugins, plugin)) {
+          this.error(
+            "E-001",
+            src,
+            `${at}.plugins.${i}`,
+            `プラグイン「${plugin}」は plugins.yaml にありません。plugins.yaml に登録するか、plugins から消してください（5.3.7）`,
+          );
+        }
+      });
+    }
+  }
+
+  // ---- mcp_servers.yaml（手元の MCP サーバー。D-216・D-217） ----
+
+  private checkMcpServers(): void {
+    const src = "mcp_servers.yaml";
+    for (const [id, server] of Object.entries(this.files["mcp_servers.yaml"].servers)) {
+      if (!isNpmMcpServer(server)) continue;
+      const at = `servers.${id}`;
+      server.services.forEach((serviceId, i) => {
+        if (!this.services.byId.has(serviceId)) {
+          this.error(
+            "E-001",
+            src,
+            `${at}.services.${i}`,
+            `サービス「${serviceId}」の定義がありません。使えるサービスは ${list(this.services.byId.keys())} です`,
+          );
+        }
+      });
+      for (const [name, value] of Object.entries(server.env)) {
+        if (typeof value === "string") continue;
+        const service = this.services.byId.get(value.secret_of);
+        if (service === undefined) {
+          this.error(
+            "E-001",
+            src,
+            `${at}.env.${name}`,
+            `secret_of のサービス「${value.secret_of}」の定義がありません。使えるサービスは ${list(this.services.byId.keys())} です`,
+          );
+          continue;
+        }
+        if (service.secret === null) {
+          this.error(
+            "E-013",
+            src,
+            `${at}.env.${name}`,
+            `サービス「${value.secret_of}」は資格を使わないので、secret_of に書けません（D-217）`,
+          );
+          continue;
+        }
+        if (!server.services.includes(value.secret_of)) {
+          this.error(
+            "E-013",
+            src,
+            `${at}.env.${name}`,
+            `secret_of のサービス「${value.secret_of}」を services にも書いてください（書いたサービスの宛先にだけ、資格の仮の札が本物に替わります。D-217）`,
+          );
+        }
+      }
     }
   }
 

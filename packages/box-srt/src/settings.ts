@@ -108,7 +108,12 @@ export function buildSrtSettings(input: SrtSettingsInput): SrtSettings {
 
   return {
     network: {
-      allowedDomains: unique([...passthrough, gatewayAllowEntry(spec.network.gatewayPort)]),
+      // D-216：道具ゲートに届かない箱（null）は、その宛先を許可リストに入れない。空の許可リストでも srt は
+      // ネットワークを制限したまま（資格プロキシのポートだけ）にする（sandbox-runtime 0.0.83 の sandbox-manager）
+      allowedDomains: unique([
+        ...passthrough,
+        ...(spec.network.gatewayPort === null ? [] : [gatewayAllowEntry(spec.network.gatewayPort)]),
+      ]),
       deniedDomains: [],
       httpProxyPort: input.proxyPort,
       socksProxyPort: input.proxyPort,

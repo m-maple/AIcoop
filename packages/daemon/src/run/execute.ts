@@ -72,6 +72,9 @@ import {
   transitionTask,
 } from "../db/tasks.ts";
 import { setUsageState } from "../db/usage.ts";
+import { createStdioStarter, preparedByService } from "../extensions/mcp-box.ts";
+import { preparePluginForRun } from "../extensions/plugin.ts";
+import { sourceOfPlugin, verifyExtension } from "../extensions/store.ts";
 import { ceoToolNamesFor, ceoTools } from "../gateway/ceo-tools.ts";
 import { holdToolNamesFor, holdTools } from "../gateway/hold-tools.ts";
 import { imageToolNamesFor, imageTools } from "../gateway/image-tools.ts";
@@ -82,7 +85,11 @@ import {
   type ReportResult,
 } from "../gateway/server.ts";
 import { ticketToolNamesFor, ticketTools } from "../gateway/ticket-tools.ts";
-import { connectUpstreamTools, type UpstreamTools } from "../gateway/upstream.ts";
+import {
+  connectStdioTools,
+  connectUpstreamTools,
+  type UpstreamTools,
+} from "../gateway/upstream.ts";
 import type { HoldDeps } from "../holds/deps.ts";
 import { holdResultsForRun } from "../holds/results.ts";
 import { ensureMemoryDir, MemoryDirError, readMemoryIndex } from "../memory/store.ts";
@@ -223,6 +230,8 @@ class RunExecution {
 
   #gateway: Gateway | null = null;
   #upstream: UpstreamTools | null = null;
+  /** 手元の MCP サーバー（D-216）。#teardown で箱ごと止める */
+  #stdio: UpstreamTools | null = null;
   /** 箱の種類（社員を確かめたあとで決まる。監査ログ box.lifecycle に書く） */
   #kind: BoxKind = "vm";
   /** Claude Code の作業ディレクトリ（vm は箱の中の /work、none はホストの作業フォルダ） */
@@ -538,6 +547,55 @@ class RunExecution {
     }
     this.#checkStop();
 
+    // 5.3.9・D-216：役職の tools が指す手元の MCP サーバーを、専用の srt の箱で動かして道具を足す
+    // （箱を起こす前に一覧を決める。D-41）。CEO（none）には出さない
+    if (kind !== "none") {
+      this.#stdio = await connectStdioTools({
+        db,
+        servers: this.#config.mcpServers,
+        roleTools: member.role.tools,
+        logger: this.#log,
+        starter: createStdioStarter({
+          home: this.#env.paths.home,
+          paths: this.#env.paths,
+          runId: run.id,
+          groupId: this.#groupId,
+          memberId: member.id,
+          driver: this.#env.mcpDriver ?? this.#env.drivers.srt,
+          services: this.#config.services,
+          secrets: preparedByService(this.#config, prepared.secrets),
+          onRequest: (via, allowHost) =>
+            createProxyHandler({
+              db,
+              paths: this.#env.paths,
+              config: this.#config,
+              runId: run.id,
+              taskId: this.#task.id,
+              memberId: member.id,
+              thread: this.#task.thread,
+              logger: this.#log,
+              now: this.#now,
+              active: () => this.#claudeActive,
+              fetch: holdDeps.fetch,
+              // D-226 の8：保留にする前に宛先のアドレスを確かめる（社員の箱と同じ）
+              ...(holdDeps.lookup !== undefined && { lookup: holdDeps.lookup }),
+              ...(this.#env.onTaskCreated !== undefined && {
+                onTaskCreated: this.#env.onTaskCreated,
+              }),
+              repoBoundServices: new Set(prepared.ghServices),
+              ...(this.#env.ghCli !== undefined && { ghCli: this.#env.ghCli }),
+              allowHost,
+              via,
+            }),
+          logger: this.#log,
+          redact: (text) => this.#redact(text),
+        }),
+      });
+      // 資格を用意したあと・箱を起こす前に足す（一覧は箱の中の Claude Code がつなぐ前に決まる）
+      this.#gateway.addTools(this.#stdio.tools);
+      this.#checkStop();
+    }
+
     // 5.4.3・5.1.7：ファイルを書く
     const hostWork = this.#env.paths.groupWork(this.#groupId);
     const hostHome = this.#env.paths.memberHome(member.id);
@@ -559,6 +617,7 @@ class RunExecution {
               ...ticketToolNamesFor(this.#config, member.id),
               ...(this.#env.hostTools === undefined ? [] : imageToolNamesFor(member.role.tools)),
               ...(upstream?.names ?? []),
+              ...(this.#stdio?.names ?? []),
             ],
             // B-16：srt の箱はホストのパスで動く（5.1.7 の4）
             workDir: kind === "srt" ? hostWork : GUEST_PATHS.work,
@@ -581,6 +640,7 @@ class RunExecution {
       this.#loginWatcher = watchClaudeLogin(this.#env.claudeLogin, claudeDir, linked);
     }
     let ceoFiles: { mcpConfigPath: string; settingsPath: string } | null = null;
+    let pluginDirs: string[] = [];
     let srtFiles: { mcpConfigPath: string; settingsPath: string } | null = null;
     if (kind === "none") {
       // 5.11 の2：runtime/<run_id>/etc/mcp.json と ceo-settings.json（スキルは渡さない。CE-8）
@@ -616,6 +676,8 @@ class RunExecution {
           "スキルの中のハードリンクは、箱に渡しません（ふつうのファイルにしてください）",
         );
       }
+      // 5.3.7・D-218 の4：役職のプラグインを、確かめた複製から読み取り専用で渡す
+      pluginDirs = await this.#preparePlugins(member.role.plugins, run.id, kind);
     }
 
     // 5.2：資格プロキシの判定（vm・srt の箱で同じ。D-54）
@@ -779,12 +841,14 @@ class RunExecution {
               resume: session,
               mcpConfigPath: srtFiles.mcpConfigPath,
               settingsPath: srtFiles.settingsPath,
+              pluginDirs,
             })
           : claudeArgv({
               prompt,
               model: member.role.model,
               maxTurns: member.role.max_turns,
               resume: session,
+              pluginDirs,
             });
     const execEnv =
       kind === "none"
@@ -1245,6 +1309,57 @@ class RunExecution {
     return Number.isFinite(idle) && idle <= maxIdle ? session.sessionId : null;
   }
 
+  /**
+   * 5.3.7・D-218 の4・D-219 の2：役職のプラグインを `runtime/<run_id>/etc/plugins/<ID>/` に複製し、承認した
+   * ハッシュと同じものだけを渡す（フック・MCP・LSP・モニターの定義は外す）。箱の中から見たパスを返す
+   */
+  async #preparePlugins(
+    plugins: readonly string[],
+    runId: string,
+    kind: BoxKind,
+  ): Promise<string[]> {
+    const out: string[] = [];
+    for (const id of new Set(plugins)) {
+      const entry = Object.hasOwn(this.#config.plugins, id) ? this.#config.plugins[id] : undefined;
+      if (entry === undefined) continue;
+      const source = sourceOfPlugin(id, entry);
+      const verified = await verifyExtension(
+        this.#env.paths.home,
+        "plugin",
+        id,
+        source,
+        entry.sha256,
+      );
+      if (verified.state !== "ready") {
+        this.#log.warn(
+          { plugin: id, state: verified.state },
+          verified.state === "unapproved"
+            ? `プラグイン ${id} を承認していないので、渡しません`
+            : verified.state === "not_installed"
+              ? `承認した中身のプラグイン ${id} が入っていないので、渡しません`
+              : `プラグイン ${id} の中身が、承認したものから変わったので、渡しません`,
+        );
+        continue;
+      }
+      const dest = join(this.#env.paths.runEtc(runId), "plugins", id);
+      const copied = await preparePluginForRun({
+        src: verified.dir,
+        dest,
+        source,
+        sha256: entry.sha256 as string,
+      });
+      if (!copied.ok) {
+        this.#log.warn(
+          { plugin: id },
+          `プラグイン ${id} の複製が承認した中身と違うので、渡しません`,
+        );
+        continue;
+      }
+      out.push(kind === "vm" ? `${GUEST_PATHS.etc}/plugins/${id}` : dest);
+    }
+    return out;
+  }
+
   async #prepareSecrets(effective: readonly EffectivePermission[]) {
     try {
       return await prepareBoxSecrets({
@@ -1318,6 +1433,10 @@ class RunExecution {
     if (this.#upstream !== null) {
       await this.#upstream.close().catch(() => {});
       this.#upstream = null;
+    }
+    if (this.#stdio !== null) {
+      await this.#stdio.close().catch(() => {});
+      this.#stdio = null;
     }
     if (this.runId !== null) {
       try {

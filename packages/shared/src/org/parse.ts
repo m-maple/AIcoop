@@ -87,6 +87,12 @@ const modelSchema = z
 const skillSchema = z
   .string()
   .regex(/^[a-z0-9][a-z0-9-]{0,63}$/, "スキルは skills/ の下のフォルダ名を書いてください");
+const pluginSchema = z
+  .string()
+  .regex(
+    /^[a-z0-9][a-z0-9-]{0,39}$/,
+    "plugins には plugins.yaml のプラグインの ID を書いてください",
+  );
 const toolSchema = z
   .string()
   .regex(
@@ -116,6 +122,8 @@ const roleFields = {
   allow: permissionListSchema.optional(),
   tools: z.array(toolSchema).max(50).optional(),
   skills: z.array(skillSchema).max(50).optional(),
+  // D-221：プラグイン（plugins.yaml の ID）
+  plugins: z.array(pluginSchema).max(50).optional(),
   instructions: instructionsSchema.optional(),
 };
 

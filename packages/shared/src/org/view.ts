@@ -139,6 +139,9 @@ export function orgCatalog(config: CompanyConfig, skills: readonly string[]): Or
     operations,
     skills: [...skills].sort(),
     upstream: Object.keys(config.mcpServers).sort(),
+    plugins: Object.entries(config.plugins ?? {})
+      .map(([id, p]) => ({ id, approved: p.sha256 !== null }))
+      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
     host_tools: Object.keys(config.hostTools ?? {}).sort(),
     // D-230：役職の tools に書ける組み込みの道具（generate_image は ComfyUI があるときだけ）
     role_tools: [
@@ -188,6 +191,7 @@ export function buildOrgView(config: CompanyConfig, opts: OrgViewOptions): OrgRe
       allow: items(r.allow),
       tools: [...r.tools],
       skills: [...r.skills],
+      plugins: [...r.plugins],
       protected: PROTECTED_ROLES.has(id),
       members: Object.entries(config.members)
         .filter(([, m]) => m.kind === "ai" && m.role === id)

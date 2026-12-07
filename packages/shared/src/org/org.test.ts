@@ -1042,3 +1042,107 @@ describe("D-182〜D-184：部署の「必ず部長を通す」（require_review�
     expect(view.groups.find((g) => g.id === "ceo")?.require_review).toBe(false);
   });
 });
+
+describe("D-221：役職の plugins（オーナーのフォーム・CEO の提案）", () => {
+  const WITH_PLUGINS: Texts = {
+    ...TEXTS,
+    "plugins.yaml": `plugins:
+  review:
+    git: "https://github.com/example/market.git"
+    commit: "0123456789abcdef0123456789abcdef01234567"
+    sha256: "${"c".repeat(64)}"
+  draft:
+    git: "https://github.com/example/market.git"
+    commit: "0123456789abcdef0123456789abcdef01234567"
+`,
+  };
+
+  it("role_create・role_update で plugins を書け、要約に前後が出る", () => {
+    const created = overlay(
+      [
+        {
+          type: "role_create",
+          role: "reviewer",
+          name: "レビュー担当",
+          plugins: ["review"],
+          instructions: "見る",
+        },
+      ],
+      WITH_PLUGINS,
+    );
+    expect(created.after.ok).toBe(true);
+    expect(parse(created.writes.get("roles.yaml") ?? "").roles.reviewer.plugins).toEqual([
+      "review",
+    ]);
+
+    const updated = summaryOf(
+      [{ type: "role_update", role: "implementer", plugins: ["review", "draft"] }],
+      WITH_PLUGINS,
+    ).summary;
+    expect(updated.changes[0]?.fields).toContainEqual({
+      key: "plugins",
+      before: [],
+      after: ["review", "draft"],
+    });
+  });
+
+  it("CEO の提案でも plugins を変えられる（オーナーの承認で効く）", () => {
+    const parsed = parseOrgChanges([
+      { type: "role_update", role: "implementer", plugins: ["review"] },
+    ]);
+    if (!parsed.ok) throw new Error(parsed.errors.join("\n"));
+    const r = base(WITH_PLUGINS);
+    expect(
+      checkOrgScope(r.config, parsed.changes, { actor: "ceo", formerMember: () => false }),
+    ).toEqual([]);
+  });
+
+  it("役職 ceo・manager の plugins は変えられない（拒否）", () => {
+    for (const actor of ["owner", "ceo"] as const) {
+      const parsed = parseOrgChanges([
+        { type: "role_update", role: "manager", plugins: ["review"] },
+      ]);
+      if (!parsed.ok) throw new Error(parsed.errors.join("\n"));
+      const r = base(WITH_PLUGINS);
+      expect(
+        checkOrgScope(r.config, parsed.changes, { actor, formerMember: () => false }).join(""),
+      ).toMatch(/変えられ/);
+    }
+  });
+
+  it("plugins の形が違うものは、変更として読まない（拒否）", () => {
+    const parsed = parseOrgChanges([
+      { type: "role_update", role: "implementer", plugins: ["../x"] },
+    ]);
+    expect(parsed.ok).toBe(false);
+  });
+
+  it("plugins.yaml にないプラグインを書いた変更は、検証で通らない（E-001）", () => {
+    const { after } = overlay(
+      [{ type: "role_update", role: "implementer", plugins: ["nothing"] }],
+      WITH_PLUGINS,
+    );
+    expect(after.ok).toBe(false);
+  });
+
+  it("組織図の役職と、選べるものにプラグインが出る", () => {
+    const { config, warnings } = base({
+      ...WITH_PLUGINS,
+      "roles.yaml": (TEXTS["roles.yaml"] ?? "").replace(
+        '    name: "実装担当"\n',
+        '    name: "実装担当"\n    plugins: ["review"]\n',
+      ),
+    });
+    const view = buildOrgView(config, {
+      warnings,
+      skills: [],
+      pendingProposals: 0,
+      now: new Date(),
+    });
+    expect(view.roles.find((r) => r.id === "implementer")?.plugins).toEqual(["review"]);
+    expect(view.catalog.plugins).toEqual([
+      { id: "draft", approved: false },
+      { id: "review", approved: true },
+    ]);
+  });
+});

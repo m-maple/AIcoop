@@ -12,10 +12,15 @@
  * つなげない上流は、その実行では道具を出さずに続ける（ログに警告）。一覧は、その実行のあいだ変えない。
  * 資格の値は、ログ・道具の一覧・エラーの文に出さない（`secrets` を返すので、呼ぶ側の伏せ字に足す）。
  * 監査ログ `gateway.call` は、道具ゲート（server.ts）がすべての呼び出しで書く（5.3.4 の4）。
+ *
+ * 手元で動く MCP サーバー（`npm` の項目。5.3.9、D-216）は `connectStdioTools` でつなぐ。サーバーを箱で動かすのは
+ * 呼ぶ側が渡す `StdioServerStarter`（extensions/mcp-box.ts）で、つないだあと（2〜4）は同じ道を通す。
+ * `connectUpstreamTools` はリモートの上流（`url`）だけ、`connectStdioTools` は手元のものだけを扱う。
  */
-import type { McpServerConfig } from "@aicoop/shared";
+import { isNpmMcpServer, type McpServerConfig, type NpmMcpServerConfig } from "@aicoop/shared";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { Logger } from "pino";
 import type { StateDb } from "../db/open.ts";
@@ -80,10 +85,76 @@ export function upstreamSelection(
 }
 
 export async function connectUpstreamTools(opts: UpstreamOptions): Promise<UpstreamTools> {
+  return collectTools(opts, async (serverId, server, secrets) => {
+    // 手元の MCP サーバーは connectStdioTools でつなぐ
+    if (isNpmMcpServer(server)) return null;
+    let token: string | null = null;
+    if (server.secret !== null) {
+      token = upstreamToken(opts.secretsPath, server.secret);
+      if (token === null) {
+        opts.logger.warn(
+          { server: serverId, secret: server.secret },
+          `上流MCP ${serverId} の資格 ${server.secret}（static_token）が登録されていないので、つなぎません`,
+        );
+        return null;
+      }
+      secrets.push(token);
+    }
+    return {
+      transport: new StreamableHTTPClientTransport(new URL(server.url), {
+        requestInit: {
+          redirect: "error",
+          ...(token !== null && { headers: { authorization: `Bearer ${token}` } }),
+        },
+        redirectPolicy: "same-origin",
+        ...(opts.fetch !== undefined && { fetch: opts.fetch }),
+      }),
+    };
+  });
+}
+
+/** 手元の MCP サーバーを箱で動かして、標準入出力の MCP の Transport を返す（extensions/mcp-box.ts） */
+export interface StdioServerStarter {
+  /**
+   * 動かせなければ null（理由は starter がログに書く）。`close` は箱ごと止める。何度呼んでもよい
+   */
+  start(
+    serverId: string,
+    server: NpmMcpServerConfig,
+  ): Promise<{ readonly transport: Transport; close(): Promise<void> } | null>;
+}
+
+export interface StdioOptions extends Omit<UpstreamOptions, "secretsPath" | "fetch"> {
+  readonly starter: StdioServerStarter;
+}
+
+/** 5.3.9・D-216：役職の tools が指す手元の MCP サーバーを箱で動かし、上流と同じ道で道具を見せる */
+export async function connectStdioTools(opts: StdioOptions): Promise<UpstreamTools> {
+  return collectTools(opts, async (serverId, server) => {
+    if (!isNpmMcpServer(server)) return null;
+    const started = await opts.starter.start(serverId, server);
+    return started === null ? null : { transport: started.transport, close: started.close };
+  });
+}
+
+type Connector = (
+  serverId: string,
+  server: McpServerConfig,
+  secrets: string[],
+) => Promise<{ readonly transport: Transport; close?(): Promise<void> } | null>;
+
+async function collectTools(
+  opts: Pick<
+    UpstreamOptions,
+    "db" | "servers" | "roleTools" | "logger" | "callTimeoutMs" | "listTimeoutMs"
+  >,
+  connect: Connector,
+): Promise<UpstreamTools> {
   const { db, logger } = opts;
   const callTimeout = opts.callTimeoutMs ?? UPSTREAM_CALL_TIMEOUT_MS;
   const listTimeout = opts.listTimeoutMs ?? UPSTREAM_LIST_TIMEOUT_MS;
   const clients: Client[] = [];
+  const closers: Array<() => Promise<void>> = [];
   const tools: GatewayTool[] = [];
   const names: string[] = [];
   const changed: string[] = [];
@@ -95,35 +166,19 @@ export async function connectUpstreamTools(opts: UpstreamOptions): Promise<Upstr
       logger.warn({ server: serverId }, "mcp_servers.yaml にない上流MCPなので、つなぎません");
       continue;
     }
-    let token: string | null = null;
-    if (server.secret !== null) {
-      token = upstreamToken(opts.secretsPath, server.secret);
-      if (token === null) {
-        logger.warn(
-          { server: serverId, secret: server.secret },
-          `上流MCP ${serverId} の資格 ${server.secret}（static_token）が登録されていないので、つなぎません`,
-        );
-        continue;
-      }
-      secrets.push(token);
-    }
+    const connected = await connect(serverId, server, secrets);
+    if (connected === null) continue;
+    if (connected.close !== undefined) closers.push(connected.close);
 
     const client = new Client({ name: "aicoop", version: "0.0.0" });
     let listed: Tool[];
     try {
-      const transport = new StreamableHTTPClientTransport(new URL(server.url), {
-        requestInit: {
-          redirect: "error",
-          ...(token !== null && { headers: { authorization: `Bearer ${token}` } }),
-        },
-        redirectPolicy: "same-origin",
-        ...(opts.fetch !== undefined && { fetch: opts.fetch }),
-      });
-      await client.connect(transport, { timeout: listTimeout });
+      await client.connect(connected.transport, { timeout: listTimeout });
       clients.push(client);
       listed = await listAllTools(client, listTimeout);
     } catch (error) {
       await client.close().catch(() => {});
+      await connected.close?.().catch(() => {});
       logger.warn(
         { server: serverId, err: errorName(error) },
         `上流MCP ${serverId} につなげないので、この実行では、その道具を出しません`,
@@ -163,7 +218,9 @@ export async function connectUpstreamTools(opts: UpstreamOptions): Promise<Upstr
     changed,
     secrets,
     close() {
-      closing ??= Promise.all(clients.map((c) => c.close().catch(() => {}))).then(() => {});
+      closing ??= Promise.all(clients.map((c) => c.close().catch(() => {})))
+        .then(() => Promise.all(closers.map((close) => close().catch(() => {}))))
+        .then(() => {});
       return closing;
     },
   };

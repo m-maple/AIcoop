@@ -11,6 +11,7 @@ import type {
   HostToolsConfig,
   McpServerConfig,
   MemberConfig,
+  PluginConfig,
   RoleConfig,
   TriggerConfig,
 } from "./schema.ts";
@@ -36,6 +37,8 @@ export interface CompanyConfig {
   readonly triggers: readonly TriggerConfig[];
   readonly mcpServers: Readonly<Record<string, McpServerConfig>>;
   readonly hostTools: HostToolsConfig;
+  /** `plugins.yaml`（6.11、D-218） */
+  readonly plugins: Readonly<Record<string, PluginConfig>>;
   /** 組み込みにオーナーの定義を重ねたもの（5.2.3 の1） */
   readonly services: readonly ServiceDefinition[];
   readonly catalog: ServiceCatalog;

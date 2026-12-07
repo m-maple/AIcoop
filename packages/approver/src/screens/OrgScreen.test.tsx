@@ -491,6 +491,23 @@ describe("5.15 の7・D-126〜D-134：部長とトリガーのフォーム", () 
     ]);
   });
 
+  test("D-221：役職のフォームのプラグインのチェックで付け外しする（承認していないものには、渡らないと添える）", async () => {
+    const api = base();
+    api.on("POST /org/changes", ok(CHANGE));
+    renderApp({ api, hash: "#/org" });
+    const table = await screen.findByRole("table");
+    const row = within(table).getByText("実装").closest("tr") as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: "変える…" }));
+    const form = screen.getByRole("region", { name: "役職「実装」を変える" });
+    const plugins = within(form).getByRole("group", { name: /プラグイン/ });
+    fireEvent.click(within(plugins).getByRole("checkbox", { name: /code-review/ }));
+    fireEvent.click(within(form).getByRole("button", { name: "変更を作る" }));
+    await waitFor(() => expect(api.count("POST /org/changes")).toBe(1));
+    expect(api.calls.find((c) => c.path === "/org/changes")?.body).toEqual({
+      changes: [{ type: "role_update", role: "implementer", plugins: ["code-review"] }],
+    });
+  });
+
   test("D-133：要約に image_rebuild があれば、準備の画面へのリンクを出す", async () => {
     const api = base();
     const change: CreateConfigChangeResponse = {

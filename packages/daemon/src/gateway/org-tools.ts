@@ -141,6 +141,12 @@ export function proposeOrgChangeTool(ctx: CeoToolsContext): GatewayTool {
                   "役職に見せる道具（役職だけ）。browser（箱の中のブラウザ。D-225）、generate_image、<上流のID>.<道具名>、<上流のID>.*。ブラウザの通信も資格プロキシで判定されるので、読むには web.read、フォームを送るには web.send（params.host で送り先のホストを名前で絞る。mode: hold を勧める）も allow に要る",
               },
               skills: { type: "array", items: { type: "string" } },
+              plugins: {
+                type: "array",
+                items: { type: "string" },
+                description:
+                  "役職に渡すプラグイン（役職だけ。get_org の plugins で、オーナーが登録・承認したもの。D-221）",
+              },
             },
             required: ["type"],
           },

@@ -17,6 +17,7 @@ process.stdout.write(
       "CLAUDE_CODE_OAUTH_TOKEN",
       "AICOOP_DAEMON_ONLY",
       "BOX_ENV",
+      "EXEC_ONLY",
       "GITHUB_TOKEN",
       "NODE_EXTRA_CA_CERTS",
       "SSL_CERT_FILE",

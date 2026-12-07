@@ -13,6 +13,7 @@ import type {
   hostToolsFileSchema,
   mcpServerSchema,
   memberSchema,
+  pluginSchema,
   roleSchema,
   triggerSchema,
 } from "../config/schema.ts";
@@ -29,6 +30,7 @@ export type MemberInput = z.input<typeof memberSchema>;
 export type TriggerInput = z.input<typeof triggerSchema>;
 export type McpServerInput = z.input<typeof mcpServerSchema>;
 export type HostToolsInput = z.input<typeof hostToolsFileSchema>;
+export type PluginInput = z.input<typeof pluginSchema>;
 
 export const baseGroups: Record<string, GroupInput> = {
   dev: {
@@ -70,6 +72,8 @@ export interface CompanyParts {
   readonly triggers?: TriggerInput[];
   readonly mcpServers?: Record<string, McpServerInput>;
   readonly hostTools?: HostToolsInput["tools"];
+  /** plugins.yaml の plugins（D-218） */
+  readonly plugins?: Record<string, PluginInput>;
   /** home/services/*.yaml（パス → 中身） */
   readonly ownerServices?: Record<string, unknown>;
 }
@@ -112,6 +116,7 @@ export function configInput(
   if (parts.triggers) files["triggers.yaml"] = { triggers: parts.triggers };
   if (parts.mcpServers) files["mcp_servers.yaml"] = { servers: parts.mcpServers };
   if (parts.hostTools) files["host_tools.yaml"] = { tools: parts.hostTools };
+  if (parts.plugins) files["plugins.yaml"] = { plugins: parts.plugins };
   const owner = Object.entries(parts.ownerServices ?? {}).map(([source, content]) => ({
     source,
     builtin: false,

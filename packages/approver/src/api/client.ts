@@ -37,6 +37,8 @@ import type {
   CreateTaskRequest,
   CreateTaskResponse,
   DeleteConversationsResponse,
+  ExtensionChangeRequest,
+  ExtensionsResponse,
   GetConfigFileResponse,
   GetConversationResponse,
   GetHoldResponse,
@@ -49,6 +51,8 @@ import type {
   HostToolActionResponse,
   ImageBuildRequest,
   ImageBuildView,
+  InstallExtensionRequest,
+  InstallExtensionResponse,
   ListAuditResponse,
   ListConfigFilesResponse,
   ListConversationMessagesResponse,
@@ -386,6 +390,12 @@ export function createApiClient(options: ApiClientOptions = {}) {
     listSecrets: () => get<ListSecretsResponse>("/secrets"),
     createSecretChange: (req: CreateSecretChangeRequest) =>
       post<CreateSecretChangeResponse>("/secrets/changes", req),
+    // 5.3.10・D-220：手元の MCP サーバーとプラグイン（入れる・登録・承認・消す）
+    extensions: () => get<ExtensionsResponse>("/extensions"),
+    installExtension: (req: InstallExtensionRequest) =>
+      post<InstallExtensionResponse>("/extensions/install", req),
+    createExtensionChange: (req: ExtensionChangeRequest) =>
+      post<CreateConfigChangeResponse>("/extensions/changes", req),
 
     // ---- 準備の画面（5.14 の3。PC のブラウザだけ） ----
     setup: () => get<SetupResponse>("/setup"),

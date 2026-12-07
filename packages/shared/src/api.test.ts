@@ -50,6 +50,8 @@ describe("5.14 の4の1：設定の画面で扱えるファイルのパス", () 
     "triggers.yaml",
     "mcp_servers.yaml",
     "host_tools.yaml",
+    // D-218
+    "plugins.yaml",
     "services/github.yaml",
     "services/my-crm.yaml",
     "prompts/company.md",

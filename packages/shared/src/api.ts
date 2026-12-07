@@ -17,6 +17,7 @@ export type { ConfigIssue } from "./config-issue.ts";
 
 import type { OrgChangeSummary, OrgProposalView } from "./api-org.ts";
 
+export * from "./api-extensions.ts";
 export * from "./api-org.ts";
 // 部署の背景（5.18、D-196・D-197）。承認アプリも同じ一覧と既定の決まりを使う
 export * from "./backgrounds.ts";
@@ -1379,7 +1380,7 @@ export interface ListToolPinsResponse {
  * 一覧にも出さず、読み書きもしない
  */
 export const CONFIG_FILE_PATH_PATTERN =
-  /^(?:(?:aicoop|groups|roles|members|triggers|mcp_servers|host_tools)\.yaml|services\/[a-z0-9][a-z0-9-]{0,39}\.yaml|prompts\/(?:[A-Za-z0-9][A-Za-z0-9_-]{0,63}\/){0,2}[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.md|skills\/[a-z0-9][a-z0-9-]{0,63}\/(?:[A-Za-z0-9][A-Za-z0-9_-]{0,63}\/){0,2}[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.(?:md|txt|json|yaml|py|sh|js|ts)|host_tools\/comfyui\/presets\/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.json)$/;
+  /^(?:(?:aicoop|groups|roles|members|triggers|mcp_servers|host_tools|plugins)\.yaml|services\/[a-z0-9][a-z0-9-]{0,39}\.yaml|prompts\/(?:[A-Za-z0-9][A-Za-z0-9_-]{0,63}\/){0,2}[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.md|skills\/[a-z0-9][a-z0-9-]{0,63}\/(?:[A-Za-z0-9][A-Za-z0-9_-]{0,63}\/){0,2}[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.(?:md|txt|json|yaml|py|sh|js|ts)|host_tools\/comfyui\/presets\/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.json)$/;
 
 /** 設定の画面で、プリセット（JSON として読めるものだけ保存する。D-151）か */
 export const isPresetConfigPath = (path: string): boolean =>

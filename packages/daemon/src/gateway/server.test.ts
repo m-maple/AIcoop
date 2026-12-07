@@ -130,6 +130,26 @@ describe("5.3.1：道具ゲート（MCP、Streamable HTTP）", () => {
     });
   });
 
+  it("D-216：addTools で足した道具（手元の MCP サーバー）は一覧に出て呼べる。同じ名前・report_result は足せない", async () => {
+    const tool = {
+      name: "gh__echo",
+      description: "返す",
+      inputSchema: { type: "object" as const },
+      call: () => ({ ok: true as const, value: { echoed: true } }),
+    };
+    gateway.addTools([tool]);
+    const client = await connect();
+    const { tools } = await client.listTools();
+    await client.close();
+    expect(tools.map((t) => t.name)).toEqual(["report_result", "gh__echo"]);
+    const echoed = (await call({}, "gh__echo")).content as { text: string }[];
+    expect(JSON.parse(echoed[0]?.text ?? "{}")).toEqual({
+      echoed: true,
+    });
+    expect(() => gateway.addTools([tool])).toThrow(/もうあります/);
+    expect(() => gateway.addTools([{ ...tool, name: "report_result" }])).toThrow(/もうあります/);
+  });
+
   it("一覧にない道具は呼べない（not_allowed）", async () => {
     expect(errorOf(await call({}, "request_access")).error).toBe("not_allowed");
     expect(reports).toEqual([]);

@@ -101,6 +101,8 @@ export interface OrgRoleFields {
   readonly tools?: readonly string[];
   /** `skills/` のフォルダ名 */
   readonly skills?: readonly string[];
+  /** `plugins.yaml` のプラグインの ID（D-221） */
+  readonly plugins?: readonly string[];
   readonly instructions?: string;
 }
 
@@ -363,6 +365,8 @@ export interface OrgRoleView {
   readonly allow: readonly OrgPermissionItem[];
   readonly tools: readonly string[];
   readonly skills: readonly string[];
+  /** 渡すプラグイン（D-218・D-221） */
+  readonly plugins: readonly string[];
   /** ceo・manager（消せない） */
   readonly protected: boolean;
   /** この役職の社員 */
@@ -434,8 +438,10 @@ export interface OrgCatalogView {
   readonly operations: readonly OrgOperationView[];
   /** `skills/` のフォルダ名 */
   readonly skills: readonly string[];
-  /** 上流MCP の ID（`tools` に `<ID>.*` などで書ける） */
+  /** 上流MCP の ID（`tools` に `<ID>.*` などで書ける。手元の MCP サーバーを含む。D-216） */
   readonly upstream: readonly string[];
+  /** `plugins.yaml` のプラグイン（`approved`：`sha256` を書いてあるか。D-221） */
+  readonly plugins: readonly OrgPluginChoice[];
   /** ホストの道具の ID */
   readonly host_tools: readonly string[];
   /**
@@ -448,6 +454,13 @@ export interface OrgCatalogView {
   /** relay.url があるか（なければ github のトリガーは動かない。D-40） */
   readonly relay_configured: boolean;
   readonly github_events: readonly OrgGithubEventView[];
+}
+
+/** 役職の `plugins` に選べるプラグイン（D-221） */
+export interface OrgPluginChoice {
+  readonly id: string;
+  /** 承認した中身（`sha256`）があるか。なければ、役職に書いても渡らない（D-215 の6） */
+  readonly approved: boolean;
 }
 
 /** `GET /org`（組織図とフォームの選択肢。5.15 の1） */

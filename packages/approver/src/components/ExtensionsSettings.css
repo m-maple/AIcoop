@@ -1,0 +1,54 @@
+/*
+ * 5.14 の4の6・D-220：設定の画面の「MCP サーバーとプラグイン」（ExtensionsSettings）。
+ * D-201 に合わせ、一覧は行（.rows・.row）で、面と線を足さない。色・文字は D-191 の変数を使う。
+ */
+
+.ext-settings .ext-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 20px 0 4px;
+}
+
+.ext-settings .ext-head h3 {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.ext-settings .ext-head button,
+.ext-env button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ext-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+}
+
+/* 承認は、その行で決めること。ほかの小さなボタンより少し目立たせる（線は引かない） */
+.row-actions button.button-small.ext-approve {
+  background: var(--hover);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.ext-env {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1.4fr) auto;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+@media (max-width: 640px) {
+  .ext-env {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}

@@ -190,6 +190,7 @@ export const AUDIT_KIND_LABELS: Readonly<Record<string, string>> = {
   "conversation.delete": "会話を消した",
   // 5.18・D-197・D-198
   "background.set": "部署の背景を変えた",
+  "extension.install": "MCP サーバー・プラグインを入れた",
   checkpoint: "古い記録の削除（つながりの印）",
 };
 

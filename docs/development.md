@@ -118,6 +118,12 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
   - [ ] オーナーの WSL（Ubuntu）で、`npx -y playwright@<版> install --with-deps chromium-headless-shell` のあと、srt の部署でブラウザの仕事をさせる。vm の部署は `aicoop image build` で作り直す（BR-10）
   - [ ] サイトへのログイン（クッキー・パスワード）の方法を決める（設計書 17章の案、D-230 の3）
 
+- [x] 手元の MCP サーバーとプラグインを、登録・入れる・承認してから役職の宣言で付け外しする（設計書 5.3.7・5.3.9・5.3.10、6.8・6.11、D-215〜D-223。2026-12-07 のオーナーの要望「webを操作したり、pluginやMCPを使えるようにして欲しい。プロキシで資格を判断するようにすればいけるか？」のうち MCP とプラグイン）：`mcp_servers.yaml` の `npm` の項目（`shared/config/schema.ts`）、`plugins.yaml`、役職の `plugins`、`daemon/extensions/`（中身のハッシュ `tree.ts`・置き場所と確かめ `store.ts`・npm `npm.ts`・git とマーケットプレイス `plugin.ts`・専用の srt の箱 `mcp-box.ts`・標準入出力の Transport `stdio-transport.ts`・道 `service.ts`）、`connectStdioTools`（`gateway/upstream.ts`）、資格プロキシの `allowedHosts`・`via`、`--plugin-dir`、vm の管理設定の `allowManagedHooksOnly`、`Box.spawnStdio`・`BoxSpec.purpose`・`gatewayPort: null`（box-srt・box-gondolin）、`GET /extensions`・`POST /extensions/install`・`POST /extensions/changes`、承認アプリの設定の画面の「MCP サーバーとプラグイン」（`components/ExtensionsSettings.tsx`）と役職のフォームのプラグインのチェック、CEO の `propose_org_change` の `plugins`。受け入れは `daemon/extensions-acceptance.test.ts`・`run/execute-extensions.test.ts`。モックは `dev/mock-extensions.ts`
+  - [ ] 本物の npm で、本物の MCP サーバー（例：`@modelcontextprotocol/server-github`）を入れ、承認し、srt の箱で動かして道具を呼ぶ（EX-19）
+  - [ ] 本物のマーケットプレイス（git）からプラグインを入れ、本物の Claude Code（ログインあり）で `--plugin-dir` のコマンドが使えることと、V-13 を確かめる（D-223）
+  - [ ] OAuth のリモートの上流 MCP（D-222。未決）
+  - [ ] Python（uv）の MCP サーバー（D-216 の6。この版では扱わない）
+
 ### この先（設計書 14章）
 
 - [ ] P3：中継・スマホの端末の登録・プッシュ通知・`github` トリガー・上流MCP・道具の説明文の固定・スキル
@@ -165,7 +171,7 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
   - [x] 設定の画面のスキル・プリセット・ファイルの削除（5.14 の4、D-72・D-151〜D-153）：`CONFIG_FILE_PATH_PATTERN` を広げる（`skills/<スキル>/` のテキストのファイル・`host_tools/comfyui/presets/*.json`）、変更の `{ path, delete: true, base_sha256 }`、要約の `after_sha256: null` と `+++ /dev/null` の差分、`loadConfig` の `removed`、必須のファイルは修理モードでも消せない、プリセットは JSON だけ。画面の「このファイルを消す変更を作る」
   - [x] 9.1 の表の「承認アプリでの同じ操作」がすべてあることを、コマンドの一覧（`cli/src/registry.ts`）から確かめるテスト（5.16 の受け入れ条件、D-155。`cli/src/approver-parity.test.ts`）。D-69・D-70 の行（`logs`・`audit verify`・`pair`・`relay register`・`relay status`）も、マージ済みの画面（#87・#88）を実物どおりに確かめる。9.1 の表で承認アプリの同じ操作が足りないコマンドは見つからなかった
   - [x] 不具合：Claude にログインしていないのに、右の詳細で CEO が「動かせます」と出る（D-154）。会話の相手の一覧と参加者の `runnable` に Claude のログインを入れ、`setup_step: "claude"` で準備の画面へ案内する。モックは `?mock=nologin`
-- [ ] 本物のログインで仕事をさせての確かめ：V-1 の3、V-4 の仕事中のメモリ、V-7、V-8 のプラグイン・フックの禁止
+- [ ] 本物のログインで仕事をさせての確かめ：V-1 の3、V-4 の仕事中のメモリ、V-7、V-8 のプラグイン・フックの禁止、V-13（`--plugin-dir` のプラグイン。D-223）
 
 ## 設計書に記録が必要な決定（未記録）
 
@@ -1114,6 +1120,35 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | RS-9 | まだ確かめていないこと | 本物の daemon・オーナーの Edge・本物のスマホでの見え方。確かめたのは `?mock`・`?mock&phone` を Vite で開いたもの（headless Chrome を DevTools Protocol で 1440×900 と 390×844 にして撮った。scratchpad の `ui-shots2/`） | 本物の資格に触れない作業のため |
 | RS-10 | 部署の背景の欄 | 設定の画面の部署ごとの欄（#99 の `BackgroundPicker.css`）の灰色の面を外し、カーソルを当てたときだけ背景が出る形にした（CSS だけ） | D-201。部品の中身は変えていない |
 
+### 手元の MCP サーバーとプラグイン（D-215〜D-223）
+
+| # | 内容 | いまの実装 | 理由 |
+|---|---|---|---|
+| EX-1 | 決定の番号 | D-215〜D-223 にした（この作業に割り当てられた D-215〜D-224 のうち。D-224 は使っていない） | 同時に進むほかの PR（D-209〜D-214 の Web の操作）と番号を重ねない |
+| EX-2 | npm を動かす環境 | 環境変数は PATH・一時の HOME・空の `npm_config_userconfig`・`npm_config_globalconfig`・一時の `npm_config_cache`・`npm_config_ignore_scripts=true`・`npm_config_update_notifier=false`・`npm_config_registry=https://registry.npmjs.org/`・`npm_config_allow_git`/`allow_remote`/`allow_file`/`allow_directory=none`・`npm_config_git=false` と、git 用の `GIT_SSH_COMMAND=false`・`GIT_ALLOW_PROTOCOL=https`・`GIT_CONFIG_NOSYSTEM=1`・`GIT_CONFIG_GLOBAL=<一時の HOME の空のファイル>`・`GIT_TERMINAL_PROMPT=0` だけ（`SSH_AUTH_SOCK` などは引き継がない）。`--prefix <一時フォルダ> --ignore-scripts --omit=dev --no-audit --no-fund --loglevel=error`。3分で止める。入れたあと、隠しロックファイル（`node_modules/.package-lock.json`）の依存が、どれもレジストリから https で取ったもの（`resolved` がレジストリで始まり `integrity` がある）か、その中に同梱されたもの（`inBundle`）かを確かめ、違えば入れない（D-216 の2） | オーナーの `.npmrc` の資格・ssh の鍵・git の設定・daemon の環境変数を使わない。入れるときにコードを動かさない。git・URL・ファイルの依存を入れない |
+| EX-3 | 入れたものの上限 | npm は 50,000 項目・500 MiB、プラグインは 2000 項目・50 MiB（D-218 の3）。数はファイル・フォルダ・リンクを合わせたもの | npm は依存が多い。プラグインは文章が主 |
+| EX-4 | 動かす bin | パッケージの `package.json` の `bin`。文字なら名前は scope を除いたパッケージ名。パッケージのフォルダの外を指すもの・ふつうのファイルでないものは断る。bin が2つ以上で `bin` を書いていなければ断る | 迷うものは動かさない |
+| EX-5 | 動かすコマンド | この daemon の node（`process.execPath`）で bin のファイルを動かす。box-srt の `spawnStdio` は、daemon の node と、読み取り専用のマウントの中のふつうのファイルだけを受ける（`-e` などは断る） | 箱の中で動くものを決まったものだけにする |
+| EX-6 | サーバーのホーム | `runtime/<run_id>/mcp/<ID>/`（実行の終わりに runtime ごと消える） | 実行をまたいで状態を残さない |
+| EX-7 | 書けない環境変数の名前 | 英大文字で始め、英大文字・数字・`_` で書く（`^[A-Z][A-Z0-9_]{0,63}$`）。`PATH`・`HOME`・`TMPDIR`・`TMP`・`TEMP`・`LANG`・`LANGUAGE`・`SHELL`・`ENV`・`BASH_ENV`・`IFS`・`PWD`・`OLDPWD`・`USER`・`LOGNAME`・CA とプロキシの名前（`RESERVED_MCP_ENV`）と、`LD_`・`DYLD_`・`NODE_`・`NPM_`・`GIT_`・`SSH_`・`OPENSSL_`・`SSL_`・`XDG_`・`LC_`・`AICOOP_`・`CLAUDE_`・`SRT_` で始まるもの（`RESERVED_MCP_ENV_PREFIXES`）は書けない | 箱・Node.js・npm・git・動的リンカー・TLS の動きを変える名前を書かせない（D-217 の5）。書ける名前を決まりで絞る |
+| EX-8 | 監査ログ | サーバーの箱の通信の `proxy.decision` に `via: "mcp:<ID>"` を足す。services にないホストは理由 `not_allowed` | 社員の箱の通信と見分ける |
+| EX-9 | git の取り方 | `git init` → `fetch --depth=1 --no-tags --no-recurse-submodules <url> <commit>` → `checkout --detach FETCH_HEAD` → `rev-parse HEAD` が書いたコミットか。`-c protocol.allow=never -c protocol.https.allow=always -c credential.helper= -c core.hooksPath=/dev/null`、`GIT_CONFIG_GLOBAL=/dev/null`・`GIT_CONFIG_NOSYSTEM=1`・`GIT_TERMINAL_PROMPT=0`・`GIT_LFS_SKIP_SMUDGE=1`・一時の HOME。コミットで取れないホストでは失敗する | 公開のリポジトリだけを、オーナーの資格を使わずに取る |
+| EX-10 | プラグインの部品の数え方 | `commands/`・`agents/`・`output-styles/` の md、`skills/*/SKILL.md`、`bin/` のファイル。動かさない部品は、定義のファイルか `plugin.json` のキーがあるもの。md の前置きは先頭の `---` の中のいちばん上のキー `hooks`・`mcpServers` を見る | 承認する前に、何が入るかをオーナーが読める |
+| EX-11 | 登録し直したとき | 取ってくる元（npm の版・git・コミット・名前）が同じなら `sha256` を残し、違えば外す | 引数・環境変数だけを直すときに、承認し直させない。版を変えたら承認し直す（D-215 の6） |
+| EX-12 | 消す | 最後の項目を消したら `servers: {}`・`plugins: {}` にする。書いて読み直したら（設定の変更の `onApplied`）`extensions/<mcp\|plugins>/<ID>/` を消す。動いている実行のサーバーは、読み込んだものでそのまま動く | `servers:` だけでは null になり、検証で通らない |
+| EX-13 | 入れたものの片付け | 入れるたびに、承認したもの（設定の `sha256`）と入れたばかりのもののほかを消す | 古い中身を残し続けない |
+| EX-14 | 役職のフォームの選択肢 | `GET /org`・`get_org` の `catalog.plugins` は `{ id, approved }`（`sha256` があるか）。承認していないものにも付けられるが、「付けても渡りません」と添える | 先に役職に付けておき、あとで承認する順も許す。渡るかは実行の始めに決まる |
+| EX-15 | MCP サーバーの箱のドライバー | `RunEnvironment.mcpDriver`（既定は `drivers.srt`）。テストは `FakeMcpBoxDriver`（閉じ込めずに子のプロセスで動かす） | 社員の箱のドライバーと分けて差し替えられるように |
+| EX-16 | `allowManagedHooksOnly` | vm の管理設定にだけ書く。srt・CEO の `--settings` には書かない | 管理設定だけのキーで、`--settings` での効き方が分からない。プラグインのフックは渡すものから外してある（D-219 の2） |
+| EX-17 | 承認アプリの欄 | 設定の画面の「MCP サーバーとプラグイン」（`ExtensionsSettings.tsx`。設定の画面には1行で差し込む）。修理モード・スマホ（中継）・道のない daemon（404）では出さない。CSS は `ExtensionsSettings.css`（`styles.css` を触らない） | ほかの作業の `styles.css` の作り直しとぶつけない |
+| EX-18 | 見て確かめたこと | Vite のモック（`?mock`）で、幅 1440×900（設定の画面の欄・承認の確かめの欄・登録のフォーム・組織の画面の役職のフォームのプラグイン）と 390×844（横にはみ出さない）を見た | — |
+| EX-19 | 確かめたこと・まだのこと | WSL2（Ubuntu 26.04）の本物の srt 0.0.83 で、MCP サーバーの箱から道具ゲートに届かない・ほかの作業フォルダと secrets.json を読めない・入れたフォルダに書けない（EROFS）・仮の札が資格プロキシの判定のあとで本物になることを確かめた（`srt.integration.test.ts` の D-216。CI の srt integration でも動く）。本物の npm・本物の git・本物のマーケットプレイス・本物の Claude Code の `--plugin-dir`（V-13）は、まだ確かめていない | 本物の資格・本物の Claude Code に触れない作業のため |
+| EX-20 | プラグインの source のリンク | `.claude-plugin` と、`source` の途中・最後のフォルダを1つずつ lstat し、リンク（Windows の junction を含む）があれば断る。そのうえで `realpath(source)` が `realpath(リポジトリ)` の中にあるかを確かめる。git の手順は合わせて3分（手順ごとに残りの時間だけ待つ） | ホストのファイルを入れない（D-218 の2） |
+| EX-21 | md の前置き | 先頭（BOM・空行を除く）が `---` だけの行なら前置き。閉じは、字下げ・後ろの空白・`...` も閉じとして探し、最初の閉じまでを YAML（`<<` の合わせを広げる）として読む。いちばん上のキーを、大文字・小文字・`-`・`_`・空白を無視して `hooks`・`mcpServers` と比べる。始まりの `---` のあとに文字がある・閉じがない・YAML として読めない・いちばん上が表でないものは断る | 正規表現で探すと、引用符・字下げ・1行の `{}` で通ってしまう（D-219 の3、P-3） |
+| EX-22 | MCP サーバーの出力の上限 | srt の箱（`mcp_server`）の標準出力・標準エラーは、改行までためる途中で 4 MiB を超えたら、ためるのをやめてサーバーを止める。読み手に渡す前にためた出力が 16 MiB を超えても止める。社員の箱（Claude Code）は今までどおり | ためてから確かめると、改行のない出力でメモリを使い切る（D-216 の4） |
+| EX-23 | srt の箱の環境変数 | `BoxSpec.env` と `exec`・`spawnStdio` の環境変数は、箱の中のコマンドの引数（`/usr/bin/env -u NO_PROXY -u no_proxy NAME=VALUE ... <コマンド>`）にだけ書き、箱の外で動く srt のプロセスには渡さない。ドライバーが入れる名前（仮の札・CA・一時フォルダ・プロキシ）は上書きさせない。HOME は srt の既定の書けるフォルダに使うので、srt のプロセスにも渡す | ホストの srt・Node.js の動きを、設定の環境変数で変えさせない（D-216 の7） |
+| EX-24 | web の `*` | MCP サーバーの `services` に web があっても、ほかのサービスの hosts に名前で書いたホスト（`api.github.com` など）には届かない。そのサービスも `services` に書けば届く。ホストは小文字にして比べる | 社員の箱の判定（6.7）と同じにする（D-217 の2） |
+| EX-25 | ハッシュと一覧の覚え | ハッシュはファイルを 1 MiB ずつ非同期で読み、リンクをたどらずに開く（`O_NOFOLLOW`）。調べたあとに大きくなっても上限までしか読まない。一覧の覚えは、項目ごとの相対パス・モード・大きさ・更新時刻・変更時刻（ナノ秒）・ino・リンクの指す先のハッシュ。入れたとき（取ってきたフォルダの覚え）・一覧でハッシュし直したとき・承認で確かめたときに覚える。覚えは daemon のメモリの中だけ。入れたあとは、入れ終えたときの設定から承認したハッシュを読み直して片付ける | 最大 500 MiB を同期で読むと daemon が止まる。一覧を開くたびに全体を読まない。入れているあいだに書かれた承認のフォルダを消さない（D-215 の6） |
 
 ### Web を操作する（ブラウザ。D-225〜D-230）
 

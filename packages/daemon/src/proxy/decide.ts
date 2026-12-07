@@ -100,6 +100,14 @@ export interface ProxyContext {
   readonly ghCli?: GhCli;
   /** 保留にする前に宛先の名前を引く（D-226 の8）。なければホストの DNS */
   readonly lookup?: HostLookup;
+  /**
+   * 手元の MCP サーバーの箱（D-217 の2）：届いてよいホストか（`services` のサービスの hosts。`web` の `*` は、
+   * ほかのサービスの hosts に名前で書いたホストを含まない。6.7）。小文字のホストで呼ぶ。届かないホストは判定に
+   * 渡さずに 403（not_allowed）。社員の箱ではなし
+   */
+  readonly allowHost?: (host: string) => boolean;
+  /** 監査ログに添える、通信の出どころ（手元の MCP サーバーなら `mcp:<ID>`） */
+  readonly via?: string;
 }
 
 export function createProxyHandler(
@@ -148,11 +156,18 @@ export function createProxyHandler(
           decision,
           reason,
           body_bytes: bodyBytes,
+          ...(ctx.via !== undefined && { via: ctx.via }),
         },
       });
 
     if (!ctx.active()) {
       audit("deny", null, "run_not_active", req.bodyBytes);
+      return denyResponse(null, "not_allowed");
+    }
+
+    // D-217 の2：手元の MCP サーバーの箱は、services のホストだけ（判定に渡さない）
+    if (ctx.allowHost !== undefined && !ctx.allowHost(req.host.toLowerCase())) {
+      audit("deny", null, "not_allowed", req.bodyBytes);
       return denyResponse(null, "not_allowed");
     }
 

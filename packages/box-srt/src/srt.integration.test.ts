@@ -544,4 +544,91 @@ describe.skipIf(!ENABLED)("srt の箱（本物の srt）", () => {
     },
     T,
   );
+  it(
+    "D-216・D-217：手元の MCP サーバーの箱は、道具ゲートに届かず、作業フォルダ・daemon.home を読めず、入れたフォルダは読めるが書けない。資格は仮の札で、資格プロキシが判定する",
+    async () => {
+      const installDir = join(aicoop, "extensions", "mcp", "gh", "a".repeat(64));
+      const serverHome = join(aicoop, "runtime", "r_1", "mcp", "gh");
+      mkdirSync(installDir, { recursive: true });
+      mkdirSync(serverHome, { recursive: true });
+      const script = join(installDir, "server.mjs");
+      writeFileSync(script, readFileSync(PROBE));
+      decided.length = 0;
+      const before = upstream.seen.length;
+      const gatewayCalls = seen.length;
+      const box = await createSrtDriver({
+        denyRead: [aicoop, join(root, "owner-home")],
+        tmpParent: join(aicoop, "runtime"),
+        // MCP サーバーの箱では claude を探さない
+        claudeCommand: ["aicoop-no-such-claude"],
+        proxy: {
+          resolve: async (host) => (host === SERVICE ? ["127.0.0.1"] : ["192.0.2.1"]),
+          isBlocked: (ip) => ip !== "127.0.0.1" && isBlockedAddress(ip),
+          upstreamCa: [upstream.caPem],
+        },
+      }).create(
+        spec({
+          purpose: "mcp_server",
+          mounts: [
+            { hostPath: serverHome, guestPath: serverHome, readOnly: false },
+            { hostPath: installDir, guestPath: installDir, readOnly: true },
+          ],
+          env: { HOME: serverHome },
+          network: { ...spec().network, passthroughHosts: [], gatewayPort: null },
+        }),
+      );
+      boxes.push(box);
+      const handle = box.spawnStdio?.([process.execPath, script], {
+        cwd: serverHome,
+        env: {
+          NODE_USE_ENV_PROXY: "1",
+          AICOOP_PROBE: JSON.stringify({
+            fetch: {
+              gateway: `http://127.0.0.1:${gatewayPort}/mcp`,
+              service: {
+                url: `https://${SERVICE}:${upstream.port}/repos/a/b`,
+                // biome-ignore lint/suspicious/noTemplateCurlyInString: 箱の中で置き換える目印
+                headers: { authorization: "Bearer ${GITHUB_TOKEN}" },
+              },
+            },
+            directPort: gatewayPort,
+            write: { serverHome, installDir, work },
+            read: {
+              install: script,
+              otherWork: join(otherWork, "plan.md"),
+              secrets: join(aicoop, "secrets.json"),
+            },
+          }),
+        },
+      });
+      if (handle === undefined) throw new Error("spawnStdio がありません");
+      const lines: ExecLine[] = [];
+      for await (const line of handle) lines.push(line);
+      const line = lines.find((l) => l.stream === "stdout" && l.line.startsWith('{"type":"probe"'));
+      if (line === undefined) throw new Error(`probe の出力がありません：${JSON.stringify(lines)}`);
+      const result = JSON.parse(line.line) as Probe;
+      console.log(
+        `[D-216] fetch=${JSON.stringify(result.fetch)} direct=${result.direct} write=${JSON.stringify(result.write)}`,
+      );
+      // 道具ゲートには届かない（srt の許可リストにも、資格プロキシの素通しにも入れない）
+      expect(result.fetch.gateway?.text).not.toBe("gateway-ok");
+      expect(seen.length).toBe(gatewayCalls);
+      expect(result.direct).not.toBe("connected");
+      // 資格は仮の札で、資格プロキシの判定を通って本物になる
+      expect(result.env.GITHUB_TOKEN).toMatch(/^GONDOLIN_SECRET_[0-9a-f]{48}$/);
+      expect(result.fetch.service).toEqual({ status: 200, text: "upstream-ok" });
+      expect(upstream.seen.slice(before)[0]?.headers.authorization).toBe(`Bearer ${REAL}`);
+      expect(JSON.stringify(result)).not.toContain(REAL);
+      // 書けるのはサーバーのホームだけ
+      expect(result.write.serverHome).toBe("ok");
+      expect(result.write.installDir).not.toBe("ok");
+      expect(existsSync(join(installDir, "aicoop-probe.txt"))).toBe(false);
+      expect(result.write.work).not.toBe("ok");
+      // 入れたフォルダは読めるが、ほかの作業フォルダ・secrets.json は読めない
+      expect(result.read.install).toContain("偽の claude");
+      expect(result.read.otherWork).toMatch(/^E[A-Z]+$/);
+      expect(result.read.secrets).toMatch(/^E[A-Z]+$/);
+    },
+    T,
+  );
 });

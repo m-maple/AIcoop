@@ -6,6 +6,8 @@
  * - `allowedMcpServers` と `allowManagedMcpServersOnly: true`：MCP サーバーは道具ゲートだけ
  * - `enableAllProjectMcpServers: false`：作業フォルダの `.mcp.json` を読み込まない
  * - `disableAllHooks: true`：管理設定に書くと、すべてのフックを止める
+ * - `allowManagedHooksOnly: true`：管理設定のフックのほか（ユーザー・プロジェクト・プラグイン）を読み込まない。
+ *   プラグインのフックは渡すものからも外してある（D-219）。管理設定だけのキーなので、srt・CEO の `--settings` には書かない
  * - `env`：不要な通信（テレメトリ・エラー報告など）を止める（5.2.7 の2）
  * - `permissions.deny: ["WebSearch"]`：WebSearch は Anthropic の側で動き、素通しの通信の中を通るので、
  *   資格プロキシの判定（部署の上限・役職の許可）を通らずに外へ文字列を出せる（T-3）。Web は `web.read` で読む。
@@ -38,6 +40,7 @@ export function managedSettings(browserCommand?: readonly string[]): Record<stri
     allowManagedMcpServersOnly: true,
     enableAllProjectMcpServers: false,
     disableAllHooks: true,
+    allowManagedHooksOnly: true,
     permissions: { deny: ["WebSearch", ...browserDenyEntries(browserCommand)] },
     env: {
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
