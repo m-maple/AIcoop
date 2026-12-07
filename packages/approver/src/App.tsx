@@ -62,6 +62,7 @@ import { OrgProposalScreen, OrgScreen } from "./screens/OrgScreen.tsx";
 import { PairScreen } from "./screens/PairScreen.tsx";
 import { PendingScreen } from "./screens/PendingScreen.tsx";
 import { SecretsScreen } from "./screens/SecretsScreen.tsx";
+import { ForkScreen, NewChatScreen, SessionsScreen } from "./screens/SessionsScreen.tsx";
 import { SettingsScreen } from "./screens/SettingsScreen.tsx";
 import { SetupScreen } from "./screens/SetupScreen.tsx";
 import { StatusScreen } from "./screens/StatusScreen.tsx";
@@ -496,7 +497,13 @@ function RepairNav({ route }: { route: Route }) {
  */
 /** 会話の画面（真ん中を高さいっぱいに使う） */
 function chatRoute(route: Route): boolean {
-  return route.name === "office" || route.name === "chat" || route.name === "talk";
+  return (
+    route.name === "office" ||
+    route.name === "chat" ||
+    route.name === "talk" ||
+    route.name === "new-chat" ||
+    route.name === "fork"
+  );
 }
 
 function SetupGuide() {
@@ -643,7 +650,11 @@ const NAV_ITEMS: ReadonlyArray<{
   { href: "#/host-tools", label: "ホストの道具", match: ["host-tools"] },
   { href: "#/ceo", label: "CEO に頼む", match: ["ceo"] },
   // 5.8 の10の1：狭い PC の画面とスマホにも会話を出す（スマホは一覧と会話の画面だけ。D-162）
-  { href: "#/chat", label: "会話", match: ["chats", "chat", "talk", "office"] },
+  {
+    href: "#/chat",
+    label: "会話",
+    match: ["chats", "chat", "talk", "office", "new-chat", "sessions", "fork"],
+  },
   // 5.15・D-117：組織（PC のブラウザだけ。中継からは 404）
   { href: "#/org", label: "組織", match: ["org", "org-proposal"], pcOnly: true },
   // 5.14 の3・4・5（PC のブラウザだけ）
@@ -752,6 +763,18 @@ function RoutedScreen({ route }: { route: Route }) {
       return <ChatScreen key={route.id} id={route.id} />;
     case "talk":
       return <TalkScreen key={`${route.target.kind}:${route.target.id}`} target={route.target} />;
+    case "new-chat":
+      return <NewChatScreen key={route.member} member={route.member} />;
+    case "sessions":
+      return <SessionsScreen key={route.member} member={route.member} />;
+    case "fork":
+      return (
+        <ForkScreen
+          key={`${route.member}:${route.thread}`}
+          member={route.member}
+          thread={route.thread}
+        />
+      );
     case "setup":
       return <SetupScreen />;
     case "settings":

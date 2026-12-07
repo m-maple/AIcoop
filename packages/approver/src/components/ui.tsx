@@ -81,6 +81,18 @@ export function TimeText({
   );
 }
 
+/** 「3分前」だけの短い時刻（一覧の行に）。日時はカーソルを当てると出る */
+export function AgoText({ iso }: { readonly iso: string }) {
+  const app = useApp();
+  const now = useNow(app.now);
+  const t = parseTime(iso);
+  return (
+    <time dateTime={iso} title={formatDateTime(iso, { now, timeZone: app.timeZone })}>
+      {t === null ? "—" : relativeTime(t, now)}
+    </time>
+  );
+}
+
 /**
  * 期限。文と色だけ（D-200）：1時間を切ったらオレンジの太字、6時間を切ったら濃い文字、期限切れは赤。
  * 時刻はかっこで添える

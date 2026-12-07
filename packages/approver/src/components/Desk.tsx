@@ -7,7 +7,14 @@ import type { ConversationView, DirectoryMemberView, TaskView } from "@aicoop/sh
 import type { ReactNode } from "react";
 import { useBackgrounds } from "../lib/backgrounds.tsx";
 import { useBoard } from "../lib/board-data.tsx";
-import { findGroup, findMember, targetOf, useChatData } from "../lib/chat-data.tsx";
+import {
+  type ChatDataValue,
+  findGroup,
+  findMember,
+  latestConversation,
+  targetOf,
+  useChatData,
+} from "../lib/chat-data.tsx";
 import { useApp } from "../lib/context.tsx";
 import { statusLabel, TASK_STATUS_LABELS } from "../lib/labels.ts";
 import { usePending } from "../lib/pending.tsx";
@@ -15,7 +22,8 @@ import { useResource } from "../lib/resource.ts";
 import { hrefOf, type Route, type TalkTarget } from "../lib/router.ts";
 import { type BackgroundId, sceneOf } from "../lib/scene.ts";
 import { BackgroundPicker } from "./BackgroundPicker.tsx";
-import { Icon, type IconName, RunDot } from "./icons.tsx";
+import { Busy, Icon, type IconName, RunDot, Unread } from "./icons.tsx";
+import { MemberSessions } from "./Sessions.tsx";
 import { SetupHint } from "./SetupHint.tsx";
 import { SafeText } from "./text.tsx";
 import { StatusText, TimeText } from "./ui.tsx";
@@ -41,6 +49,10 @@ const OTHER_ITEMS: ReadonlyArray<{
 export function useCurrentTarget(route: Route): TalkTarget | null {
   const chat = useChatData();
   if (route.name === "talk") return route.target;
+  // 5.8 の11の11：新しいチャット・社員のセッション・分けて話す画面は、その社員
+  if (route.name === "new-chat" || route.name === "sessions" || route.name === "fork") {
+    return { kind: "member", id: route.member };
+  }
   if (route.name === "office") {
     const ceo = chat?.directory.data?.ceo_member_id ?? null;
     return ceo === null ? null : { kind: "member", id: ceo };
@@ -62,32 +74,24 @@ export function useScene(route: Route): BackgroundId {
   return sceneOf(useCurrentTarget(route), chat?.directory.data, assigned);
 }
 
+/** いま真ん中に開いている会話の ID（会話の画面なら道の ID、社長室・相手の画面なら、いちばん新しく話した会話） */
+function currentConversation(
+  route: Route,
+  chat: ChatDataValue | null,
+  target: TalkTarget,
+): string | null {
+  if (route.name === "chat") return route.id;
+  if (route.name !== "talk" && route.name !== "office") return null;
+  const list = chat?.conversations.data?.conversations ?? [];
+  return latestConversation(list, target)?.id ?? null;
+}
+
 function same(a: TalkTarget | null, b: TalkTarget): boolean {
   return a !== null && a.kind === b.kind && a.id === b.id;
 }
 
 function Current({ on }: { on: boolean }) {
   return on ? <span className="sr-only">（開いています）</span> : null;
-}
-
-/** 5.8 の11の8・D-124・D-193：未読の印（墨の小さな点。読み上げには文で） */
-function Unread({ on }: { on: boolean }) {
-  return on ? (
-    <span className="unread" title="未読の発言があります">
-      <span className="unread-dot" aria-hidden="true" />
-      <span className="sr-only">未読があります</span>
-    </span>
-  ) : null;
-}
-
-/** 動いているターンがある（D-193：▶ の代わりに、回る線） */
-function Busy({ on }: { on: boolean }) {
-  return on ? (
-    <span className="busy" title="動いているターンがあります">
-      <Icon name="busy" size={14} />
-      <span className="sr-only">動いています</span>
-    </span>
-  ) : null;
 }
 
 /** サイドバーの1行（線のアイコンか点・名前・右の印） */
@@ -453,6 +457,15 @@ export function DetailsPane({ route }: { route: Route }) {
             )}
           </p>
         </div>
+        {/* 5.8 の11の11の1・D-235：社員のセッション（社員のセッションの画面では、真ん中に出すので出さない） */}
+        {route.name !== "sessions" && (
+          <MemberSessions
+            key={m.member_id}
+            memberId={m.member_id}
+            currentConversation={currentConversation(route, chat, target)}
+            currentThread={route.name === "fork" ? route.thread : null}
+          />
+        )}
         <dl className="meta dt-meta">
           <dt>役職</dt>
           <dd>

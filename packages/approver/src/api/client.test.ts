@@ -86,6 +86,30 @@ describe("API の呼び出し（9.2。承認アプリでの呼び出しはここ
     });
   });
 
+  test("5.17 の14・D-231・D-233：社員の仕事のセッションを読み、仕事のセッションから会話を分ける", async () => {
+    const f = fakeFetch((url) =>
+      url.includes("/fork")
+        ? json(201, { conversation: { id: "v_1" } })
+        : json(200, { member_id: "dev-implementer", sessions: [] }),
+    );
+    const api = createApiClient({ fetch: f.fetch });
+    await api.workSessions("dev-implementer");
+    await api.workSessions("dev-implementer", 5);
+    await api.forkConversation({ member: "dev-implementer", thread: "gmail/18f3a 見積もり" });
+    expect(f.calls.map((c) => c.url)).toEqual([
+      "/api/v1/conversations/work-sessions?member=dev-implementer",
+      "/api/v1/conversations/work-sessions?member=dev-implementer&limit=5",
+      "/api/v1/conversations/fork",
+    ]);
+    expect(f.calls[0]?.init.method).toBe("GET");
+    expect(f.calls[2]?.init.method).toBe("POST");
+    // スレッドは本文で送る（道に入れない）
+    expect(JSON.parse(String(f.calls[2]?.init.body))).toEqual({
+      member: "dev-implementer",
+      thread: "gmail/18f3a 見積もり",
+    });
+  });
+
   test("401 ならログインへ（ログイン・端末の登録の道では呼ばない）", async () => {
     const onUnauthorized = vi.fn();
     const f = fakeFetch(() =>

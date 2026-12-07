@@ -174,3 +174,29 @@ export function RunDot({ runnable }: { readonly runnable: boolean }) {
     </span>
   );
 }
+
+/** 5.8 の11の8・D-124・D-193：未読の印（墨の小さな点。読み上げには文で） */
+export function Unread({ on }: { readonly on: boolean }) {
+  return on ? (
+    <span className="unread" title="未読の発言があります">
+      <span className="unread-dot" aria-hidden="true" />
+      <span className="sr-only">未読があります</span>
+    </span>
+  ) : null;
+}
+
+/** 動いているターン・仕事がある（D-193：▶ の代わりに、回る線） */
+export function Busy({
+  on,
+  title = "動いているターンがあります",
+}: {
+  readonly on: boolean;
+  readonly title?: string;
+}) {
+  return on ? (
+    <span className="busy" title={title}>
+      <Icon name="busy" size={14} />
+      <span className="sr-only">動いています</span>
+    </span>
+  ) : null;
+}

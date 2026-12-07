@@ -254,3 +254,54 @@ describe("D-203：よく使う操作へ直接行く道（設定のファイル�
     }
   });
 });
+
+describe("5.8 の11の11・D-232・D-235：社員のセッション・新しいチャット・分けて話す画面の道", () => {
+  test("新しいチャット（#/chat/new/<社員ID>）・社員のセッション（#/sessions/<社員ID>）", () => {
+    expect(parseRoute("#/chat/new/dev-implementer")).toEqual({
+      name: "new-chat",
+      member: "dev-implementer",
+    });
+    expect(hrefOf({ name: "new-chat", member: "dev-implementer" })).toBe(
+      "#/chat/new/dev-implementer",
+    );
+    expect(parseRoute("#/sessions/dev-implementer")).toEqual({
+      name: "sessions",
+      member: "dev-implementer",
+    });
+    expect(hrefOf({ name: "sessions", member: "ceo" })).toBe("#/sessions/ceo");
+    // 今までの会話の道は変わらない
+    expect(parseRoute("#/chat")).toEqual({ name: "chats" });
+  });
+
+  test("分けて話す画面（#/sessions/<社員ID>/<スレッド>）：スレッドは URL のエスケープを戻して受け取る", () => {
+    expect(parseRoute("#/sessions/dev-implementer/issue-42")).toEqual({
+      name: "fork",
+      member: "dev-implementer",
+      thread: "issue-42",
+    });
+    for (const thread of ["issue-42", "gmail/18f3a 見積もり", "a?b#c%d", "schedule-weekly"]) {
+      const href = hrefOf({ name: "fork", member: "dev-implementer", thread });
+      expect(href.startsWith("#/sessions/dev-implementer/"), thread).toBe(true);
+      expect(parseRoute(href), thread).toEqual({ name: "fork", member: "dev-implementer", thread });
+    }
+  });
+
+  test("拒否：形の違う社員 ID・スレッド（制御文字・見えない書式文字・200文字を超える・壊れたエスケープ）は not-found", () => {
+    for (const bad of [
+      "#/chat/new",
+      "#/chat/new/Dev",
+      `#/chat/new/${"a".repeat(41)}`,
+      "#/chat/new/dev-implementer/x",
+      "#/sessions",
+      "#/sessions/..",
+      "#/sessions/dev%20x",
+      "#/sessions/dev-implementer/%0Aissue",
+      "#/sessions/dev-implementer/a%E2%80%AEb",
+      "#/sessions/dev-implementer/%E0%A4%A",
+      `#/sessions/dev-implementer/${"a".repeat(201)}`,
+      "#/sessions/dev-implementer/issue-42/x",
+    ]) {
+      expect(parseRoute(bad), bad).toMatchObject({ name: "not-found" });
+    }
+  });
+});

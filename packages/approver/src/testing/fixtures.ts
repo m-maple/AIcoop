@@ -18,6 +18,7 @@ import type {
   StatusResponse,
   TaskView,
   UsageView,
+  WorkSessionView,
 } from "@aicoop/shared/api";
 
 /** テストの「今」：2026-11-28 12:00（日本時間） */
@@ -459,6 +460,27 @@ export function conversation(overrides: Partial<ConversationView> = {}): Convers
     unread: false,
     orphaned: false,
     source: null,
+    ...overrides,
+  };
+}
+
+/** 5.17 の14・D-231：社員の仕事のセッション（既定：実装AI の issue-42。終わっていて分けられる） */
+export function workSession(overrides: Partial<WorkSessionView> = {}): WorkSessionView {
+  return {
+    member_id: "dev-implementer",
+    thread: "issue-42",
+    title: "Issue #42 のログイン画面の不具合を直す",
+    created_at: iso(NOW - 3 * HOUR),
+    last_used_at: iso(NOW - 2 * HOUR),
+    last_task: {
+      id: id("t", 42),
+      trigger_kind: "github",
+      status: "done",
+      created_at: iso(NOW - 3 * HOUR),
+    },
+    running: false,
+    forkable: true,
+    reason: null,
     ...overrides,
   };
 }

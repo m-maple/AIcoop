@@ -123,6 +123,9 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
   - [ ] 本物のマーケットプレイス（git）からプラグインを入れ、本物の Claude Code（ログインあり）で `--plugin-dir` のコマンドが使えることと、V-13 を確かめる（D-223）
   - [ ] OAuth のリモートの上流 MCP（D-222。未決）
   - [ ] Python（uv）の MCP サーバー（D-216 の6。この版では扱わない）
+- [x] 社員のセッション：過去のセッションを選ぶ・新しいチャット・仕事のセッションから分けて話す（設計書 5.17 の14・5.8 の10の4・10の6・11の11・5.4.5 の7・7.2・9.2、D-231〜D-235。2026-12-08 のオーナーの要望「社員を選んだ時に、過去のセッションを自由に選べるようにして、新規チャットを送ることで個別に依頼も可能、という形にしたい」）：`GET /conversations/work-sessions`・`POST /conversations/fork`（`api/routes/conversations.ts`。中継からは 404）、仕事のセッションの一覧（`conversations/work-sessions.ts`・`db/sessions.ts` の `listMemberSessions`）、分けた会話（`conversations/service.ts` の `fork`）と state.db の版13（`conversations` の `source_thread`・`source_task_id`・`source_session_id`）、元のセッションの記録があるか（`conversations/session-files.ts` の `hasSessionFile`）、最初のターンの `--resume <元> --fork-session`（`run/claude-command.ts`・`ceo-command.ts`・`srt-command.ts`・`execute.ts`。init の ID が元と同じなら止めて failed、元が見つからなければやり直さずに failed）、会話を消すときに元のセッションを消さない（D-165 を改める）、監査ログ `conversation.create` の `source_thread`・`source_task`、`ConversationView` の `source`。承認アプリは、右の詳細の「セッション」と社員のセッションの画面・分けて話す画面・新しいチャット（`components/Sessions.tsx`・`screens/SessionsScreen.tsx`）、1対1の会話の見出しの「セッション」「新しいチャット」と分けた会話の元の表示（`screens/ConversationScreen.tsx`）、道 `#/sessions/<社員>`・`#/sessions/<社員>/<スレッド>`・`#/chat/new/<社員>`（`lib/router.ts`）、新しいチャットの題（`lib/chat.ts` の `newChatTitle`）。受け入れは `conversations/sessions.test.ts`・`api/routes/work-sessions.test.ts`・`run/execute.test.ts`・`screens/SessionsScreen.test.tsx`。モックは `dev/mock-chat.ts`
+  - [ ] 本物の Claude Code（ログインあり）で、`-p`・stream-json の `--resume <ID> --fork-session` が init に新しいセッション ID を出し、元のセッションのファイルに書き足さないことを確かめる（SS-5）
+  - [ ] オーナーの PC の本物の daemon と本物の Edge で、トリガーの仕事のセッションから分けて話し、元のスレッドの次のトリガーが分けた会話の発言を知らないこと・分けた会話を消しても元のセッションのファイルが残ることを確かめる（SS-9）
 
 ### この先（設計書 14章）
 
@@ -1176,3 +1179,18 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | BR-20 | 判定に使うメソッド（D-227 の5） | `judgedMethod`（`shared`）：`GET`・`HEAD`・`OPTIONS` で、`content-length` が `0` でない（読めない値も）・`transfer-encoding` がある・上書きのヘッダーのどれかがある、なら `POST`。srt の資格プロキシは中継のヘッダーとして `transfer-encoding` を外すが、判定に渡すヘッダーには元の値を残し、外へ送るときも元の `transfer-encoding` で本文を区切る（区切りがないと、Node.js の HTTP の送り手は `GET`・`DELETE` などの本文を区切らずに書くので、外のサービスが次のリクエストとして読む）。vm（Gondolin）は本文のある `GET`・`HEAD` を自分で 400 にし、ほかは本文を `content-length` つきで渡す | 保留の再送の確かめも、保存したヘッダーと本文の長さで同じに判定する |
 | BR-21 | 公開サフィックス（D-227 の3） | `isNamedHostGlob`（`shared`）：形（ラベルの並び）・最後のラベルが数字だけか `0x` で始まるもの（IPv4）を断る・tldts の `getPublicSuffix`（私的な部も含む）で、`*.` を除いた名前そのものが公開サフィックスなら断る。tldts は `7.6.5` に固定（`shared` の dependencies）。承認アプリは形と IP だけ（tldts は gzip で約 50 KB あるので入れない）。公開サフィックスの一覧は tldts の版に入ったもので、上げると変わる | 一覧が古いと、新しい公開サフィックスを通してしまう。上げるのは依存の更新のとき |
 | BR-22 | 作業フォルダの `browser` のリンク（D-228） | `ensureOwnDir`（`run/cleanup.ts`）：作業フォルダから1段ずつ `lstat` し、リンク・ファイルなら作らずに `null`。実行はブラウザなし（プロンプトに理由）で続ける | 消して作り直さない（社員が置いたものを黙って消さない） |
+
+### 社員のセッション（D-231〜D-235）
+
+| # | 内容 | いまの実装 | 理由 |
+|---|---|---|---|
+| SS-1 | 決定の番号 | D-231〜D-235 を使った（この作業に割り当てられた番号） | 同時に進むほかの PR と番号を重ねない |
+| SS-2 | state.db の版 | 版13 で `conversations` に `source_thread`・`source_task_id`・`source_session_id`（どれも NULL 可）を足した。分けていない会話はどれも NULL | 同時に進むほかの PR が版13 を足すと重なる。先にマージされたほうに合わせて番号を付け替える |
+| SS-3 | 仕事のセッションの一覧の作り方 | `listMemberSessions`（その社員の `sessions` の行を、最後に使った順。同じ時刻はスレッドの名前の順）から、会話のスレッド（`chat-` で始まるか、その社員のトリガー `chat` のタスクがある）を除き、`limit` 個まで。行ごとに、最初のタスク（題）・いちばん新しいタスク・動いているタスク・記録のファイルを読む。分けられるかは一覧を返すたびに確かめ直す | 一覧の行は多くても数百。分けられるか（動いている・記録が消えた）は時とともに変わるので、覚えておかない |
+| SS-4 | 元のセッションの記録の探し方 | `hasSessionFile`：社員のホーム・`.claude`・`.claude/projects` がリンクでないフォルダで、その下のフォルダ（リンクでないもの）のどれかに `<セッションID>.jsonl` がふつうのファイル（リンクでない）としてあるか。ID の形（`SESSION_FILE_ID`）が違えば探さない。社員のホームが分からない daemon（`memberHome` がない）では、どれも分けられない | 会話を消すときのファイルの探し方（D-165）と同じ決まりにする。リンクを辿って箱の外のファイルを見ない |
+| SS-5 | `--fork-session` を確かめたこと | WSL の Claude Code 2.1.332 の `claude --help` に `--fork-session`（再開するときに、元の ID を使わずに新しいセッション ID を作る。`--resume` か `--continue` と使う）があり、`-p` だけで使えないとは書いていないことを確かめた（2026-12-08。ログインは使っていない）。本物の Claude Code（ログインあり）で、`-p`・stream-json の init に新しい ID が出るか・元のファイルに書き足さないかは確かめていない。テストは偽の Claude Code（`run/execute.test.ts`）で、渡す引数と、init の ID が元と同じとき・セッションが見つからないときの扱いを見る | 本物のログインで Claude Code を動かさない作業のため。確かめられないので、D-233 の5 の守りを置いた |
+| SS-6 | 分けた会話の最初のターンの見分け方 | 会話のスレッド（`chat-<会話ID>`）のその社員のセッションの行がまだなく、会話が1対1でその社員のもので、`source_session_id` があるとき（`#forkSourceId`）。実行の記録（`runs.session_id`）には、始めるときに元の ID を書かない。ログインの付け直しでやり直すとき（D-89）は、新しいセッションをまだ記録していなければ、もう一度 `--fork-session` で始める | 2回目からは会話のスレッドのセッションの続きになる。会話を消すときに、実行の記録から元のセッションを集めない |
+| SS-7 | `--fork-session` が効かなかったとき | init の ID が元の ID と同じなら、セッションを記録せずにすぐ Claude Code を止め（終わりの理由 `killed`）、ターンを `failed` にして「Claude Code が新しいセッションを作らずに元の仕事のセッションを続けようとしたので、止めました…」と書く。止めるまでに、Claude Code が元のセッションのファイルに今回の発言を書き足しているかもしれない（init より前に書くかは確かめていない） | 元のスレッドの次のトリガーに、オーナーの発言が混ざるのをできるだけ早く止める。書き足しを防ぐには本物で確かめる（SS-5）しかない |
+| SS-8 | 承認アプリの読み方 | 右の詳細の「セッション」は、1対1の会話を今までの会話の一覧（上限 500）から社員で選んで新しい順に5つ、仕事のセッションを `limit=5` で読む。社員のセッションの画面と分けて話す画面は `limit=500` で読む（分けて話す画面は、その中からスレッドを探す）。読むのは `useResource`（ほかの画面と同じ間隔で読み直す）。スマホ（中継）では読まない | 右の詳細は社員を選ぶたびに出るので、読む量を小さくする。分けて話す画面だけのための道（1つを読む）は足さない |
+| SS-9 | 確かめたこと・まだのこと | Vite のモック（`?mock`）で、幅 1280×800（右の詳細のセッション・分けた会話の元の表示・見出しの「セッション」「新しいチャット」・社員のセッションの画面・分けて話す画面と送ったあとの移動・分けられない仕事のセッション・新しいチャット）、800×900（狭い PC の画面）、375×812（スマホ（中継）で直接開いたときの案内）を見た。本物の daemon・本物の Claude Code・本物の Edge で、分けた会話の続き方と、分けた会話を消しても元のファイルが残ることは確かめていない | 本物の資格・本物のログインに触れない作業のため |
+| SS-10 | CLI | 仕事のセッションの一覧と分けるのは、道（`GET /conversations/work-sessions`・`POST /conversations/fork`）と承認アプリだけ。`aicoop chat` にコマンドは足していない | オーナーの要望は画面から選ぶこと。CLI に足すかはオーナーが決める |
