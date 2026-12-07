@@ -286,7 +286,8 @@ function OrgChart({ org, onForm }: { org: OrgResponse; onForm: (f: OrgForm) => v
 
 /** 役職の表の「道具・スキル」の欄：道具・スキルと、外した Claude Code の道具（D-244） */
 function roleToolsText(r: OrgResponse["roles"][number]): string {
-  const off = claudeToolsOff(r.claude_tools);
+  // 古い daemon の応答には claude_tools がない（全部使える）
+  const off = claudeToolsOff(r.claude_tools ?? {});
   const parts = [
     ...r.tools,
     ...r.skills,

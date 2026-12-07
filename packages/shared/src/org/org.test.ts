@@ -1279,4 +1279,103 @@ describe("D-244：役職の claude_tools（オーナーのフォーム・CEO の
     });
     expect(view.roles.find((r) => r.id === "ceo")?.claude_tools).toEqual({});
   });
+
+  /** 役職 implementer に claude_tools を書いた roles.yaml */
+  const withClaudeTools = (lines: string): typeof TEXTS => ({
+    ...TEXTS,
+    "roles.yaml": (TEXTS["roles.yaml"] ?? "").replace(
+      '    name: "実装担当"\n',
+      `    name: "実装担当"\n${lines}`,
+    ),
+  });
+
+  it("D-244：意味の変わらない true は roles.yaml に書かず、要約にも出さない（正規化）", () => {
+    const { summary, writes } = summaryOf([
+      {
+        type: "role_update",
+        role: "implementer",
+        claude_tools: { web_search: true, bash: false, read: true },
+      },
+    ]);
+    expect(parse(writes.get("roles.yaml") ?? "").roles.implementer.claude_tools).toEqual({
+      bash: false,
+    });
+    expect(summary.changes[0]?.fields).toContainEqual({
+      key: "claude_tools",
+      before: {},
+      after: { bash: false },
+    });
+
+    // 全部 true にするだけの変更：roles.yaml に claude_tools の行を足さない
+    const allOn = overlay([
+      { type: "role_update", role: "implementer", claude_tools: { web_search: true } },
+    ]);
+    expect(allOn.writes.get("roles.yaml") ?? TEXTS["roles.yaml"]).not.toContain("claude_tools");
+  });
+
+  it("D-244：手で書いた true と {} は同じ意味なので、要約に前後を出さない", () => {
+    const start = withClaudeTools("    claude_tools: { web_search: true }\n");
+    const { summary } = summaryOf(
+      [{ type: "role_update", role: "implementer", claude_tools: {} }],
+      start,
+    );
+    expect(summary.changes[0]?.fields.map((f) => f.key)).not.toContain("claude_tools");
+  });
+
+  it("D-244：{} に戻すと、claude_tools の行ごと消す（ブロックの形も1行の形も）。ほかの行は変えない", () => {
+    for (const lines of [
+      "    claude_tools: { web_search: false }\n",
+      "    claude_tools:\n      web_search: false\n      bash: false\n",
+    ]) {
+      const start = withClaudeTools(lines);
+      const { writes, after } = overlay(
+        [{ type: "role_update", role: "implementer", claude_tools: {} }],
+        start,
+      );
+      expect(after.ok).toBe(true);
+      const roles = writes.get("roles.yaml") ?? "";
+      expect(roles).not.toContain("claude_tools");
+      expect(roles).toBe(TEXTS["roles.yaml"]);
+    }
+  });
+
+  it("組織図の役職の claude_tools は、true を落とした形で出す", () => {
+    const { config, warnings } = base(
+      withClaudeTools("    claude_tools: { web_search: true, bash: false }\n"),
+    );
+    const view = buildOrgView(config, {
+      warnings,
+      skills: [],
+      pendingProposals: 0,
+      now: new Date(),
+    });
+    expect(view.roles.find((r) => r.id === "implementer")?.claude_tools).toEqual({
+      bash: false,
+    });
+  });
+
+  it("W-004（D-241 の6）：read だけを外す変更は、要約の新しい警告に出る", () => {
+    const { summary } = summaryOf([
+      { type: "role_update", role: "implementer", claude_tools: { read: false } },
+    ]);
+    expect(summary.new_warnings.map((w) => w.code)).toContain("W-004");
+  });
+
+  it("W-004（D-241 の6）：組織図では、その役職の社員の警告に出す（ほかの役職の社員には出さない）", () => {
+    const { config, warnings } = base(withClaudeTools("    claude_tools: { read: false }\n"));
+    expect(warnings.map((w) => w.code)).toContain("W-004");
+    const view = buildOrgView(config, {
+      warnings,
+      skills: [],
+      pendingProposals: 0,
+      now: new Date(),
+    });
+    const codes = (role: string) =>
+      view.members.filter((m) => m.role === role).flatMap((m) => m.warnings.map((w) => w.code));
+    expect(view.members.some((m) => m.role === "implementer")).toBe(true);
+    for (const m of view.members.filter((x) => x.role === "implementer")) {
+      expect(m.warnings.map((w) => w.code)).toContain("W-004");
+    }
+    expect(codes("ceo")).not.toContain("W-004");
+  });
 });

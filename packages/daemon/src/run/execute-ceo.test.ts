@@ -107,6 +107,8 @@ describe("5.11 の2・D-243：CEO の Web 検索（役職 ceo の claude_tools �
       "mcp__aicoop__*",
       "--disallowedTools",
     ]);
+    // D-243 の5：組み込みの道具を1つも出さない
+    expect(cmd[cmd.indexOf("--tools") + 1]).toBe("");
     const s = settings as unknown as { permissions: { allow: string[]; deny: string[] } };
     expect(s.permissions.deny).toContain("WebSearch");
     expect(s.permissions.allow).toEqual(["mcp__aicoop__*"]);
@@ -168,6 +170,8 @@ describe("5.11 の2：CEO（box: none）をホストで動かす", () => {
       "mcp__aicoop__*",
       "WebSearch",
     ]);
+    // D-243 の5：組み込みの道具は WebSearch だけ（許可の要らない SendMessage・ToolSearch なども出さない）
+    expect(at("--tools")).toBe("WebSearch");
     const port = listRunsForTask(t.db, task.id)[0]?.gatewayPort;
     expect(seen).toMatchObject({
       mcp: { mcpServers: { aicoop: { url: `http://127.0.0.1:${port}/mcp` } } },

@@ -61,6 +61,8 @@ function Alerts({ alerts }: { readonly alerts: readonly string[] }) {
 }
 
 function ChangeItem({ item }: { readonly item: OrgChangeSummaryItem }) {
+  // D-243：役職 ceo の Claude Code の道具は Web 検索だけなので、その可否で書く
+  const opts = { ceo: item.target_kind === "role" && item.target === "ceo" };
   return (
     <li className="org-change">
       <p className="org-change-title">
@@ -82,17 +84,17 @@ function ChangeItem({ item }: { readonly item: OrgChangeSummaryItem }) {
               <tr key={f.key}>
                 <th scope="row">{fieldLabel(f.key)}</th>
                 <td>
-                  <SafeText text={fieldValueText(f.key, f.before)} />
+                  <SafeText text={fieldValueText(f.key, f.before, opts)} />
                 </td>
                 <td>
                   {weakensField(f) ? (
                     <strong>
                       <RiskText>
-                        <SafeText text={fieldValueText(f.key, f.after)} />
+                        <SafeText text={fieldValueText(f.key, f.after, opts)} />
                       </RiskText>
                     </strong>
                   ) : (
-                    <SafeText text={fieldValueText(f.key, f.after)} />
+                    <SafeText text={fieldValueText(f.key, f.after, opts)} />
                   )}
                 </td>
               </tr>

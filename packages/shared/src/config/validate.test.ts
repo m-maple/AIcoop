@@ -1056,6 +1056,33 @@ describe("6.10 設定の検証", () => {
         }
       }
     });
+
+    it("W-004（6.4・D-241 の6）：read を外して edit を外していなければ警告（Read の禁止が Edit・Write も止めるおそれ）", () => {
+      for (const claude_tools of [{ read: false }, { read: false, edit: true }]) {
+        const roles = {
+          ...baseRoles,
+          researcher: { name: "調査担当", allow: [{ op: "web.read" }], claude_tools },
+        };
+        const [issue] = expectWarning(check({ roles }), "W-004");
+        expect(issue?.path).toBe("roles.researcher.claude_tools.edit");
+        expect(issue?.message).toContain("edit: false");
+      }
+    });
+
+    it("W-004 の拒否側：read と edit の両方を外す・read を外さない・edit だけ外すなら警告しない", () => {
+      for (const claude_tools of [
+        { read: false, edit: false },
+        { edit: false },
+        { read: true, edit: true },
+        {},
+      ]) {
+        const roles = {
+          ...baseRoles,
+          researcher: { name: "調査担当", allow: [{ op: "web.read" }], claude_tools },
+        };
+        expect(codes(check({ roles }))).not.toContain("W-004");
+      }
+    });
   });
 
   describe("E-013：値の誤り（ファイルをまたぐもの）", () => {

@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest";
 import { orgProposal } from "../testing/fixtures.ts";
 import {
   changeTitle,
+  claudeToolsFormOff,
   draftOf,
   draftParamNames,
   effectiveParamsText,
@@ -18,6 +19,7 @@ import {
   proposalApprovalSummary,
   proposalStatusAt,
   splitGlobs,
+  toggleClaudeTool,
   valueText,
 } from "./org.ts";
 
@@ -293,5 +295,49 @@ describe("D-244 の4：役職の claude_tools（Claude Code の道具）の前�
     expect(fieldValueText("claude_tools", { nope: false })).toContain("nope");
     expect(fieldValueText("claude_tools", { web_search: "no" })).toContain("web_search");
     expect(fieldValueText("claude_tools", ["web_search"])).toBe("web_search");
+  });
+});
+
+describe("D-243・D-244 の4：役職 ceo の claude_tools の前後の書き方", () => {
+  test("CEO は Web 検索だけなので、「Web 検索を使える／使えない」と書く（{} も「使える」）", () => {
+    const ceo = { ceo: true };
+    expect(fieldValueText("claude_tools", {}, ceo)).toBe("Web 検索を使える");
+    expect(fieldValueText("claude_tools", { web_search: true }, ceo)).toBe("Web 検索を使える");
+    expect(fieldValueText("claude_tools", { web_search: false }, ceo)).toBe("Web 検索を使えない");
+    // CEO に効かないまとまりは、書いてあっても Web 検索の可否だけを出す
+    expect(fieldValueText("claude_tools", { bash: true }, ceo)).toBe("Web 検索を使える");
+    expect(fieldValueText("claude_tools", null, ceo)).toBe("なし");
+    // ほかの役職は今までどおり
+    expect(fieldValueText("claude_tools", {}, { ceo: false })).toBe("すべて使える");
+  });
+
+  test("拒否：CEO でも、知らないまとまり・真偽値でない値は書いたまま見せる", () => {
+    expect(fieldValueText("claude_tools", { nope: false }, { ceo: true })).toContain("nope");
+  });
+});
+
+describe("D-241 の6：read を外すと edit も外す（フォームの道具の欄）", () => {
+  test("read を外すと edit も外れる。read を戻しても edit は外れたまま", () => {
+    expect(toggleClaudeTool([], "read", false)).toEqual(["read", "edit"]);
+    expect(toggleClaudeTool(["read", "edit"], "read", true)).toEqual(["edit"]);
+    // まとまりの順に並べる
+    expect(toggleClaudeTool(["agent"], "read", false)).toEqual(["read", "edit", "agent"]);
+  });
+
+  test("拒否：read が外れているあいだは、edit だけをオンにできない", () => {
+    expect(toggleClaudeTool(["read", "edit"], "edit", true)).toEqual(["read", "edit"]);
+    // read がオンなら、edit は自由に付け外しできる
+    expect(toggleClaudeTool(["edit"], "edit", true)).toEqual([]);
+    expect(toggleClaudeTool([], "edit", false)).toEqual(["edit"]);
+  });
+
+  test("フォームを開くとき、read: false だけを書いた役職は edit も外れた形にする（W-004）", () => {
+    expect(claudeToolsFormOff({ read: false })).toEqual(["read", "edit"]);
+    expect(claudeToolsFormOff({ read: false, edit: true })).toEqual(["read", "edit"]);
+    expect(claudeToolsFormOff({ web_search: false })).toEqual(["web_search"]);
+    expect(claudeToolsFormOff({})).toEqual([]);
+    // 古い daemon の応答（claude_tools がない）・読めない値は、全部オンの形で開く
+    expect(claudeToolsFormOff(undefined)).toEqual([]);
+    expect(claudeToolsFormOff({ nope: false })).toEqual([]);
   });
 });

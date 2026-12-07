@@ -295,7 +295,7 @@ export interface OrgChangeSummary {
   readonly changes: readonly OrgChangeSummaryItem[];
   /** 影響を受ける社員ごとの有効な許可の前後（増える操作がある社員を先に） */
   readonly permissions: readonly OrgPermissionDelta[];
-  /** 変更で新しく出る警告（W-001〜W-003） */
+  /** 変更で新しく出る警告（W-001〜W-004） */
   readonly new_warnings: readonly ConfigIssue[];
   /** 箱のイメージを作り直す部署（`vm` の `packages` か箱が変わった。なければ書かない。D-133） */
   readonly image_rebuild?: readonly string[];
@@ -396,7 +396,7 @@ export interface OrgMemberView {
   readonly owner_can_change: boolean;
   /** 有効な許可（5.2.4 の E(m)。人間の社員は空） */
   readonly permissions: readonly OrgEffectivePermissionView[];
-  /** この社員にかかわる警告（W-001〜W-003） */
+  /** この社員にかかわる警告（W-001〜W-004） */
   readonly warnings: readonly ConfigIssue[];
 }
 

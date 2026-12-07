@@ -449,10 +449,10 @@ function browserRules(browser: BrowserPromptInfo): string[] {
 
 /**
  * Web 検索の注意（D-242・D-243）。`viaProxy` は、ほかの通信が資格プロキシを通る箱の中の社員だけ
- * （CEO には資格プロキシがない）
+ * （CEO には資格プロキシがない）。検索の言葉は、実行の記録（stream-json）には残る
  */
 function webSearchText(viaProxy: boolean): string {
-  return `Web 検索（\`WebSearch\`）が使えます。検索の言葉は Anthropic の側から検索に送られ、${viaProxy ? "資格プロキシを通らず、" : ""}AIcoop の記録にも残りません。社内のデータ・資格・個人の情報を、検索の言葉に入れないでください。`;
+  return `Web 検索（\`WebSearch\`）が使えます。検索の言葉は Anthropic の側から検索に送られ、${viaProxy ? "資格プロキシの判定と監査ログ" : "監査ログ"}を通りません（検索の言葉は実行の記録には残ります）。社内のデータ・資格・個人の情報を、検索の言葉に入れないでください。`;
 }
 
 /** 5.4.3 の2・D-241・D-242：「Claude Code の道具」の節（箱の中の社員） */

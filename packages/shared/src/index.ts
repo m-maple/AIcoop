@@ -68,6 +68,8 @@ export {
   disabledClaudeToolNames,
   isClaudeToolGroupEnabled,
   isClaudeToolName,
+  normalizeClaudeTools,
+  readWithoutEditConflict,
 } from "./claude-tools.ts";
 export * from "./config/index.ts";
 export { type ConfigIssue, isError, type ParseResult } from "./config-issue.ts";

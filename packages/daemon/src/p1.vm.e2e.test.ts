@@ -44,9 +44,10 @@ import {
   auditTrail,
   createE2eCompany,
   E2E_CRON_TRIGGER,
+  E2E_LIMITED_CLAUDE_TOOLS,
+  E2E_LIMITED_MEMBER,
   E2E_ORG,
   E2E_OTHER_OWNER,
-  E2E_RESEARCHER_CLAUDE_TOOLS,
   type E2eSecrets,
   e2eApi,
   findLeaks,
@@ -246,8 +247,10 @@ describe.skipIf(!ENABLED)(
     let cancelled: GetTaskResponse;
     let cancelResponse: { status: number; wasActive: boolean };
     let timedOut: GetTaskResponse;
-    /** 本物の Claude Code（無効なトークン）で動かしたタスク */
+    /** 本物の Claude Code（無効なトークン）で動かしたタスク（claude_tools を書かない役職 researcher） */
     let realClaude: GetTaskResponse;
+    /** 同じく、Claude Code の道具を絞った役職（Web 検索・サブエージェントを外す。D-241）で動かしたタスク */
+    let realClaudeLimited: GetTaskResponse;
     let db: StateDb | undefined;
     let audit: AuditRow[] = [];
 
@@ -413,6 +416,26 @@ describe.skipIf(!ENABLED)(
         `[5.3.1] 本物の Claude Code（無効なトークン）のタスク：${realClaude.task.status}（${realClaude.task.error ?? ""}）`,
       );
 
+      // D-241・V-8：Claude Code の道具を絞った役職の社員でも、本物の Claude Code を動かす（同じイメージ）
+      const limitedTask = await api({
+        method: "POST",
+        path: "/tasks",
+        body: {
+          member: E2E_LIMITED_MEMBER,
+          purpose: "業界のニュースを調べてまとめる",
+          done_when: "report_result で報告した",
+        },
+      });
+      expect(limitedTask.status).toBe(201);
+      realClaudeLimited = await waitForTaskEnd(api, limitedTask.json.task.id, RUN_TIMEOUT_MS);
+      for (const run of realClaudeLimited.runs) {
+        runDirLeft[run.id] = existsSync(paths.runDir(run.id));
+        qemuAfter[run.id] = await qemuLeftAfterRun();
+      }
+      console.log(
+        `[D-241] 道具を絞った役職の本物の Claude Code のタスク：${realClaudeLimited.task.status}`,
+      );
+
       expect((await api({ method: "POST", path: "/shutdown" })).status).toBe(200);
       await daemon.stopped;
       db = openStateDb(paths.stateDb);
@@ -440,12 +463,13 @@ describe.skipIf(!ENABLED)(
         console.log(`[診断] cron: ${JSON.stringify(cron)}`);
         dumpLogs(paths);
       }
-      // 開発部（偽の claude）の手動・cron・取り消し・時間切れの4つと、営業部（本物の Claude Code）の1つ
+      // 開発部（偽の claude）の手動・cron・取り消し・時間切れの4つと、営業部（本物の Claude Code）の2つ
       expect(recorded.boxes.map((b) => b.spec.groupId)).toEqual([
         "dev",
         "dev",
         "dev",
         "dev",
+        "sales",
         "sales",
       ]);
       expect(manual.task.status).toBe("done");
@@ -678,11 +702,12 @@ describe.skipIf(!ENABLED)(
 
     it("11.5：logs/ の下のどのファイルにも、本物の資格（と仮の札）が出ていない。箱の中から出力されたものは伏せ字になる", () => {
       const files = listFilesRecursive(paths.logsDir);
-      const runLogs = [manual, cron, cancelled, timedOut, realClaude]
+      const runLogs = [manual, cron, cancelled, timedOut, realClaude, realClaudeLimited]
         .flatMap((t) => t.runs)
         .map((r) => paths.runLog(r.id));
       // 失敗の理由（tasks.error）にも出ていない
       expect(JSON.stringify(realClaude.task)).not.toContain(secrets.anthropic);
+      expect(JSON.stringify(realClaudeLimited.task)).not.toContain(secrets.anthropic);
       expect(files).toEqual(expect.arrayContaining(runLogs));
       const placeholders = [manualBox, cronBox].map(
         (box) => /^GITHUB_TOKEN=(.*)$/m.exec(box.read("env"))?.[1] ?? "",
@@ -783,13 +808,10 @@ describe.skipIf(!ENABLED)(
         "mcp__aicoop__report_result",
         "mcp__aicoop__request_access",
       ]);
-      // D-241・V-8：役職 researcher の claude_tools で外した道具（WebSearch・Agent など）は、道具の一覧に出ない
-      // （--disallowedTools と管理設定の permissions.deny）。外していない道具（Bash）は残る
-      for (const name of disabledClaudeToolNames(E2E_RESEARCHER_CLAUDE_TOOLS)) {
-        expect(tools).not.toContain(name);
-      }
+      // D-241・D-244・V-8：claude_tools を書かない役職（既定で全部オン）では、Web 検索（WebSearch）も道具の一覧に出る
+      expect(tools).toContain("WebSearch");
       expect(tools).toContain("Bash");
-      console.log(`[V-8] 本物の Claude Code の道具：${tools.join(", ")}`);
+      console.log(`[V-8] 本物の Claude Code の道具（既定の役職）：${tools.join(", ")}`);
       // ログインできずに終わるので、報告はない
       expect(realClaude.task.status).toBe("failed");
       expect(realClaude.task.result_summary).toBeNull();
@@ -804,6 +826,39 @@ describe.skipIf(!ENABLED)(
       );
       expect(recorded.boxes[4]?.destroyed).toBe(1);
       expect(qemuAfter[run?.id as string]).toEqual([]);
+    });
+
+    it("D-241・V-8：役職の claude_tools で外した道具（WebSearch・Agent など）は、本物の Claude Code の道具の一覧に出ない。外していない道具（Bash）は残る", () => {
+      const run = realClaudeLimited.runs[0];
+      const init = readFileSync(paths.runLog(run?.id as string), "utf8")
+        .split("\n")
+        .filter((l) => l !== "")
+        .map((l) => {
+          try {
+            return JSON.parse(l) as Record<string, unknown>;
+          } catch {
+            return null;
+          }
+        })
+        .find((e) => e?.type === "system" && e.subtype === "init");
+      expect(init).toBeDefined();
+      const tools = Array.isArray(init?.tools) ? (init.tools as string[]) : [];
+      // --disallowedTools と管理設定の permissions.deny
+      for (const name of disabledClaudeToolNames(E2E_LIMITED_CLAUDE_TOOLS)) {
+        expect(tools).not.toContain(name);
+      }
+      expect(tools).toContain("Bash");
+      // MCP の道具（道具ゲート）は、道具を絞っても変わらない
+      expect(tools.filter((t) => t.startsWith("mcp__")).sort()).toEqual([
+        "mcp__aicoop__list_my_holds",
+        "mcp__aicoop__report_result",
+        "mcp__aicoop__request_access",
+      ]);
+      console.log(`[V-8] 本物の Claude Code の道具（道具を絞った役職）：${tools.join(", ")}`);
+      expect(realClaudeLimited.task.status).toBe("failed");
+      expect(recorded.boxes[5]?.destroyed).toBe(1);
+      expect(qemuAfter[run?.id as string]).toEqual([]);
+      expect(runDirLeft[run?.id as string]).toBe(false);
     });
 
     it("11.2：vm の箱を起こし始めてから、claude を起動するまでの時間を測る（目標 10 秒以内）", () => {

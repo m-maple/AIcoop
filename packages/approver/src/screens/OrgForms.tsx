@@ -24,7 +24,7 @@ import { Icon } from "../components/icons.tsx";
 import { SafeText } from "../components/text.tsx";
 import { RiskText } from "../components/ui.tsx";
 import {
-  claudeToolsOff,
+  claudeToolsFormOff,
   draftOf,
   draftUnrestricted,
   HOST_PARAM,
@@ -35,6 +35,7 @@ import {
   type PermissionDraft,
   permissionItems,
   TAG_LABELS,
+  toggleClaudeTool,
   UNRESTRICTED_TEXT,
 } from "../lib/org.ts";
 
@@ -804,8 +805,8 @@ export function RoleForm({
   const [skills, setSkills] = useState<string[]>([...(r?.skills ?? [])]);
   // D-221：プラグイン（plugins.yaml）
   const [plugins, setPlugins] = useState<string[]>([...(r?.plugins ?? [])]);
-  // D-241・D-244：外した Claude Code の道具のまとまり（まとまりの順）
-  const offBefore = claudeToolsOff(r?.claude_tools ?? {}) ?? [];
+  // D-241・D-244：外した Claude Code の道具のまとまり（まとまりの順）。read を外していれば edit も外した形（D-241 の6）
+  const offBefore = claudeToolsFormOff(r?.claude_tools);
   const [claudeOff, setClaudeOff] = useState<ClaudeToolGroup[]>(offBefore);
   const [problems, setProblems] = useState<string[]>([]);
   // D-230：MCP サーバーの道具（画像を作る道具と、上流・手元の MCP サーバーの道具）
@@ -1053,6 +1054,8 @@ function ClaudeToolsField({
   readonly onChange: (off: ClaudeToolGroup[]) => void;
 }) {
   const fixed = (g: ClaudeToolGroup) => ceo && !CEO_CLAUDE_TOOL_GROUPS.includes(g);
+  // D-241 の6：read を外すと edit も使えない（Read の禁止が Edit・Write も止める）。書くだけはオンにできない
+  const editLocked = (g: ClaudeToolGroup) => !ceo && g === "edit" && off.includes("read");
   // 6.4：ファイルの道具を外しても、コマンドが使えればファイルに触れる
   const fileNote = !ceo && !off.includes("bash") && (off.includes("read") || off.includes("edit"));
   return (
@@ -1063,23 +1066,28 @@ function ClaudeToolsField({
           <input
             type="checkbox"
             checked={!fixed(g) && !off.includes(g)}
-            disabled={fixed(g)}
-            onChange={(e) =>
-              onChange(
-                CLAUDE_TOOL_GROUPS.filter((x) => (x === g ? !e.target.checked : off.includes(x))),
-              )
-            }
+            disabled={fixed(g) || editLocked(g)}
+            onChange={(e) => onChange(toggleClaudeTool(off, g, e.target.checked))}
           />
           <span>{CLAUDE_TOOL_LABELS[g]}</span>
           <code>{g}</code>
           {fixed(g) && <span className="muted small">（CEO はいつも使えません）</span>}
+          {editLocked(g) && (
+            <span className="muted small">（読む道具を外すと、書く道具も使えません）</span>
+          )}
         </label>
       ))}
-      <p className="muted small">
-        外した道具は、この役職の社員には使えません。Web 検索は Anthropic
-        の側で動き、検索の言葉は資格プロキシを通らずに外へ出ます（AIcoop
-        の記録にも残りません）。社内のデータを扱う役職では、外すことも考えてください（10.2）。
-      </p>
+      {ceo ? (
+        <p className="muted small">
+          外した道具は、CEO には使えません。Web 検索は Anthropic
+          の側で動き、検索の言葉は監査ログを通りません（検索の言葉は実行の記録には残ります）。社内のデータを検索の言葉に入れさせたくないなら、外すことも考えてください（10.2）。
+        </p>
+      ) : (
+        <p className="muted small">
+          外した道具は、この役職の社員には使えません。Web 検索は Anthropic
+          の側で動き、検索の言葉は資格プロキシの判定と監査ログを通りません（検索の言葉は実行の記録には残ります）。社内のデータを扱う役職では、外すことも考えてください（10.2）。
+        </p>
+      )}
       {fileNote && (
         <p className="muted small">
           ファイルの道具を外しても、コマンドを動かす道具が使えれば、コマンドでファイルを読み書きできます。ファイルに触らせたくないなら、コマンドを動かす道具も外してください。

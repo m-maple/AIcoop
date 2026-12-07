@@ -100,6 +100,28 @@ describe("5.11 の2：CEO の Claude Code の起動のしかた", () => {
     expect(allowed(argv)).toEqual(["mcp__aicoop__*", "WebSearch"]);
   });
 
+  it("D-243 の5：--tools で、組み込みの道具を WebSearch だけに絞る（許す並び。許可の要らない道具も -p で出さない）", () => {
+    for (const claudeTools of [{}, { web_search: true }]) {
+      const argv = ceoClaudeArgv({ ...input, claudeTools });
+      const at = argv.indexOf("--tools");
+      expect(at).toBeGreaterThan(0);
+      expect(argv[at + 1]).toBe("WebSearch");
+      // 値は1つだけ（次はオプション。ほかの引数を道具の名前として読ませない）
+      expect(argv[at + 2]?.startsWith("--")).toBe(true);
+    }
+  });
+
+  it('拒否（D-243 の5）：web_search: false なら --tools ""（組み込みの道具を1つも出さない）。CEO に bash などを true と書いても --tools には入らない', () => {
+    const off = ceoClaudeArgv({ ...input, claudeTools: { web_search: false } });
+    expect(off[off.indexOf("--tools") + 1]).toBe("");
+    const on = { bash: true, read: true, edit: true, agent: true, web_fetch: true };
+    const argv = ceoClaudeArgv({ ...input, claudeTools: on });
+    expect(argv[argv.indexOf("--tools") + 1]).toBe("WebSearch");
+    // 禁止の並びは二重の守りとして残す
+    for (const tool of ALWAYS_DENIED) expect(disallowed(off)).toContain(tool);
+    expect(argv.filter((a) => a === "--tools")).toHaveLength(1);
+  });
+
   it("5.4.5：セッションがあれば --resume を付ける", () => {
     const argv = ceoClaudeArgv({ ...input, resume: "sess-1" });
     expect(argv.slice(-2)).toEqual(["--resume", "sess-1"]);

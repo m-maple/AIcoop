@@ -6,7 +6,7 @@
  * 3. ファイルどうしの参照と、6.10 のエラー・警告
  */
 import { isAbsolute } from "node:path";
-import { CEO_CLAUDE_TOOL_GROUPS } from "../claude-tools.ts";
+import { CEO_CLAUDE_TOOL_GROUPS, readWithoutEditConflict } from "../claude-tools.ts";
 import type { ConfigIssue } from "../config-issue.ts";
 import { effectivePermissions, type PermissionItem } from "../permission.ts";
 import {
@@ -539,6 +539,14 @@ class Checker {
             `役職 ceo（箱のない CEO）の claude_tools に書けるのは ${CEO_CLAUDE_TOOL_GROUPS.join("・")} だけです。CEO はオーナーの PC で動くので、${group} の道具はいつも使えません。${group} を消してください（5.11 の2、D-243）`,
           );
         }
+      } else if (readWithoutEditConflict(role.claude_tools)) {
+        // W-004（D-241 の6）：Read の禁止は同じパスの Edit・Write も止めるので、書く道具も実質使えないおそれがある
+        this.warn(
+          "W-004",
+          src,
+          `${at}.claude_tools.edit`,
+          "read（ファイルを読む・探す）を外すと、Claude Code では edit（ファイルを書く）も実質使えないおそれがあります（Read の禁止が Edit・Write も止めるため）。edit: false も書いてください（6.4、D-241）",
+        );
       }
 
       role.tools.forEach((tool, i) => {

@@ -8,6 +8,8 @@ import {
   disabledClaudeToolGroups,
   disabledClaudeToolNames,
   isClaudeToolGroupEnabled,
+  normalizeClaudeTools,
+  readWithoutEditConflict,
 } from "./claude-tools.ts";
 
 describe("D-241：Claude Code の組み込みの道具のまとまり", () => {
@@ -122,5 +124,35 @@ describe("D-243：CEO の Claude Code の道具", () => {
     ]) {
       expect(denied).toContain(name);
     }
+  });
+});
+
+describe("D-241・D-244：claude_tools の正規化（意味の変わらない true を落とす）", () => {
+  it("true の項目を落とし、false だけをまとまりの順に並べる", () => {
+    expect(normalizeClaudeTools({})).toEqual({});
+    expect(normalizeClaudeTools({ web_search: true, bash: true })).toEqual({});
+    const out = normalizeClaudeTools({ agent: false, web_search: true, bash: false });
+    expect(out).toEqual({ bash: false, agent: false });
+    expect(Object.keys(out)).toEqual(["bash", "agent"]);
+  });
+
+  it("拒否：役職 ceo では、web_search のほかのまとまりは true でも落とさない（設定の検証で E-013 にする。D-243）", () => {
+    expect(normalizeClaudeTools({ web_search: true, bash: true }, { ceo: true })).toEqual({
+      bash: true,
+    });
+    expect(normalizeClaudeTools({ web_search: false, read: false }, { ceo: true })).toEqual({
+      web_search: false,
+      read: false,
+    });
+  });
+});
+
+describe("D-241 の6：read を外すと edit も実質止まる", () => {
+  it("read が false で、edit が false でない（書いていないか true）ときだけ、食い違いとみなす", () => {
+    expect(readWithoutEditConflict({ read: false })).toBe(true);
+    expect(readWithoutEditConflict({ read: false, edit: true })).toBe(true);
+    expect(readWithoutEditConflict({ read: false, edit: false })).toBe(false);
+    expect(readWithoutEditConflict({ edit: false })).toBe(false);
+    expect(readWithoutEditConflict({})).toBe(false);
   });
 });

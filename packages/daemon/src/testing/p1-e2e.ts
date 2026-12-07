@@ -3,7 +3,8 @@
  * 共に使う部品。
  *
  * - `aicoop init` の雛形から作った会社。部署の `your-org` をテスト用の名前に書き換え、cron のトリガーを1つ足す。
- *   役職 researcher の Claude Code の道具から、Web 検索とサブエージェントを外す（D-241）
+ *   営業部に、調査担当から Claude Code の Web 検索とサブエージェントを外した役職の社員を1人足す（D-241）。
+ *   雛形の役職 researcher は、claude_tools を書かない（全部使える）まま
  * - 資格の登録（`anthropic` は anthropic_oauth、`github` は static_token。どちらも偽の値）
  * - ローカルAPI でタスクの終わりを待つ、`logs/` の下のファイルを集める、監査ログを読む
  *
@@ -43,23 +44,40 @@ const CRON_TRIGGER_YAML = `  # P1 の結合テストで足した cron（毎日 2
       done_when: "report_result で、確かめたことを報告した"
 `;
 
-/** 雛形の役職 researcher の先頭（このあとに `claude_tools` を足す） */
-const RESEARCHER_YAML = /^ {2}researcher:\n {4}name: "調査担当"\n/m;
+/** 足す役職（調査担当から Claude Code の道具を絞ったもの）と、その社員（営業部） */
+export const E2E_LIMITED_ROLE = "researcher-limited";
+export const E2E_LIMITED_MEMBER = "sales-limited";
 /**
- * 役職 researcher で外す Claude Code の道具（D-241）。本物の Claude Code の道具の一覧に、
- * 外した道具（WebSearch・Agent）が出ないことを確かめる（16章 V-8）
+ * 足す役職で外す Claude Code の道具（D-241）。本物の Claude Code の道具の一覧に、外した道具
+ * （WebSearch・Agent）が出ず、claude_tools を書かない役職では WebSearch が出ることを確かめる（16章 V-8）
  */
-export const E2E_RESEARCHER_CLAUDE_TOOLS = { web_search: false, agent: false } as const;
-const RESEARCHER_CLAUDE_TOOLS_YAML = `    # P1 の結合テストで足した（D-241：Web 検索とサブエージェントを外す）
+export const E2E_LIMITED_CLAUDE_TOOLS = { web_search: false, agent: false } as const;
+const LIMITED_ROLE_YAML = `  # P1 の結合テストで足した（D-241：調査担当から、Web 検索とサブエージェントを外す）
+  ${E2E_LIMITED_ROLE}:
+    name: "調査担当（道具を絞る）"
+    prompt: "roles/researcher.md"
+    allow:
+      - { op: "web.read" }
     claude_tools: { web_search: false, agent: false }
+
+`;
+/** 雛形の社員 sales-researcher の行（このあとに、足す社員を入れる） */
+const SALES_RESEARCHER_YAML = /^ {2}sales-researcher: .*\n/m;
+const LIMITED_MEMBER_YAML = `  # P1 の結合テストで足した（役職 ${E2E_LIMITED_ROLE}）
+  ${E2E_LIMITED_MEMBER}: { name: "調査AI（道具を絞る）", group: "sales", role: "${E2E_LIMITED_ROLE}" }
 `;
 
 /** 雛形を、P1 の結合テストの会社に書き換える */
 export function e2eTransform(target: string, text: string): string {
   if (target === "groups.yaml") return text.replaceAll("your-org", E2E_ORG);
   if (target === "roles.yaml") {
-    if (!RESEARCHER_YAML.test(text)) throw new Error("雛形の roles.yaml の形が変わりました");
-    return text.replace(RESEARCHER_YAML, (head) => `${head}${RESEARCHER_CLAUDE_TOOLS_YAML}`);
+    if (!/^roles:\n/m.test(text)) throw new Error("雛形の roles.yaml の形が変わりました");
+    return text.replace(/^roles:\n/m, `roles:\n${LIMITED_ROLE_YAML}`);
+  }
+  if (target === "members.yaml") {
+    if (!SALES_RESEARCHER_YAML.test(text))
+      throw new Error("雛形の members.yaml の形が変わりました");
+    return text.replace(SALES_RESEARCHER_YAML, (line) => `${line}${LIMITED_MEMBER_YAML}`);
   }
   if (target === "triggers.yaml") {
     if (!/^triggers:\n/m.test(text)) throw new Error("雛形の triggers.yaml の形が変わりました");

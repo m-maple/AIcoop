@@ -65,6 +65,19 @@ describe("5.3.8 の1：srt の箱の --settings", () => {
     expect(() => srtClaudeSettings(0)).toThrow(/ポート/);
   });
 
+  it("D-241・D-225：ブラウザと claude_tools を重ねると、外した道具とブラウザの禁止の両方を deny に並べ、ブラウザのコマンドを許す", () => {
+    const command = ["/usr/bin/node", "/opt/aicoop/browser/browser-mcp.cjs", "--config", "/x.json"];
+    const settings = srtClaudeSettings(41234, command, ["WebSearch", "Agent", "Task", "Workflow"]);
+    expect(settings).toMatchObject({
+      allowedMcpServers: [{ serverUrl: "http://127.0.0.1:41234/*" }, { serverCommand: command }],
+      permissions: {
+        deny: ["WebSearch", "Agent", "Task", "Workflow", "mcp__browser__browser_run_code_unsafe"],
+      },
+    });
+    // 拒否：知らない道具の名前・規則の形は、ブラウザと重ねても書かない
+    expect(() => srtClaudeSettings(41234, command, ["Bash(rm *)"])).toThrow(/道具の名前/);
+  });
+
   it("環境変数：HOME は社員のホーム、IS_SANDBOX は付けない", () => {
     const env = srtExecEnv("/home/o/.aicoop/data/members/m/home");
     expect(env.HOME).toBe("/home/o/.aicoop/data/members/m/home");

@@ -557,7 +557,10 @@ describe("5.4.3 の2・D-241・D-242：Claude Code の道具の節", () => {
     const text = buildToolsAndRules({ catalog, effective: [], tools: [] });
     const section = sectionOf(text, "## Claude Code の道具");
     expect(section).toContain("Web 検索（`WebSearch`）が使えます");
-    expect(section).toContain("資格プロキシを通らず");
+    // 検索の言葉は資格プロキシの判定と監査ログを通らないが、実行の記録には残る（記録に残らないとは書かない）
+    expect(section).toContain("資格プロキシの判定と監査ログを通りません");
+    expect(section).toContain("実行の記録には残ります");
+    expect(section).not.toContain("記録にも残りません");
     expect(section).toContain("社内のデータ・資格・個人の情報を、検索の言葉に入れないでください");
     expect(section).toContain("`WebFetch`");
     expect(section).toContain("上の「外のサービスで使える操作」で判定されます");
@@ -847,6 +850,8 @@ describe("5.11・5.4.3 の2：CEO の使える道具とルール（D-33）", () 
   it("D-243：役職 ceo の web_search がオン（既定）なら、Web 検索が使えることと、検索の言葉に入れてはならないものを書く", () => {
     const section = sectionOf(text, "## あなたの立場");
     expect(section).toContain("Web 検索（`WebSearch`）が使えます");
+    expect(section).toContain("監査ログを通りません");
+    expect(section).toContain("実行の記録には残ります");
     expect(section).toContain("社内のデータ・資格・個人の情報を、検索の言葉に入れないでください");
     // ファイル・コマンド・Web を読む道具がないことは、今までどおり書く
     expect(section).toContain(

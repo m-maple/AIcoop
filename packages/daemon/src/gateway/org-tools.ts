@@ -158,7 +158,7 @@ export function proposeOrgChangeTool(ctx: CeoToolsContext): GatewayTool {
                 ),
                 additionalProperties: false,
                 description:
-                  "役職の Claude Code の組み込みの道具の付け外し（役職だけ。D-241）。外すまとまりを false で書く（書かないまとまりは使える。全部使えるなら {}）。この値で役職の claude_tools の全体を置き換える。web_search は Web 検索（資格プロキシを通らず、検索の言葉がそのまま外へ出る）、web_fetch は Web のページを読む、bash はコマンド、read はファイルを読む・探す、edit はファイルを書く、agent はサブエージェント。社内のデータを扱う役職では web_search を外すことも考える",
+                  "役職の Claude Code の組み込みの道具の付け外し（役職だけ。D-241）。外すまとまりを false で書く（書かないまとまりは使える。全部使えるなら {}）。この値で役職の claude_tools の全体を置き換える。web_search は Web 検索（Anthropic の側で動き、検索の言葉は資格プロキシの判定と監査ログを通らない）、web_fetch は Web のページを読む、bash はコマンド、read はファイルを読む・探す、edit はファイルを書く、agent はサブエージェント。社内のデータを扱う役職では web_search を外すことも考える",
               },
             },
             required: ["type"],

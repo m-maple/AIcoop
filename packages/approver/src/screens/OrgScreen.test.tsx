@@ -579,8 +579,10 @@ describe("D-241〜D-244：役職のフォームの道具の欄（Claude Code の
     expect(boxes).toHaveLength(6);
     expect(boxes.every((b) => b.checked && !b.disabled)).toBe(true);
     expect(within(cc).getByRole("checkbox", { name: /^Web 検索/ })).toBeTruthy();
-    // Web 検索は資格プロキシを通らないことを添える（D-242・10.2）
-    expect(cc.textContent).toContain("資格プロキシを通らず");
+    // Web 検索は資格プロキシの判定と監査ログを通らないことを添える（D-242・10.2）
+    expect(cc.textContent).toContain("資格プロキシの判定と監査ログを通りません");
+    expect(cc.textContent).toContain("実行の記録には残ります");
+    expect(cc.textContent).not.toContain("記録にも残りません");
     // スキルは道具の欄とは別
     expect(within(area).queryByRole("group", { name: /スキル/ })).toBeNull();
     expect(within(form).getByRole("group", { name: /スキル/ })).toBeTruthy();
@@ -673,6 +675,9 @@ describe("D-241〜D-244：役職のフォームの道具の欄（Claude Code の
     expect(others).toHaveLength(5);
     expect(others.every((b) => b.disabled && !b.checked)).toBe(true);
     expect(cc.textContent).toContain("CEO はいつも使えません");
+    // D-242：CEO はホストで動き、資格プロキシを通らない。CEO のフォームでは資格プロキシと書かない
+    expect(cc.textContent).not.toContain("資格プロキシ");
+    expect(cc.textContent).toContain("監査ログを通りません");
     // 拒否：許可・ブラウザ・MCP サーバーの道具・スキル・プラグインの欄は出さない
     expect(within(form).queryByRole("group", { name: /許可（allow）/ })).toBeNull();
     expect(within(form).queryByRole("group", { name: "ブラウザ" })).toBeNull();
@@ -684,6 +689,51 @@ describe("D-241〜D-244：役職のフォームの道具の欄（Claude Code の
     expect(await sent(api)).toEqual({
       changes: [{ type: "role_update", role: "ceo", claude_tools: { web_search: false } }],
     });
+  });
+
+  test("D-243・D-244 の4：役職 ceo の道具の変更は、要約の表で「Claude Code の道具｜Web 検索を使える｜Web 検索を使えない」と書く", async () => {
+    const api = base();
+    api.on(
+      "POST /org/changes",
+      ok({
+        ...CHANGE,
+        summary: {
+          files: [
+            {
+              path: "roles.yaml",
+              before_sha256: "a".repeat(64),
+              after_sha256: "b".repeat(64),
+              diff: "--- a/roles.yaml\n+++ b/roles.yaml\n@@ -3 +3,2 @@\n+    claude_tools: { web_search: false }\n",
+            },
+          ],
+          org: {
+            alerts: [],
+            changes: [
+              {
+                type: "role_update",
+                target_kind: "role",
+                target: "ceo",
+                fields: [{ key: "claude_tools", before: {}, after: { web_search: false } }],
+              },
+            ],
+            permissions: [],
+            new_warnings: [],
+          },
+        },
+      }),
+    );
+    renderApp({ api, hash: "#/org" });
+    const form = await openRole("CEO", "名前・モデル・道具を変える…");
+    const cc = within(form).getByRole("group", { name: CLAUDE_TOOLS });
+    fireEvent.click(within(cc).getByRole("checkbox", { name: /^Web 検索/ }));
+    fireEvent.click(within(form).getByRole("button", { name: "変更を作る" }));
+    const review = await screen.findByRole("region", { name: "変更の確かめ" });
+    const row = within(review).getByRole("row", { name: /Claude Code の道具/ });
+    expect(
+      within(row)
+        .getAllByRole("cell")
+        .map((c) => c.textContent),
+    ).toEqual(["Web 検索を使える", "Web 検索を使えない"]);
   });
 
   test("D-244 の2：部長（消せない役職）のフォームでも Claude Code の道具を変えられる", async () => {
@@ -698,6 +748,74 @@ describe("D-241〜D-244：役職のフォームの道具の欄（Claude Code の
     expect(await sent(api)).toEqual({
       changes: [{ type: "role_update", role: "manager", claude_tools: { bash: false } }],
     });
+  });
+
+  test("D-241 の6：「ファイルを読む・探す」を外すと「ファイルを書く」も外れて選べなくなる（書くだけをオンにできない）", async () => {
+    const api = base();
+    renderApp({ api, hash: "#/org" });
+    const form = await openRole("実装");
+    const cc = within(form).getByRole("group", { name: CLAUDE_TOOLS });
+    const read = within(cc).getByRole("checkbox", { name: /^ファイルを読む/ }) as HTMLInputElement;
+    const edit = within(cc).getByRole("checkbox", { name: /^ファイルを書く/ }) as HTMLInputElement;
+    fireEvent.click(read);
+    expect(read.checked).toBe(false);
+    expect(edit.checked).toBe(false);
+    expect(edit.disabled).toBe(true);
+    expect(cc.textContent).toContain("読む道具を外すと、書く道具も使えません");
+    // 拒否：書くだけをオンにはできない
+    fireEvent.click(edit);
+    expect(edit.checked).toBe(false);
+    fireEvent.click(within(form).getByRole("button", { name: "変更を作る" }));
+    expect(await sent(api)).toEqual({
+      changes: [
+        { type: "role_update", role: "implementer", claude_tools: { read: false, edit: false } },
+      ],
+    });
+  });
+
+  test("D-241 の6：「ファイルを読む・探す」を戻すと「ファイルを書く」はまた選べる（外れたまま）", async () => {
+    renderApp({ api: base(), hash: "#/org" });
+    const form = await openRole("実装");
+    const cc = within(form).getByRole("group", { name: CLAUDE_TOOLS });
+    const read = within(cc).getByRole("checkbox", { name: /^ファイルを読む/ }) as HTMLInputElement;
+    const edit = within(cc).getByRole("checkbox", { name: /^ファイルを書く/ }) as HTMLInputElement;
+    fireEvent.click(read);
+    fireEvent.click(read);
+    expect(read.checked).toBe(true);
+    expect(edit.disabled).toBe(false);
+    expect(edit.checked).toBe(false);
+    fireEvent.click(edit);
+    expect(edit.checked).toBe(true);
+  });
+
+  test("D-241 の6・W-004：read: false だけを書いた役職は、フォームで「ファイルを書く」も外れた形で開き、道具を変えると edit: false も書く", async () => {
+    const api = withRoles({ reviewer: { claude_tools: { read: false } } });
+    renderApp({ api, hash: "#/org" });
+    const form = await openRole("レビュー");
+    const cc = within(form).getByRole("group", { name: CLAUDE_TOOLS });
+    const edit = within(cc).getByRole("checkbox", { name: /^ファイルを書く/ }) as HTMLInputElement;
+    expect(edit.checked).toBe(false);
+    expect(edit.disabled).toBe(true);
+    fireEvent.click(within(cc).getByRole("checkbox", { name: /^Web 検索/ }));
+    fireEvent.click(within(form).getByRole("button", { name: "変更を作る" }));
+    expect(await sent(api)).toEqual({
+      changes: [
+        {
+          type: "role_update",
+          role: "reviewer",
+          claude_tools: { web_search: false, read: false, edit: false },
+        },
+      ],
+    });
+  });
+
+  test("D-244：組織図の役職に claude_tools がなくても（古い daemon の応答）、表を出せる", async () => {
+    const api = withRoles({ reviewer: { claude_tools: undefined } });
+    renderApp({ api, hash: "#/org" });
+    const table = await screen.findByRole("table");
+    const row = within(table).getByText("レビュー").closest("tr") as HTMLElement;
+    expect(row.textContent).not.toContain("Claude Code の道具：");
+    expect(row.textContent).not.toContain("undefined");
   });
 
   test("6.4・D-241：ファイルの道具を外してもコマンドが使えるなら、コマンドでファイルに触れると添える", async () => {

@@ -71,6 +71,31 @@ export function isClaudeToolGroupEnabled(
   return config[group] !== false;
 }
 
+/**
+ * D-244：意味の変わらない `true` を落とし、`false` だけをまとまりの順に並べる（要約・roles.yaml・画面で同じ形にする）。
+ * 役職 ceo（`ceo: true`）では、`web_search` のほかのまとまりは値によらず残す（設定の検証で E-013 にする。D-243）
+ */
+export function normalizeClaudeTools(
+  config: ClaudeToolsConfig,
+  options: { readonly ceo?: boolean } = {},
+): ClaudeToolsConfig {
+  const out: Partial<Record<ClaudeToolGroup, boolean>> = {};
+  for (const g of CLAUDE_TOOL_GROUPS) {
+    const v = config[g];
+    if (v === undefined) continue;
+    if (v === false || (options.ceo === true && !CEO_CLAUDE_TOOL_GROUPS.includes(g))) out[g] = v;
+  }
+  return out;
+}
+
+/**
+ * D-241 の6：`read` を外したのに `edit` を外していない（書いていないか `true`）。Claude Code では `Read` の禁止が
+ * 同じパスの `Edit`・`Write` も止める（公式の permissions）ので、書く道具も実質使えないおそれがある（W-004）
+ */
+export function readWithoutEditConflict(config: ClaudeToolsConfig): boolean {
+  return config.read === false && config.edit !== false;
+}
+
 /** 外したまとまり（まとまりの順） */
 export function disabledClaudeToolGroups(config: ClaudeToolsConfig): ClaudeToolGroup[] {
   return CLAUDE_TOOL_GROUPS.filter((g) => !isClaudeToolGroupEnabled(config, g));
