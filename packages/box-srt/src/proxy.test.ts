@@ -1,5 +1,7 @@
 import { createServer, type Server } from "node:http";
+import { X509Certificate } from "node:crypto";
 import { type AddressInfo, connect } from "node:net";
+import { connect as tlsConnect, type TLSSocket } from "node:tls";
 import {
   type BoxSecret,
   isBlockedAddress,
@@ -396,6 +398,25 @@ describe("D-54：srt の箱の資格プロキシ", () => {
       }),
     ).rejects.toThrow();
     expect(upstream.seen).toHaveLength(0);
+  });
+
+  it("D-210 の2：箱へ見せる証明書の鎖に、箱の CA を含める（ブラウザが CA の公開鍵で固定して信じられるように）", async () => {
+    const proxy = await start();
+    const socket = await connectTunnel(proxy.port, `${SERVICE}:${upstream.port}`);
+    const tls = await new Promise<TLSSocket>((resolve, reject) => {
+      // CA を渡さずにつなぎ、サーバーが送った鎖だけで CA までたどれるかを見る
+      const s = tlsConnect({ socket, servername: SERVICE, rejectUnauthorized: false });
+      s.once("secureConnect", () => resolve(s));
+      s.once("error", reject);
+    });
+    try {
+      const peer = tls.getPeerCertificate(true);
+      const ca = new X509Certificate(proxy.caCertPem);
+      expect(peer.subjectaltname).toContain(SERVICE);
+      expect(peer.issuerCertificate?.fingerprint256).toBe(ca.fingerprint256);
+    } finally {
+      tls.destroy();
+    }
   });
 
   it("5.3.1 の3：道具ゲート（127.0.0.1:<ポート>）へは、平文の HTTP でも CONNECT でも判定せずに届く", async () => {
