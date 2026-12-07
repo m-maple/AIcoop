@@ -12,6 +12,7 @@ import type {
   GrantView,
   HoldDetailView,
   HoldView,
+  MemberConfigFile,
   MeResponse,
   OrgProposalView,
   OrgResponse,
@@ -346,6 +347,19 @@ export function auditEntry(seq: number, overrides: Partial<AuditEntryView> = {})
 // ---- 会話（5.17、5.8 の10・11） ----
 
 /** 会話の相手の一覧（D-103）：CEO・開発部（実装AI・レビューAI）・役員室の部長・営業部 */
+/** D-231：社員に効いている設定のファイル（個人の md は、まだないものとする） */
+export function configFilesOf(member: string, role: string, group: string): MemberConfigFile[] {
+  return [
+    { kind: "member", path: `prompts/members/${member}.md`, exists: false },
+    { kind: "role", path: `prompts/roles/${role}.md`, exists: true },
+    { kind: "group", path: `prompts/groups/${group}.md`, exists: group === "dev" },
+    { kind: "company", path: "prompts/company.md", exists: true },
+    { kind: "roles", path: "roles.yaml", exists: true },
+    { kind: "groups", path: "groups.yaml", exists: true },
+    { kind: "members", path: "members.yaml", exists: true },
+  ];
+}
+
 export const DIRECTORY: ConversationDirectoryResponse = {
   groups: [
     { id: "ceo", name: "CEO", box: "none", intake_member: null, room: false },
@@ -366,6 +380,7 @@ export const DIRECTORY: ConversationDirectoryResponse = {
       message: null,
       setup_step: null,
       permissions: [],
+      config_files: configFilesOf("ceo", "ceo", "ceo"),
     },
     {
       member_id: "mgr-dev",
@@ -379,6 +394,7 @@ export const DIRECTORY: ConversationDirectoryResponse = {
       message: "vm の箱を動かせません（KVM がありません）",
       setup_step: null,
       permissions: [],
+      config_files: configFilesOf("mgr-dev", "manager", "executives"),
     },
     {
       member_id: "dev-implementer",
@@ -396,6 +412,7 @@ export const DIRECTORY: ConversationDirectoryResponse = {
         { op: "github.git.push", mode: "allow" },
         { op: "github.pr.merge", mode: "hold" },
       ],
+      config_files: configFilesOf("dev-implementer", "implementer", "dev"),
     },
     {
       member_id: "dev-reviewer",
@@ -409,6 +426,7 @@ export const DIRECTORY: ConversationDirectoryResponse = {
       message: null,
       setup_step: null,
       permissions: [{ op: "github.repo.read", mode: "allow" }],
+      config_files: configFilesOf("dev-reviewer", "reviewer", "dev"),
     },
     {
       member_id: "sales-researcher",
@@ -422,6 +440,7 @@ export const DIRECTORY: ConversationDirectoryResponse = {
       message: null,
       setup_step: null,
       permissions: [{ op: "web.read", mode: "allow" }],
+      config_files: configFilesOf("sales-researcher", "researcher", "sales"),
     },
   ],
   ceo_member_id: "ceo",
@@ -703,6 +722,7 @@ export const ORG: OrgResponse = {
       tools: [],
       skills: [],
       plugins: [],
+      claude_tools: {},
       protected: true,
       members: ["ceo"],
     },
@@ -717,6 +737,7 @@ export const ORG: OrgResponse = {
       tools: [],
       skills: [],
       plugins: [],
+      claude_tools: {},
       protected: true,
       members: ["mgr-dev"],
     },
@@ -734,6 +755,7 @@ export const ORG: OrgResponse = {
       tools: [],
       skills: ["review"],
       plugins: [],
+      claude_tools: {},
       protected: false,
       members: ["dev-implementer"],
     },
@@ -748,6 +770,7 @@ export const ORG: OrgResponse = {
       tools: [],
       skills: [],
       plugins: [],
+      claude_tools: {},
       protected: false,
       members: ["dev-reviewer"],
     },

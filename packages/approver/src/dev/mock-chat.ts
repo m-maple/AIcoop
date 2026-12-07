@@ -497,6 +497,7 @@ export const MOCK_ORG_ROLES: OrgResponse["roles"] = [
     tools: ["browser"],
     skills: [],
     plugins: [],
+    claude_tools: {},
     protected: false,
     members: [],
   },

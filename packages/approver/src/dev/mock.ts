@@ -119,6 +119,15 @@ export function mockFetch(): typeof fetch {
     if (t !== null && method === "GET") return json(200, { task: task({ id: t[1] }), runs: [] });
     const hold = holds.find((h) => path === `/holds/${h.id}`);
     if (hold !== undefined) return json(200, { hold });
+    // D-231：会話の画面の「この相手の設定」で開く、プロンプトの md
+    const promptFile = /^\/config\/files\/(prompts\/[a-z0-9/-]+\.md)$/.exec(path);
+    if (promptFile !== null && method === "GET") {
+      return json(200, {
+        path: promptFile[1],
+        content: `# ${promptFile[1]}\n\n- テストから書く\n- 小さく刻んで進める\n`,
+        sha256: "3".repeat(64),
+      });
+    }
     switch (`${method} ${path}`) {
       case "GET /auth/me":
         return json(200, local ? LOCAL_ME : ME);
@@ -336,6 +345,20 @@ export function mockFetch(): typeof fetch {
           path: "skills/code-review/SKILL.md",
           content: "# コードレビューのやり方\n\n- 差分を読む\n",
           sha256: "e".repeat(64),
+        });
+      // D-231：会話の画面の「この相手の設定」で開くファイル
+      case "GET /config/files/roles.yaml":
+        return json(200, {
+          path: "roles.yaml",
+          content: "roles:\n  implementer:\n    name: 実装\n    model: sonnet\n",
+          sha256: "1".repeat(64),
+        });
+      case "GET /config/files/members.yaml":
+        return json(200, {
+          path: "members.yaml",
+          content:
+            "members:\n  dev-implementer:\n    name: 実装AI\n    group: dev\n    role: implementer\n",
+          sha256: "2".repeat(64),
         });
       case "GET /config/files/groups.yaml":
         return json(200, {

@@ -9,16 +9,17 @@
  * - `allowManagedHooksOnly: true`：管理設定のフックのほか（ユーザー・プロジェクト・プラグイン）を読み込まない。
  *   プラグインのフックは渡すものからも外してある（D-219）。管理設定だけのキーなので、srt・CEO の `--settings` には書かない
  * - `env`：不要な通信（テレメトリ・エラー報告など）を止める（5.2.7 の2）
- * - `permissions.deny: ["WebSearch"]`：WebSearch は Anthropic の側で動き、素通しの通信の中を通るので、
- *   資格プロキシの判定（部署の上限・役職の許可）を通らずに外へ文字列を出せる（T-3）。Web は `web.read` で読む。
- *   起動の引数の `--disallowedTools WebSearch` と重ねて止める。ブラウザを使う実行では
- *   `mcp__browser__browser_run_code_unsafe` も足す（起動の台が一覧から除くのと重ねて。D-225 の3）
+ * - `permissions.deny`：役職の `claude_tools` で外した Claude Code の道具（D-241）。起動の引数の
+ *   `--disallowedTools` と重ねて止める。外していなければ空で、WebSearch も使える（D-242。前は T-3 で
+ *   いつも止めていた）。ブラウザを使う実行では `mcp__browser__browser_run_code_unsafe` も足す
+ *   （起動の台が一覧から除くのと重ねて。D-225 の3）
  *
  * vm の箱では、実行ごとに `runtime/<run_id>/managed/managed-settings.json` に書き、
  * 箱の `/etc/claude-code/managed-settings.json` に読み取り専用でマウントする。
  */
 import { GATEWAY_HOST } from "@aicoop/box-gondolin";
 import { BROWSER_SERVER_NAME } from "@aicoop/shared";
+import { checkedToolNames } from "./claude-command.ts";
 
 /** 箱の中から見た道具ゲートの URL（5.3.1 の2） */
 export const GATEWAY_MCP_URL = `http://${GATEWAY_HOST}/mcp`;
@@ -28,9 +29,14 @@ export const GATEWAY_SERVER_NAME = "aicoop";
 
 /**
  * `browserCommand`：ブラウザ（5.19、D-225）を使う実行だけ、その stdio の MCP サーバーのコマンドと引数ちょうどを
- * 許可に足す（`serverCommand` は引数まで完全に一致したものだけを許す）
+ * 許可に足す（`serverCommand` は引数まで完全に一致したものだけを許す）。
+ * `disallowedTools`：役職の `claude_tools` で外した道具の名前（D-241。起動の引数の `--disallowedTools` と同じもの）
  */
-export function managedSettings(browserCommand?: readonly string[]): Record<string, unknown> {
+export function managedSettings(
+  browserCommand?: readonly string[],
+  disallowedTools: readonly string[] = [],
+): Record<string, unknown> {
+  const denied = checkedToolNames(disallowedTools);
   return {
     strictKnownMarketplaces: [],
     allowedMcpServers: [
@@ -41,7 +47,7 @@ export function managedSettings(browserCommand?: readonly string[]): Record<stri
     enableAllProjectMcpServers: false,
     disableAllHooks: true,
     allowManagedHooksOnly: true,
-    permissions: { deny: ["WebSearch", ...browserDenyEntries(browserCommand)] },
+    permissions: { deny: [...denied, ...browserDenyEntries(browserCommand)] },
     env: {
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
       DISABLE_TELEMETRY: "1",

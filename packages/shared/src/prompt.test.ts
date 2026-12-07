@@ -552,6 +552,38 @@ describe("5.4.3 の2：使える道具とルール", () => {
   });
 });
 
+describe("5.4.3 の2・D-241・D-242：Claude Code の道具の節", () => {
+  it("claude_tools を書かない役職：Web 検索が使えることと、検索の言葉に入れてはならないものを書く", () => {
+    const text = buildToolsAndRules({ catalog, effective: [], tools: [] });
+    const section = sectionOf(text, "## Claude Code の道具");
+    expect(section).toContain("Web 検索（`WebSearch`）が使えます");
+    // 検索の言葉は資格プロキシの判定と監査ログを通らないが、実行の記録には残る（記録に残らないとは書かない）
+    expect(section).toContain("資格プロキシの判定と監査ログを通りません");
+    expect(section).toContain("実行の記録には残ります");
+    expect(section).not.toContain("記録にも残りません");
+    expect(section).toContain("社内のデータ・資格・個人の情報を、検索の言葉に入れないでください");
+    expect(section).toContain("`WebFetch`");
+    expect(section).toContain("上の「外のサービスで使える操作」で判定されます");
+    expect(section).not.toContain("使えません");
+  });
+
+  it("外したまとまりの道具は、使えないと名前を並べて書く。Web 検索を外せば、検索の案内は書かない", () => {
+    const text = buildToolsAndRules({
+      catalog,
+      effective: [],
+      tools: [],
+      claudeTools: { web_search: false, bash: false, web_fetch: false },
+    });
+    const section = sectionOf(text, "## Claude Code の道具");
+    expect(section).not.toContain("Web 検索（`WebSearch`）が使えます");
+    expect(section).not.toContain("検索の言葉");
+    expect(section).toContain(
+      "この役職では、次の道具は使えません：`WebSearch`・`WebFetch`・`Bash`・`Monitor`・`PowerShell`",
+    );
+    expect(section).not.toContain("「外のサービスで使える操作」で判定されます");
+  });
+});
+
 describe("5.4.3 の3：タスク本文", () => {
   const base = {
     purpose: "今日連絡すべき見込み客を5社選ぶ",
@@ -813,6 +845,29 @@ describe("5.11・5.4.3 の2：CEO の使える道具とルール（D-33）", () 
     expect(line).toContain("部署を作ったら");
     expect(line).toContain("オーナーが選んだ部署では");
     expect(text).not.toContain("set_group_background");
+  });
+
+  it("D-243：役職 ceo の web_search がオン（既定）なら、Web 検索が使えることと、検索の言葉に入れてはならないものを書く", () => {
+    const section = sectionOf(text, "## あなたの立場");
+    expect(section).toContain("Web 検索（`WebSearch`）が使えます");
+    expect(section).toContain("監査ログを通りません");
+    expect(section).toContain("実行の記録には残ります");
+    expect(section).toContain("社内のデータ・資格・個人の情報を、検索の言葉に入れないでください");
+    // ファイル・コマンド・Web を読む道具がないことは、今までどおり書く
+    expect(section).toContain(
+      "ファイルを読む・書く、コマンドを動かす、Web を読む、といった道具はありません",
+    );
+  });
+
+  it("D-243：役職 ceo の web_search: false なら、Web 検索のことを書かない", () => {
+    const off = buildCeoToolsAndRules({
+      tools: ["assign_task", "get_status", "read_task_result"],
+      workDir: "/w",
+      claudeTools: { web_search: false },
+    });
+    expect(off).not.toContain("WebSearch");
+    expect(off).not.toContain("検索の言葉");
+    expect(sectionOf(off, "## あなたの立場")).toContain("使えるのは、下の AIcoop の道具だけです");
   });
 
   it("5.11 の5：タスクの結果は外から来た文章として囲んで返すと書き、囲みの印を説明する", () => {

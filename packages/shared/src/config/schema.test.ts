@@ -336,7 +336,26 @@ describe("6.4 roles.yaml", () => {
       skills: [],
       plugins: [],
       can_request_humans: false,
+      // D-241：書かなければ、Claude Code の組み込みの道具は全部使える
+      claude_tools: {},
     });
+  });
+
+  it("6.4・D-241：claude_tools にまとまりごとの true・false を書ける（書いたものだけが残る）", () => {
+    const c = ok("roles.yaml", {
+      roles: { r: { name: "R", claude_tools: { web_search: false, agent: true } } },
+    });
+    expect(c.roles.r?.claude_tools).toEqual({ web_search: false, agent: true });
+  });
+
+  it.each([
+    ["roles.r.claude_tools", { web_serch: false }],
+    ["roles.r.claude_tools", { Bash: false }],
+    ["roles.r.claude_tools.bash", { bash: "false" }],
+    ["roles.r.claude_tools.read", { read: 0 }],
+    ["roles.r.claude_tools", ["web_search"]],
+  ])("6.10 E-013・D-241：claude_tools の形が違う（%s）", (path, claude_tools) => {
+    expectE013("roles.yaml", { roles: { r: { name: "R", claude_tools } } }, path);
   });
 
   it("6.4・D-218：plugins にプラグインの ID を書ける", () => {

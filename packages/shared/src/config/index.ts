@@ -7,6 +7,7 @@ export {
   type CompanyConfig,
   effectivePermissionsFor,
   managerOf,
+  memberConfigFilesFor,
   membersOfGroup,
   type PromptFiles,
   promptFilesFor,

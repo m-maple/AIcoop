@@ -4,14 +4,16 @@
  * ```sh
  * claude -p "<タスク本文>" --output-format stream-json --verbose --model <model> \
  *   --max-turns <n> --mcp-config /etc/aicoop/mcp.json --strict-mcp-config \
+ *   [--disallowedTools <役職の claude_tools で外した道具…>] \
  *   --dangerously-skip-permissions [--resume <session_id>]
  * ```
  *
- * `--disallowedTools WebSearch`：WebSearch は Anthropic の側で動き、資格プロキシの判定を通らないので渡さない
- * （T-3。管理設定の `permissions.deny` と重ねて止める）。
+ * `--disallowedTools`：役職の `claude_tools` で外した Claude Code の道具（D-241）。管理設定（vm）・`--settings`（srt）の
+ * `permissions.deny` と重ねて止める。外す道具がなければ付けない（WebSearch も既定で使える。D-242）。
  * `--dangerously-skip-permissions` は vm と srt の箱の中でだけ付ける。CEO（none）では付けてはならない（5.11）。
  * このモジュールは vm の箱だけを扱う。
  */
+import { isClaudeToolName } from "@aicoop/shared";
 import { GUEST_PATHS } from "./mounts.ts";
 
 /** 箱の環境変数（BoxSpec.env）。本物の資格は入れない */
@@ -38,6 +40,11 @@ export interface ClaudeCommandInput {
    * 1つずつ `--plugin-dir` で渡す
    */
   readonly pluginDirs?: readonly string[];
+  /**
+   * 役職の `claude_tools` で外した Claude Code の道具の名前（D-241。`disabledClaudeToolNames`）。
+   * `--disallowedTools` に並べる。空なら付けない
+   */
+  readonly disallowedTools?: readonly string[];
 }
 
 /** セッションID：UUID などの英数字・`-`・`_`（先頭は英数字）、128文字まで */
@@ -61,6 +68,7 @@ export function claudeArgv(input: ClaudeCommandInput): string[] {
   for (const dir of pluginDirs) {
     if (!isSafePluginDir(dir)) throw new TypeError("プラグインのフォルダのパスが不正です");
   }
+  const disallowed = checkedToolNames(input.disallowedTools ?? []);
   return [
     "claude",
     "-p",
@@ -75,12 +83,22 @@ export function claudeArgv(input: ClaudeCommandInput): string[] {
     "--mcp-config",
     GUEST_PATHS.mcpConfig,
     "--strict-mcp-config",
-    "--disallowedTools",
-    "WebSearch",
+    ...(disallowed.length === 0 ? [] : ["--disallowedTools", ...disallowed]),
     "--dangerously-skip-permissions",
     ...pluginDirs.flatMap((dir) => ["--plugin-dir", dir]),
     ...(input.resume === null ? [] : ["--resume", input.resume]),
   ];
+}
+
+/**
+ * D-241：`--disallowedTools`・`permissions.deny` に書く道具の名前を確かめる。知っている Claude Code の道具の名前
+ * （まとまりの名前の一覧）だけを通し、ほか（オプションに見えるもの・`Bash(…)` の規則・空）は投げる
+ */
+export function checkedToolNames(names: readonly string[]): string[] {
+  for (const name of names) {
+    if (!isClaudeToolName(name)) throw new TypeError("道具の名前が不正です");
+  }
+  return [...names];
 }
 
 /** `--plugin-dir` に渡してよいパス：絶対パスで、`.`・`..`・制御文字を含まない */

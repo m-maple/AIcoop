@@ -6,6 +6,7 @@
  * 3. ファイルどうしの参照と、6.10 のエラー・警告
  */
 import { isAbsolute } from "node:path";
+import { CEO_CLAUDE_TOOL_GROUPS, readWithoutEditConflict } from "../claude-tools.ts";
 import type { ConfigIssue } from "../config-issue.ts";
 import { effectivePermissions, type PermissionItem } from "../permission.ts";
 import {
@@ -525,6 +526,28 @@ class Checker {
       role.allow.forEach((item, i) => {
         this.checkPermissionItem(src, `${at}.allow.${i}`, item, "allow");
       });
+
+      // D-243：CEO は箱の外（オーナーの PC）で動くので、付け外しできるのは web_search だけ。
+      // ほかのまとまりは、値によらず書けない（効いていると思い違えないように）
+      if (id === CEO) {
+        for (const group of Object.keys(role.claude_tools)) {
+          if ((CEO_CLAUDE_TOOL_GROUPS as readonly string[]).includes(group)) continue;
+          this.error(
+            "E-013",
+            src,
+            `${at}.claude_tools.${group}`,
+            `役職 ceo（箱のない CEO）の claude_tools に書けるのは ${CEO_CLAUDE_TOOL_GROUPS.join("・")} だけです。CEO はオーナーの PC で動くので、${group} の道具はいつも使えません。${group} を消してください（5.11 の2、D-243）`,
+          );
+        }
+      } else if (readWithoutEditConflict(role.claude_tools)) {
+        // W-004（D-241 の6）：Read の禁止は同じパスの Edit・Write も止めるので、書く道具も実質使えないおそれがある
+        this.warn(
+          "W-004",
+          src,
+          `${at}.claude_tools.edit`,
+          "read（ファイルを読む・探す）を外すと、Claude Code では edit（ファイルを書く）も実質使えないおそれがあります（Read の禁止が Edit・Write も止めるため）。edit: false も書いてください（6.4、D-241）",
+        );
+      }
 
       role.tools.forEach((tool, i) => {
         if (tool === "generate_image") {

@@ -9,6 +9,7 @@
  *
  * 引数は CEO（半分だけ信頼する）から来る。
  */
+import { CLAUDE_TOOL_GROUPS, CLAUDE_TOOL_LABELS } from "@aicoop/shared";
 import type { OrgProposalStatus } from "@aicoop/shared/api";
 import { ceoBackgroundsView } from "./background-tools.ts";
 import type { CeoToolsContext } from "./ceo-tools.ts";
@@ -44,7 +45,7 @@ export function getOrgTool(ctx: CeoToolsContext): GatewayTool {
   return {
     name: "get_org",
     description:
-      "会社の今の形を読みます：部署（箱・受け手・上限）・役職（許可・道具・スキル・やり方の md の先頭）・社員（有効な許可）、使えるサービスの操作（host_limited は送り先のホストを params.host で絞る操作）、役職に付けられる組み込みの道具（role_tools。browser は箱の中のブラウザ）、スキル、上流MCP、ホストの道具、役職の雛形、承認を待つ組織の提案の数、部署ごとの背景（backgrounds：効いている背景・決めた者・あなたの割り当て）。組織の提案（propose_org_change）を考えるときに使います。",
+      "会社の今の形を読みます：部署（箱・受け手・上限）・役職（許可・道具・スキル・やり方の md の先頭）・社員（有効な許可）、使えるサービスの操作（host_limited は送り先のホストを params.host で絞る操作）、役職に付けられる組み込みの道具（role_tools。browser は箱の中のブラウザ）、役職ごとに外した Claude Code の道具（roles の claude_tools）、スキル、上流MCP、ホストの道具、役職の雛形、承認を待つ組織の提案の数、部署ごとの背景（backgrounds：効いている背景・決めた者・あなたの割り当て）。組織の提案（propose_org_change）を考えるときに使います。",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     call(args) {
       if (!ctx.active()) return notActive;
@@ -110,7 +111,7 @@ export function proposeOrgChangeTool(ctx: CeoToolsContext): GatewayTool {
           minItems: 1,
           maxItems: 10,
           description:
-            "組織の変更。type ごとの項目：hire {member, name, group, role, instructions?, intake?}、fire {member}、update {member, name?, group?, role?, instructions?, intake?}、group_create {group, name, box?, memory_mib?, cpus?, packages?, intake_member?, can_request?, require_review?, ceiling?}、group_update {group, …同じ項目}、role_create {role, name, instructions（やり方の md）, model?, max_turns?, allow?, tools?, skills?}、role_update {role, …同じ項目}",
+            "組織の変更。type ごとの項目：hire {member, name, group, role, instructions?, intake?}、fire {member}、update {member, name?, group?, role?, instructions?, intake?}、group_create {group, name, box?, memory_mib?, cpus?, packages?, intake_member?, can_request?, require_review?, ceiling?}、group_update {group, …同じ項目}、role_create {role, name, instructions（やり方の md）, model?, max_turns?, allow?, tools?, skills?, plugins?, claude_tools?}、role_update {role, …同じ項目}",
           items: {
             type: "object",
             properties: {
@@ -159,6 +160,18 @@ export function proposeOrgChangeTool(ctx: CeoToolsContext): GatewayTool {
                 items: { type: "string" },
                 description:
                   "役職に渡すプラグイン（役職だけ。get_org の plugins で、オーナーが登録・承認したもの。D-221）",
+              },
+              claude_tools: {
+                type: "object",
+                properties: Object.fromEntries(
+                  CLAUDE_TOOL_GROUPS.map((g) => [
+                    g,
+                    { type: "boolean", description: CLAUDE_TOOL_LABELS[g] },
+                  ]),
+                ),
+                additionalProperties: false,
+                description:
+                  "役職の Claude Code の組み込みの道具の付け外し（役職だけ。D-241）。外すまとまりを false で書く（書かないまとまりは使える。全部使えるなら {}）。この値で役職の claude_tools の全体を置き換える。web_search は Web 検索（Anthropic の側で動き、検索の言葉は資格プロキシの判定と監査ログを通らない）、web_fetch は Web のページを読む、bash はコマンド、read はファイルを読む・探す、edit はファイルを書く、agent はサブエージェント。社内のデータを扱う役職では web_search を外すことも考える",
               },
             },
             required: ["type"],

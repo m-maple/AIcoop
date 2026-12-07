@@ -77,6 +77,7 @@ describe("5.8 の13・D-208：会社の構造の図の並び", () => {
           message: null,
           setup_step: null,
           permissions: [],
+          config_files: [],
         },
       ],
     };

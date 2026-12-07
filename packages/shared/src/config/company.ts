@@ -1,6 +1,7 @@
 /**
  * 読み込み・検証の済んだ会社の設定（CompanyConfig）と、daemon・CLI が使う問い合わせ。
  */
+import type { MemberConfigFile, MemberConfigFileKind } from "../api.ts";
 import type { BoxKind } from "../box.ts";
 import { type EffectivePermission, effectivePermissions, type GrantInput } from "../permission.ts";
 import type { ServiceCatalog, ServiceDefinition } from "../service.ts";
@@ -152,4 +153,30 @@ export function promptFilesFor(config: CompanyConfig, memberId: string): PromptF
     role: resolved.role.prompt ?? `roles/${resolved.role.id}.md`,
     ...(config.prompts.has(member) && { member }),
   };
+}
+
+/**
+ * 社員に効いている設定のファイル（D-231）：プロンプトに重ねる md（5.4.3 の1）を社員に近い順に、
+ * 続けて役職・部署・社員の yaml。設定にいない・人間の社員なら undefined
+ */
+export function memberConfigFilesFor(
+  config: CompanyConfig,
+  memberId: string,
+): readonly MemberConfigFile[] | undefined {
+  const resolved = resolveMember(config, memberId);
+  if (resolved === undefined) return undefined;
+  const md = (kind: MemberConfigFileKind, relative: string): MemberConfigFile => ({
+    kind,
+    path: `prompts/${relative}`,
+    exists: config.prompts.has(relative),
+  });
+  return [
+    md("member", resolved.member.prompt ?? `members/${memberId}.md`),
+    md("role", resolved.role.prompt ?? `roles/${resolved.role.id}.md`),
+    md("group", `groups/${resolved.member.group}.md`),
+    md("company", "company.md"),
+    { kind: "roles", path: "roles.yaml", exists: true },
+    { kind: "groups", path: "groups.yaml", exists: true },
+    { kind: "members", path: "members.yaml", exists: true },
+  ];
 }

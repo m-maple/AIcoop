@@ -3,6 +3,9 @@
  * 状態・変更の種類の呼び名、要約の読み方、フォームの入力の確かめと、変更（`OrgChange`）の組み立て。
  */
 import {
+  CLAUDE_TOOL_GROUPS,
+  CLAUDE_TOOL_LABELS,
+  type ClaudeToolGroup,
   ORG_LIMITS,
   type OrgChangeSummaryItem,
   type OrgChangeType,
@@ -101,6 +104,7 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
   tools: "道具",
   skills: "スキル",
   plugins: "プラグイン",
+  claude_tools: "Claude Code の道具",
   manages: "担当",
   prompt: "指示書のファイル",
   type: "種類",
@@ -168,10 +172,69 @@ export function valueText(value: unknown): string {
   }
 }
 
-/** 項目ごとの前後の値（「必ず部長を通す」はオン・オフ。D-182）。ほかは valueText */
-export function fieldValueText(key: string, value: unknown): string {
+/**
+ * 項目ごとの前後の値（「必ず部長を通す」はオン・オフ。D-182。Claude Code の道具は外したまとまり。D-244。
+ * 役職 ceo の道具は Web 検索だけなので、その可否。D-243）。ほかは valueText
+ */
+export function fieldValueText(
+  key: string,
+  value: unknown,
+  options: { readonly ceo?: boolean } = {},
+): string {
   if (key === "require_review" && typeof value === "boolean") return value ? "オン" : "オフ";
+  if (key === "claude_tools") {
+    const off = claudeToolsOff(value);
+    if (off !== null && options.ceo === true) {
+      return off.includes("web_search") ? "Web 検索を使えない" : "Web 検索を使える";
+    }
+    if (off !== null) return off.length === 0 ? "すべて使える" : `外す：${claudeToolsLabels(off)}`;
+  }
   return valueText(value);
+}
+
+/**
+ * 役職の `claude_tools` で外したまとまり（まとまりの順。D-241・D-244）。
+ * 知らないまとまり・真偽値でない値があれば null（読みやすく直さず、書いたまま見せる）
+ */
+export function claudeToolsOff(value: unknown): ClaudeToolGroup[] | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const entries = Object.entries(value);
+  const known = (k: string): k is ClaudeToolGroup =>
+    (CLAUDE_TOOL_GROUPS as readonly string[]).includes(k);
+  if (entries.some(([k, v]) => !known(k) || typeof v !== "boolean")) return null;
+  return CLAUDE_TOOL_GROUPS.filter((g) => (value as Record<string, unknown>)[g] === false);
+}
+
+/**
+ * フォームの道具の欄で、まとまり `g` を付け外ししたあとの外したまとまり（まとまりの順。D-244 の1）。
+ * read（ファイルを読む・探す）を外すと edit（ファイルを書く）も外す。Claude Code では Read の禁止が
+ * Edit・Write も止めるため、書くだけをオンにはできない（D-241 の6）
+ */
+export function toggleClaudeTool(
+  off: readonly ClaudeToolGroup[],
+  g: ClaudeToolGroup,
+  on: boolean,
+): ClaudeToolGroup[] {
+  if (on && g === "edit" && off.includes("read")) return [...off];
+  const next = new Set(off);
+  if (on) next.delete(g);
+  else next.add(g);
+  if (next.has("read")) next.add("edit");
+  return CLAUDE_TOOL_GROUPS.filter((x) => next.has(x));
+}
+
+/**
+ * フォームを開くときの外したまとまり（D-244 の1）。read を外していれば edit も外した形にする（D-241 の6、W-004）。
+ * claude_tools がない（古い daemon の応答）・読めない値なら、全部オン
+ */
+export function claudeToolsFormOff(value: unknown): ClaudeToolGroup[] {
+  const off = claudeToolsOff(value ?? {}) ?? [];
+  return off.includes("read") ? toggleClaudeTool(off, "read", false) : off;
+}
+
+/** まとまりの呼び名を「・」でつなぐ（D-244） */
+export function claudeToolsLabels(groups: readonly ClaudeToolGroup[]): string {
+  return groups.map((g) => CLAUDE_TOOL_LABELS[g]).join("・");
 }
 
 /** 守りを弱める向きの項目の変化（「必ず部長を通す」をやめる。D-184）。表で注意の印を付ける（D-200） */

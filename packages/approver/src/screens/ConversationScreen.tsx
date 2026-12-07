@@ -4,6 +4,7 @@
  * 会話の画面だけを使い、つなぎ方は取りに行き（D-158）、会話を消す・組織の提案のカードは出さない
  * （D-157・D-159・D-162）。
  */
+
 import {
   CONVERSATION_LIMITS,
   type ConversationAssignmentView,
@@ -28,6 +29,7 @@ import {
   useState,
 } from "react";
 import type { ApiFailure } from "../api/client.ts";
+import { ConversationSettings } from "../components/ConversationSettings.tsx";
 import { DeleteConversationsDialog } from "../components/DeleteConversations.tsx";
 import { Icon } from "../components/icons.tsx";
 import { OrgProposalCard } from "../components/OrgProposalCard.tsx";
@@ -311,6 +313,16 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
       .map((m) => participantFromMember(m, g?.intake_member === m.member_id));
   }, [participants, resolvedTarget, dir]);
   const names = useMemo(() => new Map(people.map((p) => [p.member_id, p])), [people]);
+  // 5.8 の11の11・D-231：相手に効いている設定のファイル。PC のブラウザだけ（スマホには届かない）
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsMembers = useMemo(() => {
+    if (phone || dir === undefined) return [];
+    return people
+      .map((p) => findMember(dir, p.member_id))
+      .filter(
+        (m): m is DirectoryMemberView => m !== undefined && (m.config_files?.length ?? 0) > 0,
+      );
+  }, [phone, dir, people]);
 
   const isRoom = resolvedTarget?.kind === "group" || conversation?.kind === "room";
   const title = office
@@ -448,6 +460,17 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
               新しい会話
             </a>
           )}
+          {settingsMembers.length > 0 && (
+            <button
+              type="button"
+              className="quiet"
+              aria-expanded={settingsOpen}
+              onClick={() => setSettingsOpen((v) => !v)}
+            >
+              <Icon name="file" size={14} />
+              この相手の設定
+            </button>
+          )}
           {conversation !== null && !phone && (
             <button
               type="button"
@@ -461,6 +484,12 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
           )}
         </div>
       </header>
+      {settingsOpen && settingsMembers.length > 0 && (
+        <ConversationSettings
+          members={settingsMembers}
+          onSaved={() => void chat?.directory.reload()}
+        />
+      )}
       {deleting && conversation !== null && (
         <DeleteConversationsDialog
           conversations={[{ ...conversation, active_turns: active.length }]}

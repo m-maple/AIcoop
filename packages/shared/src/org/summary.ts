@@ -20,6 +20,7 @@ import type {
   OrgPermissionDelta,
 } from "../api-org.ts";
 import { canonicalJson } from "../canonical-json.ts";
+import { normalizeClaudeTools } from "../claude-tools.ts";
 import {
   type CompanyConfig,
   effectivePermissionsFor,
@@ -41,7 +42,16 @@ const GROUP_KEYS = [
   "require_review",
   "ceiling",
 ] as const;
-const ROLE_KEYS = ["name", "model", "max_turns", "allow", "tools", "skills", "plugins"] as const;
+const ROLE_KEYS = [
+  "name",
+  "model",
+  "max_turns",
+  "allow",
+  "tools",
+  "skills",
+  "plugins",
+  "claude_tools",
+] as const;
 const TRIGGER_KEYS = [
   "type",
   "enabled",
@@ -337,8 +347,13 @@ function summarizeChange(
     case "role_create":
     case "role_update":
     case "role_delete": {
-      const was = Object.hasOwn(before.roles, c.role) ? before.roles[c.role] : undefined;
-      const now = Object.hasOwn(after.roles, c.role) ? after.roles[c.role] : undefined;
+      // D-244：claude_tools は意味の変わらない true を落とした形で比べる・見せる
+      const roleView = (r: CompanyConfig["roles"][string] | undefined) =>
+        r === undefined
+          ? undefined
+          : { ...r, claude_tools: normalizeClaudeTools(r.claude_tools, { ceo: c.role === "ceo" }) };
+      const was = roleView(Object.hasOwn(before.roles, c.role) ? before.roles[c.role] : undefined);
+      const now = roleView(Object.hasOwn(after.roles, c.role) ? after.roles[c.role] : undefined);
       const path = rolePromptPath(c.type === "role_create" ? after : before, c.role);
       const instructions =
         c.type === "role_delete"

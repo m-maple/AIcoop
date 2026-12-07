@@ -12,6 +12,7 @@ import type { OrgChange } from "../api-org.ts";
 import { ORG_LIMITS } from "../api-org.ts";
 import { configErrorMap, formatPath } from "../config/messages.ts";
 import {
+  claudeToolsSchema,
   githubEventSchema,
   ID_PATTERN,
   RESERVED_MEMBER_IDS,
@@ -158,6 +159,8 @@ const roleFields = {
   skills: z.array(skillSchema).max(50).optional(),
   // D-221：プラグイン（plugins.yaml の ID）
   plugins: z.array(pluginSchema).max(50).optional(),
+  // D-244：Claude Code の組み込みの道具の付け外し（roles.yaml と同じ形。知らないまとまりは誤り）
+  claude_tools: claudeToolsSchema.optional(),
   instructions: instructionsSchema.optional(),
 };
 
