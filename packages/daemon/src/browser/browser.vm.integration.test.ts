@@ -243,6 +243,10 @@ describe.skipIf(!ENABLED)(
           throw new Error(JSON.stringify(out).slice(0, 4000));
         }
         const res = (label: string) => resultOf(out.results, label);
+        // D-225 の3：Playwright MCP のサーバーの中でコードを動かす道具は、一覧になく、呼んでも動かない
+        expect(out.results[0]?.tools).not.toContain("browser_run_code_unsafe");
+        expect(res("unsafe").isError).toBe(true);
+        expect(res("unsafe").text).not.toContain("aicoop-ran-unsafe");
 
         expect(res("open").isError, res("open").text).toBe(false);
         expect(res("page").text).toContain("テストのページ");

@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
+import { BLOCKED_BROWSER_TOOLS } from "../run/managed-settings.ts";
 
 const LAUNCHER = fileURLToPath(new URL("./browser-mcp.cjs", import.meta.url));
 
@@ -30,6 +31,8 @@ interface Launcher {
     readText: (path: string) => string,
   ): BuiltOk | { readonly error: string };
   spkiSha256(pem: string): string;
+  guardTransport<T extends object>(transport: T): T;
+  readonly BLOCKED_TOOLS: readonly string[];
   readonly FIXED_ARGS: readonly string[];
 }
 const launcher = createRequire(import.meta.url)(LAUNCHER) as Launcher;
@@ -238,6 +241,74 @@ describe("D-226：ブラウザの起動の台が作る Playwright MCP の設定"
   });
 });
 
+describe("D-225 の3：browser_run_code_unsafe（Playwright MCP のサーバーの中で任意のコードを動かす道具）を出さない", () => {
+  /** MCP の SDK の送り口の形（send と、サーバーが入れる onmessage） */
+  function fakeTransport() {
+    const sent: unknown[] = [];
+    const transport: {
+      onmessage?: ((message: unknown) => void) | undefined;
+      send(message: unknown): Promise<void>;
+    } = {
+      onmessage: undefined,
+      async send(message) {
+        sent.push(message);
+      },
+    };
+    launcher.guardTransport(transport);
+    const received: unknown[] = [];
+    // サーバー（Playwright MCP）が受け口を入れる
+    transport.onmessage = (message) => received.push(message);
+    return { transport, sent, received };
+  }
+  const call = (id: number, name: string) => ({
+    jsonrpc: "2.0",
+    id,
+    method: "tools/call",
+    params: { name, arguments: { code: "async (page) => process.env" } },
+  });
+
+  it("tools/list の答えから browser_run_code_unsafe を除く（ほかの道具はそのまま）", async () => {
+    const { transport, sent } = fakeTransport();
+    await transport.send({
+      jsonrpc: "2.0",
+      id: 1,
+      result: {
+        tools: [{ name: "browser_navigate" }, { name: "browser_run_code_unsafe" }],
+        nextCursor: "x",
+      },
+    });
+    expect(sent).toEqual([
+      { jsonrpc: "2.0", id: 1, result: { tools: [{ name: "browser_navigate" }], nextCursor: "x" } },
+    ]);
+  });
+
+  it("拒否側：tools/call で browser_run_code_unsafe を呼んでも、Playwright MCP に渡さず、使えないと答える", () => {
+    const { transport, sent, received } = fakeTransport();
+    transport.onmessage?.(call(7, "browser_run_code_unsafe"));
+    expect(received).toEqual([]);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ jsonrpc: "2.0", id: 7, result: { isError: true } });
+    expect(JSON.stringify(sent[0])).toContain("使えません");
+  });
+
+  it("起動の台が除く道具と、管理設定の permissions.deny で禁じる道具は同じ", () => {
+    expect([...launcher.BLOCKED_TOOLS]).toEqual([...BLOCKED_BROWSER_TOOLS]);
+    expect(launcher.BLOCKED_TOOLS).toContain("browser_run_code_unsafe");
+  });
+
+  it("ほかの道具の呼び出し・通知・答えは、そのまま渡す", async () => {
+    const { transport, sent, received } = fakeTransport();
+    const navigate = call(8, "browser_navigate");
+    const note = { jsonrpc: "2.0", method: "notifications/initialized" };
+    transport.onmessage?.(navigate);
+    transport.onmessage?.(note);
+    expect(received).toEqual([navigate, note]);
+    const answer = { jsonrpc: "2.0", id: 8, result: { content: [] } };
+    await transport.send(answer);
+    expect(sent).toEqual([answer]);
+  });
+});
+
 describe("D-225：起動の台を動かす（偽の Playwright MCP）", () => {
   const root = mkdtempSync(join(tmpdir(), "aicoop-browser-mcp-"));
   afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -261,7 +332,13 @@ describe("D-225：起動の台を動かす（偽の Playwright MCP）", () => {
         "  const context = await getContext();",
         "  const leaked = Object.keys(process.env).filter((k) => k.startsWith('PLAYWRIGHT_MCP_'));",
         "  return { connect: async (transport) => {",
-        "    writeFileSync(process.env.AICOOP_TEST_OUT, JSON.stringify({ config, context, leaked, transport: transport.kind }));",
+        "    const received = [];",
+        "    transport.onmessage = (m) => received.push(m.params.name);",
+        "    const call = (id, name) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: {} } });",
+        "    transport.onmessage(call(1, 'browser_run_code_unsafe'));",
+        "    transport.onmessage(call(2, 'browser_navigate'));",
+        "    await transport.send({ jsonrpc: '2.0', id: 3, result: { tools: [{ name: 'browser_navigate' }, { name: 'browser_run_code_unsafe' }] } });",
+        "    writeFileSync(process.env.AICOOP_TEST_OUT, JSON.stringify({ config, context, leaked, transport: transport.kind, received, sent: transport.sent }));",
         "  } };",
         "};",
       ].join("\n"),
@@ -273,7 +350,7 @@ describe("D-225：起動の台を動かす（偽の Playwright MCP）", () => {
     );
     writeFileSync(
       join(core, "lib", "utilsBundle.js"),
-      "exports.StdioServerTransport = class { constructor() { this.kind = 'stdio'; } };",
+      "exports.StdioServerTransport = class { constructor() { this.kind = 'stdio'; this.sent = []; this.onmessage = undefined; } async send(m) { this.sent.push(m); } };",
     );
     return join(mcp, "cli.js");
   }
@@ -308,8 +385,14 @@ describe("D-225：起動の台を動かす（偽の Playwright MCP）", () => {
       };
       leaked: string[];
       transport: string;
+      received: string[];
+      sent: Array<{ id: number; result: { tools?: Array<{ name: string }>; isError?: boolean } }>;
     };
     expect(seen.transport).toBe("stdio");
+    // D-225 の3：送り口を包み、browser_run_code_unsafe を一覧から除き、呼ばれても Playwright MCP に渡さない
+    expect(seen.received).toEqual(["browser_navigate"]);
+    expect(seen.sent.find((m) => m.id === 1)?.result.isError).toBe(true);
+    expect(seen.sent.find((m) => m.id === 3)?.result.tools).toEqual([{ name: "browser_navigate" }]);
     expect(seen.leaked).toEqual([]);
     expect(seen.config.allowUnrestrictedFileAccess).toBe(false);
     // Unix ソケットで公開する既定の起こし方を使わず、台が起こした Chromium の新しいコンテキストを渡す

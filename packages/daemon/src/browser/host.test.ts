@@ -57,7 +57,20 @@ describe("5.1.8 の7・D-229 の2：srt の箱のブラウザが使うホスト�
     expect(findHostChromium(probe(["/opt/google/chrome/chrome", "/usr/bin/chromium"]))).toBe(
       "/usr/bin/chromium",
     );
-    expect(SYSTEM_CHROMIUM[0]).toBe("/usr/lib/chromium/chromium");
+  });
+
+  it("D-229 の2：OS の Chromium は、設計書の順（/usr/bin/chromium・/usr/lib/chromium/chromium・/opt/google/chrome/chrome）で探す", () => {
+    expect(SYSTEM_CHROMIUM).toEqual([
+      "/usr/bin/chromium",
+      "/usr/lib/chromium/chromium",
+      "/opt/google/chrome/chrome",
+    ]);
+    expect(findHostChromium(probe(["/usr/lib/chromium/chromium", "/usr/bin/chromium"]))).toBe(
+      "/usr/bin/chromium",
+    );
+    expect(findHostChromium(probe(["/usr/lib/chromium/chromium"]))).toBe(
+      "/usr/lib/chromium/chromium",
+    );
   });
 
   it("PLAYWRIGHT_BROWSERS_PATH があれば、そこを探す", () => {

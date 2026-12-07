@@ -196,6 +196,10 @@ describe.skipIf(!ENABLED)(
         expect(names).toContain("browser_navigate");
         expect(names.some((n) => n.startsWith("browser_webmcp"))).toBe(false);
         expect(names).not.toContain("browser_install");
+        // D-225 の3：Playwright MCP のサーバーの中でコードを動かす道具は、一覧になく、呼んでも動かない
+        expect(names).not.toContain("browser_run_code_unsafe");
+        expect(r("unsafe").isError).toBe(true);
+        expect(r("unsafe").text).not.toContain("aicoop-ran-unsafe");
 
         // web.read：HTTPS のページを開いて読める（資格プロキシの CA だけを信じて）
         expect(r("open").isError, r("open").text).toBe(false);

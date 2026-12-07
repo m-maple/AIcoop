@@ -16,7 +16,7 @@
 
 import { ceoExecEnv } from "./ceo-command.ts";
 import { type ClaudeCommandInput, claudeArgv } from "./claude-command.ts";
-import { browserAllowEntry } from "./managed-settings.ts";
+import { browserAllowEntry, browserDenyEntries } from "./managed-settings.ts";
 import { GUEST_PATHS } from "./mounts.ts";
 
 export interface SrtCommandInput extends ClaudeCommandInput {
@@ -59,7 +59,8 @@ export function srtClaudeSettings(
     allowManagedMcpServersOnly: true,
     enableAllProjectMcpServers: false,
     disableAllHooks: true,
-    permissions: { deny: ["WebSearch"] },
+    // D-225 の3：ブラウザを使う実行では browser_run_code_unsafe も禁じる
+    permissions: { deny: ["WebSearch", ...browserDenyEntries(browserCommand)] },
     env: {
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
       DISABLE_TELEMETRY: "1",

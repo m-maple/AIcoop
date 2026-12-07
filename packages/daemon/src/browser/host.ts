@@ -104,10 +104,13 @@ const PLAYWRIGHT_LAYOUTS: ReadonlyArray<{
   },
 ];
 
-/** Playwright でない Chromium（Linux。Debian の本体を先に） */
+/**
+ * Playwright でない Chromium（Linux）。設計書 D-229 の2 の順。Debian の `/usr/bin/chromium` は
+ * `/etc/chromium.d` を読んで `/usr/lib/chromium/chromium` を起こすスクリプトで、そのまま使う
+ */
 export const SYSTEM_CHROMIUM: readonly string[] = Object.freeze([
-  "/usr/lib/chromium/chromium",
   "/usr/bin/chromium",
+  "/usr/lib/chromium/chromium",
   "/opt/google/chrome/chrome",
 ]);
 

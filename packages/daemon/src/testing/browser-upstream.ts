@@ -146,6 +146,12 @@ export function browserPlan(input: {
     { call: "browser_snapshot" },
     { label: "download", click: "ダウンロード" },
     { call: "browser_wait_for", args: { time: 3 } },
+    // D-225 の3：サーバーの中でコードを動かす道具は、一覧になく、呼んでも動かない
+    {
+      label: "unsafe",
+      call: "browser_run_code_unsafe",
+      args: { code: "async (page) => 'aicoop-ran-' + 'unsafe'" },
+    },
     ...(input.extra ?? []),
   ];
 }

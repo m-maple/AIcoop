@@ -13,8 +13,11 @@
  * - CA：その箱の資格プロキシの CA だけを、公開鍵（SPKI）の SHA-256 で信じさせる
  *   （`--ignore-certificate-errors-spki-list`）。読めなければ起動しない。すべての証明書を信じる設定は使わない
  * - QUIC を切り、WebRTC にプロキシを通らない UDP を使わせない（D-226 の3）。Chromium の sandbox は切る（D-226 の5）
- * - 実行ごとに空のプロファイル（isolated）、WebMCP を出さない、作業フォルダの外のファイルに触れない（D-225 の3）。
+ * - 実行ごとに空のプロファイル（isolated）、WebMCP を出さない、作業フォルダの外のファイルを開かせない（D-225 の3）。
  *   箱の中の環境変数 `PLAYWRIGHT_MCP_*` は設定を上書きできるので、起動の前に消す
+ * - `browser_run_code_unsafe`（Playwright MCP のサーバーの中で任意のコードを動かす道具）は、Playwright MCP の設定では
+ *   外せないので、stdio の送り口を包んで、道具の一覧から除き、呼ばれても渡さない（D-225 の3）。管理設定の
+ *   `permissions.deny` にも書く。どちらも固めで、境界は箱
  *
  * この台はリポジトリの Node.js（srt）か、イメージの Node.js（vm）で、そのまま動く（ビルドしない）。
  */
@@ -47,6 +50,9 @@ const FIXED_ARGS = Object.freeze([
   "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
   "--disable-dev-shm-usage",
 ]);
+
+/** 出さない道具（D-225 の3：Playwright MCP のサーバー（箱の中の Node.js）で任意のコードを動かすもの） */
+const BLOCKED_TOOLS = Object.freeze(["browser_run_code_unsafe"]);
 
 /** 箱の中のプロキシ（ループバックの http）。なければ null */
 function proxyFrom(env) {
@@ -169,6 +175,73 @@ function scrubEnv(env) {
   }
 }
 
+function isBlockedCall(message) {
+  return (
+    isPlainObject(message) &&
+    message.method === "tools/call" &&
+    isPlainObject(message.params) &&
+    BLOCKED_TOOLS.includes(message.params.name)
+  );
+}
+
+/** 道具の一覧の答えから、出さない道具を除く（ほかの答えはそのまま） */
+function withoutBlockedTools(message) {
+  if (!isPlainObject(message) || !isPlainObject(message.result)) return message;
+  const tools = message.result.tools;
+  if (!Array.isArray(tools)) return message;
+  return {
+    ...message,
+    result: {
+      ...message.result,
+      tools: tools.filter((t) => !(isPlainObject(t) && BLOCKED_TOOLS.includes(t.name))),
+    },
+  };
+}
+
+/**
+ * D-225 の3：MCP の送り口（`send` と、サーバーが入れる `onmessage`）を包む。出さない道具を一覧から除き、
+ * その道具の呼び出しは Playwright MCP に渡さずに、使えないという答えを返す
+ */
+function guardTransport(transport) {
+  const send = transport.send.bind(transport);
+  transport.send = (message, ...rest) => send(withoutBlockedTools(message), ...rest);
+  let handler;
+  const guarded = (message, ...rest) => {
+    if (Array.isArray(message)) {
+      for (const one of message) guarded(one, ...rest);
+      return;
+    }
+    if (isBlockedCall(message)) {
+      void Promise.resolve(
+        send({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            content: [
+              {
+                type: "text",
+                text: `${message.params.name} は、AIcoop の箱の中では使えません。ほかの browser_ の道具を使ってください`,
+              },
+            ],
+            isError: true,
+          },
+        }),
+      ).catch(() => {});
+      return;
+    }
+    handler?.(message, ...rest);
+  };
+  Object.defineProperty(transport, "onmessage", {
+    configurable: true,
+    enumerable: true,
+    get: () => (handler === undefined ? undefined : guarded),
+    set: (fn) => {
+      handler = typeof fn === "function" ? fn : undefined;
+    },
+  });
+  return transport;
+}
+
 /**
  * Playwright MCP のパッケージ（`mcp_cli` のあるフォルダ）から、MCP サーバーを作る関数・Chromium を起こす関数・
  * stdio の送り口を読む（その パッケージの依存の playwright-core を使う）
@@ -195,7 +268,7 @@ async function start(built, load = loadPlaywright) {
     const browser = await chromium.launch(launchOptions);
     return browser.newContext(contextOptions);
   });
-  await server.connect(new StdioServerTransport());
+  await server.connect(guardTransport(new StdioServerTransport()));
   return server;
 }
 
@@ -226,6 +299,15 @@ function main() {
   });
 }
 
-module.exports = { buildPlaywrightConfig, proxyFrom, scrubEnv, spkiSha256, start, FIXED_ARGS };
+module.exports = {
+  buildPlaywrightConfig,
+  guardTransport,
+  proxyFrom,
+  scrubEnv,
+  spkiSha256,
+  start,
+  BLOCKED_TOOLS,
+  FIXED_ARGS,
+};
 
 if (require.main === module) main();

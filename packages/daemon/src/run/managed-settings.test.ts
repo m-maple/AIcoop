@@ -5,6 +5,7 @@ import {
   managedSettings,
   mcpConfig,
 } from "./managed-settings.ts";
+import { srtClaudeSettings } from "./srt-command.ts";
 
 describe("5.3.8：vm の箱の Claude Code の管理設定（V-8）", () => {
   const settings = managedSettings() as Record<string, unknown>;
@@ -92,5 +93,15 @@ describe("5.3.8・D-225 の2：ブラウザの stdio の MCP サーバーの許�
       expect(() => browserAllowEntry(bad), JSON.stringify(bad)).toThrow();
     }
     expect(browserAllowEntry(undefined)).toEqual([]);
+  });
+
+  it("D-225 の3：ブラウザを使う実行では、browser_run_code_unsafe を permissions.deny でも禁じる（vm・srt とも）", () => {
+    const command = ["/usr/bin/node", "/opt/aicoop/browser/browser-mcp.cjs", "--config", "/x"];
+    const deny = ["WebSearch", "mcp__browser__browser_run_code_unsafe"];
+    expect(managedSettings(command).permissions).toEqual({ deny });
+    expect(srtClaudeSettings(41234, command).permissions).toEqual({ deny });
+    // ブラウザのない実行は今までどおり
+    expect(managedSettings().permissions).toEqual({ deny: ["WebSearch"] });
+    expect(srtClaudeSettings(41234).permissions).toEqual({ deny: ["WebSearch"] });
   });
 });
