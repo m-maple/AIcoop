@@ -41,7 +41,16 @@ const GROUP_KEYS = [
   "require_review",
   "ceiling",
 ] as const;
-const ROLE_KEYS = ["name", "model", "max_turns", "allow", "tools", "skills", "plugins"] as const;
+const ROLE_KEYS = [
+  "name",
+  "model",
+  "max_turns",
+  "allow",
+  "tools",
+  "skills",
+  "plugins",
+  "claude_tools",
+] as const;
 const TRIGGER_KEYS = [
   "type",
   "enabled",

@@ -3,6 +3,9 @@
  * 状態・変更の種類の呼び名、要約の読み方、フォームの入力の確かめと、変更（`OrgChange`）の組み立て。
  */
 import {
+  CLAUDE_TOOL_GROUPS,
+  CLAUDE_TOOL_LABELS,
+  type ClaudeToolGroup,
   ORG_LIMITS,
   type OrgChangeSummaryItem,
   type OrgChangeType,
@@ -86,6 +89,7 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
   tools: "道具",
   skills: "スキル",
   plugins: "プラグイン",
+  claude_tools: "Claude Code の道具",
   manages: "担当",
   prompt: "指示書のファイル",
   type: "種類",
@@ -153,10 +157,32 @@ export function valueText(value: unknown): string {
   }
 }
 
-/** 項目ごとの前後の値（「必ず部長を通す」はオン・オフ。D-182）。ほかは valueText */
+/** 項目ごとの前後の値（「必ず部長を通す」はオン・オフ。D-182。Claude Code の道具は外したまとまり。D-244）。ほかは valueText */
 export function fieldValueText(key: string, value: unknown): string {
   if (key === "require_review" && typeof value === "boolean") return value ? "オン" : "オフ";
+  if (key === "claude_tools") {
+    const off = claudeToolsOff(value);
+    if (off !== null) return off.length === 0 ? "すべて使える" : `外す：${claudeToolsLabels(off)}`;
+  }
   return valueText(value);
+}
+
+/**
+ * 役職の `claude_tools` で外したまとまり（まとまりの順。D-241・D-244）。
+ * 知らないまとまり・真偽値でない値があれば null（読みやすく直さず、書いたまま見せる）
+ */
+export function claudeToolsOff(value: unknown): ClaudeToolGroup[] | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const entries = Object.entries(value);
+  const known = (k: string): k is ClaudeToolGroup =>
+    (CLAUDE_TOOL_GROUPS as readonly string[]).includes(k);
+  if (entries.some(([k, v]) => !known(k) || typeof v !== "boolean")) return null;
+  return CLAUDE_TOOL_GROUPS.filter((g) => (value as Record<string, unknown>)[g] === false);
+}
+
+/** まとまりの呼び名を「・」でつなぐ（D-244） */
+export function claudeToolsLabels(groups: readonly ClaudeToolGroup[]): string {
+  return groups.map((g) => CLAUDE_TOOL_LABELS[g]).join("・");
 }
 
 /** 守りを弱める向きの項目の変化（「必ず部長を通す」をやめる。D-184）。表で注意の印を付ける（D-200） */

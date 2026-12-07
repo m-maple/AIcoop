@@ -5,44 +5,36 @@
  * claude -p "<タスク本文>" --output-format stream-json --verbose --model <model> --max-turns <n> \
  *   --mcp-config ~/.aicoop/runtime/<run_id>/etc/mcp.json --strict-mcp-config \
  *   --settings ~/.aicoop/runtime/<run_id>/etc/ceo-settings.json \
- *   --allowedTools "mcp__aicoop__*" --disallowedTools <禁止する道具...> [--resume <session_id>]
+ *   --allowedTools "mcp__aicoop__*" [WebSearch] --disallowedTools <禁止する道具...> [--resume <session_id>]
  * ```
  *
  * CEO はホストで動くので、ファイルを読む・コマンドを動かす道具を持つと `secrets.json` を読めてしまう（5.11 の2）。
  * - `--dangerously-skip-permissions` は**決して付けない**（5.4.2、5.11 の2）
  * - `ceo-settings.json` の `permissions.deny` と `--disallowedTools` の両方で、道具を禁止する（CE-2）
- * - 使えるのは道具ゲートの道具（`mcp__aicoop__*`）だけ
+ * - 使えるのは道具ゲートの道具（`mcp__aicoop__*`）と、役職 ceo の `claude_tools` の `web_search` がオン
+ *   （既定）なら Web 検索（`WebSearch`）だけ（D-243）。ほかの Claude Code の道具は、役職に何を書いても禁止する
  * - ホストの管理設定（`/etc/claude-code/managed-settings.json`）は書き換えない（オーナー自身の
  *   Claude Code にも効いてしまうため。5.3.8 の1）。同じ内容を `--settings` で渡す
  *
  * キーの名前は 5.3.8（V-8）で確かめたものだけを使う。`--settings` と `--allowedTools` が本物の
  * Claude Code でどう効くかは、P4 の V-8 で確かめる（development.md の CE-3）。
  */
+import {
+  type ClaudeToolsConfig,
+  ceoAllowedClaudeTools,
+  ceoDeniedClaudeTools,
+} from "@aicoop/shared";
 import { isSafeSessionId } from "./claude-command.ts";
 import { GATEWAY_SERVER_NAME } from "./managed-settings.ts";
 
 /**
- * 5.11 の2 で禁止する道具と、そのほかのファイルを読む・書く・別の社員（サブエージェント）を動かす道具（CE-2）。
- * 知らない名前を書いても害はないので、広めに禁止する（拒否側）
+ * 5.11 の2 で、いつも禁止する道具：コマンド・ファイルを読む・書く・Web を読む・別の社員（サブエージェント）を
+ * 動かす道具（CE-2、D-243）。前の版の名前も並べる（知らない名前を書いても害はないので、広めに禁止する。拒否側）。
+ * WebSearch は、役職 ceo の `claude_tools` の `web_search` で決まる
  */
-export const CEO_DENIED_TOOLS: readonly string[] = Object.freeze([
-  // 5.11 の2
-  "Bash",
-  "Read",
-  "Edit",
-  "Write",
-  "NotebookEdit",
-  "WebFetch",
-  "WebSearch",
-  // CE-2：ファイルを読む・探す・書く道具と、サブエージェント
-  "Glob",
-  "Grep",
-  "LS",
-  "MultiEdit",
-  "NotebookRead",
-  "Task",
-  "Agent",
-]);
+export const CEO_DENIED_TOOLS: readonly string[] = Object.freeze(
+  ceoDeniedClaudeTools({ web_search: true }),
+);
 
 /** CEO に許す道具（道具ゲートの道具だけ。5.11 の2・3） */
 export const CEO_ALLOWED_TOOLS = `mcp__${GATEWAY_SERVER_NAME}__*`;
@@ -59,6 +51,8 @@ export interface CeoCommandInput {
   readonly mcpConfigPath: string;
   /** `runtime/<run_id>/etc/ceo-settings.json` のホストのパス */
   readonly settingsPath: string;
+  /** 役職 ceo の `claude_tools`（D-243。効くのは web_search だけ） */
+  readonly claudeTools: ClaudeToolsConfig;
 }
 
 const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]*$/;
@@ -92,17 +86,22 @@ export function ceoClaudeArgv(input: CeoCommandInput): string[] {
     input.settingsPath,
     "--allowedTools",
     CEO_ALLOWED_TOOLS,
+    ...ceoAllowedClaudeTools(input.claudeTools),
     "--disallowedTools",
-    ...CEO_DENIED_TOOLS,
+    ...ceoDeniedClaudeTools(input.claudeTools),
     ...(input.resume === null ? [] : ["--resume", input.resume]),
   ];
 }
 
 /**
  * `ceo-settings.json`（5.11 の2、5.3.8 の1）。管理設定（vm の箱）と同じことを、ホストの CEO に効かせる。
- * MCP サーバーは、その実行の道具ゲート（`127.0.0.1:<ポート>`）だけ
+ * MCP サーバーは、その実行の道具ゲート（`127.0.0.1:<ポート>`）だけ。Claude Code の道具は、役職 ceo の
+ * `claude_tools` の `web_search` がオンなら WebSearch だけを許す（D-243。`-p` では許していない道具は使えない）
  */
-export function ceoSettings(gatewayPort: number): Record<string, unknown> {
+export function ceoSettings(
+  gatewayPort: number,
+  claudeTools: ClaudeToolsConfig,
+): Record<string, unknown> {
   assertPort(gatewayPort);
   return {
     strictKnownMarketplaces: [],
@@ -111,8 +110,8 @@ export function ceoSettings(gatewayPort: number): Record<string, unknown> {
     enableAllProjectMcpServers: false,
     disableAllHooks: true,
     permissions: {
-      allow: [CEO_ALLOWED_TOOLS],
-      deny: [...CEO_DENIED_TOOLS],
+      allow: [CEO_ALLOWED_TOOLS, ...ceoAllowedClaudeTools(claudeTools)],
+      deny: ceoDeniedClaudeTools(claudeTools),
     },
     env: {
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",

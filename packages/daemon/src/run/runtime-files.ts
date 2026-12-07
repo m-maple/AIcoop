@@ -19,7 +19,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { BROWSER_SERVER_NAME, isId } from "@aicoop/shared";
+import { BROWSER_SERVER_NAME, type ClaudeToolsConfig, isId } from "@aicoop/shared";
 import { BROWSER_CONFIG_FILE, type BrowserRun, browserMcpServer } from "../browser/run.ts";
 import type { AicoopPaths } from "../paths.ts";
 import { ceoMcpConfig, ceoSettings } from "./ceo-command.ts";
@@ -52,6 +52,8 @@ export interface RuntimeDirOptions {
   readonly gatewayToken: string;
   /** ブラウザ（5.19、D-225）を使う実行だけ。mcp.json・管理設定・`etc/browser.json` に足す */
   readonly browser?: BrowserRun;
+  /** 役職の `claude_tools` で外した道具の名前（D-241）。管理設定の `permissions.deny` に並べる */
+  readonly disallowedTools?: readonly string[];
 }
 
 /** `etc/browser.json`（起動の台の設定。D-225 の3）。オーナーだけが読める */
@@ -88,7 +90,7 @@ export function prepareRuntimeDir(
   );
   writeFileSync(
     join(managed, "managed-settings.json"),
-    `${JSON.stringify(managedSettings(browser?.command), null, 2)}\n`,
+    `${JSON.stringify(managedSettings(browser?.command, options.disallowedTools), null, 2)}\n`,
   );
   writeBrowserConfig(etc, browser);
 
@@ -128,6 +130,8 @@ export function prepareSrtRuntimeDir(
     readonly homeDir: string;
     /** ブラウザ（5.19、D-225）を使う実行だけ */
     readonly browser?: BrowserRun;
+    /** 役職の `claude_tools` で外した道具の名前（D-241）。`settings.json` の `permissions.deny` に並べる */
+    readonly disallowedTools?: readonly string[];
   },
 ): RuntimeDirResult & { readonly mcpConfigPath: string; readonly settingsPath: string } {
   const etc = paths.runEtc(runId);
@@ -142,7 +146,11 @@ export function prepareSrtRuntimeDir(
   writeFileSync(mcpConfigPath, `${JSON.stringify(mcp, null, 2)}\n`, { mode: 0o600 });
   writeFileSync(
     settingsPath,
-    `${JSON.stringify(srtClaudeSettings(options.gatewayPort, browser?.command), null, 2)}\n`,
+    `${JSON.stringify(
+      srtClaudeSettings(options.gatewayPort, browser?.command, options.disallowedTools),
+      null,
+      2,
+    )}\n`,
     { mode: 0o600 },
   );
   writeBrowserConfig(etc, browser);
@@ -180,7 +188,12 @@ function copyTree(from: string, to: string, rel: string, skipped: string[]): voi
 export function prepareCeoRuntimeDir(
   paths: AicoopPaths,
   runId: string,
-  options: { readonly gatewayPort: number; readonly gatewayToken: string },
+  options: {
+    readonly gatewayPort: number;
+    readonly gatewayToken: string;
+    /** 役職 ceo の `claude_tools`（D-243。効くのは web_search だけ） */
+    readonly claudeTools: ClaudeToolsConfig;
+  },
 ): { readonly mcpConfigPath: string; readonly settingsPath: string } {
   const etc = paths.runEtc(runId);
   mkdirSync(etc, { recursive: true, mode: 0o700 });
@@ -194,7 +207,7 @@ export function prepareCeoRuntimeDir(
   );
   writeFileSync(
     settingsPath,
-    `${JSON.stringify(ceoSettings(options.gatewayPort), null, 2)}
+    `${JSON.stringify(ceoSettings(options.gatewayPort, options.claudeTools), null, 2)}
 `,
     { mode: 0o600 },
   );

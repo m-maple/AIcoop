@@ -15,10 +15,40 @@ const input = {
   resume: null,
   mcpConfigPath: "/home/o/.aicoop/runtime/r_1/etc/mcp.json",
   settingsPath: "/home/o/.aicoop/runtime/r_1/etc/ceo-settings.json",
+  claudeTools: {},
 };
 
-/** 5.11 の2 で禁止する道具 */
-const DESIGN_DENIED = ["Bash", "Read", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch"];
+/** 5.11 の2 で禁止する道具（D-243：WebSearch は役職の claude_tools の web_search で決まる） */
+const DESIGN_DENIED = ["Bash", "Read", "Edit", "Write", "NotebookEdit", "WebFetch"];
+/** D-243：CEO にいつも使わせない、コマンド・ファイル・サブエージェントの道具 */
+const ALWAYS_DENIED = [
+  ...DESIGN_DENIED,
+  "Monitor",
+  "PowerShell",
+  "Glob",
+  "Grep",
+  "LSP",
+  "LS",
+  "MultiEdit",
+  "NotebookRead",
+  "Task",
+  "Agent",
+  "Workflow",
+];
+
+/** argv の `--disallowedTools` の値（次のオプションまで） */
+function disallowed(argv: readonly string[]): string[] {
+  const from = argv.indexOf("--disallowedTools") + 1;
+  const end = argv.findIndex((a, i) => i >= from && a.startsWith("--"));
+  return argv.slice(from, end < 0 ? undefined : end);
+}
+
+/** argv の `--allowedTools` の値（次のオプションまで） */
+function allowed(argv: readonly string[]): string[] {
+  const from = argv.indexOf("--allowedTools") + 1;
+  const end = argv.findIndex((a, i) => i >= from && a.startsWith("--"));
+  return argv.slice(from, end < 0 ? undefined : end);
+}
 
 describe("5.11 の2：CEO の Claude Code の起動のしかた", () => {
   it("--mcp-config（実行ごとのファイル）・--strict-mcp-config・--settings・--allowedTools mcp__aicoop__* を付ける", () => {
@@ -45,10 +75,29 @@ describe("5.11 の2：CEO の Claude Code の起動のしかた", () => {
   });
 
   it("CE-2：--disallowedTools にも、5.11 の2 の道具（とファイルを読む道具）を並べる", () => {
-    const argv = ceoClaudeArgv(input);
-    const from = argv.indexOf("--disallowedTools") + 1;
-    const denied = argv.slice(from);
-    for (const tool of [...DESIGN_DENIED, "Glob", "Grep", "Task"]) expect(denied).toContain(tool);
+    const denied = disallowed(ceoClaudeArgv(input));
+    for (const tool of ALWAYS_DENIED) expect(denied).toContain(tool);
+  });
+
+  it("D-243：web_search がオン（既定）なら、WebSearch を --allowedTools に足し、--disallowedTools には並べない", () => {
+    for (const claudeTools of [{}, { web_search: true }]) {
+      const argv = ceoClaudeArgv({ ...input, claudeTools });
+      expect(allowed(argv)).toEqual(["mcp__aicoop__*", "WebSearch"]);
+      expect(disallowed(argv)).not.toContain("WebSearch");
+    }
+  });
+
+  it("D-243：web_search: false なら、WebSearch を許さず、--disallowedTools に並べる", () => {
+    const argv = ceoClaudeArgv({ ...input, claudeTools: { web_search: false } });
+    expect(allowed(argv)).toEqual(["mcp__aicoop__*"]);
+    expect(disallowed(argv)).toContain("WebSearch");
+  });
+
+  it("拒否（D-243）：CEO に bash・read・edit・agent・web_fetch を true と書いても、--disallowedTools に入ったまま", () => {
+    const claudeTools = { bash: true, read: true, edit: true, agent: true, web_fetch: true };
+    const argv = ceoClaudeArgv({ ...input, claudeTools });
+    for (const tool of ALWAYS_DENIED) expect(disallowed(argv)).toContain(tool);
+    expect(allowed(argv)).toEqual(["mcp__aicoop__*", "WebSearch"]);
   });
 
   it("5.4.5：セッションがあれば --resume を付ける", () => {
@@ -66,17 +115,39 @@ describe("5.11 の2：CEO の Claude Code の起動のしかた", () => {
 });
 
 describe("5.11 の2・5.3.8 の1：ceo-settings.json", () => {
-  it("Bash・Read・Edit・Write・NotebookEdit・WebFetch・WebSearch を禁止し、道具ゲートの道具だけを許す", () => {
-    const settings = ceoSettings(43123) as {
+  it("Bash・Read・Edit・Write・NotebookEdit・WebFetch を禁止し、道具ゲートの道具と WebSearch（既定でオン。D-243）だけを許す", () => {
+    const settings = ceoSettings(43123, {}) as {
       permissions: { allow: string[]; deny: string[] };
     };
-    for (const tool of DESIGN_DENIED) expect(settings.permissions.deny).toContain(tool);
-    expect(CEO_DENIED_TOOLS).toEqual(expect.arrayContaining(DESIGN_DENIED));
+    for (const tool of ALWAYS_DENIED) expect(settings.permissions.deny).toContain(tool);
+    expect(CEO_DENIED_TOOLS).toEqual(expect.arrayContaining(ALWAYS_DENIED));
+    expect(CEO_DENIED_TOOLS).not.toContain("WebSearch");
+    expect(settings.permissions.deny).not.toContain("WebSearch");
+    expect(settings.permissions.allow).toEqual(["mcp__aicoop__*", "WebSearch"]);
+  });
+
+  it("D-243：web_search: false なら、WebSearch を permissions.deny に並べ、allow には入れない", () => {
+    const settings = ceoSettings(43123, { web_search: false }) as {
+      permissions: { allow: string[]; deny: string[] };
+    };
+    expect(settings.permissions.deny).toContain("WebSearch");
     expect(settings.permissions.allow).toEqual(["mcp__aicoop__*"]);
   });
 
+  it("拒否（D-243）：CEO に bash などを true と書いても、permissions.deny に入ったまま・allow には入らない", () => {
+    const settings = ceoSettings(43123, {
+      bash: true,
+      read: true,
+      edit: true,
+      agent: true,
+      web_fetch: true,
+    }) as { permissions: { allow: string[]; deny: string[] } };
+    for (const tool of ALWAYS_DENIED) expect(settings.permissions.deny).toContain(tool);
+    expect(settings.permissions.allow).toEqual(["mcp__aicoop__*", "WebSearch"]);
+  });
+
   it("管理設定と同じく、プラグイン・フック・ほかの MCP を止める。MCP はその実行の道具ゲートだけ", () => {
-    expect(ceoSettings(43123)).toMatchObject({
+    expect(ceoSettings(43123, {})).toMatchObject({
       strictKnownMarketplaces: [],
       allowedMcpServers: [{ serverUrl: "http://127.0.0.1:43123/*" }],
       allowManagedMcpServersOnly: true,
@@ -87,8 +158,8 @@ describe("5.11 の2・5.3.8 の1：ceo-settings.json", () => {
   });
 
   it("拒否：ポートの形が違えば作らない", () => {
-    expect(() => ceoSettings(0)).toThrow();
-    expect(() => ceoSettings(70000)).toThrow();
+    expect(() => ceoSettings(0, {})).toThrow();
+    expect(() => ceoSettings(70000, {})).toThrow();
   });
 });
 

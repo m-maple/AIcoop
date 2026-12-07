@@ -25,7 +25,7 @@ import {
   IMAGE_METADATA_FILE,
   imageDir,
 } from "@aicoop/box-gondolin";
-import type { Box, BoxDriver, BoxSpec } from "@aicoop/shared";
+import { type Box, type BoxDriver, type BoxSpec, disabledClaudeToolNames } from "@aicoop/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { GetTaskResponse, StatusResponse } from "./api/contract.ts";
 import { type DaemonHandle, startDaemon } from "./daemon/start.ts";
@@ -46,6 +46,7 @@ import {
   E2E_CRON_TRIGGER,
   E2E_ORG,
   E2E_OTHER_OWNER,
+  E2E_RESEARCHER_CLAUDE_TOOLS,
   type E2eSecrets,
   e2eApi,
   findLeaks,
@@ -782,8 +783,12 @@ describe.skipIf(!ENABLED)(
         "mcp__aicoop__report_result",
         "mcp__aicoop__request_access",
       ]);
-      // T-3：WebSearch は資格プロキシを通らないので、道具の一覧に出ない（--disallowedTools と管理設定。V-8）
-      expect(tools).not.toContain("WebSearch");
+      // D-241・V-8：役職 researcher の claude_tools で外した道具（WebSearch・Agent など）は、道具の一覧に出ない
+      // （--disallowedTools と管理設定の permissions.deny）。外していない道具（Bash）は残る
+      for (const name of disabledClaudeToolNames(E2E_RESEARCHER_CLAUDE_TOOLS)) {
+        expect(tools).not.toContain(name);
+      }
+      expect(tools).toContain("Bash");
       console.log(`[V-8] 本物の Claude Code の道具：${tools.join(", ")}`);
       // ログインできずに終わるので、報告はない
       expect(realClaude.task.status).toBe("failed");

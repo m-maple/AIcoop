@@ -397,7 +397,7 @@ describe("5.15 の7・D-126〜D-134：部長とトリガーのフォーム", () 
     renderApp({ api, hash: "#/org" });
     const table = await screen.findByRole("table");
     const row = within(table).getByText("部長").closest("tr") as HTMLElement;
-    fireEvent.click(within(row).getByRole("button", { name: "名前・モデルを変える…" }));
+    fireEvent.click(within(row).getByRole("button", { name: "名前・モデル・道具を変える…" }));
     const form = screen.getByRole("region", { name: "役職「部長」を変える" });
     expect(within(form).queryByRole("group", { name: /許可（allow）/ })).toBeNull();
     fireEvent.change(within(form).getByLabelText("モデル"), { target: { value: "opus" } });
@@ -416,7 +416,7 @@ describe("5.15 の7・D-126〜D-134：部長とトリガーのフォーム", () 
     const row = within(table).getByText("実装").closest("tr") as HTMLElement;
     fireEvent.click(within(row).getByRole("button", { name: "変える…" }));
     const form = screen.getByRole("region", { name: "役職「実装」を変える" });
-    const tools = within(form).getByRole("group", { name: "道具（tools）" });
+    const tools = within(form).getByRole("group", { name: "ブラウザ" });
     fireEvent.click(within(tools).getByRole("checkbox", { name: /ブラウザを使う/ }));
     expect(tools.textContent).toContain("web.send");
     const editor = within(form).getByRole("group", { name: /許可（allow）/ });
@@ -532,6 +532,183 @@ describe("5.15 の7・D-126〜D-134：部長とトリガーのフォーム", () 
     expect(within(review).getByRole("link", { name: "準備の画面" }).getAttribute("href")).toBe(
       "#/setup",
     );
+  });
+});
+
+describe("D-241〜D-244：役職のフォームの道具の欄（Claude Code の道具）", () => {
+  const CLAUDE_TOOLS = "Claude Code の道具（Web 検索など）";
+
+  function withRoles(patch: Readonly<Record<string, object>>): FakeApi {
+    const api = createFakeApi({
+      "GET /holds": ok({ holds: [] }),
+      "GET /grants": ok({ grants: [] }),
+      "GET /tool-pins": ok({ tool_pins: [] }),
+      "GET /tasks": ok({ tasks: [] }),
+      "GET /status": ok(status()),
+      "GET /org": ok({
+        ...ORG,
+        roles: ORG.roles.map((r) => (patch[r.id] === undefined ? r : { ...r, ...patch[r.id] })),
+      }),
+      "GET /org/proposals": ok({ proposals: [orgProposal()] }),
+    });
+    api.on("POST /org/changes", ok(CHANGE));
+    return api;
+  }
+
+  async function openRole(name: string, button = "変える…"): Promise<HTMLElement> {
+    const table = await screen.findByRole("table");
+    const row = within(table).getByText(name).closest("tr") as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: button }));
+    return screen.getByRole("region", { name: `役職「${name}」を変える` });
+  }
+
+  async function sent(api: FakeApi): Promise<unknown> {
+    await waitFor(() => expect(api.count("POST /org/changes")).toBe(1));
+    return api.calls.find((c) => c.path === "/org/changes")?.body;
+  }
+
+  test("D-244 の1：道具の欄は「Claude Code の道具（Web 検索など）」「ブラウザ」「MCP サーバーの道具」「プラグイン」に分けて1か所に並び、Claude Code の道具は既定で全部オン", async () => {
+    renderApp({ api: base(), hash: "#/org" });
+    const form = await openRole("実装");
+    const area = within(form).getByRole("group", { name: "道具" });
+    for (const name of [CLAUDE_TOOLS, "ブラウザ", "MCP サーバーの道具", "プラグイン"]) {
+      expect(within(area).getByRole("group", { name })).toBeTruthy();
+    }
+    const cc = within(area).getByRole("group", { name: CLAUDE_TOOLS });
+    const boxes = within(cc).getAllByRole("checkbox") as HTMLInputElement[];
+    expect(boxes).toHaveLength(6);
+    expect(boxes.every((b) => b.checked && !b.disabled)).toBe(true);
+    expect(within(cc).getByRole("checkbox", { name: /^Web 検索/ })).toBeTruthy();
+    // Web 検索は資格プロキシを通らないことを添える（D-242・10.2）
+    expect(cc.textContent).toContain("資格プロキシを通らず");
+    // スキルは道具の欄とは別
+    expect(within(area).queryByRole("group", { name: /スキル/ })).toBeNull();
+    expect(within(form).getByRole("group", { name: /スキル/ })).toBeTruthy();
+  });
+
+  test("D-241・D-244 の1：Web 検索とサブエージェントを外すと、role_update に claude_tools: { web_search: false, agent: false } だけが入る", async () => {
+    const api = base();
+    renderApp({ api, hash: "#/org" });
+    const form = await openRole("実装");
+    const cc = within(form).getByRole("group", { name: CLAUDE_TOOLS });
+    fireEvent.click(within(cc).getByRole("checkbox", { name: /^Web 検索/ }));
+    fireEvent.click(within(cc).getByRole("checkbox", { name: /^サブエージェント/ }));
+    fireEvent.click(within(form).getByRole("button", { name: "変更を作る" }));
+    expect(await sent(api)).toEqual({
+      changes: [
+        {
+          type: "role_update",
+          role: "implementer",
+          claude_tools: { web_search: false, agent: false },
+        },
+      ],
+    });
+  });
+
+  test("D-244 の1：外していた道具を全部戻すと claude_tools: {} を送る（書かない＝全部使える）。表には外した道具を出す", async () => {
+    const api = withRoles({ reviewer: { claude_tools: { web_search: false } } });
+    renderApp({ api, hash: "#/org" });
+    const table = await screen.findByRole("table");
+    const row = within(table).getByText("レビュー").closest("tr") as HTMLElement;
+    expect(row.textContent).toContain("外した Claude Code の道具：Web 検索");
+    const form = await openRole("レビュー");
+    const cc = within(form).getByRole("group", { name: CLAUDE_TOOLS });
+    const web = within(cc).getByRole("checkbox", { name: /^Web 検索/ }) as HTMLInputElement;
+    expect(web.checked).toBe(false);
+    fireEvent.click(web);
+    fireEvent.click(within(form).getByRole("button", { name: "変更を作る" }));
+    expect(await sent(api)).toEqual({
+      changes: [{ type: "role_update", role: "reviewer", claude_tools: {} }],
+    });
+  });
+
+  test("D-244 の3：役職を作るとき、外した道具だけを claude_tools に書く", async () => {
+    const api = base();
+    renderApp({ api, hash: "#/org" });
+    await screen.findByRole("table");
+    fireEvent.click(screen.getByRole("button", { name: "役職を作る…" }));
+    const form = screen.getByRole("region", { name: "役職を作る" });
+    fireEvent.change(within(form).getByLabelText(/役職の ID/), { target: { value: "analyst" } });
+    fireEvent.change(within(form).getByLabelText(/名前/), { target: { value: "分析" } });
+    fireEvent.change(within(form).getByLabelText(/やり方の md/), {
+      target: { value: "# 分析\n社内のデータを読む。" },
+    });
+    const cc = within(form).getByRole("group", { name: CLAUDE_TOOLS });
+    fireEvent.click(within(cc).getByRole("checkbox", { name: /^Web 検索/ }));
+    fireEvent.click(within(form).getByRole("button", { name: "役職を作る変更を作る" }));
+    const body = (await sent(api)) as { changes: Array<Record<string, unknown>> };
+    expect(body.changes[0]?.type).toBe("role_create");
+    expect(body.changes[0]?.claude_tools).toEqual({ web_search: false });
+  });
+
+  test("D-244 の3：役職を作るとき、全部オンなら claude_tools を書かない", async () => {
+    const api = base();
+    renderApp({ api, hash: "#/org" });
+    await screen.findByRole("table");
+    fireEvent.click(screen.getByRole("button", { name: "役職を作る…" }));
+    const form = screen.getByRole("region", { name: "役職を作る" });
+    fireEvent.change(within(form).getByLabelText(/役職の ID/), { target: { value: "analyst" } });
+    fireEvent.change(within(form).getByLabelText(/名前/), { target: { value: "分析" } });
+    fireEvent.change(within(form).getByLabelText(/やり方の md/), {
+      target: { value: "# 分析\n社内のデータを読む。" },
+    });
+    fireEvent.click(within(form).getByRole("button", { name: "役職を作る変更を作る" }));
+    const body = (await sent(api)) as { changes: Array<Record<string, unknown>> };
+    expect(body.changes[0]?.type).toBe("role_create");
+    expect(body.changes[0]).not.toHaveProperty("claude_tools");
+  });
+
+  test("D-243・D-244 の2：役職 ceo のフォームでは Web 検索だけを選べ、ほかは「CEO はいつも使えません」。外すと claude_tools: { web_search: false }", async () => {
+    const api = base();
+    renderApp({ api, hash: "#/org" });
+    const form = await openRole("CEO", "名前・モデル・道具を変える…");
+    const cc = within(form).getByRole("group", { name: CLAUDE_TOOLS });
+    const web = within(cc).getByRole("checkbox", { name: /^Web 検索/ }) as HTMLInputElement;
+    expect(web.checked).toBe(true);
+    expect(web.disabled).toBe(false);
+    // 拒否：ほかのまとまり（コマンド・ファイル・Web を読む・サブエージェント）は選べない
+    const others = (within(cc).getAllByRole("checkbox") as HTMLInputElement[]).filter(
+      (b) => b !== web,
+    );
+    expect(others).toHaveLength(5);
+    expect(others.every((b) => b.disabled && !b.checked)).toBe(true);
+    expect(cc.textContent).toContain("CEO はいつも使えません");
+    // 拒否：許可・ブラウザ・MCP サーバーの道具・スキル・プラグインの欄は出さない
+    expect(within(form).queryByRole("group", { name: /許可（allow）/ })).toBeNull();
+    expect(within(form).queryByRole("group", { name: "ブラウザ" })).toBeNull();
+    expect(within(form).queryByRole("group", { name: "MCP サーバーの道具" })).toBeNull();
+    expect(within(form).queryByRole("group", { name: /スキル/ })).toBeNull();
+    expect(within(form).queryByRole("group", { name: /プラグイン/ })).toBeNull();
+    fireEvent.click(web);
+    fireEvent.click(within(form).getByRole("button", { name: "変更を作る" }));
+    expect(await sent(api)).toEqual({
+      changes: [{ type: "role_update", role: "ceo", claude_tools: { web_search: false } }],
+    });
+  });
+
+  test("D-244 の2：部長（消せない役職）のフォームでも Claude Code の道具を変えられる", async () => {
+    const api = base();
+    renderApp({ api, hash: "#/org" });
+    const form = await openRole("部長", "名前・モデル・道具を変える…");
+    const cc = within(form).getByRole("group", { name: CLAUDE_TOOLS });
+    const boxes = within(cc).getAllByRole("checkbox") as HTMLInputElement[];
+    expect(boxes.every((b) => b.checked && !b.disabled)).toBe(true);
+    fireEvent.click(within(cc).getByRole("checkbox", { name: /^コマンドを動かす/ }));
+    fireEvent.click(within(form).getByRole("button", { name: "変更を作る" }));
+    expect(await sent(api)).toEqual({
+      changes: [{ type: "role_update", role: "manager", claude_tools: { bash: false } }],
+    });
+  });
+
+  test("6.4・D-241：ファイルの道具を外してもコマンドが使えるなら、コマンドでファイルに触れると添える", async () => {
+    renderApp({ api: base(), hash: "#/org" });
+    const form = await openRole("実装");
+    const cc = within(form).getByRole("group", { name: CLAUDE_TOOLS });
+    expect(cc.textContent).not.toContain("コマンドでファイル");
+    fireEvent.click(within(cc).getByRole("checkbox", { name: /^ファイルを書く/ }));
+    expect(cc.textContent).toContain("コマンドでファイル");
+    fireEvent.click(within(cc).getByRole("checkbox", { name: /^コマンドを動かす/ }));
+    expect(cc.textContent).not.toContain("コマンドでファイル");
   });
 });
 

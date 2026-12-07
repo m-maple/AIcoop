@@ -7,6 +7,7 @@
  * CEO の提案の承認・却下は `POST /approvals/intent`（`type: "org_change"`、`id` は提案の ID）から。
  */
 import type { BoxKind } from "./box.ts";
+import type { ClaudeToolsConfig } from "./claude-tools.ts";
 import type { ConfigIssue } from "./config-issue.ts";
 
 /** 操作のタグ（6.7） */
@@ -103,6 +104,11 @@ export interface OrgRoleFields {
   readonly skills?: readonly string[];
   /** `plugins.yaml` のプラグインの ID（D-221） */
   readonly plugins?: readonly string[];
+  /**
+   * Claude Code の組み込みの道具の付け外し（D-241・D-244）。書いたものだけを置き換えるのではなく、
+   * 役職の `claude_tools` の全体を、この値にする（外すまとまりを `false` で書く。全部オンなら `{}`）
+   */
+  readonly claude_tools?: ClaudeToolsConfig;
   readonly instructions?: string;
 }
 
@@ -367,6 +373,8 @@ export interface OrgRoleView {
   readonly skills: readonly string[];
   /** 渡すプラグイン（D-218・D-221） */
   readonly plugins: readonly string[];
+  /** Claude Code の組み込みの道具の付け外し（D-241。書いていなければ `{}` で、全部使える） */
+  readonly claude_tools: ClaudeToolsConfig;
   /** ceo・manager（消せない） */
   readonly protected: boolean;
   /** この役職の社員 */

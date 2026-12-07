@@ -56,6 +56,7 @@ const ROLE_KEYS = [
   "tools",
   "skills",
   "plugins",
+  "claude_tools",
 ] as const satisfies readonly (keyof OrgRoleFields)[];
 
 /** 役職のやり方の md（`prompts/` からの相対パス） */

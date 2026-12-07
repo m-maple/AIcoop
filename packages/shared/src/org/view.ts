@@ -192,6 +192,7 @@ export function buildOrgView(config: CompanyConfig, opts: OrgViewOptions): OrgRe
       tools: [...r.tools],
       skills: [...r.skills],
       plugins: [...r.plugins],
+      claude_tools: { ...r.claude_tools },
       protected: PROTECTED_ROLES.has(id),
       members: Object.entries(config.members)
         .filter(([, m]) => m.kind === "ai" && m.role === id)

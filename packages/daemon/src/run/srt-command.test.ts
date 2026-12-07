@@ -20,12 +20,24 @@ describe("5.4.2：srt の箱の起動のしかた", () => {
     expect(at("--settings")).toBe(input.settingsPath);
     expect(argv).toContain("--strict-mcp-config");
     expect(argv).toContain("--dangerously-skip-permissions");
-    expect(at("--disallowedTools")).toBe("WebSearch");
+    // D-242：役職で外した道具がなければ --disallowedTools を付けない（WebSearch も使える）
+    expect(argv).not.toContain("--disallowedTools");
     expect(argv).not.toContain("/etc/aicoop/mcp.json");
     expect(argv).not.toContain("--resume");
     expect(srtClaudeArgv({ ...input, resume: "abc-123" }).slice(-2)).toEqual([
       "--resume",
       "abc-123",
+    ]);
+  });
+
+  it("D-241：役職の claude_tools で外した道具を --disallowedTools に並べる", () => {
+    const argv = srtClaudeArgv({ ...input, disallowedTools: ["WebSearch", "WebFetch"] });
+    const i = argv.indexOf("--disallowedTools");
+    expect(argv.slice(i, i + 4)).toEqual([
+      "--disallowedTools",
+      "WebSearch",
+      "WebFetch",
+      "--dangerously-skip-permissions",
     ]);
   });
 
@@ -38,13 +50,16 @@ describe("5.4.2：srt の箱の起動のしかた", () => {
 });
 
 describe("5.3.8 の1：srt の箱の --settings", () => {
-  it("MCP は道具ゲート（127.0.0.1:<ポート>）だけ。プラグイン・フック・WebSearch を止める", () => {
+  it("MCP は道具ゲート（127.0.0.1:<ポート>）だけ。プラグイン・フックを止め、役職で外した道具を禁止する", () => {
     expect(srtClaudeSettings(41234)).toMatchObject({
       strictKnownMarketplaces: [],
       allowedMcpServers: [{ serverUrl: "http://127.0.0.1:41234/*" }],
       allowManagedMcpServersOnly: true,
       enableAllProjectMcpServers: false,
       disableAllHooks: true,
+      permissions: { deny: [] },
+    });
+    expect(srtClaudeSettings(41234, undefined, ["WebSearch"])).toMatchObject({
       permissions: { deny: ["WebSearch"] },
     });
     expect(() => srtClaudeSettings(0)).toThrow(/ポート/);

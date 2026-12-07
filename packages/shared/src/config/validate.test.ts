@@ -964,6 +964,100 @@ describe("6.10 設定の検証", () => {
     });
   });
 
+  describe("6.4・D-241：役職の claude_tools（Claude Code の組み込みの道具の付け外し）", () => {
+    it("書かなければ、全部使える（既定）", () => {
+      const result = check();
+      expectClean(result);
+      if (result.ok) expect(result.config.roles.implementer?.claude_tools).toEqual({});
+    });
+
+    it("まとまりごとに true・false を書ける", () => {
+      const roles = {
+        ...baseRoles,
+        researcher: {
+          name: "調査担当",
+          allow: [{ op: "web.read" }],
+          claude_tools: {
+            web_search: true,
+            web_fetch: false,
+            bash: false,
+            read: true,
+            edit: false,
+            agent: false,
+          },
+        },
+      };
+      const result = check({ roles });
+      expectClean(result);
+      if (result.ok) {
+        expect(result.config.roles.researcher?.claude_tools).toEqual({
+          web_search: true,
+          web_fetch: false,
+          bash: false,
+          read: true,
+          edit: false,
+          agent: false,
+        });
+      }
+    });
+
+    it("知らないまとまりの名前は E-013（打ち間違いで、外したつもりの道具が残らない）", () => {
+      for (const key of ["websearch", "WebSearch", "shell", "write"]) {
+        const roles = {
+          ...baseRoles,
+          researcher: { name: "調査担当", claude_tools: { [key]: false } },
+        } as unknown as Record<string, RoleInput>;
+        const [issue] = expectError(check({ roles }), "E-013");
+        expect(issue?.source).toBe("roles.yaml");
+      }
+    });
+
+    it('真偽値でない値は E-013（"no"・0 で外したつもりにならない）', () => {
+      for (const value of ["no", 0, null, "false"]) {
+        const roles = {
+          ...baseRoles,
+          researcher: { name: "調査担当", claude_tools: { web_search: value } },
+        } as unknown as Record<string, RoleInput>;
+        expectError(check({ roles }), "E-013");
+      }
+    });
+
+    it("配列の形（外す名前の並び）は書けない（E-013）", () => {
+      const roles = {
+        ...baseRoles,
+        researcher: { name: "調査担当", claude_tools: ["web_search"] },
+      } as unknown as Record<string, RoleInput>;
+      expectError(check({ roles }), "E-013");
+    });
+
+    it("D-243：役職 ceo には web_search を書ける（true・false とも）", () => {
+      const parts = withCeo();
+      for (const web_search of [true, false]) {
+        const roles = {
+          ...parts.roles,
+          ceo: { name: "CEO", model: "opus", claude_tools: { web_search } },
+        };
+        expectClean(check({ ...parts, roles }));
+      }
+    });
+
+    it("D-243：役職 ceo に bash・read・edit・agent・web_fetch を書くと E-013（CEO はホストで動くので、いつも使えない）", () => {
+      const parts = withCeo();
+      for (const group of ["bash", "read", "edit", "agent", "web_fetch"]) {
+        for (const value of [true, false]) {
+          const roles = {
+            ...parts.roles,
+            ceo: { name: "CEO", model: "opus", claude_tools: { web_search: true, [group]: value } },
+          };
+          const found = expectError(check({ ...parts, roles }), "E-013");
+          const issue = found.find((i) => i.path === `roles.ceo.claude_tools.${group}`);
+          expect(issue, JSON.stringify(found)).toBeDefined();
+          expect(issue?.message).toContain("web_search");
+        }
+      }
+    });
+  });
+
   describe("E-013：値の誤り（ファイルをまたぐもの）", () => {
     it("daemon.home が、実際に読んでいる置き場所と違う", () => {
       const [issue] = expectError(check({ aicoop: { daemon: { home: "~/other" } } }), "E-013");

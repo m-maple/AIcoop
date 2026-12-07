@@ -340,6 +340,60 @@ describe("5.4.3・5.3.8・5.1.7：箱の中から見えるファイル", () => {
     });
   });
 
+  it("D-242：claude_tools を書かない役職は、Claude Code の道具を何も外さない（--disallowedTools なし・permissions.deny は空。WebSearch も使える）", async () => {
+    let managed: unknown;
+    let claudeMd = "";
+    await runOnce(async (claude) => {
+      managed = JSON.parse(
+        readFileSync(claude.hostPath("/etc/claude-code/managed-settings.json"), "utf8"),
+      );
+      claudeMd = readFileSync(claude.hostPath("/home/agent/.claude/CLAUDE.md"), "utf8");
+      await claude.reportResult("確かめました");
+      return 0;
+    });
+    const cmd = t.driver.lastBox.execCalls[0]?.cmd ?? [];
+    expect(cmd).not.toContain("--disallowedTools");
+    expect(cmd).not.toContain("WebSearch");
+    expect(managed).toMatchObject({ permissions: { deny: [] } });
+    expect(claudeMd).toContain("## Claude Code の道具");
+    expect(claudeMd).toContain("Web 検索（`WebSearch`）");
+  });
+
+  it("D-241：役職の claude_tools で外した道具が、起動の引数の --disallowedTools と管理設定の permissions.deny の両方に入る", async () => {
+    t.reloadConfig({
+      roles: {
+        ...DEFAULT_ROLES,
+        implementer: {
+          ...DEFAULT_ROLES.implementer,
+          claude_tools: { agent: false, web_search: false },
+        },
+      },
+    });
+    let managed: unknown;
+    let claudeMd = "";
+    await runOnce(async (claude) => {
+      managed = JSON.parse(
+        readFileSync(claude.hostPath("/etc/claude-code/managed-settings.json"), "utf8"),
+      );
+      claudeMd = readFileSync(claude.hostPath("/home/agent/.claude/CLAUDE.md"), "utf8");
+      await claude.reportResult("確かめました");
+      return 0;
+    });
+    const off = ["WebSearch", "Agent", "Task", "Workflow"];
+    const cmd = t.driver.lastBox.execCalls[0]?.cmd ?? [];
+    const i = cmd.indexOf("--disallowedTools");
+    expect(cmd.slice(i, i + off.length + 2)).toEqual([
+      "--disallowedTools",
+      ...off,
+      "--dangerously-skip-permissions",
+    ]);
+    expect(managed).toMatchObject({ permissions: { deny: off } });
+    // 5.4.3 の2：外した道具は使えないと書く。Web 検索の案内は書かない
+    expect(claudeMd).toContain("`WebSearch`");
+    expect(claudeMd).toContain("`Agent`");
+    expect(claudeMd).not.toContain("検索の言葉");
+  });
+
   it("資格が未登録のサービスは渡さず、CLAUDE.md に未登録と書き、ログに警告する", async () => {
     let claudeMd = "";
     await runOnce(async (claude) => {

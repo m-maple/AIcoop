@@ -8,6 +8,12 @@
 # - 役職のやり方（仕事の進め方）は prompts/roles/<役職ID>.md に書きます。
 # - model：Claude Code の --model に渡す値（sonnet、opus など）。書かなければ sonnet
 # - max_turns：1回の仕事で Claude Code が考えて動く回数の上限（1〜500）。書かなければ 100
+# - claude_tools：Claude Code の組み込みの道具の付け外し。書かなければ、Web 検索も含めて全部使えます。
+#   外すまとまりを false で書きます（例：claude_tools: { web_search: false }）。まとまりは
+#   web_search（Web 検索）・web_fetch（Web のページを読む）・bash（コマンドを動かす）・
+#   read（ファイルを読む・探す）・edit（ファイルを書く）・agent（サブエージェント）です。
+#   Web 検索は資格プロキシを通らず、検索の言葉がそのまま外へ出ます。社内のデータを扱う役職では、外すことも考えてください。
+#   CEO の claude_tools に書けるのは web_search だけです（ほかの道具は、いつも使えません）。
 
 roles:
   ceo:

@@ -2,7 +2,8 @@
  * テスト用：P1 の完了条件（14章）を端から端まで確かめる結合テスト（`p1.e2e.test.ts`・`p1.vm.e2e.test.ts`）で
  * 共に使う部品。
  *
- * - `aicoop init` の雛形から作った会社。部署の `your-org` をテスト用の名前に書き換え、cron のトリガーを1つ足す
+ * - `aicoop init` の雛形から作った会社。部署の `your-org` をテスト用の名前に書き換え、cron のトリガーを1つ足す。
+ *   役職 researcher の Claude Code の道具から、Web 検索とサブエージェントを外す（D-241）
  * - 資格の登録（`anthropic` は anthropic_oauth、`github` は static_token。どちらも偽の値）
  * - ローカルAPI でタスクの終わりを待つ、`logs/` の下のファイルを集める、監査ログを読む
  *
@@ -42,9 +43,24 @@ const CRON_TRIGGER_YAML = `  # P1 の結合テストで足した cron（毎日 2
       done_when: "report_result で、確かめたことを報告した"
 `;
 
+/** 雛形の役職 researcher の先頭（このあとに `claude_tools` を足す） */
+const RESEARCHER_YAML = /^ {2}researcher:\n {4}name: "調査担当"\n/m;
+/**
+ * 役職 researcher で外す Claude Code の道具（D-241）。本物の Claude Code の道具の一覧に、
+ * 外した道具（WebSearch・Agent）が出ないことを確かめる（16章 V-8）
+ */
+export const E2E_RESEARCHER_CLAUDE_TOOLS = { web_search: false, agent: false } as const;
+const RESEARCHER_CLAUDE_TOOLS_YAML = `    # P1 の結合テストで足した（D-241：Web 検索とサブエージェントを外す）
+    claude_tools: { web_search: false, agent: false }
+`;
+
 /** 雛形を、P1 の結合テストの会社に書き換える */
 export function e2eTransform(target: string, text: string): string {
   if (target === "groups.yaml") return text.replaceAll("your-org", E2E_ORG);
+  if (target === "roles.yaml") {
+    if (!RESEARCHER_YAML.test(text)) throw new Error("雛形の roles.yaml の形が変わりました");
+    return text.replace(RESEARCHER_YAML, (head) => `${head}${RESEARCHER_CLAUDE_TOOLS_YAML}`);
+  }
   if (target === "triggers.yaml") {
     if (!/^triggers:\n/m.test(text)) throw new Error("雛形の triggers.yaml の形が変わりました");
     return text.replace(/^triggers:\n/m, `triggers:\n${CRON_TRIGGER_YAML}`);

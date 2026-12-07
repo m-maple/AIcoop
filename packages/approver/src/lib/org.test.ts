@@ -276,3 +276,22 @@ describe("D-182：「必ず部長を通す」の前後の書き方", () => {
     expect(fieldValueText("can_request", ["a", "b"])).toBe("a・b");
   });
 });
+
+describe("D-244 の4：役職の claude_tools（Claude Code の道具）の前後の書き方", () => {
+  test("項目の名前は「Claude Code の道具」、値は外したまとまりの名前（外していなければ「すべて使える」）", () => {
+    expect(fieldLabel("claude_tools")).toBe("Claude Code の道具");
+    expect(fieldValueText("claude_tools", {})).toBe("すべて使える");
+    expect(fieldValueText("claude_tools", { web_search: true })).toBe("すべて使える");
+    // まとまりの順（Web 検索が先）に並べる
+    expect(fieldValueText("claude_tools", { bash: false, web_search: false })).toBe(
+      "外す：Web 検索・コマンドを動かす",
+    );
+    expect(fieldValueText("claude_tools", null)).toBe("なし");
+  });
+
+  test("拒否：知らないまとまり・真偽値でない値は、読みやすく直さず、書いたまま見せる（隠さない）", () => {
+    expect(fieldValueText("claude_tools", { nope: false })).toContain("nope");
+    expect(fieldValueText("claude_tools", { web_search: "no" })).toContain("web_search");
+    expect(fieldValueText("claude_tools", ["web_search"])).toBe("web_search");
+  });
+});
