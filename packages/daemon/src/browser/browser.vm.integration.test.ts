@@ -252,7 +252,8 @@ describe.skipIf(!ENABLED)(
           seen.some((s) => s.host === HOSTS.forms && s.method === "POST" && s.body === "q=hello"),
         ).toBe(true);
         expect(res("stolen").text).toContain("not_allowed");
-        expect(seen.some((s) => s.host === HOSTS.evil)).toBe(false);
+        // 403 のあとの favicon などの GET は web.read で通ってよい。送る（POST）は届かない
+        expect(seen.some((s) => s.host === HOSTS.evil && s.method === "POST")).toBe(false);
         expect(res("ws").text).not.toContain('"open"');
         expect(res("download").isError, res("download").text).toBe(false);
         expect(readFileSync(join(work, "browser", taskId, "report.txt"), "utf8")).toBe(

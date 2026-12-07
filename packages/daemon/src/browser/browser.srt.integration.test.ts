@@ -212,7 +212,9 @@ describe.skipIf(!ENABLED)(
 
         // 拒否側：許していない送り先（evil.aicoop.test）へのフォームは 403 で、外のサイトに届かない
         expect(r("stolen").text).toContain("not_allowed");
-        expect(upstream.seen.some((s) => s.host === "evil.aicoop.test")).toBe(false);
+        expect(
+          upstream.seen.some((s) => s.host === "evil.aicoop.test" && s.method === "POST"),
+        ).toBe(false);
         expect(decided).toContain("POST evil.aicoop.test/steal deny");
 
         // 拒否側：WebSocket はつながらない（D-210 の4）
