@@ -123,9 +123,29 @@ async function ceoTaskCount(): Promise<number> {
     .length;
 }
 
+/** CEO のタスク（会話のターンを含む）が増えるのを少し待ち、どれも動いていない形になるまで待つ */
+async function waitCeoIdle(atLeast: number) {
+  const started = Date.now();
+  for (;;) {
+    const res = await t.api({ path: "/tasks?limit=500" });
+    const ceo = (res.json.tasks as Array<{ member_id: string; status: string }>).filter(
+      (x) => x.member_id === "ceo",
+    );
+    const busy = ceo.some((x) => ["queued", "starting", "running"].includes(x.status));
+    const waited = Date.now() - started;
+    if (!busy && (ceo.length >= atLeast || waited > 3000)) return;
+    if (waited > 20_000) throw new Error("CEO のタスクが終わりません");
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
 async function rejectIfPending(id: string) {
   const shown = await owner.get(`/org/proposals/${id}`);
   if (shown.json.status !== "pending_owner") return;
+  // 却下すると、CEO のターン（D-98）ができる。テストの CEO の動き（同じ案を出す）を走らせないよう、
+  // 既定の返事だけにして、そのターンが終わるまで待つ（次のテストの道具の答えに混ざらない）
+  ceoBehavior = undefined;
+  const tasksBefore = await ceoTaskCount();
   const intent = await owner.post("/approvals/intent", {
     type: "org_change",
     id,
@@ -135,6 +155,7 @@ async function rejectIfPending(id: string) {
   const response = owner.auth.getAssertion(intent.json.options as never);
   const done = await owner.post("/approvals/assert", { payload: intent.json.payload, response });
   expect(done.status, done.text).toBe(200);
+  await waitCeoIdle(tasksBefore + 1);
 }
 
 beforeAll(async () => {
@@ -677,6 +698,41 @@ describe("D-240 の9：大きすぎる案・読めないファイル（拒否側
     const back = await owner.post(`/org/proposals/${hired.result.proposal_id}/revert`);
     expect(back.status, back.text).toBe(200);
     expect(read("members.yaml")).not.toContain("sales-md");
+  }, 60_000);
+
+  it("案が消すファイルは、重ねた設定の検証でも消したものとして読む：ほかの社員が使う指示書を消す解雇は invalid_input で、何も書かず、何も残さない", async () => {
+    const hired = await propose("採用する（共有の指示書）", [
+      {
+        type: "hire",
+        member: "sales-shared",
+        name: "共有の指示書のAI",
+        group: "sales",
+        role: "researcher",
+        instructions: "共有\n",
+      },
+    ]);
+    expect(hired.result.status, JSON.stringify(hired.result)).toBe("applied");
+    // オーナーが、ほかの社員にもその指示書を使わせる
+    const doc = parseDocument(read("members.yaml"));
+    doc.setIn(["members", "sales-researcher", "prompt"], "members/sales-shared.md");
+    const restore = await ownerEdits({ "members.yaml": doc.toString() });
+    try {
+      const before = snapshot();
+      const listBefore = (await owner.get("/org/proposals")).json.proposals.length;
+      const { result } = await propose("解雇する（共有の指示書）", [
+        { type: "fire", member: "sales-shared" },
+      ]);
+      expect(result, JSON.stringify(result)).toMatchObject({ error: "invalid_input" });
+      expect(JSON.stringify(result)).toContain("sales-shared.md");
+      expect(snapshot()).toEqual(before);
+      expect(read("prompts/members/sales-shared.md")).toBe("共有\n");
+      expect((await owner.get("/org/proposals")).json.proposals.length).toBe(listBefore);
+    } finally {
+      await restore();
+    }
+    const back = await owner.post(`/org/proposals/${hired.result.proposal_id}/revert`);
+    expect(back.status, back.text).toBe(200);
+    expect(read("members.yaml")).not.toContain("sales-shared");
   }, 60_000);
 });
 
