@@ -210,6 +210,18 @@ describe("5.17 の14の4・D-248：POST /conversations/fork", () => {
     expect(found?.source).toMatchObject({ thread: "issue-42" });
   });
 
+  it("D-248 の1：message（最初の発言）を付けると、201 で conversation と posted（発言とターン）を返す", async () => {
+    const res = await call({ kind: "bearer" }, "POST", "/conversations/fork", {
+      ...FORK,
+      message: { text: "このテストの意図を教えて" },
+    });
+    expect(res.status, JSON.stringify(res.json)).toBe(201);
+    const posted = res.json.posted as { message: { body: string }; turns: unknown[] };
+    expect(posted.message.body).toBe("このテストの意図を教えて");
+    expect(posted.turns).toHaveLength(1);
+    expect((res.json.conversation as { active_turns: number }).active_turns).toBe(1);
+  });
+
   it("拒否：中継（スマホ。ログインしていても）からは 404 で、会話を作らず監査ログも書かない", async () => {
     const res = await call(
       { kind: "phone", session: "phone-session" },

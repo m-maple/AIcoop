@@ -787,6 +787,60 @@ function json(status: number, body: unknown): Response {
 }
 
 /** 会話の道なら応答、そうでなければ null */
+/** オーナーの発言を足し、宛先ごとにターンを動かす。宛先が決まらなければ null（何も足さない） */
+function postOwnerMessage(
+  c: ConversationView,
+  text: string,
+): { message: ConversationMessageView; turns: ConversationTurnView[] } | null {
+  const to = recipients(c, text);
+  if (to.length === 0) return null;
+  const message = addMessage({
+    conversation_id: c.id,
+    author: "owner",
+    member_id: null,
+    body: text,
+    to,
+    reply_to: null,
+    task_id: null,
+  });
+  const turns = to.map((memberId) => {
+    const turn: ConversationTurnView = {
+      task_id: nextId("t"),
+      conversation_id: c.id,
+      message_id: message.id,
+      member_id: memberId,
+      status: "queued",
+      error: null,
+      created_at: now(),
+      started_at: null,
+      ended_at: null,
+    };
+    store.turns.get(c.id)?.push(turn);
+    setTurn(turn, {});
+    play(turn, text);
+    return { ...turn };
+  });
+  return { message, turns };
+}
+
+/**
+ * D-247 の3・D-248 の1：作った会話に最初の発言（`message`）があれば足す。宛先が決まらなければ、会話も
+ * 消して 422（制御サーバーの1つのトランザクションの真似）
+ */
+function createdResponse(c: ConversationView, body: unknown): Response {
+  const first = (body as { message?: { text?: unknown } } | null)?.message;
+  if (first === undefined) return json(201, { conversation: c });
+  const posted = postOwnerMessage(c, String(first.text ?? ""));
+  if (posted === null) {
+    store.conversations = store.conversations.filter((x) => x.id !== c.id);
+    store.messages.delete(c.id);
+    store.turns.delete(c.id);
+    return json(422, { error: "unknown_member", message: "宛先が決まりません" });
+  }
+  const current = store.conversations.find((x) => x.id === c.id) ?? c;
+  return json(201, { conversation: current, posted });
+}
+
 export function mockChatFetch(
   method: string,
   path: string,
@@ -835,7 +889,7 @@ export function mockChatFetch(
         last_message_at: now(),
         source: { thread: s.thread, task_id: s.last_task?.id ?? null },
       });
-      return json(201, { conversation: c });
+      return createdResponse(c, body);
     }
   }
   if (path === "/conversations") {
@@ -858,7 +912,7 @@ export function mockChatFetch(
         created_at: now(),
         last_message_at: now(),
       });
-      return json(201, { conversation: c });
+      return createdResponse(c, body);
     }
     if (req.kind === "room" && group !== undefined) {
       const c = addConversation({
@@ -870,7 +924,7 @@ export function mockChatFetch(
         created_at: now(),
         last_message_at: now(),
       });
-      return json(201, { conversation: c });
+      return createdResponse(c, body);
     }
     return json(422, { error: "unknown_member", message: "その相手とは話せません" });
   }
@@ -909,36 +963,11 @@ export function mockChatFetch(
   }
   if (m[2] === "/messages") {
     const text = String((body as { text?: unknown }).text ?? "");
-    const to = recipients(c, text);
-    if (to.length === 0)
+    const posted = postOwnerMessage(c, text);
+    if (posted === null) {
       return json(422, { error: "unknown_member", message: "宛先が決まりません" });
-    const message = addMessage({
-      conversation_id: c.id,
-      author: "owner",
-      member_id: null,
-      body: text,
-      to,
-      reply_to: null,
-      task_id: null,
-    });
-    const turns = to.map((memberId) => {
-      const turn: ConversationTurnView = {
-        task_id: nextId("t"),
-        conversation_id: c.id,
-        message_id: message.id,
-        member_id: memberId,
-        status: "queued",
-        error: null,
-        created_at: now(),
-        started_at: null,
-        ended_at: null,
-      };
-      store.turns.get(c.id)?.push(turn);
-      setTurn(turn, {});
-      play(turn, text);
-      return { ...turn };
-    });
-    return json(201, { message, turns });
+    }
+    return json(201, posted);
   }
   // 止める
   const taskId = (body as { task_id?: string }).task_id;

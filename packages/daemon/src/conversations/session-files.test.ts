@@ -1,0 +1,166 @@
+/**
+ * 社員のホームのセッションの記録のファイル（5.17 の13・14、D-165・D-248）：記録があるかの確かめ、
+ * 分けるのに失敗したときの切り詰め、会話を消すときの片付け。どれもリンクを辿らない。
+ *
+ * リンクのテストは、Windows でリンク（ファイル）を作れない環境では飛ばす（フォルダは junction で作る）。
+ * 読めないフォルダのテストは、Windows と root では権限で読めなくできないので飛ばす。
+ */
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, type TestContext } from "vitest";
+import { type TempDir, tempDir } from "../testing/state-db.ts";
+import {
+  removeSessionFiles,
+  restoreSessionFile,
+  sessionFileState,
+  snapshotSessionFile,
+} from "./session-files.ts";
+
+const SID = "0b1c2d3e-0000-4000-8000-000000000042";
+
+let dir: TempDir;
+let home: string;
+let project: string;
+beforeEach(() => {
+  dir = tempDir();
+  home = join(dir.path, "home");
+  project = join(home, ".claude", "projects", "-work");
+  mkdirSync(project, { recursive: true });
+});
+afterEach(() => {
+  // 読めなくしたフォルダを戻してから消す
+  try {
+    chmodSync(join(home, ".claude", "projects"), 0o755);
+  } catch {
+    // ないなら何もしない
+  }
+  dir.cleanup();
+});
+
+function link(ctx: TestContext, target: string, path: string, type: "dir" | "file"): void {
+  try {
+    symlinkSync(target, path, process.platform === "win32" && type === "dir" ? "junction" : type);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "EPERM") ctx.skip();
+    throw e;
+  }
+}
+
+const cannotLock = process.platform === "win32" || process.getuid?.() === 0;
+
+describe("5.17 の14・D-248 の3：元のセッションの記録があるか", () => {
+  it("ふつうのファイルがあれば present、なければ missing。形の違う ID は探さない", () => {
+    expect(sessionFileState(home, SID)).toBe("missing");
+    writeFileSync(join(project, `${SID}.jsonl`), "{}\n");
+    expect(sessionFileState(home, SID)).toBe("present");
+    expect(sessionFileState(home, "../x")).toBe("missing");
+    expect(sessionFileState(join(dir.path, "nobody"), SID)).toBe("missing");
+  });
+
+  it("拒否：記録の名前のリンクは記録として扱わない", (ctx) => {
+    const outside = join(dir.path, "outside.jsonl");
+    writeFileSync(outside, "{}\n");
+    link(ctx, outside, join(project, `${SID}.jsonl`), "file");
+    expect(sessionFileState(home, SID)).toBe("missing");
+  });
+
+  it("拒否：.claude がリンクなら中を見ない", (ctx) => {
+    const elsewhere = join(dir.path, "elsewhere");
+    mkdirSync(join(elsewhere, "projects", "-work"), { recursive: true });
+    writeFileSync(join(elsewhere, "projects", "-work", `${SID}.jsonl`), "{}\n");
+    const other = join(dir.path, "home2");
+    mkdirSync(other);
+    link(ctx, elsewhere, join(other, ".claude"), "dir");
+    expect(sessionFileState(other, SID)).toBe("missing");
+  });
+
+  it("拒否：projects の下のフォルダがリンクなら、その中は見ない", (ctx) => {
+    const elsewhere = join(dir.path, "elsewhere");
+    mkdirSync(elsewhere);
+    writeFileSync(join(elsewhere, `${SID}.jsonl`), "{}\n");
+    link(ctx, elsewhere, join(home, ".claude", "projects", "-linked"), "dir");
+    expect(sessionFileState(home, SID)).toBe("missing");
+  });
+
+  it.skipIf(cannotLock)("L3：projects を読めなければ unreadable（例外にしない）", () => {
+    writeFileSync(join(project, `${SID}.jsonl`), "{}\n");
+    chmodSync(join(home, ".claude", "projects"), 0o000);
+    expect(sessionFileState(home, SID)).toBe("unreadable");
+  });
+});
+
+describe("D-248 の5：--fork-session が効かなかったときに、元の記録を起動する前の長さに戻す", () => {
+  it("覚えたあとに書き足された分を切り詰める。変わっていなければ unchanged", () => {
+    const file = join(project, `${SID}.jsonl`);
+    writeFileSync(file, '{"type":"user"}\n');
+    const snap = snapshotSessionFile(home, SID);
+    expect(restoreSessionFile(home, snap)).toBe("unchanged");
+    appendFileSync(file, '{"type":"user","message":"オーナーの発言"}\n');
+    expect(restoreSessionFile(home, snap)).toBe("restored");
+    expect(readFileSync(file, "utf8")).toBe('{"type":"user"}\n');
+  });
+
+  it("記録がなかったなら何もしない（unchanged）", () => {
+    const snap = snapshotSessionFile(home, SID);
+    writeFileSync(join(project, `${SID}.jsonl`), "{}\n");
+    expect(restoreSessionFile(home, snap)).toBe("unchanged");
+  });
+
+  it("拒否：別のファイルに差し替えられていたら切り詰めず failed", () => {
+    const file = join(project, `${SID}.jsonl`);
+    writeFileSync(file, "orig\n");
+    const snap = snapshotSessionFile(home, SID);
+    writeFileSync(join(project, "new.tmp"), "orig\nほかのファイル\n");
+    renameSync(join(project, "new.tmp"), file);
+    expect(restoreSessionFile(home, snap)).toBe("failed");
+    expect(readFileSync(file, "utf8")).toBe("orig\nほかのファイル\n");
+  });
+
+  it("拒否：リンクに差し替えられていたら、リンクの先を切り詰めず failed", (ctx) => {
+    const file = join(project, `${SID}.jsonl`);
+    writeFileSync(file, "orig\n");
+    const snap = snapshotSessionFile(home, SID);
+    const outside = join(dir.path, "outside.jsonl");
+    writeFileSync(outside, "外のファイルの大事な中身\n");
+    renameSync(file, join(project, "moved.jsonl"));
+    link(ctx, outside, file, "file");
+    expect(restoreSessionFile(home, snap)).toBe("failed");
+    expect(readFileSync(outside, "utf8")).toBe("外のファイルの大事な中身\n");
+  });
+});
+
+describe("5.17 の13の1・D-165：会話を消すときのセッションのファイル", () => {
+  it("記録とフォルダを消す", () => {
+    writeFileSync(join(project, `${SID}.jsonl`), "{}\n");
+    mkdirSync(join(project, SID, "subagents"), { recursive: true });
+    expect(removeSessionFiles(home, SID)).toBe(2);
+    expect(existsSync(join(project, `${SID}.jsonl`))).toBe(false);
+    expect(existsSync(join(project, SID))).toBe(false);
+  });
+
+  it("拒否：projects の下のフォルダがリンクなら、その先のファイルを消さない", (ctx) => {
+    const elsewhere = join(dir.path, "elsewhere");
+    mkdirSync(elsewhere);
+    writeFileSync(join(elsewhere, `${SID}.jsonl`), "外のファイル\n");
+    link(ctx, elsewhere, join(home, ".claude", "projects", "-linked"), "dir");
+    expect(removeSessionFiles(home, SID)).toBe(0);
+    expect(existsSync(join(elsewhere, `${SID}.jsonl`))).toBe(true);
+  });
+
+  it("拒否：記録の名前のリンクは、リンクだけを消し、先のファイルは残す", (ctx) => {
+    const outside = join(dir.path, "outside.jsonl");
+    writeFileSync(outside, "外のファイル\n");
+    link(ctx, outside, join(project, `${SID}.jsonl`), "file");
+    expect(removeSessionFiles(home, SID)).toBe(1);
+    expect(existsSync(outside)).toBe(true);
+  });
+});

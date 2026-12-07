@@ -110,9 +110,50 @@ export function createConversation(db: StateDb, input: NewConversationInput): Co
     sourceThread: source?.thread ?? null,
     sourceTaskId: source?.taskId ?? null,
     sourceSessionId: source?.sessionId ?? null,
+    sourceForkedAt: null,
   };
   db.orm.insert(conversations).values(row).run();
   return row;
+}
+
+/**
+ * 分けた会話の最初のターンで、init の新しいセッション ID を記録したときに、分けた時刻を入れる（D-248 の2）。
+ * 入ったら二度と分けない。分けた会話でない・もう入っているときは何もしない（false）
+ */
+export function markConversationForked(db: StateDb, id: string): boolean {
+  if (!isId(id, "conversation")) return false;
+  return (
+    db.orm
+      .update(conversations)
+      .set({ sourceForkedAt: db.now().toISOString() })
+      .where(
+        and(
+          eq(conversations.id, id),
+          isNotNull(conversations.sourceThread),
+          isNull(conversations.sourceForkedAt),
+        ),
+      )
+      .run().changes === 1
+  );
+}
+
+/**
+ * 異動・役職の変更・解雇（5.15 の4）で、その社員の、まだ分けていない会話の元のセッション ID を外す
+ * （D-248 の8）。会話と元のスレッド・タスクは残す（画面の元の表示も残る）。外した数を返す
+ */
+export function releasePendingForkSources(db: StateDb, memberId: string): number {
+  return db.orm
+    .update(conversations)
+    .set({ sourceSessionId: null })
+    .where(
+      and(
+        eq(conversations.memberId, memberId),
+        isNotNull(conversations.sourceThread),
+        isNotNull(conversations.sourceSessionId),
+        isNull(conversations.sourceForkedAt),
+      ),
+    )
+    .run().changes;
 }
 
 export function getConversation(db: StateDb, id: string): Conversation | undefined {

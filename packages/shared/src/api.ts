@@ -499,12 +499,15 @@ export interface ListWorkSessionsResponse {
 
 /**
  * `POST /conversations/fork`：その社員の仕事のセッション（`thread`）から分けた1対1の会話を作る（D-248）。
- * 題（1〜60文字）がなければ「<スレッド>の続き」。応答は 201 `CreateConversationResponse`
+ * 題（1〜60文字）がなければ「<スレッド>の続き」。応答は 201 `CreateConversationResponse`。
+ * `message`（最初の発言）があれば、会話を作ることと発言を1つのトランザクションでする（どちらかが断られたら
+ * 何も残さない。D-248 の1）
  */
 export interface ForkConversationRequest {
   readonly member: string;
   readonly thread: string;
   readonly title?: string;
+  readonly message?: PostConversationMessageRequest;
 }
 
 /** `GET /conversations?limit=<1〜500、既定100>` */
@@ -514,15 +517,27 @@ export interface ListConversationsResponse {
 
 /**
  * `POST /conversations`。direct は AI の社員（CEO を含む）、room は部署（`ceo`・`executives` は不可）。
- * 題（1〜60文字）がなければ「<名前>との会話」「<部署名>の部屋」
+ * 題（1〜60文字）がなければ「<名前>との会話」「<部署名>の部屋」。`message`（最初の発言。発言と同じ確かめ）が
+ * あれば、会話を作ることと発言を1つのトランザクションでし、発言が断られたら会話も残さない（D-247 の3）
  */
 export type CreateConversationRequest =
-  | { readonly kind: "direct"; readonly member: string; readonly title?: string }
-  | { readonly kind: "room"; readonly group: string; readonly title?: string };
+  | {
+      readonly kind: "direct";
+      readonly member: string;
+      readonly title?: string;
+      readonly message?: PostConversationMessageRequest;
+    }
+  | {
+      readonly kind: "room";
+      readonly group: string;
+      readonly title?: string;
+      readonly message?: PostConversationMessageRequest;
+    };
 
-/** `POST /conversations` は 201 */
+/** `POST /conversations`・`POST /conversations/fork` は 201。`message` を付けたときだけ `posted` がある */
 export interface CreateConversationResponse {
   readonly conversation: ConversationView;
+  readonly posted?: PostConversationMessageResponse;
 }
 
 /** `GET /conversations/{id}` */

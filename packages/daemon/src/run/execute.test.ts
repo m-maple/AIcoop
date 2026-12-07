@@ -1,4 +1,5 @@
 import {
+  appendFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -7,16 +8,21 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { buildTaskPrompt, EXTERNAL_TEXT_BEGIN, type TaskStatus } from "@aicoop/shared";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { listAuditLog, verifyAuditLog } from "../db/audit.ts";
-import { createConversation } from "../db/conversations.ts";
+import {
+  createConversation,
+  getConversation,
+  releasePendingForkSources,
+} from "../db/conversations.ts";
 import { getRun, listRunsForTask } from "../db/runs.ts";
+import { sessions } from "../db/schema.ts";
 import { getSession, saveSession } from "../db/sessions.ts";
-import { getTask, taskResultFiles } from "../db/tasks.ts";
+import { getTask, taskResultFiles, transitionTask } from "../db/tasks.ts";
 import { getUsageState } from "../db/usage.ts";
 import { setSecret } from "../secrets/store.ts";
 import {
@@ -1388,17 +1394,45 @@ describe("5.17 の3・4・D-92・D-93：会話のターンの実行", () => {
 
 describe("5.4.5 の7・D-248：仕事のセッションから分けた会話のターン（--fork-session）", () => {
   const SOURCE = "sess-issue-42";
-  /** dev-implementer の仕事のセッション issue-42 と、そこから分けた会話 */
-  function forked(memberId = "dev-implementer") {
+  /**
+   * dev-implementer の仕事のセッション issue-42（元のタスクは `sourceGroup` の部署でした）と、そこから
+   * 分けた会話
+   */
+  function forked(memberId = "dev-implementer", sourceGroup = "dev") {
+    const source = t.queueTask({
+      memberId: "dev-implementer",
+      groupId: sourceGroup,
+      triggerKind: "github",
+      thread: "issue-42",
+      purpose: "Issue #42 を直す",
+    });
+    transitionTask(t.db, source.id, "starting");
+    transitionTask(t.db, source.id, "running");
+    transitionTask(t.db, source.id, "done");
     saveSession(t.db, { memberId: "dev-implementer", thread: "issue-42", sessionId: SOURCE });
     const conversation = createConversation(t.db, {
       kind: "direct",
       memberId,
       title: "issue-42の続き",
-      source: { thread: "issue-42", taskId: null, sessionId: SOURCE },
+      source: { thread: "issue-42", taskId: source.id, sessionId: SOURCE },
     });
     return conversation;
   }
+  /** 元のセッションの記録のファイル（社員のホームの .claude/projects/<プロジェクト>/） */
+  const sourceFile = () =>
+    join(t.paths.memberHome("dev-implementer"), ".claude", "projects", "-work", `${SOURCE}.jsonl`);
+  const execCalls = () => t.driver.boxes.flatMap((b) => b.execCalls);
+  const loginFailed = (claude: Parameters<FakeClaude>[0]) => {
+    claude.emit(
+      fakeEvents.result({
+        subtype: "success",
+        is_error: true,
+        result:
+          "Failed to authenticate. API Error: 401 OAuth token has expired · Please run /login",
+      }),
+    );
+    return 1;
+  };
   const turn = (conversationId: string, memberId = "dev-implementer", purpose = "続きを教えて") =>
     t.queueTask({
       memberId,
@@ -1436,6 +1470,83 @@ describe("5.4.5 の7・D-248：仕事のセッションから分けた会話の�
     expect(getRun(t.db, outcome.runId as string)?.sessionId).toBe("sess-forked");
     expect(getSession(t.db, "dev-implementer", `chat-${c.id}`)?.sessionId).toBe("sess-forked");
     expect(getSession(t.db, "dev-implementer", "issue-42")).toEqual(before);
+    // D-248 の2：分けた印が付く（それからは二度と分けない）
+    expect(getConversation(t.db, c.id)?.sourceForkedAt).not.toBeNull();
+  });
+
+  it("H1・D-248 の2：分けたあとに会話のセッションの行が消えても（異動の片付けなど）、元からは分け直さず、新しいセッションで始める", async () => {
+    const c = forked();
+    t.driver.claude = answers("sess-forked");
+    await start(turn(c.id).id).done;
+    // 5.15 の4：異動・役職の変更で、その社員の sessions の行を消した
+    t.db.orm.delete(sessions).run();
+    t.driver.claude = answers("sess-fresh");
+    const outcome = await start(turn(c.id, "dev-implementer", "2回目").id).done;
+    expect(outcome.status).toBe("done");
+    const cmd = t.driver.lastBox.execCalls[0]?.cmd ?? [];
+    expect(cmd).not.toContain("--resume");
+    expect(cmd).not.toContain("--fork-session");
+    expect(cmd).not.toContain(SOURCE);
+    expect(getSession(t.db, "dev-implementer", `chat-${c.id}`)?.sessionId).toBe("sess-fresh");
+  });
+
+  it("拒否・H1・D-248 の7：まだ分けていない会話で、社員が異動していた（元のタスクの部署がいまの部署と違う）なら、Claude Code を動かさずに failed。新しいセッションも作らない", async () => {
+    const c = forked("dev-implementer", "sales");
+    const task = turn(c.id);
+    t.driver.claude = answers("sess-forked");
+    const outcome = await start(task.id).done;
+    expect(outcome.status).toBe("failed");
+    expect(execCalls()).toEqual([]);
+    const error = getTask(t.db, task.id)?.error ?? "";
+    expect(error).toContain("前の部署");
+    expect(error).toContain("新しいチャット");
+    expect(getSession(t.db, "dev-implementer", `chat-${c.id}`)).toBeUndefined();
+    expect(getConversation(t.db, c.id)?.sourceForkedAt).toBeNull();
+  });
+
+  it("拒否・H1・D-248 の8：異動・役職の変更で元が外された会話は、分けずに failed（新しいセッションでも始めない）", async () => {
+    const c = forked();
+    releasePendingForkSources(t.db, "dev-implementer");
+    const task = turn(c.id);
+    t.driver.claude = answers("sess-forked");
+    const outcome = await start(task.id).done;
+    expect(outcome.status).toBe("failed");
+    expect(execCalls()).toEqual([]);
+    expect(getTask(t.db, task.id)?.error).toContain("新しいチャット");
+    expect(getSession(t.db, "dev-implementer", `chat-${c.id}`)).toBeUndefined();
+  });
+
+  it("拒否・L2・D-248 の7：分けてから最初のターンまでに、元のスレッドが新しいセッションに替わった・片付けられたら、分けずに failed", async () => {
+    const replaced = forked();
+    saveSession(t.db, { memberId: "dev-implementer", thread: "issue-42", sessionId: "sess-new" });
+    const first = turn(replaced.id);
+    t.driver.claude = answers("sess-forked");
+    expect((await start(first.id).done).status).toBe("failed");
+    expect(getTask(t.db, first.id)?.error).toContain("替わ");
+
+    const removed = forked();
+    t.db.orm.delete(sessions).run();
+    const second = turn(removed.id);
+    expect((await start(second.id).done).status).toBe("failed");
+    expect(getTask(t.db, second.id)?.error).toContain("新しいチャット");
+    expect(execCalls()).toEqual([]);
+  });
+
+  it("D-90・D-248：ログインの失敗のやり直しでは、まだ新しいセッションが始まっていなければ、もう一度元から分ける", async () => {
+    const c = forked();
+    let attempt = 0;
+    t.driver.claude = (claude) => {
+      attempt += 1;
+      if (attempt === 1) return loginFailed(claude);
+      return answers("sess-forked")(claude);
+    };
+    const outcome = await start(turn(c.id).id).done;
+    expect(outcome.status).toBe("done");
+    const calls = t.driver.lastBox.execCalls;
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.cmd.slice(-3)).toEqual(["--resume", SOURCE, "--fork-session"]);
+    expect(getSession(t.db, "dev-implementer", `chat-${c.id}`)?.sessionId).toBe("sess-forked");
+    expect(getConversation(t.db, c.id)?.sourceForkedAt).not.toBeNull();
   });
 
   it("2回目のターンは、会話のセッションの続き（--fork-session なし）", async () => {
@@ -1493,6 +1604,64 @@ describe("5.4.5 の7・D-248：仕事のセッションから分けた会話の�
     expect(getSession(t.db, "dev-implementer", `chat-${c.id}`)).toBeUndefined();
     expect(getRun(t.db, outcome.runId as string)?.sessionId).toBeNull();
     expect(getSession(t.db, "dev-implementer", "issue-42")).toEqual(before);
+    expect(getConversation(t.db, c.id)?.sourceForkedAt).toBeNull();
+  });
+
+  it("L4・D-248 の5：init の ID が元と同じなら、止めたあとで、元のセッションの記録を起動する前の長さに戻す", async () => {
+    const c = forked();
+    const file = sourceFile();
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, '{"type":"user","message":"元の仕事"}\n');
+    const task = turn(c.id);
+    t.driver.claude = async (claude) => {
+      // --fork-session が効かず、元の記録にオーナーの発言を書き足した
+      appendFileSync(file, '{"type":"user","message":"続きを教えて"}\n');
+      claude.emit(fakeEvents.init(SOURCE));
+      await claude.sleep(30_000);
+      return 0;
+    };
+    const outcome = await start(task.id).done;
+    expect(outcome.status).toBe("failed");
+    expect(readFileSync(file, "utf8")).toBe('{"type":"user","message":"元の仕事"}\n');
+    const error = getTask(t.db, task.id)?.error ?? "";
+    expect(error).toContain("--fork-session");
+    expect(error).toContain("戻しました");
+  });
+
+  it("拒否・L4・D-248 の5：元の記録が別のファイルに差し替えられていたら切り詰めず、発言が残っているかもしれないと書く", async () => {
+    const c = forked();
+    const file = sourceFile();
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, '{"type":"user","message":"元の仕事"}\n');
+    const task = turn(c.id);
+    t.driver.claude = async (claude) => {
+      writeFileSync(`${file}.tmp`, '{"type":"user","message":"元の仕事"}\n{"type":"user"}\n');
+      renameSync(`${file}.tmp`, file);
+      claude.emit(fakeEvents.init(SOURCE));
+      await claude.sleep(30_000);
+      return 0;
+    };
+    const outcome = await start(task.id).done;
+    expect(outcome.status).toBe("failed");
+    expect(readFileSync(file, "utf8")).toBe(
+      '{"type":"user","message":"元の仕事"}\n{"type":"user"}\n',
+    );
+    expect(getTask(t.db, task.id)?.error).toContain("残っているかもしれません");
+  });
+
+  it("L4・D-248 の5：古い Claude Code が --fork-session を知らなければ、理由に Claude Code の版が古いことを書く（分けた印は付けない）", async () => {
+    const c = forked();
+    const task = turn(c.id);
+    t.driver.claude = (claude) => {
+      claude.emitStderr("error: unknown option '--fork-session'");
+      return 1;
+    };
+    const outcome = await start(task.id).done;
+    expect(outcome.status).toBe("failed");
+    const error = getTask(t.db, task.id)?.error ?? "";
+    expect(error).toContain("Claude Code の版が古い");
+    expect(error).not.toContain("続けられなかったのかもしれません");
+    expect(getConversation(t.db, c.id)?.sourceForkedAt).toBeNull();
   });
 
   it("拒否：会話の相手でない社員のターンでは、元のセッションを使わない", async () => {

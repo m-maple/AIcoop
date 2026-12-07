@@ -13,8 +13,10 @@ import {
   type ConversationParticipantView,
   type ConversationTurnView,
   type ConversationView,
+  type CreateConversationResponse,
   type DirectoryMemberView,
   type OrgProposalView,
+  type PostConversationMessageResponse,
   type WorkSessionView,
 } from "@aicoop/shared/api";
 import {
@@ -377,39 +379,42 @@ export function ConversationPane({ conversationId, target, office, start, intro 
 
   const send = async (text: string): Promise<boolean> => {
     let cid = id;
+    // D-247 の3・D-248 の1：新しいチャットと分けて話すの最初の発言は、会話を作るのと1回で送る
+    // （発言が断られたら会話も残らない）。それ以外（社長室・部屋など）は、作ってから発言する（前から）
+    const withCreate = id === null && start !== undefined;
+    let posted: PostConversationMessageResponse | null = null;
     if (cid === null) {
-      let created: ConversationView;
+      let created: CreateConversationResponse;
       if (start?.kind === "fork") {
-        // D-248：分けた会話を作ってから発言する（分けられなければ、発言しない）
-        created = (
-          await app.api.forkConversation({
-            member: start.session.member_id,
-            thread: start.session.thread,
-          })
-        ).conversation;
+        created = await app.api.forkConversation({
+          member: start.session.member_id,
+          thread: start.session.thread,
+          message: { text },
+        });
       } else {
         if (resolvedTarget === null) return false;
         // D-247 の2：新しいチャットの題は、最初の発言の1行目
         const chatTitle = start?.kind === "new-chat" ? newChatTitle(text) : null;
-        created = (
-          await app.api.createConversation(
-            resolvedTarget.kind === "member"
-              ? {
-                  kind: "direct",
-                  member: resolvedTarget.id,
-                  ...(chatTitle !== null && { title: chatTitle }),
-                }
-              : { kind: "room", group: resolvedTarget.id },
-          )
-        ).conversation;
+        const message = withCreate ? { message: { text } } : {};
+        created = await app.api.createConversation(
+          resolvedTarget.kind === "member"
+            ? {
+                kind: "direct",
+                member: resolvedTarget.id,
+                ...(chatTitle !== null && { title: chatTitle }),
+                ...message,
+              }
+            : { kind: "room", group: resolvedTarget.id, ...message },
+        );
       }
-      cid = created.id;
+      cid = created.conversation.id;
       prevId.current = cid;
       setCreatedId(cid);
-      setConversation(created);
+      setConversation(created.conversation);
+      posted = created.posted ?? null;
     }
-    const res = await app.api.postConversationMessage(cid, { text });
-    dispatch({ type: "posted", message: res.message, turns: res.turns });
+    if (!withCreate) posted = await app.api.postConversationMessage(cid, { text });
+    if (posted !== null) dispatch({ type: "posted", message: posted.message, turns: posted.turns });
     if (start !== undefined) {
       // D-247 の3・D-248：作った会話の画面に移る（一覧を読み直してから。社長室かどうかを見分けるため）
       await chat?.conversations.reload();

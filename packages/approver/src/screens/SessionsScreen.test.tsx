@@ -212,19 +212,21 @@ describe("5.8 の11の11の1・D-250：右の詳細の「セッション」（�
 });
 
 describe("5.8 の11の11の3・D-247：新しいチャット", () => {
-  test("開いただけでは会話もターンも作らない。最初の発言で、題を1行目にした会話を作って発言し、その会話の画面に移る", async () => {
+  test("開いただけでは会話もターンも作らない。最初の発言で、題を1行目にした会話を、発言を付けて1回で作り（D-247 の3）、その会話の画面に移る", async () => {
     const created = conversation({
       id: NEW,
       member_id: "dev-implementer",
       title: "ログイン画面の不具合を直して",
     });
     const api = base({
-      "POST /conversations": { status: 201, body: { conversation: created } },
-      [`POST /conversations/${NEW}/messages`]: {
+      "POST /conversations": {
         status: 201,
         body: {
-          message: chatMessage(1, { conversation_id: NEW, body: "x" }),
-          turns: [chatTurn(1, { status: "queued", member_id: "dev-implementer" })],
+          conversation: created,
+          posted: {
+            message: chatMessage(1, { conversation_id: NEW, body: "x" }),
+            turns: [chatTurn(1, { status: "queued", member_id: "dev-implementer" })],
+          },
         },
       },
     });
@@ -235,18 +237,17 @@ describe("5.8 の11の11の3・D-247：新しいチャット", () => {
     expect(api.count("POST /conversations")).toBe(0);
 
     await send("  ログイン画面の不具合を直して\n詳しくは Issue #42 にあります");
-    await waitFor(() => expect(api.count(`POST /conversations/${NEW}/messages`)).toBe(1));
+    await waitFor(() => expect(api.count("POST /conversations")).toBe(1));
     const create = api.calls.find((c) => c.method === "POST" && c.path === "/conversations");
     expect(create?.body).toEqual({
       kind: "direct",
       member: "dev-implementer",
       title: "ログイン画面の不具合を直して",
-    });
-    const posted = api.calls.find((c) => c.path === `/conversations/${NEW}/messages`);
-    expect(posted?.body).toEqual({
-      text: "  ログイン画面の不具合を直して\n詳しくは Issue #42 にあります",
+      message: { text: "  ログイン画面の不具合を直して\n詳しくは Issue #42 にあります" },
     });
     await waitFor(() => expect(window.location.hash).toBe(`#/chat/${NEW}`));
+    // 会話を作る道と発言の道を分けて送らない（発言が断られて空の会話が残らないように）
+    expect(api.count(`POST /conversations/${NEW}/messages`)).toBe(0);
     // 分けた会話ではない
     expect(api.count("POST /conversations/fork")).toBe(0);
   });
@@ -330,7 +331,7 @@ describe("5.8 の11の11の2・4・5、D-248〜D-250：社員のセッション�
     expect(read?.query.get("limit")).toBe("500");
   });
 
-  test("分けて話す画面：元の題・スレッド・状態・時刻と、元に書き込まないことを出す。開いただけでは分けず、最初の発言で分けてから発言し、その会話の画面に移る", async () => {
+  test("分けて話す画面：元の題・スレッド・状態・時刻と、元に書き込まないことを出す。開いただけでは分けず、最初の発言を付けて1回で分け（D-248 の1）、その会話の画面に移る", async () => {
     const forked = conversation({
       id: FORKED,
       member_id: "dev-implementer",
@@ -338,12 +339,14 @@ describe("5.8 の11の11の2・4・5、D-248〜D-250：社員のセッション�
       source: { thread: "issue-42", task_id: T42 },
     });
     const api = base({
-      "POST /conversations/fork": { status: 201, body: { conversation: forked } },
-      [`POST /conversations/${FORKED}/messages`]: {
+      "POST /conversations/fork": {
         status: 201,
         body: {
-          message: chatMessage(1, { conversation_id: FORKED }),
-          turns: [chatTurn(1, { status: "queued", member_id: "dev-implementer" })],
+          conversation: forked,
+          posted: {
+            message: chatMessage(1, { conversation_id: FORKED }),
+            turns: [chatTurn(1, { status: "queued", member_id: "dev-implementer" })],
+          },
         },
       },
     });
@@ -364,13 +367,17 @@ describe("5.8 の11の11の2・4・5、D-248〜D-250：社員のセッション�
     expect(api.count("POST /conversations/fork")).toBe(0);
 
     await send("前回の修正の続きで、テストも足してください");
-    await waitFor(() => expect(api.count(`POST /conversations/${FORKED}/messages`)).toBe(1));
+    await waitFor(() => expect(api.count("POST /conversations/fork")).toBe(1));
     const fork = api.calls.find((c) => c.path === "/conversations/fork");
-    expect(fork?.body).toEqual({ member: "dev-implementer", thread: "issue-42" });
-    // 分けた会話を作ってから発言する。ふつうの会話は作らない
-    const order = api.routes().filter((r) => r.startsWith("POST") && !r.endsWith("/seen"));
-    expect(order).toEqual(["POST /conversations/fork", `POST /conversations/${FORKED}/messages`]);
+    expect(fork?.body).toEqual({
+      member: "dev-implementer",
+      thread: "issue-42",
+      message: { text: "前回の修正の続きで、テストも足してください" },
+    });
     await waitFor(() => expect(window.location.hash).toBe(`#/chat/${FORKED}`));
+    // 分けることと発言を1回で送る。発言だけの道・ふつうの会話は使わない
+    const order = api.routes().filter((r) => r.startsWith("POST") && !r.endsWith("/seen"));
+    expect(order).toEqual(["POST /conversations/fork"]);
   });
 
   test("拒否：動いている・記録がない仕事のセッションを直接開いても、理由を出して送る欄を出さない（分けない）", async () => {

@@ -5,7 +5,8 @@
  *   トリガー `chat` のタスクがある。D-174 と同じ決め方）でないもの
  * - 題は、そのスレッドのその社員の最初のタスクの目的の1行目（D-174 の `threadTitle`。外から来た文章が入る
  *   ことがあるので、見えない文字・向きを変える文字は `?` にする）
- * - 分けられないもの（D-248 の3）：社員を動かせない・そのスレッドが動いている・元のセッションの記録がない
+ * - 分けられないもの（D-248 の3）：社員を動かせない・そのスレッドが動いている・前の部署のもの（いちばん新しい
+ *   タスクがない・その部署がいまの部署と違う）・元のセッションの記録がない・読めない
  */
 import type { WorkSessionTaskView, WorkSessionView } from "@aicoop/shared/api";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
@@ -13,6 +14,7 @@ import type { StateDb } from "../db/open.ts";
 import { tasks } from "../db/schema.ts";
 import { listMemberSessions, type Session } from "../db/sessions.ts";
 import { hasChatTask, isChatThreadName, threadTitle } from "../tickets/threads.ts";
+import type { SessionFileState } from "./session-files.ts";
 
 /** 分けられないとき、理由（日本語）と、分けるときに返す状態 */
 export interface ForkProblem {
@@ -21,16 +23,26 @@ export interface ForkProblem {
 }
 
 export interface ForkChecks {
-  /** その社員を、この制御サーバーで動かせるか（会話を作るのと同じ確かめ） */
-  canRun(): { readonly ok: true } | { readonly ok: false; readonly message: string };
-  /** そのセッションの記録のファイルが、社員のホームにあるか */
-  hasTranscript(sessionId: string): boolean;
+  /** その社員を、この制御サーバーで動かせるか（会話を作るのと同じ確かめ）。動かせるなら、いまの部署 */
+  canRun():
+    | { readonly ok: true; readonly groupId: string }
+    | { readonly ok: false; readonly message: string };
+  /** そのセッションの記録のファイルが、社員のホームにあるか（読めないか） */
+  transcript(sessionId: string): SessionFileState;
 }
 
 export const FORK_RUNNING_TEXT =
   "この仕事のセッションは、いま動いています。終わってから分けてください";
 export const FORK_NO_TRANSCRIPT_TEXT =
   "元のセッションの記録が見つかりません（Claude Code が古い記録を消したなど）。新しいチャットで始めてください";
+export const FORK_UNREADABLE_TEXT =
+  "元のセッションの記録を読めません（社員のホームのファイルの権限など）。新しいチャットで始めてください";
+export const FORK_NO_TASK_TEXT =
+  "この仕事のセッションの元のタスクが見つかりません。新しいチャットで始めてください";
+
+/** D-65・D-248 の3：前の部署でした仕事のセッションは分けない */
+export const forkOtherGroupText = (taskGroup: string, currentGroup: string) =>
+  `この仕事のセッションは、前の部署（${taskGroup}）でしたものです。いまの部署（${currentGroup}）には前の部署の会話を持ち込まないので、新しいチャットで始めてください`;
 
 /** 仕事のスレッドか（会話のスレッドでない。D-174 と同じ決め方） */
 export function isWorkThread(db: StateDb, memberId: string, thread: string): boolean {
@@ -62,6 +74,7 @@ function threadTask(db: StateDb, memberId: string, thread: string, latest: boole
   return db.orm
     .select({
       id: tasks.id,
+      groupId: tasks.groupId,
       triggerKind: tasks.triggerKind,
       status: tasks.status,
       createdAt: tasks.createdAt,
@@ -86,6 +99,22 @@ export function latestThreadTask(
     : { id: t.id, trigger_kind: t.triggerKind, status: t.status, created_at: t.createdAt };
 }
 
+/**
+ * そのスレッドのその社員のいちばん新しいタスクが、いまの部署のものか（D-65・D-248 の3・7）。
+ * 違えば、オーナーに見せる理由。実行の最初のターンの前の確かめ直しにも使う
+ */
+export function threadGroupProblem(
+  db: StateDb,
+  memberId: string,
+  thread: string,
+  currentGroup: string,
+): string | null {
+  const latest = threadTask(db, memberId, thread, true);
+  if (latest === undefined) return FORK_NO_TASK_TEXT;
+  if (latest.groupId !== currentGroup) return forkOtherGroupText(latest.groupId, currentGroup);
+  return null;
+}
+
 /** 分けられない理由（分けられるなら null）。D-248 の3 の順に確かめる */
 export function forkProblem(db: StateDb, session: Session, checks: ForkChecks): ForkProblem | null {
   const runnable = checks.canRun();
@@ -93,9 +122,11 @@ export function forkProblem(db: StateDb, session: Session, checks: ForkChecks): 
   if (isThreadRunning(db, session.memberId, session.thread)) {
     return { status: 409, message: FORK_RUNNING_TEXT };
   }
-  if (!checks.hasTranscript(session.sessionId)) {
-    return { status: 409, message: FORK_NO_TRANSCRIPT_TEXT };
-  }
+  const group = threadGroupProblem(db, session.memberId, session.thread, runnable.groupId);
+  if (group !== null) return { status: 409, message: group };
+  const transcript = checks.transcript(session.sessionId);
+  if (transcript === "unreadable") return { status: 409, message: FORK_UNREADABLE_TEXT };
+  if (transcript === "missing") return { status: 409, message: FORK_NO_TRANSCRIPT_TEXT };
   return null;
 }
 

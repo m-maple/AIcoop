@@ -104,9 +104,8 @@ export function registerConversationRoutes(api: Hono, options: ConversationRoute
   // D-188：会話を作るのは、PC とスマホ（中継）から。確かめは同じ。監査ログの actor は作った者（D-190）
   api.post("/conversations", async (c) => {
     const req = await readJson(c);
-    const body: CreateConversationResponse = {
-      conversation: conversations.create(req as never, actorOf(c)),
-    };
+    // D-247 の3：message（最初の発言）があれば、会話を作ることと発言を1つのトランザクションでする
+    const body: CreateConversationResponse = conversations.create(req as never, actorOf(c));
     return c.json(body, 201);
   });
 
@@ -136,9 +135,7 @@ export function registerConversationRoutes(api: Hono, options: ConversationRoute
   // 5.17 の14・D-248：仕事のセッションから分けた会話を作る。中継からは 404。監査ログの actor は作った者（D-249）
   api.post("/conversations/fork", requirePcOwner, async (c) => {
     const req = await readJson(c);
-    const body: CreateConversationResponse = {
-      conversation: conversations.fork(req as never, actorOf(c)),
-    };
+    const body: CreateConversationResponse = conversations.fork(req as never, actorOf(c));
     return c.json(body, 201);
   });
 

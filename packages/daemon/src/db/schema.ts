@@ -290,8 +290,13 @@ export const conversations = sqliteTable(
     sourceThread: text("source_thread"),
     /** 分けたときの、元のスレッドのその社員のいちばん新しいタスク（D-248） */
     sourceTaskId: text("source_task_id"),
-    /** 分けたときの、元のスレッドのセッション ID（最初のターンの --resume <これ> --fork-session。D-248） */
+    /**
+     * 分けたときの、元のスレッドのセッション ID（最初のターンの --resume <これ> --fork-session。異動・役職の変更・
+     * 解雇で、まだ分けていなければ外す。D-248）
+     */
     sourceSessionId: text("source_session_id"),
+    /** 分けた時刻（最初のターンの init の新しい ID を記録したとき。入ったら二度と分けない。D-248 の2） */
+    sourceForkedAt: text("source_forked_at"),
   },
   (t) => [index("conversations_recent").on(t.lastMessageAt)],
 );

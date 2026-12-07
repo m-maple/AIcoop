@@ -181,6 +181,7 @@ const DESIGN_TABLES: Record<string, string[]> = {
     "source_thread",
     "source_task_id",
     "source_session_id",
+    "source_forked_at",
   ],
   conversation_messages: [
     "id",

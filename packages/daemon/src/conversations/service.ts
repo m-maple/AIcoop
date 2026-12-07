@@ -29,6 +29,7 @@ import {
   type ConversationTurnView,
   type ConversationView,
   type CreateConversationRequest,
+  type CreateConversationResponse,
   type DeleteConversationsRequest,
   type DeleteConversationsResponse,
   type ForkConversationRequest,
@@ -92,7 +93,12 @@ import {
 import { isSafeSessionId } from "../run/claude-command.ts";
 import type { ChatRunEvent, RunHandle } from "../run/types.ts";
 import type { RunnableCheck } from "../triggers/runnable.ts";
-import { emptyRunLog, hasSessionFile, removeSessionFiles } from "./session-files.ts";
+import {
+  emptyRunLog,
+  removeSessionFiles,
+  type SessionFileState,
+  sessionFileState,
+} from "./session-files.ts";
 import { cleanDisplayText, oneLine, plainText, truncateChars } from "./text.ts";
 import {
   type ForkChecks,
@@ -165,9 +171,10 @@ export interface ConversationService {
   list(limit: number): ConversationView[];
   /**
    * 会話を作る。監査ログ `conversation.create` の actor は `actor`（中継から作ったなら `owner:<端末ID>`。
-   * D-188・D-190）
+   * D-188・D-190）。`message` があれば、会話を作ることと発言を1つのトランザクションでし、発言が断られたら
+   * 会話も残さない（D-247 の3）
    */
-  create(req: CreateConversationRequest, actor: AuditActor): ConversationView;
+  create(req: CreateConversationRequest, actor: AuditActor): CreateConversationResponse;
   get(id: string): GetConversationResponse;
   /** 5.8 の10・D-103：会話の相手の一覧（部署と AI の社員） */
   directory(now: Date): ConversationDirectoryResponse;
@@ -177,9 +184,10 @@ export interface ConversationService {
   workSessions(memberId: string, limit: number): { member_id: string; sessions: WorkSessionView[] };
   /**
    * 5.17 の14・D-248：仕事のセッションから分けた1対1の会話を作る。監査ログ `conversation.create` に元の
-   * スレッドとタスクを書く（D-249）。分けられなければ ConversationError（会話を作らない）
+   * スレッドとタスクを書く（D-249）。分けられなければ ConversationError（会話を作らない）。
+   * `message` があれば、会話を作ることと発言を1つのトランザクションでする（D-248 の1）
    */
-  fork(req: ForkConversationRequest, actor: AuditActor): ConversationView;
+  fork(req: ForkConversationRequest, actor: AuditActor): CreateConversationResponse;
   messages(
     id: string,
     opts: { readonly after?: string; readonly limit: number },
@@ -352,6 +360,26 @@ export function checkOwnerText(
     throw invalid("text（発言）に、改行とタブ以外の制御文字や、文字の向きを変える文字は使えません");
   }
   return text.replace(/\r\n?/g, "\n");
+}
+
+/** 発言の本文（`{ text, to? }`）を確かめる。`what` は誤りの文に出す名前 */
+function checkMessageBody(
+  value: unknown,
+  what: string,
+): { readonly text: string; readonly to: readonly string[] | undefined } {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw invalid(`${what}は { text, to? } にしてください`);
+  }
+  const r = value as Record<string, unknown>;
+  const unknown = Object.keys(r).filter((k) => k !== "text" && k !== "to");
+  if (unknown.length > 0) {
+    throw invalid(`${what}に知らないキーがあります：${unknown.join("、")}（書けるのは text・to）`);
+  }
+  const text = checkOwnerText(r.text);
+  if (r.to !== undefined && (!Array.isArray(r.to) || r.to.some((v) => typeof v !== "string"))) {
+    throw invalid("to（宛先）は社員 ID の並びにしてください");
+  }
+  return { text, to: r.to as string[] | undefined };
 }
 
 function checkTitle(title: unknown): string | undefined {
@@ -572,16 +600,19 @@ export function createConversationService(
     return ids.map(runnable);
   };
 
-  /** 発言を足し、宛先ごとにターンを作る（1つのトランザクション） */
-  const postMessage = (
+  /**
+   * 発言を足し、宛先ごとにターンを作る（1つのトランザクション。外のトランザクションの中で呼べば、その一部に
+   * なる。D-247 の3）。知らせ（`announceMessage`）は、コミットしたあとに呼ぶ
+   */
+  const insertMessage = (
     conversation: Conversation,
     text: string,
     to: readonly string[] | undefined,
     actor: AuditActor,
-  ): { message: ConversationMessage; turns: ConversationTurn[]; tasks: Task[] } => {
+  ): { message: ConversationMessage; tasks: Task[] } => {
     const members = recipients(conversation, text, to);
     const config = options.config();
-    const created = writeTransaction(db, () => {
+    return writeTransaction(db, () => {
       if (
         countConversationMessages(db, conversation.id) >=
         CONVERSATION_LIMITS.messagesPerConversation
@@ -638,6 +669,13 @@ export function createConversationService(
       }
       return { message, tasks };
     });
+  };
+
+  /** 書いた発言を、ログ・順番待ち・SSE に知らせる（コミットしたあと） */
+  const announceMessage = (
+    conversation: Conversation,
+    created: { message: ConversationMessage; tasks: Task[] },
+  ): { message: ConversationMessage; turns: ConversationTurn[]; tasks: Task[] } => {
     const turns = listConversationTurns(db, conversation.id, [created.message.id]);
     logger.info(
       {
@@ -653,6 +691,39 @@ export function createConversationService(
     return { message: created.message, turns, tasks: created.tasks };
   };
 
+  /** 発言を足し、宛先ごとにターンを作って知らせる */
+  const postMessage = (
+    conversation: Conversation,
+    text: string,
+    to: readonly string[] | undefined,
+    actor: AuditActor,
+  ): { message: ConversationMessage; turns: ConversationTurn[]; tasks: Task[] } =>
+    announceMessage(conversation, insertMessage(conversation, text, to, actor));
+
+  /**
+   * D-247 の3・D-248 の1：会話を作り（`create`）、最初の発言があれば同じトランザクションで足す。
+   * どちらかが断られたら何も残さない。知らせはコミットしたあと
+   */
+  const createWithMessage = (
+    create: () => Conversation,
+    first: ReturnType<typeof checkMessageBody> | undefined,
+    actor: AuditActor,
+  ): { row: Conversation; posted: PostConversationMessageResponse | undefined } => {
+    const { row, created } = writeTransaction(db, () => {
+      const row = create();
+      const created =
+        first === undefined ? undefined : insertMessage(row, first.text, first.to, actor);
+      return { row, created };
+    });
+    if (created === undefined) return { row, posted: undefined };
+    const posted = announceMessage(row, created);
+    return {
+      // 発言で最後の発言の時刻などが変わったので、読み直す
+      row: getConversation(db, row.id) ?? row,
+      posted: { message: toMessageView(posted.message), turns: posted.turns.map(toTurnView) },
+    };
+  };
+
   const checkCount = () => {
     if (countConversations(db) >= CONVERSATION_LIMITS.conversations) {
       throw new ConversationError(
@@ -663,16 +734,31 @@ export function createConversationService(
     }
   };
 
-  /** D-248 の3：その社員の仕事のセッションを分けられるかの確かめ */
-  const forkChecks = (memberId: string): ForkChecks => ({
+  /**
+   * D-248 の3：元のセッションの記録が社員のホームにあるか。ホームを読めない（`EACCES`・`ENOTDIR` など）ときは
+   * 例外にせず unreadable（一覧は返す。L3）
+   */
+  const transcriptState = (memberId: string, sessionId: string): SessionFileState => {
+    if (options.memberHome === undefined || !isSafeSessionId(sessionId)) return "missing";
+    try {
+      return sessionFileState(options.memberHome(memberId), sessionId);
+    } catch {
+      return "unreadable";
+    }
+  };
+
+  /**
+   * D-248 の3：その社員の仕事のセッションを分けられるかの確かめ。`transcript` を渡せば、記録の状態は
+   * それを使う（分けるときは、書き込みのトランザクションの外で先に探す）
+   */
+  const forkChecks = (memberId: string, transcript?: SessionFileState): ForkChecks => ({
     canRun: () => {
       const check = options.canRun(memberId);
-      return check.ok ? { ok: true } : { ok: false, message: check.message };
+      return check.ok
+        ? { ok: true, groupId: check.member.group.id }
+        : { ok: false, message: check.message };
     },
-    hasTranscript: (sessionId) =>
-      options.memberHome !== undefined &&
-      isSafeSessionId(sessionId) &&
-      hasSessionFile(options.memberHome(memberId), sessionId),
+    transcript: (sessionId) => transcript ?? transcriptState(memberId, sessionId),
   });
 
   /**
@@ -978,7 +1064,9 @@ export function createConversationService(
       }
       const r = req as unknown as Record<string, unknown>;
       const allowed =
-        r.kind === "direct" ? ["kind", "member", "title"] : ["kind", "group", "title"];
+        r.kind === "direct"
+          ? ["kind", "member", "title", "message"]
+          : ["kind", "group", "title", "message"];
       const unknown = Object.keys(r).filter((k) => !allowed.includes(k));
       if (r.kind !== "direct" && r.kind !== "room") {
         throw invalid("kind は direct（社員1人と話す）か room（部署の部屋）にしてください");
@@ -989,22 +1077,21 @@ export function createConversationService(
         );
       }
       const title = checkTitle(r.title);
+      const first =
+        r.message === undefined ? undefined : checkMessageBody(r.message, "message（最初の発言）");
       const config = options.config();
-      let row: Conversation;
+      let input: NewConversationInput;
       if (r.kind === "direct") {
         if (typeof r.member !== "string" || !MEMBER_ID.test(r.member)) {
           throw invalid("member（社員ID）を書いてください");
         }
         const check = options.canRun(r.member);
         if (!check.ok) throw new ConversationError(422, "unknown_member", check.message);
-        row = newConversation(
-          {
-            kind: "direct",
-            memberId: check.member.id,
-            title: title ?? `${check.member.member.name}との会話`,
-          },
-          actor,
-        );
+        input = {
+          kind: "direct",
+          memberId: check.member.id,
+          title: title ?? `${check.member.member.name}との会話`,
+        };
       } else {
         if (typeof r.group !== "string" || !MEMBER_ID.test(r.group)) {
           throw invalid("group（部署ID）を書いてください");
@@ -1026,13 +1113,14 @@ export function createConversationService(
               : "役員室（部長たち）は、部屋にできません。部長はレビュー役です",
           );
         }
-        row = newConversation(
-          { kind: "room", groupId: r.group, title: title ?? `${group.name}の部屋` },
-          actor,
-        );
+        input = { kind: "room", groupId: r.group, title: title ?? `${group.name}の部屋` };
       }
+      const { row, posted } = createWithMessage(() => newConversation(input, actor), first, actor);
       logger.info({ conversation: row.id, kind: row.kind }, "会話を作りました");
-      return toConversationView(db, row, options.config());
+      return {
+        conversation: toConversationView(db, row, options.config()),
+        ...(posted !== undefined && { posted }),
+      };
     },
 
     get(id) {
@@ -1094,10 +1182,10 @@ export function createConversationService(
 
     fork(req, actor) {
       if (typeof req !== "object" || req === null || Array.isArray(req)) {
-        throw invalid("本文は { member, thread, title? } にしてください");
+        throw invalid("本文は { member, thread, title?, message? } にしてください");
       }
       const r = req as unknown as Record<string, unknown>;
-      const allowed = ["member", "thread", "title"];
+      const allowed = ["member", "thread", "title", "message"];
       const unknown = Object.keys(r).filter((k) => !allowed.includes(k));
       if (unknown.length > 0) {
         throw invalid(
@@ -1113,11 +1201,13 @@ export function createConversationService(
         );
       }
       const title = checkTitle(r.title);
+      const first =
+        r.message === undefined ? undefined : checkMessageBody(r.message, "message（最初の発言）");
       const memberId = r.member;
       const thread = r.thread;
       const check = options.canRun(memberId);
       if (!check.ok) throw new ConversationError(422, "unknown_member", check.message);
-      const row = writeTransaction(db, () => {
+      const workSession = () => {
         const session = getSession(db, memberId, thread);
         if (session === undefined || !isWorkThread(db, memberId, thread)) {
           throw new ConversationError(
@@ -1126,33 +1216,55 @@ export function createConversationService(
             `社員「${memberId}」の仕事のセッション「${thread}」はありません`,
           );
         }
-        const problem = forkProblem(db, session, forkChecks(memberId));
-        if (problem !== null) {
-          throw new ConversationError(
-            problem.status,
-            problem.status === 422 ? "unknown_member" : "invalid_state",
-            problem.message,
-          );
-        }
-        return newConversation(
-          {
-            kind: "direct",
-            memberId: check.member.id,
-            title: title ?? forkTitle(thread),
-            source: {
-              thread,
-              taskId: latestThreadTask(db, memberId, thread)?.id ?? null,
-              sessionId: session.sessionId,
+        return session;
+      };
+      // D-248 の3：記録のファイルを探すのは、書き込みのトランザクションの外で先にする（鍵を持ったまま
+      // 社員のホームを走査しない）。トランザクションの中では、セッションが同じ ID のままかを確かめ直す
+      const seen = workSession();
+      const transcript = transcriptState(memberId, seen.sessionId);
+      const { row, posted } = createWithMessage(
+        () => {
+          const session = workSession();
+          if (session.sessionId !== seen.sessionId) {
+            throw new ConversationError(
+              409,
+              "invalid_state",
+              "確かめているあいだに、この仕事のセッションが新しいセッションに替わりました。一覧を読み直してから選んでください",
+            );
+          }
+          const problem = forkProblem(db, session, forkChecks(memberId, transcript));
+          if (problem !== null) {
+            throw new ConversationError(
+              problem.status,
+              problem.status === 422 ? "unknown_member" : "invalid_state",
+              problem.message,
+            );
+          }
+          return newConversation(
+            {
+              kind: "direct",
+              memberId: check.member.id,
+              title: title ?? forkTitle(thread),
+              source: {
+                thread,
+                taskId: latestThreadTask(db, memberId, thread)?.id ?? null,
+                sessionId: session.sessionId,
+              },
             },
-          },
-          actor,
-        );
-      });
+            actor,
+          );
+        },
+        first,
+        actor,
+      );
       logger.info(
         { conversation: row.id, member: memberId },
         "仕事のセッションから会話を分けました",
       );
-      return toConversationView(db, row, options.config());
+      return {
+        conversation: toConversationView(db, row, options.config()),
+        ...(posted !== undefined && { posted }),
+      };
     },
 
     messages(id, opts) {
