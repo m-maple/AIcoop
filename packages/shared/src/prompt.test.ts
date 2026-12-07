@@ -963,6 +963,29 @@ describe("5.17 の3・D-92：会話のターンのタスク本文と、仕事の
     },
   );
 
+  it("D-240 の8・13：承認が要る案に「守られた社員が使う役職を変える」、承認なしの側に役職の claude_tools を書く", () => {
+    const text = buildCeoToolsAndRules({
+      tools: ["assign_task", "get_org", "propose_org_change"],
+      workDir: "/w",
+      chat: true,
+    });
+    const lines = text.split("\n");
+    const free = lines.find((l) => l.startsWith("- 社員を雇う・解雇する")) ?? "";
+    const owner = lines.find((l) => l.startsWith("- 次のものを含む案は")) ?? "";
+    expect(free).toContain("`claude_tools`");
+    expect(owner).toContain("CEO・部長・役員室（`executives`）の社員が使う役職を変える");
+    // 拒否側：claude_tools を承認が要る側に書かない（承認なしで効くのに、別の案に分けさせない）
+    expect(owner).not.toContain("claude_tools");
+    // approve の設定では、すべて承認なので書き分けない
+    const approve = buildCeoToolsAndRules({
+      tools: ["assign_task", "get_org", "propose_org_change"],
+      workDir: "/w",
+      chat: true,
+      orgChanges: "approve",
+    });
+    expect(approve).not.toContain("役員室（`executives`）の社員が使う役職を変える");
+  });
+
   it("ターンの「使える道具とルール」は、report_result を必須にせず、返事の文で終えると書く（社員・CEO）", () => {
     const member = buildToolsAndRules({ catalog, effective: [], tools: [], chat: true });
     const ceo = buildCeoToolsAndRules({ tools: ["assign_task"], workDir: "/w", chat: true });

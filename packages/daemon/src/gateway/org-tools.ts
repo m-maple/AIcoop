@@ -97,7 +97,7 @@ export function proposeOrgChangeTool(ctx: CeoToolsContext): GatewayTool {
   return {
     name: "propose_org_change",
     description:
-      "組織の提案を出します。社員の採用（hire）・解雇（fire）・異動や変更（update）と、部署（group_create・group_update）・役職（role_create・role_update）を作る・変える案です。部署の require_review（必ず部長を通す）も変えられます。部署の上限の中の案は、オーナーの設定によっては承認なしですぐ効きます。部署を作る・部署の ceiling・box・memory_mib・cpus・packages・require_review・can_request を変える・役職の tools にリモートの上流 MCP の道具を足す・役職で外へ送る操作を mode: allow で使えるようにする（送り先の params を変えるのも）・リモートの上流 MCP の道具か人への依頼を持つ役職に社員を就ける案は、案ごとオーナーの承認を待ちます。効いたか承認を待つかは、答えの status（applied か pending_owner）で分かります。承認を待つ案の承認・却下は、あとでタスクか会話で知らせます。部署・役職を消すこと、CEO・部長・役員室・人間の社員・トリガーは扱えません。",
+      "組織の提案を出します。社員の採用（hire）・解雇（fire）・異動や変更（update）と、部署（group_create・group_update）・役職（role_create・role_update）を作る・変える案です。部署の require_review（必ず部長を通す）も変えられます。部署の上限の中の案は、オーナーの設定によっては承認なしですぐ効きます（役職の claude_tools（Claude Code の道具の付け外し）は、上限の中として承認なしで効きます）。部署を作る・部署の ceiling・box・memory_mib・cpus・packages・require_review・can_request を変える・役職の tools にリモートの上流 MCP の道具を足す・役職で外へ送る操作を mode: allow で使えるようにする（送り先の params を変えるのも）・リモートの上流 MCP の道具か人への依頼を持つ役職に社員を就ける・CEO・部長・役員室（executives）の社員が使う役職を変える案は、案ごとオーナーの承認を待ちます。効いたか承認を待つかは、答えの status（applied か pending_owner）で分かります。承認を待つ案の承認・却下は、あとでタスクか会話で知らせます。部署・役職を消すこと、CEO・部長・役員室・人間の社員・トリガーは扱えません。",
     inputSchema: {
       type: "object",
       properties: {
