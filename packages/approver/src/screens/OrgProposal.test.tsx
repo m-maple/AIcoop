@@ -420,4 +420,37 @@ describe("5.8 の11の6・5.15 の6・D-240：承認なしで効いた案のカ�
     await new Promise((r) => setTimeout(r, 100));
     expect(within(lane).queryByRole("link", { name: /CEO の組織の提案/ })).toBeNull();
   });
+
+  test("10.2・D-86：部署を移る社員の変更には「記憶を持ったまま移ります」と出す。名前だけの変更には出さない", async () => {
+    const moved = autoOrgProposal({
+      changes: [{ type: "update", member: "sales-researcher", group: "dev", name: "調査AI（改）" }],
+      summary: {
+        alerts: [],
+        changes: [
+          {
+            type: "update",
+            target_kind: "member",
+            target: "sales-researcher",
+            fields: [
+              { key: "name", before: "調査AI", after: "調査AI（改）" },
+              { key: "group", before: "sales", after: "dev" },
+            ],
+          },
+          {
+            type: "update",
+            target_kind: "member",
+            target: "dev-impl",
+            fields: [{ key: "name", before: "実装AI", after: "実装AI（改）" }],
+          },
+        ],
+        permissions: [],
+        new_warnings: [],
+      },
+    });
+    renderApp({ api: withAuto({}, moved), hash: `#/chat/${V}` });
+    const c = await autoCard();
+    const notes = within(c).getAllByText(/記憶を持ったまま移ります/);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]?.textContent).toContain("sales-researcher");
+  });
 });

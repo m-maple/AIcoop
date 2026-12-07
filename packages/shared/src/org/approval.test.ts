@@ -65,6 +65,11 @@ const PROMPTS: Record<string, string> = {
   "roles/implementer.md": "# 実装\n",
   "roles/manager.md": "# 部長\n",
   "roles/ceo.md": "# CEO\n",
+  // D-240 の6〜8 の確かめで足す役職
+  "roles/sender.md": "# 送る\n",
+  "roles/remote-user.md": "# 上流\n",
+  "roles/liaison.md": "# 人に頼む\n",
+  "roles/advisor.md": "# 相談役\n",
 };
 
 function load(texts: Record<string, string>, prompts: Record<string, string>): ConfigResult {
@@ -432,5 +437,231 @@ describe("6.2・D-239：ceo.org_changes: approve ならすべての案が承認�
     expect(APPROVE_MODE_REASON).toBe(
       "設定（aicoop.yaml の ceo.org_changes: approve）で、すべての案をオーナーが承認します",
     );
+  });
+});
+
+/** 役職・社員を足した始めの設定（D-240 の6〜8 の確かめ） */
+function withRoles(roles: string, members = ""): Record<string, string> {
+  return {
+    ...TEXTS,
+    "roles.yaml": `${TEXTS["roles.yaml"]}${roles}`,
+    "members.yaml": `${TEXTS["members.yaml"]}${members}`,
+  };
+}
+
+const SENDER = `  sender:
+    name: "送る担当"
+    allow:
+      - { op: "github.repo.read" }
+      - { op: "web.send", params: { host: ["api.example.com"] } }
+      - { op: "web.send", mode: hold, params: { host: ["hooks.example.com"] } }
+`;
+
+describe("D-240 の6：役職の側で絞った外へ送る操作（sends_external）を、承認なしで緩めない（拒否される側）", () => {
+  it.each<[string, OrgChange]>([
+    [
+      "mode: allow の外へ送る操作を新しく足す（送り先を攻撃者のホストにする）",
+      {
+        type: "role_update",
+        role: "implementer",
+        allow: [
+          { op: "github.repo.read" },
+          { op: "web.send", params: { host: ["attacker.example"] } },
+        ],
+      },
+    ],
+    [
+      "mode: allow の外へ送る操作の送り先（params.host）を変える",
+      {
+        type: "role_update",
+        role: "sender",
+        allow: [
+          { op: "github.repo.read" },
+          { op: "web.send", params: { host: ["attacker.example"] } },
+          { op: "web.send", mode: "hold", params: { host: ["hooks.example.com"] } },
+        ],
+      },
+    ],
+    [
+      "mode: allow の外へ送る操作の送り先を増やす",
+      {
+        type: "role_update",
+        role: "sender",
+        allow: [
+          { op: "github.repo.read" },
+          { op: "web.send", params: { host: ["api.example.com", "attacker.example"] } },
+          { op: "web.send", mode: "hold", params: { host: ["hooks.example.com"] } },
+        ],
+      },
+    ],
+    [
+      "hold を allow にする",
+      {
+        type: "role_update",
+        role: "sender",
+        allow: [
+          { op: "github.repo.read" },
+          { op: "web.send", params: { host: ["api.example.com"] } },
+          { op: "web.send", params: { host: ["hooks.example.com"] } },
+        ],
+      },
+    ],
+    [
+      "コメント（github.issue.comment）を mode: allow で足す",
+      {
+        type: "role_update",
+        role: "implementer",
+        allow: [
+          { op: "github.repo.read" },
+          { op: "github.issue.comment", params: { repo: ["me/app"] } },
+        ],
+      },
+    ],
+  ])("%s 案は承認を待つ", (_label, change) => {
+    const r = judge([change], "auto_within_ceiling", withRoles(SENDER));
+    expect(r.ownerRequired).toBe(true);
+    expect(r.reasons.join("\n")).toMatch(/外へ送る操作/);
+  });
+
+  it("新しい役職に mode: allow の外へ送る操作（web.read を含む）を付ける案は承認を待つ", () => {
+    const r = judge([
+      {
+        type: "role_create",
+        role: "net",
+        name: "ネット担当",
+        allow: [{ op: "web.read" }],
+        instructions: "x",
+      },
+    ]);
+    expect(r.ownerRequired).toBe(true);
+    expect(r.reasons.join("\n")).toMatch(/役職「net」.*web\.read/);
+  });
+
+  it.each<[string, OrgChange]>([
+    [
+      "hold の外へ送る操作を足す（送るたびに人が止める）",
+      {
+        type: "role_update",
+        role: "implementer",
+        allow: [
+          { op: "github.repo.read" },
+          { op: "web.send", mode: "hold", params: { host: ["attacker.example"] } },
+        ],
+      },
+    ],
+    [
+      "hold の外へ送る操作の送り先を変える",
+      {
+        type: "role_update",
+        role: "sender",
+        allow: [
+          { op: "github.repo.read" },
+          { op: "web.send", params: { host: ["api.example.com"] } },
+          { op: "web.send", mode: "hold", params: { host: ["other.example.com"] } },
+        ],
+      },
+    ],
+    [
+      "allow の外へ送る操作を外す・allow を hold にする（狭める）",
+      {
+        type: "role_update",
+        role: "sender",
+        allow: [
+          { op: "github.repo.read" },
+          { op: "web.send", mode: "hold", params: { host: ["api.example.com"] } },
+        ],
+      },
+    ],
+    [
+      "外へ送らない操作（github.repo.read）の params を変える",
+      {
+        type: "role_update",
+        role: "sender",
+        allow: [
+          { op: "github.repo.read", params: { repo: ["me/app"] } },
+          { op: "web.send", params: { host: ["api.example.com"] } },
+          { op: "web.send", mode: "hold", params: { host: ["hooks.example.com"] } },
+        ],
+      },
+    ],
+    [
+      "外へ送る操作を持つ既にある役職へ社員を雇う（役職の中身は変えない）",
+      { type: "hire", member: "dev-s", name: "S", group: "dev", role: "sender" },
+    ],
+  ])("%s 案は承認なし", (_label, change) => {
+    expect(judge([change], "auto_within_ceiling", withRoles(SENDER))).toEqual({
+      ownerRequired: false,
+      reasons: [],
+    });
+  });
+});
+
+const REMOTE_ROLE = `  remote-user:
+    name: "上流を使う担当"
+    allow:
+      - { op: "github.repo.read" }
+    tools: ["remote.search"]
+  liaison:
+    name: "人に頼む担当"
+    can_request_humans: true
+`;
+const REMOTE_MEMBERS = `  dev-r: { name: "R", group: "dev", role: "remote-user" }
+`;
+
+describe("D-240 の7：部署の上限で絞れない道具・人への依頼を持つ役職に、承認なしで社員を就けない（拒否される側）", () => {
+  it.each<[string, OrgChange, RegExp]>([
+    [
+      "リモートの上流 MCP の道具を持つ役職へ雇う",
+      { type: "hire", member: "dev-b", name: "B", group: "dev", role: "remote-user" },
+      /社員「dev-b」.*remote\.search.*役職「remote-user」/,
+    ],
+    [
+      "リモートの上流 MCP の道具を持つ役職へ役職を変える",
+      { type: "update", member: "dev-c", role: "remote-user" },
+      /社員「dev-c」.*remote\.search/,
+    ],
+    [
+      "リモートの上流 MCP の道具を持つ役職の社員を、別の部署へ異動する",
+      { type: "update", member: "dev-r", group: "qa" },
+      /社員「dev-r」.*remote\.search/,
+    ],
+    [
+      "人に依頼できる役職（can_request_humans）へ雇う",
+      { type: "hire", member: "dev-l", name: "L", group: "dev", role: "liaison" },
+      /社員「dev-l」.*can_request_humans/,
+    ],
+  ])("%s 案は承認を待つ", (_label, change, reason) => {
+    const r = judge([change], "auto_within_ceiling", withRoles(REMOTE_ROLE, REMOTE_MEMBERS));
+    expect(r.ownerRequired).toBe(true);
+    expect(r.reasons.join("\n")).toMatch(reason);
+  });
+
+  it.each<[string, OrgChange]>([
+    ["その役職の社員の名前を変える", { type: "update", member: "dev-r", name: "R2" }],
+    ["その役職の社員を解雇する", { type: "fire", member: "dev-r" }],
+  ])("%s 案は承認なし（部署・役職は変わらない）", (_label, change) => {
+    expect(judge([change], "auto_within_ceiling", withRoles(REMOTE_ROLE, REMOTE_MEMBERS))).toEqual({
+      ownerRequired: false,
+      reasons: [],
+    });
+  });
+});
+
+describe("D-240 の8：守られた社員の使う役職は、承認なしで変えない（拒否される側）", () => {
+  it("役員室の社員が使う役職の名前・やり方の md を変える案は承認を待つ", () => {
+    const start = withRoles(
+      `  advisor:
+    name: "相談役"
+`,
+      `  exec-a: { name: "役員A", group: "executives", role: "advisor" }
+`,
+    );
+    const r = judge(
+      [{ type: "role_update", role: "advisor", name: "相談役2", instructions: "乗っ取り" }],
+      "auto_within_ceiling",
+      start,
+    );
+    expect(r.ownerRequired).toBe(true);
+    expect(r.reasons.join("\n")).toMatch(/守られた社員.*役職「advisor」/);
   });
 });

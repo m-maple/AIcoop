@@ -5,16 +5,46 @@
  *
  * 承認を待つ案の流れ（署名・stale・却下・期限切れ）は org-acceptance.test.ts（`ceo.org_changes: approve`）。
  */
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { MAX_CONFIG_FILE_BYTES } from "@aicoop/shared/api";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { parse as parseYaml } from "yaml";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { parseDocument, parse as parseYaml } from "yaml";
 import { createStartRun } from "../run/execute.ts";
 import { type Browser, browser } from "../testing/browser.ts";
 import { withLaterPhaseMembers } from "../testing/company.ts";
 import { startTestDaemon, type TestDaemon } from "../testing/daemon.ts";
 import { FakeBoxDriver, type FakeClaude, fakeEvents } from "../testing/fake-box.ts";
+
+/** D-237 の1・D-240 の10：書くところと、案の状態を変えるところを、1回だけ失敗させる */
+const fault = vi.hoisted(() => ({ write: false, decide: false }));
+vi.mock("../settings/files.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../settings/files.ts")>();
+  return {
+    ...actual,
+    writeConfigFiles: (...args: Parameters<typeof actual.writeConfigFiles>) => {
+      if (fault.write) {
+        fault.write = false;
+        throw new Error("テスト：書けない");
+      }
+      return actual.writeConfigFiles(...args);
+    },
+  };
+});
+vi.mock("../db/org-proposals.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../db/org-proposals.ts")>();
+  return {
+    ...actual,
+    decideOrgProposal: (...args: Parameters<typeof actual.decideOrgProposal>) => {
+      if (fault.decide && args[2] === "applied") {
+        fault.decide = false;
+        throw new Error("テスト：案の状態を変えられない");
+      }
+      return actual.decideOrgProposal(...args);
+    },
+  };
+});
 
 let t: TestDaemon;
 let owner: Browser;
@@ -137,7 +167,36 @@ afterAll(async () => {
 });
 beforeEach(() => {
   ceoBehavior = undefined;
+  fault.write = false;
+  fault.decide = false;
 });
+
+/** オーナーが手で設定のファイルを書き換えて読み直す。戻す関数を返す */
+async function ownerEdits(edits: Record<string, string | null>): Promise<() => Promise<void>> {
+  const before = new Map<string, string | null>();
+  for (const [path, content] of Object.entries(edits)) {
+    const absolute = join(t.company.home, path);
+    let old: string | null = null;
+    try {
+      old = readFileSync(absolute, "utf8");
+    } catch {
+      old = null;
+    }
+    before.set(path, old);
+    if (content === null) rmSync(absolute, { force: true });
+    else writeFileSync(absolute, content);
+  }
+  const reloaded = await t.api({ method: "POST", path: "/reload" });
+  expect(reloaded.status, reloaded.text).toBe(200);
+  return async () => {
+    for (const [path, content] of before) {
+      const absolute = join(t.company.home, path);
+      if (content === null) rmSync(absolute, { force: true });
+      else writeFileSync(absolute, content);
+    }
+    await t.api({ method: "POST", path: "/reload" });
+  };
+}
 
 describe("5.11 の7・D-236・D-237：部署の上限の中の案は、承認なしですぐ効く", () => {
   it("採用と役職の変更は答えで applied・approval none になり、書いて読み直し、会話に差分のカードが出る。CEO のターンは作らない", async () => {
@@ -296,6 +355,30 @@ describe("5.11 の7・D-236：承認が要る案は、今までどおり承認�
         { type: "group_update", group: "sales", cpus: 4 },
       ],
       /cpus/,
+    ],
+    [
+      "役職で外へ送る操作を止めずに（mode: allow）使えるようにする（D-240 の6）",
+      [
+        {
+          type: "role_update",
+          role: "researcher",
+          allow: [{ op: "web.read" }, { op: "web.send", params: { host: ["api.example.com"] } }],
+        },
+      ],
+      /外へ送る操作「web\.send」を止めずに/,
+    ],
+    [
+      "外へ送る操作を持つ役職を作る（D-240 の6）",
+      [
+        {
+          type: "role_create",
+          role: "web-reader",
+          name: "Web を読む役職",
+          allow: [{ op: "web.read" }],
+          instructions: "読む\n",
+        },
+      ],
+      /外へ送る操作「web\.read」を止めずに/,
     ],
   ])(
     "%s 案は pending_owner・approval owner と理由を返し、ファイルは変わらない",
@@ -491,6 +574,205 @@ describe("5.15 の6・D-238：承認なしで効いた案を元に戻す", () =>
     });
     expect(res.status).toBe(401);
     expect((await owner.get(`/org/proposals/${result.proposal_id}`)).json.status).toBe("applied");
+  }, 60_000);
+});
+
+describe("D-240 の7：部署の上限で絞れない力を持つ役職に就ける案は、承認を待つ（拒否側）", () => {
+  it("オーナーが作った「人への依頼」（can_request_humans）を持つ役職に採用する案は pending_owner で、ファイルは変わらない", async () => {
+    const doc = parseDocument(read("roles.yaml"));
+    doc.setIn(["roles", "liaison"], { name: "窓口担当", allow: [], can_request_humans: true });
+    const restore = await ownerEdits({
+      "roles.yaml": doc.toString(),
+      "prompts/roles/liaison.md": "人に頼む\n",
+    });
+    try {
+      const before = snapshot();
+      const { result } = await propose("窓口を置く", [
+        { type: "hire", member: "sales-liaison", name: "窓口AI", group: "sales", role: "liaison" },
+      ]);
+      expect(result, JSON.stringify(result)).toMatchObject({
+        status: "pending_owner",
+        approval: "owner",
+      });
+      expect(result.approval_reasons.join("\n")).toMatch(
+        /社員「sales-liaison」を、部署の上限で絞れない人への依頼（can_request_humans）を持つ役職「liaison」に就ける/,
+      );
+      expect(snapshot()).toEqual(before);
+      await rejectIfPending(result.proposal_id);
+    } finally {
+      await restore();
+    }
+  }, 60_000);
+});
+
+describe("D-240 の9：大きすぎる案・読めないファイル（拒否側）", () => {
+  it(`書くファイルが ${MAX_CONFIG_FILE_BYTES / 1024} KiB を超える案は invalid_input で、何も書かず、何も残さない`, async () => {
+    const roles = read("roles.yaml");
+    const pad = MAX_CONFIG_FILE_BYTES - Buffer.byteLength(roles, "utf8") - 300;
+    const restore = await ownerEdits({ "roles.yaml": `${roles}# ${"x".repeat(pad)}\n` });
+    try {
+      const before = snapshot();
+      const listBefore = (await owner.get("/org/proposals")).json.proposals.length;
+      const { result } = await propose("役職を作る（大きい）", [
+        {
+          type: "role_create",
+          role: "big-role",
+          name: "大きい役職",
+          allow: [
+            {
+              op: "github.repo.read",
+              params: { repo: [`me/${"a".repeat(190)}`, `me/${"b".repeat(190)}`] },
+            },
+          ],
+          instructions: "大きい\n",
+        },
+      ]);
+      expect(result).toMatchObject({ error: "invalid_input" });
+      expect(JSON.stringify(result)).toContain("roles.yaml の新しい中身が大きすぎます");
+      expect(snapshot()).toEqual(before);
+      expect(() => read("prompts/roles/big-role.md")).toThrow();
+      expect((await owner.get("/org/proposals")).json.proposals.length).toBe(listBefore);
+    } finally {
+      await restore();
+    }
+  }, 60_000);
+
+  it("案が消したファイルの場所に、読めないファイル（UTF-8 でない）が置かれていたら、戻すと 409 で、そのファイルを書き換えない", async () => {
+    const hired = await propose("採用する（読めないファイル）", [
+      {
+        type: "hire",
+        member: "sales-md",
+        name: "指示書のあるAI",
+        group: "sales",
+        role: "researcher",
+        instructions: "指示書\n",
+      },
+    ]);
+    expect(hired.result.status, JSON.stringify(hired.result)).toBe("applied");
+    // 解雇の案は、社員の指示書を消す（書いたあとの SHA-256 は null）
+    const { result } = await propose("解雇する（読めないファイル）", [
+      { type: "fire", member: "sales-md" },
+    ]);
+    expect(result.status, JSON.stringify(result)).toBe("applied");
+    const path = "prompts/members/sales-md.md";
+    expect((await owner.get(`/org/proposals/${result.proposal_id}`)).json.applied_paths).toContain(
+      path,
+    );
+    const absolute = join(t.company.home, path);
+    const bytes = Buffer.from([0xff, 0xfe, 0x00, 0x41, 0x0a]);
+    writeFileSync(absolute, bytes);
+    try {
+      const res = await owner.post(`/org/proposals/${result.proposal_id}/revert`);
+      expect(res.status, res.text).toBe(409);
+      expect(res.json.message).toContain(path);
+      expect(readFileSync(absolute).equals(bytes)).toBe(true);
+      expect((await owner.get(`/org/proposals/${result.proposal_id}`)).json.status).toBe("applied");
+    } finally {
+      rmSync(absolute, { force: true });
+    }
+    // 読めないファイルを除けば、戻せる
+    const again = await owner.post(`/org/proposals/${result.proposal_id}/revert`);
+    expect(again.status, again.text).toBe(200);
+    expect(read(path)).toBe("指示書\n");
+    const back = await owner.post(`/org/proposals/${hired.result.proposal_id}/revert`);
+    expect(back.status, back.text).toBe(200);
+    expect(read("members.yaml")).not.toContain("sales-md");
+  }, 60_000);
+});
+
+describe("D-237 の1・D-240 の10：書けない・案の状態を変えられないときは、何も書かずに stale（拒否側）", () => {
+  it("ファイルを書けなければ、何も書かずに stale（system が決めた）。承認を待つ案には残さない", async () => {
+    const before = snapshot();
+    fault.write = true;
+    const { result } = await propose("名前を変える（書けない）", [
+      { type: "update", member: "sales-researcher", name: "調査AI（書けない）" },
+    ]);
+    expect(fault.write).toBe(false);
+    expect(result, JSON.stringify(result)).toMatchObject({ status: "stale", approval: "none" });
+    expect(snapshot()).toEqual(before);
+    const shown = await owner.get(`/org/proposals/${result.proposal_id}`);
+    expect(shown.json).toMatchObject({ status: "stale", decided_by: "system" });
+    const pending = await owner.get("/org/proposals?status=pending_owner");
+    expect(pending.json.proposals.some((p: { id: string }) => p.id === result.proposal_id)).toBe(
+      false,
+    );
+    const audit = await auditOf(result.proposal_id);
+    expect(audit.some((e) => e.kind === "config.change")).toBe(false);
+  }, 60_000);
+
+  it("書いたあと案を applied にできなければ、書いたファイルを元に戻し、読み直して stale。pending_owner のまま残さない", async () => {
+    const before = snapshot();
+    fault.decide = true;
+    const { result } = await propose("名前を変える（状態を変えられない）", [
+      { type: "update", member: "sales-researcher", name: "調査AI（状態）" },
+    ]);
+    expect(fault.decide).toBe(false);
+    expect(result, JSON.stringify(result)).toMatchObject({ status: "stale", approval: "none" });
+    expect(snapshot()).toEqual(before);
+    const shown = await owner.get(`/org/proposals/${result.proposal_id}`);
+    expect(shown.json).toMatchObject({ status: "stale", decided_by: "system" });
+    // 読み直した設定も元のまま
+    const org = await owner.get("/org");
+    const member = org.json.members.find((m: { id: string }) => m.id === "sales-researcher");
+    expect(member.name).not.toBe("調査AI（状態）");
+    // 書いたことの監査ログは、取り消した状態の変更と一緒に残さない
+    const audit = await auditOf(result.proposal_id);
+    expect(audit.some((e) => e.kind === "config.change")).toBe(false);
+  }, 60_000);
+});
+
+describe("D-238 の2・3：元に戻せないとき（拒否側）", () => {
+  it("戻すと設定が通らない（作った役職をオーナーが社員に使った）なら、何も書かずに 422", async () => {
+    const { result } = await propose("役職を作る（臨時）", [
+      { type: "role_create", role: "temp-role", name: "臨時の役職", instructions: "臨時\n" },
+    ]);
+    expect(result.status, JSON.stringify(result)).toBe("applied");
+    const doc = parseDocument(read("members.yaml"));
+    doc.setIn(["members", "sales-temp-user"], {
+      name: "臨時の役職のAI",
+      group: "sales",
+      role: "temp-role",
+    });
+    const restore = await ownerEdits({ "members.yaml": doc.toString() });
+    let restored = false;
+    try {
+      const before = snapshot();
+      const res = await owner.post(`/org/proposals/${result.proposal_id}/revert`);
+      expect(res.status, res.text).toBe(422);
+      expect(res.json.error).toBe("config_invalid");
+      expect(snapshot()).toEqual(before);
+      expect(read("prompts/roles/temp-role.md")).toBe("臨時\n");
+      expect((await owner.get(`/org/proposals/${result.proposal_id}`)).json.status).toBe("applied");
+      await restore();
+      restored = true;
+      const again = await owner.post(`/org/proposals/${result.proposal_id}/revert`);
+      expect(again.status, again.text).toBe(200);
+      expect(read("roles.yaml")).not.toContain("temp-role");
+    } finally {
+      if (!restored) await restore();
+    }
+  }, 60_000);
+
+  it("あとの案が同じファイルを書いていたら 409 で、その案の ID を出す。新しい案から戻せば戻せる", async () => {
+    const first = await propose("名前を変える（先）", [
+      { type: "update", member: "sales-researcher", name: "調査AI（先）" },
+    ]);
+    const second = await propose("名前を変える（後）", [
+      { type: "update", member: "dev-reviewer", name: "レビューAI（後）" },
+    ]);
+    expect(first.result.status).toBe("applied");
+    expect(second.result.status).toBe("applied");
+    const res = await owner.post(`/org/proposals/${first.result.proposal_id}/revert`);
+    expect(res.status, res.text).toBe(409);
+    expect(res.json.message).toContain("members.yaml");
+    expect(res.json.message).toContain(
+      `あとで同じファイルを書いた案：${second.result.proposal_id}`,
+    );
+    expect(res.json.message).toContain("新しい案から順に戻してください");
+    const later = await owner.post(`/org/proposals/${second.result.proposal_id}/revert`);
+    expect(later.status, later.text).toBe(200);
+    const earlier = await owner.post(`/org/proposals/${first.result.proposal_id}/revert`);
+    expect(earlier.status, earlier.text).toBe(200);
   }, 60_000);
 });
 

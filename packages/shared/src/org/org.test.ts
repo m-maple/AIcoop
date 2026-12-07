@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import type { OrgChange } from "../api-org.ts";
+import { ORG_LIMITS, type OrgChange } from "../api-org.ts";
 import type { CompanyConfig } from "../config/company.ts";
 import { type ConfigResult, validateConfig } from "../config/validate.ts";
 import { builtinServiceSources, COMPANY, HOME, USER_HOME } from "../testing/config-fixtures.ts";
@@ -868,6 +868,64 @@ describe("D-172：社員ID「rm」では雇えない（拒否側）", () => {
     ]);
     expect(parsed.ok).toBe(false);
     if (!parsed.ok) expect(parsed.errors.join(" ")).toContain("「rm」は使えません");
+  });
+});
+
+describe("D-240 の9：許可項目の params の大きさの上限（拒否側）", () => {
+  const roleWith = (params: Record<string, string[]>) => [
+    { type: "role_update", role: "implementer", allow: [{ op: "github.repo.read", params }] },
+  ];
+  it.each<[string, Record<string, string[]>, RegExp]>([
+    [
+      `値が${ORG_LIMITS.paramValues + 1}個`,
+      { repo: Array.from({ length: ORG_LIMITS.paramValues + 1 }, (_, i) => `me/r${i}`) },
+      new RegExp(`${ORG_LIMITS.paramValues}個まで`),
+    ],
+    [
+      `値が${ORG_LIMITS.paramValueChars + 1}文字`,
+      { repo: [`me/${"a".repeat(ORG_LIMITS.paramValueChars - 2)}`] },
+      new RegExp(`${ORG_LIMITS.paramValueChars}文字まで`),
+    ],
+    ["値が空", { repo: [""] }, /空/],
+    [
+      `名前が${ORG_LIMITS.paramNames + 1}個`,
+      Object.fromEntries(
+        Array.from({ length: ORG_LIMITS.paramNames + 1 }, (_, i) => [`p${i}`, ["x"]]),
+      ),
+      new RegExp(`${ORG_LIMITS.paramNames}個まで`),
+    ],
+  ])("params の%s の案は読めない", (_label, params, message) => {
+    const parsed = parseOrgChanges(roleWith(params));
+    expect(parsed.ok).toBe(false);
+    if (!parsed.ok) expect(parsed.errors.join("\n")).toMatch(message);
+  });
+
+  it("上限ちょうどは読める", () => {
+    const parsed = parseOrgChanges(
+      roleWith({
+        repo: [
+          ...Array.from({ length: ORG_LIMITS.paramValues - 1 }, (_, i) => `me/r${i}`),
+          `me/${"a".repeat(ORG_LIMITS.paramValueChars - 3)}`,
+        ],
+      }),
+    );
+    expect(parsed.ok, JSON.stringify(parsed)).toBe(true);
+  });
+
+  it("部署の上限（ceiling）の params にも同じ上限がある", () => {
+    const parsed = parseOrgChanges([
+      {
+        type: "group_update",
+        group: "dev",
+        ceiling: [
+          {
+            op: "github.repo.read",
+            params: { repo: Array.from({ length: ORG_LIMITS.paramValues + 1 }, () => "me/*") },
+          },
+        ],
+      },
+    ]);
+    expect(parsed.ok).toBe(false);
   });
 });
 

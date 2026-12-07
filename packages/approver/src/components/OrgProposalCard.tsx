@@ -65,6 +65,18 @@ function Alerts({ alerts }: { readonly alerts: readonly string[] }) {
   );
 }
 
+/** 10.2・D-86：社員の記憶（ホーム）は部署をまたいで移るので、異動ではそれを見せる */
+function movesGroup(item: OrgChangeSummaryItem): boolean {
+  if (item.target_kind !== "member") return false;
+  const group = item.fields.find((f) => f.key === "group");
+  return (
+    group !== undefined &&
+    group.before !== null &&
+    group.after !== null &&
+    group.before !== group.after
+  );
+}
+
 function ChangeItem({ item }: { readonly item: OrgChangeSummaryItem }) {
   return (
     <li className="org-change">
@@ -104,6 +116,13 @@ function ChangeItem({ item }: { readonly item: OrgChangeSummaryItem }) {
             ))}
           </tbody>
         </table>
+      )}
+      {movesGroup(item) && (
+        <p className="small">
+          <SafeText
+            text={`${item.target} は、記憶を持ったまま移ります（前の部署で覚えたことを、新しい部署に持ち込みます）`}
+          />
+        </p>
       )}
       {item.instructions !== undefined && (
         <details className="org-instructions">

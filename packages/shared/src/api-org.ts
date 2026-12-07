@@ -221,6 +221,12 @@ export const ORG_LIMITS = {
   proposalHours: 72,
   /** トリガーのスレッドの文字数（6.6） */
   threadChars: 200,
+  /** 許可項目の params の名前の数（D-240 の9） */
+  paramNames: 10,
+  /** 許可項目の params の1つの名前に書ける値の数（D-240 の9） */
+  paramValues: 50,
+  /** 許可項目の params の値の文字数（D-240 の9。トリガーの絞り込みの値と同じ） */
+  paramValueChars: 200,
 } as const;
 
 /** cron のよく使う形（5.15 の7の3、D-132） */

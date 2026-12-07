@@ -17,6 +17,7 @@
  * オーナーのフォーム（`POST /org/changes`）は、同じ確かめのあと、設定の変更（`config_change`）として署名を待つ。
  * 部長の解雇・担当の変更を書いたら、レビュー待ちを回し直す（D-129。reroute.ts）。
  */
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -43,6 +44,7 @@ import {
 import {
   type CreateConfigChangeResponse,
   type ListOrgProposalsResponse,
+  MAX_CONFIG_FILE_BYTES,
   ORG_LIMITS,
   type OrgChange,
   type OrgChangeSummary,
@@ -62,7 +64,7 @@ import { appendAudit } from "../db/audit.ts";
 import { getConversationTurn } from "../db/conversations.ts";
 import { activeGrantsFor, listGrants, transitionGrant } from "../db/grants.ts";
 import { listHolds, transitionHold } from "../db/holds.ts";
-import type { StateDb } from "../db/open.ts";
+import { type StateDb, writeTransaction } from "../db/open.ts";
 import {
   type AppliedOrgFile,
   appliedFilesOf,
@@ -82,7 +84,7 @@ import { conversations, sessions } from "../db/schema.ts";
 import { cancelTask, createTask, getTask, listTasks } from "../db/tasks.ts";
 import type { HoldDeps } from "../holds/deps.ts";
 import type { AicoopPaths } from "../paths.ts";
-import { readConfigFile, writeConfigFiles } from "../settings/files.ts";
+import { ConfigFileError, readConfigFile, writeConfigFiles } from "../settings/files.ts";
 import type { ReloadOutcome, Settings } from "../settings/service.ts";
 import { type RerouteTarget, rerouteReviews, rerouteTargets } from "./reroute.ts";
 
@@ -257,14 +259,26 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
       .where(and(eq(conversations.kind, "room"), eq(conversations.groupId, groupId)))
       .get()?.n ?? 0;
 
-  const readText = (path: string): { content: string | null; sha256: string | null } => {
+  /**
+   * 設定のファイルを読む。ないファイルは content・sha256 が null。読めないファイル（大きすぎる・UTF-8 でない・
+   * リンクなど）は undefined で、「ない」と取り違えない（D-240 の9）
+   */
+  const readText = (
+    path: string,
+  ): { readonly content: string | null; readonly sha256: string | null } | undefined => {
     try {
       const got = readConfigFile(home, path);
       return { content: got.content, sha256: got.sha256 };
-    } catch {
-      return { content: null, sha256: null };
+    } catch (error) {
+      if (error instanceof ConfigFileError && error.code === "not_found") {
+        return { content: null, sha256: null };
+      }
+      logger.warn({ err: error, path }, "組織の設定のファイルを読めませんでした");
+      return undefined;
     }
   };
+  const unreadable = (path: string) =>
+    `${path} を読めないので（大きすぎる・UTF-8 でないなど）、組織の変更を作れません。設定の画面でファイルを直してください`;
 
   const prepare = (changes: readonly OrgChange[], actor: OrgActor): Prepared => {
     const current = deps.validate(new Map());
@@ -282,6 +296,7 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
     const bases = new Map<string, string | null>();
     for (const name of ORG_YAMLS) {
       const got = readText(name);
+      if (got === undefined) return { ok: false, errors: [unreadable(name)] };
       texts[name] = got.content ?? EMPTY_YAML[name];
       bases.set(name, got.sha256);
     }
@@ -292,10 +307,28 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
       if (error instanceof OrgYamlError) return { ok: false, errors: [error.message] };
       throw error;
     }
-    for (const path of writes.keys()) if (!bases.has(path)) bases.set(path, readText(path).sha256);
+    // D-240 の9：書くファイルは、設定の画面で読める大きさまで（大きすぎると、元に戻せなくなる）。
+    // いまのファイルが読めないなら、書く前の中身を残せないので作らない
+    const errors: string[] = [];
+    for (const [path, content] of writes) {
+      if (content !== null && Buffer.byteLength(content, "utf8") > MAX_CONFIG_FILE_BYTES) {
+        errors.push(
+          `${path} の新しい中身が大きすぎます（${MAX_CONFIG_FILE_BYTES / 1024} KiB まで）。書くと元に戻せなくなるので、作れません`,
+        );
+      }
+      if (bases.has(path)) continue;
+      const got = readText(path);
+      if (got === undefined) errors.push(unreadable(path));
+      else bases.set(path, got.sha256);
+    }
+    if (errors.length > 0) return { ok: false, errors };
     const overrides = new Map<string, string>();
-    for (const [path, content] of writes) if (content !== null) overrides.set(path, content);
-    const after = deps.validate(overrides);
+    const removed = new Set<string>();
+    for (const [path, content] of writes) {
+      if (content === null) removed.add(path);
+      else overrides.set(path, content);
+    }
+    const after = deps.validate(overrides, removed);
     if (!after.ok) {
       return {
         ok: false,
@@ -375,20 +408,30 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
   };
 
   /**
-   * ファイルが確かめたときのままか確かめて書き、読み直す。書けない・読み直せなければ元に戻して undefined。
-   * 書けたら、書いたファイルごとの書く前の中身と書いたあとの SHA-256（D-237 の6）を返す
+   * ファイルが確かめたときのままか確かめて書き、読み直す。読み直せたら、書いたことの監査ログと `commit`
+   * （案の状態を変える・後始末）を1つのトランザクションで残す。書けない・読み直せない・`commit` が失敗したら、
+   * 書いたファイルを元に戻して（読み直したあとなら、もう一度読み直して）undefined。ファイルと案の状態を
+   * 食い違わせない（D-237 の1・D-240 の10）。書けたら、書いたファイルごとの書く前の中身と書いたあとの
+   * SHA-256（D-237 の6）を返す
    */
   const writeFiles = (
     files: readonly { readonly path: string; readonly content: string | null }[],
     bases: ReadonlyMap<string, string | null>,
     changeId: string,
     by: AuditActor,
+    commit: (applied: readonly AppliedOrgFile[]) => void,
     opts: { readonly reverted?: true } = {},
   ): AppliedOrgFile[] | undefined => {
     for (const [path, base] of bases) {
-      if (readText(path).sha256 !== base) return undefined;
+      const got = readText(path);
+      if (got === undefined || got.sha256 !== base) return undefined;
     }
-    const before = new Map(files.map((f) => [f.path, readText(f.path).content] as const));
+    const before = new Map<string, string | null>();
+    for (const f of files) {
+      const got = readText(f.path);
+      if (got === undefined) return undefined;
+      before.set(f.path, got.content);
+    }
     let written: ReturnType<typeof writeConfigFiles>;
     try {
       written = writeConfigFiles(home, files);
@@ -411,22 +454,38 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
     const applied = files.map((f) => ({
       path: f.path,
       before: before.get(f.path) ?? null,
-      after_sha256: f.content === null ? null : readText(f.path).sha256,
+      after_sha256:
+        f.content === null
+          ? null
+          : createHash("sha256").update(Buffer.from(f.content, "utf8")).digest("hex"),
     }));
-    appendAudit(db, {
-      actor: by,
-      kind: "config.change",
-      subject: changeId,
-      data: {
-        change: changeId,
-        files: applied.map((f) => ({
-          path: f.path,
-          before_sha256: bases.get(f.path) ?? null,
-          after_sha256: f.after_sha256,
-        })),
-        ...opts,
-      },
-    });
+    try {
+      writeTransaction(db, () => {
+        appendAudit(db, {
+          actor: by,
+          kind: "config.change",
+          subject: changeId,
+          data: {
+            change: changeId,
+            files: applied.map((f) => ({
+              path: f.path,
+              before_sha256: bases.get(f.path) ?? null,
+              after_sha256: f.after_sha256,
+            })),
+            ...(opts.reverted === true && { reverted: true }),
+          },
+        });
+        commit(applied);
+      });
+    } catch (error) {
+      const { failed } = written.restore();
+      const again = deps.reload(by);
+      logger.error(
+        { err: error, change: changeId, failed, reloaded: again.ok },
+        "組織の提案を書いたあと、案の状態を残せなかったので、書いたファイルを元に戻しました",
+      );
+      return undefined;
+    }
     return applied;
   };
 
@@ -435,13 +494,31 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
     prepared: Extract<Prepared, { ok: true }>,
     changeId: string,
     by: AuditActor,
+    commit: (applied: readonly AppliedOrgFile[]) => void,
   ): AppliedOrgFile[] | undefined =>
     writeFiles(
       [...prepared.writes].map(([path, content]) => ({ path, content })),
       prepared.bases,
       changeId,
       by,
+      commit,
     );
+
+  /**
+   * あとで同じファイルを書いた、承認なしで効いたままの案の ID（新しい順。D-240 の11）。
+   * 戻せない理由として、どの案から戻せばよいかを見せる
+   */
+  const laterAutoProposals = (row: OrgProposalRow, paths: ReadonlySet<string>): string[] =>
+    listOrgProposals(db, { status: ["applied"], limit: 200 })
+      .filter(
+        (p) =>
+          p.id !== row.id &&
+          p.approval === "none" &&
+          (p.decidedAt ?? "") >= (row.decidedAt ?? "") &&
+          (p.decidedAt !== row.decidedAt || p.id > row.id) &&
+          appliedFilesOf(p).some((f) => paths.has(f.path)),
+      )
+      .map((p) => p.id);
 
   const decide = (
     row: OrgProposalRow,
@@ -548,7 +625,17 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
       const prepared = prepare(changes, "ceo");
       const same =
         prepared.ok && canonicalJson(prepared.summary) === canonicalJson(JSON.parse(row.summary));
-      if (!prepared.ok || !same || writeAndReload(prepared, row.id, by) === undefined) {
+      // 書いたことと applied・後始末は一緒に残す（D-240 の10）
+      const written =
+        prepared.ok && same
+          ? writeAndReload(prepared, row.id, by, () => {
+              if (!decide(row, "applied", by)) {
+                throw new Error(`組織の提案 ${row.id} は、もう決まっていました`);
+              }
+              settleMembers(changes, by);
+            })
+          : undefined;
+      if (written === undefined) {
         decide(row, "stale", by);
         logger.info(
           { proposal: id, by, reason: prepared.ok ? (same ? "write" : "summary") : "invalid" },
@@ -556,8 +643,6 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
         );
         return { status: "stale" };
       }
-      settleMembers(changes, by);
-      decide(row, "applied", by);
       logger.info({ proposal: id, by }, "組織の提案を承認し、書いて読み直しました");
       return { status: "applied" };
     },
@@ -710,8 +795,14 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
         data: { from: null, to: "pending_owner", by: ceo, approval: row.approval },
       });
       if (!approval.ownerRequired) {
-        // D-237 の1：承認と同じ道で、その場で書いて読み直し、後始末をする
-        const applied = writeAndReload(prepared, row.id, ceo);
+        // D-237 の1：承認と同じ道で、その場で書いて読み直し、後始末をする。書いたことと applied・後始末は
+        // 一緒に残し、残せなければ書いたファイルを元に戻す（承認なしで書いた案を pending_owner に残さない。D-240 の10）
+        const applied = writeAndReload(prepared, row.id, ceo, (files) => {
+          if (!decide(row, "applied", ceo, { appliedFiles: files })) {
+            throw new Error(`組織の提案 ${row.id} は、もう決まっていました`);
+          }
+          settleMembers(parsed.changes, ceo);
+        });
         if (applied === undefined) {
           decide(row, "stale", "system");
           logger.info(
@@ -719,8 +810,6 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
             "CEO の組織の提案を承認なしで効かせようとしましたが、書けなかったので何も書いていません（stale）",
           );
         } else {
-          settleMembers(parsed.changes, ceo);
-          decide(row, "applied", ceo, { appliedFiles: applied });
           logger.info(
             { proposal: row.id, task: input.taskId, changes: parsed.changes.length },
             "CEO の組織の提案は部署の上限の中なので、承認なしで書いて読み直しました",
@@ -742,7 +831,12 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
             : row.status === "stale"
               ? `組織の提案 ${row.id} を出しましたが、書くあいだに設定が変わったので、効かせられませんでした（何も書いていません）：${firstLine}`
               : `組織の提案 ${row.id} を出しました。オーナーの承認を待っています：${firstLine}`;
-        deps.conversations?.()?.noticeProposal(row.conversationId, view, body, input.memberId);
+        try {
+          deps.conversations?.()?.noticeProposal(row.conversationId, view, body, input.memberId);
+        } catch (error) {
+          // 案はもう決まっている（書いた・書かなかった）。知らせられなかったことはログに残す
+          logger.warn({ err: error, proposal: row.id }, "組織の提案を会話に知らせられませんでした");
+        }
       }
       return { ok: true, proposal: view };
     },
@@ -762,13 +856,22 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
         );
       }
       const files = appliedFilesOf(row);
-      // D-238 の2：書いたファイルが、どれも今もその案が書いた中身のときだけ戻す
-      const changed = files.filter((f) => readText(f.path).sha256 !== f.after_sha256);
+      // D-238 の2：書いたファイルが、どれも今もその案が書いた中身のときだけ戻す。読めないファイルは
+      // 変わったものとして扱う（D-240 の9）
+      const changed = files.filter((f) => {
+        const got = readText(f.path);
+        return got === undefined || got.sha256 !== f.after_sha256;
+      });
       if (changed.length > 0 || files.length === 0) {
+        const later = laterAutoProposals(row, new Set(changed.map((f) => f.path)));
         throw new ApprovalFailure(
           409,
           "conflict",
-          `あいだに設定が変わったので戻せません（変わったファイル：${changed.map((f) => f.path).join("・") || "記録なし"}）。何も書いていません`,
+          `あいだに設定が変わったので戻せません（変わったファイル：${changed.map((f) => f.path).join("・") || "記録なし"}）。${
+            later.length > 0
+              ? `あとで同じファイルを書いた案：${later.join("・")}（新しい案から順に戻してください）。`
+              : ""
+          }何も書いていません`,
         );
       }
       const current = deps.validate(new Map());
@@ -805,31 +908,32 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
           }
         }
       }
+      // 戻したことと reverted・後始末は一緒に残し、残せなければ戻したファイルを書き直す（D-240 の10）
       const written = writeFiles(
         files.map((f) => ({ path: f.path, content: f.before })),
         new Map(files.map((f) => [f.path, f.after_sha256] as const)),
         row.id,
         by,
+        () => {
+          if (!revertOrgProposal(db, row.id, by)) {
+            throw new Error(`組織の提案 ${row.id} は、もう元に戻されていました`);
+          }
+          appendAudit(db, {
+            actor: by,
+            kind: "org_proposal.state",
+            subject: row.id,
+            data: { from: "applied", to: "reverted", by, approval: "none" },
+          });
+          settleMemberIds(settle, by);
+        },
         { reverted: true },
       );
       if (written === undefined) {
         throw new ApprovalFailure(
           409,
           "conflict",
-          "あいだに設定が変わったか、戻したあと読み直せなかったので、戻せませんでした（書く前に戻しています）",
+          "あいだに設定が変わったか、戻したあと読み直せない・記録を残せなかったので、戻せませんでした（書く前に戻しています）",
         );
-      }
-      settleMemberIds(settle, by);
-      if (!revertOrgProposal(db, row.id, by)) {
-        // 同じ案を同時に戻した（ファイルはもう戻っている）
-        logger.warn({ proposal: row.id }, "組織の提案は、もう元に戻されていました");
-      } else {
-        appendAudit(db, {
-          actor: by,
-          kind: "org_proposal.state",
-          subject: row.id,
-          data: { from: "applied", to: "reverted", by, approval: "none" },
-        });
       }
       logger.info(
         { proposal: row.id, by, files: files.length },

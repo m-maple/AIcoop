@@ -7,7 +7,7 @@
  */
 import type { CeoOrgChangesMode } from "../api-org.ts";
 import type { CompanyConfig } from "../config/company.ts";
-import { isNpmMcpServer, type MemberConfig } from "../config/schema.ts";
+import { isNpmMcpServer, type MemberConfig, type RoleConfig } from "../config/schema.ts";
 import { rolePromptPath } from "./render.ts";
 import {
   CEO_GROUP,
@@ -83,6 +83,34 @@ function freeTool(config: CompanyConfig, tool: string): boolean {
     ? config.mcpServers[upstream]
     : undefined;
   return server !== undefined && isNpmMcpServer(server);
+}
+
+/** 外へ送る操作か（サービス定義の `sends_external`。知らない操作は送るものとして扱う。P-3） */
+function sendsExternal(config: CompanyConfig, op: string): boolean {
+  const operation = config.catalog.getOperation(op);
+  return operation === undefined || operation.tags.includes("sends_external");
+}
+
+/**
+ * 役職の allow のうち、止めずに（`mode: allow`）外へ送る操作の項目（D-240 の6）。
+ * 操作と params の組で比べる（params の並び・値が変われば別の項目）
+ */
+function openSenders(config: CompanyConfig, role: RoleConfig | undefined): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const item of role?.allow ?? []) {
+    if (item.mode !== "allow" || !sendsExternal(config, item.op)) continue;
+    out.set(canonical({ op: item.op, params: item.params ?? null }), item.op);
+  }
+  return out;
+}
+
+/** 社員を就けると、部署の上限で絞れない力を持たせる役職の中身（D-240 の7） */
+function unboundedPowers(config: CompanyConfig, roleId: string): string[] {
+  const role = entry(config.roles, roleId);
+  if (role === undefined) return [];
+  const out = role.tools.filter((tool) => !freeTool(config, tool)).map((tool) => `道具「${tool}」`);
+  if (role.can_request_humans) out.push("人への依頼（can_request_humans）");
+  return out;
 }
 
 /** キーの順によらない比べ方 */
@@ -165,7 +193,12 @@ function groupReasons(before: CompanyConfig, after: CompanyConfig, out: string[]
   }
 }
 
-function roleReasons(before: CompanyConfig, after: CompanyConfig, out: string[]): void {
+function roleReasons(
+  before: CompanyConfig,
+  after: CompanyConfig,
+  writes: ReadonlyMap<string, string | null>,
+  out: string[],
+): void {
   const ids = new Set([...Object.keys(before.roles), ...Object.keys(after.roles)]);
   for (const id of [...ids].sort()) {
     const b = entry(before.roles, id);
@@ -176,9 +209,22 @@ function roleReasons(before: CompanyConfig, after: CompanyConfig, out: string[])
     }
     // 新しい役職は、承認なしで書けない項目の既定（can_request_humans: false）と比べる
     const keys = changedKeys(b ?? NEW_ROLE_BASE, a);
-    if (keys.length === 0) continue;
+    const prompt = `prompts/${rolePromptPath(after, id)}`;
+    if (keys.length === 0 && !writes.has(prompt)) continue;
     if (PROTECTED_ROLES.has(id)) {
       out.push(`守られた役職「${id}」を変える`);
+      continue;
+    }
+    // D-240 の8：守られた社員（CEO・部長・役員室・部署 ceo）が使う役職は、中身もやり方の md も承認
+    const guardedUsers = [before, after].flatMap((config) =>
+      Object.entries(config.members)
+        .filter(([, m]) => m.kind === "ai" && m.role === id && protectedMember(m))
+        .map(([memberId]) => memberId),
+    );
+    if (guardedUsers.length > 0) {
+      out.push(
+        `守られた社員（${[...new Set(guardedUsers)].sort().join("・")}）が使う役職「${id}」を変える`,
+      );
       continue;
     }
     for (const key of keys) {
@@ -190,6 +236,14 @@ function roleReasons(before: CompanyConfig, after: CompanyConfig, out: string[])
       if (had.has(tool) || freeTool(after, tool)) continue;
       out.push(
         `役職「${id}」の道具に「${tool}」を足す（リモートの上流 MCP など、部署の上限で絞れない道具）`,
+      );
+    }
+    // D-240 の6：止めずに外へ送る項目が増える・送り先が変わる・hold を allow にする
+    const opened = openSenders(before, b);
+    for (const [key, op] of openSenders(after, a)) {
+      if (opened.has(key)) continue;
+      out.push(
+        `役職「${id}」で、外へ送る操作「${op}」を止めずに（mode: allow）使えるようにする・送り先（params）を変える`,
       );
     }
   }
@@ -210,6 +264,16 @@ function memberReasons(before: CompanyConfig, after: CompanyConfig, out: string[
     for (const key of keys) {
       if (FREE_MEMBER_KEYS.has(key)) continue;
       out.push(`社員「${id}」の項目「${key}」を変える`);
+    }
+    // D-240 の7：部署・役職が新しくなる・変わる社員の役職に、部署の上限で絞れない力があれば承認
+    if (a.kind !== "ai") continue;
+    const moved = b === undefined || b.kind !== "ai" || b.group !== a.group || b.role !== a.role;
+    if (!moved) continue;
+    const powers = unboundedPowers(after, a.role);
+    if (powers.length > 0) {
+      out.push(
+        `社員「${id}」を、部署の上限で絞れない${powers.join("・")}を持つ役職「${a.role}」に就ける`,
+      );
     }
   }
 }
@@ -234,7 +298,7 @@ export function ceoOrgApproval(input: CeoOrgApprovalInput): CeoOrgApproval {
   }
   const reasons: string[] = [];
   groupReasons(input.before, input.after, reasons);
-  roleReasons(input.before, input.after, reasons);
+  roleReasons(input.before, input.after, input.writes, reasons);
   memberReasons(input.before, input.after, reasons);
   fileReasons(input, reasons);
   const unique = [...new Set(reasons)];
