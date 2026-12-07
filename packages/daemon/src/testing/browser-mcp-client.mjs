@@ -140,7 +140,7 @@ try {
       }
       const res = await rpc("tools/call", {
         name: "browser_click",
-        arguments: { element: step.click, ref: match[1] },
+        arguments: { element: step.click, target: match[1] },
       });
       const text = res.error?.message ?? textOf(res);
       if (/\[ref=/.test(text)) snapshot = text;
