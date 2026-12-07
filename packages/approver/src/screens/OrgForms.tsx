@@ -205,15 +205,22 @@ export function PermissionEditor({
                 />
               </label>
             ))}
-            {op?.host_limited === true && (
+            {op !== undefined && (
               <label>
-                送り先のホスト（{hostRequired ? "必須" : "書けば絞る"}。example.com か
-                *.example.com。改行かカンマで区切る）
+                {op.host_limited === true ? (
+                  <>
+                    送り先のホスト（{hostRequired ? "必須" : "書けば絞る"}。example.com か
+                    *.example.com。改行かカンマで区切る）
+                  </>
+                ) : (
+                  // D-227 の2・D-230 の2：ほかの操作も宛先のホストで絞れる（設定ファイルに書いた host を落とさない）
+                  <>宛先のホスト（任意。書けば絞る。例：docs.example.com。改行かカンマで区切る）</>
+                )}
                 <textarea
                   rows={1}
                   value={d.params[HOST_PARAM] ?? ""}
                   spellCheck={false}
-                  placeholder="forms.example.com"
+                  placeholder={op.host_limited === true ? "forms.example.com" : ""}
                   onChange={(e) =>
                     set(i, { ...d, params: { ...d.params, [HOST_PARAM]: e.target.value } })
                   }

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { listAuditLog } from "../db/audit.ts";
 import { getGrant } from "../db/grants.ts";
 import { listTasks } from "../db/tasks.ts";
+import { P2_FILES } from "../testing/company-config.ts";
 import { createHoldTestEnv, type HoldTestEnv } from "../testing/holds.ts";
 import { requestAccess, subsumes } from "./access.ts";
 import { MAX_ACCESS_REQUESTS_PER_DAY, MAX_ACCESS_REQUESTS_PER_RUN } from "./limits.ts";
@@ -207,6 +208,92 @@ describe("5.7.3 の1・2：request_access", () => {
         }).ok,
       ).toBe(true);
     });
+  });
+});
+
+describe("5.7.3 の1・D-227 の2・3：request_access の宛先のホスト（host）", () => {
+  const withWeb = () =>
+    t.reload({
+      ...P2_FILES,
+      groups: {
+        ...P2_FILES.groups,
+        dev: {
+          ...(P2_FILES.groups.dev as object),
+          ceiling: [
+            ...((P2_FILES.groups.dev as { ceiling: unknown[] }).ceiling ?? []),
+            { op: "web.read" },
+            { op: "web.send", params: { host: ["*.example.com"] } },
+          ],
+        },
+      },
+    });
+  const web = (operation: string, host: unknown) => ({
+    service: "web",
+    operation,
+    params: { host },
+    reason: "取引先のフォームに記入するため",
+  });
+
+  it("host_limited の操作（web.send）に、上限の中の名前で絞ったホストを書いて申請できる", () => {
+    withWeb();
+    const result = requestAccess(t.deps, "dev-implementer", web("send", ["forms.example.com"]));
+    if (!result.ok) throw new Error(result.message);
+    expect(JSON.parse(result.grant.params)).toEqual({ host: ["forms.example.com"] });
+  });
+
+  it("ほかの操作（web.read・github.git.push）にも host を書ける（パスのパラメーターと一緒でもよい）", () => {
+    withWeb();
+    expect(requestAccess(t.deps, "dev-implementer", web("read", ["docs.example.org"])).ok).toBe(
+      true,
+    );
+    const result = requestAccess(
+      t.deps,
+      "dev-implementer",
+      push({ params: { repo: ["myorg/new"], host: ["github.com"] } }),
+    );
+    if (!result.ok) throw new Error(result.message);
+    expect(JSON.parse(result.grant.params)).toEqual({ repo: ["myorg/new"], host: ["github.com"] });
+  });
+
+  it("拒否側：host_limited の操作の host が名前の形でない（*・*.com・IP アドレス・公開の接尾辞）なら invalid_input", () => {
+    withWeb();
+    for (const host of [
+      "*",
+      "*.com",
+      "1.2.3.4",
+      "*.2.3.4",
+      "*.co.uk",
+      "https://forms.example.com",
+    ]) {
+      expect(requestAccess(t.deps, "dev-implementer", web("send", [host])), host).toMatchObject({
+        ok: false,
+        code: "invalid_input",
+      });
+    }
+  });
+
+  it("拒否側：ほかの操作の host も、ホスト名として読めない値（https://・パス・ポート）は invalid_input", () => {
+    withWeb();
+    for (const host of [
+      "https://docs.example.org/",
+      "docs.example.org/x",
+      "docs.example.org:8443",
+    ]) {
+      expect(requestAccess(t.deps, "dev-implementer", web("read", [host])), host).toMatchObject({
+        ok: false,
+        code: "invalid_input",
+      });
+    }
+  });
+
+  it("拒否側：上限が絞った宛先の外のホストは outside_ceiling", () => {
+    withWeb();
+    for (const host of ["forms.evil.example", "example.com.evil.net", "*.example.com.evil.net"]) {
+      expect(requestAccess(t.deps, "dev-implementer", web("send", [host])), host).toMatchObject({
+        ok: false,
+        code: "outside_ceiling",
+      });
+    }
   });
 });
 

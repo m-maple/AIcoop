@@ -807,6 +807,20 @@ describe("6.10 設定の検証", () => {
       }
     });
 
+    it("D-227 の3：web.send のホストに IP アドレスの形・公開の接尾辞（*.co.uk・*.github.io・co.uk）は書けない（E-013）", () => {
+      for (const host of ["1.2.3.4", "*.2.3.4", "0x7f.0.0.1", "*.co.uk", "*.github.io", "co.uk"]) {
+        const roles = sendRoles({ op: "web.send", params: { host: [host] } });
+        const [issue] = expectError(check({ groups: sendGroups(), roles }), "E-013");
+        expect(issue?.path, host).toBe("roles.researcher.allow.1.params.host.0");
+        expect(issue?.message, host).toContain("IP アドレス");
+      }
+      const roles = sendRoles({
+        op: "web.send",
+        params: { host: ["example.co.uk", "user.github.io"] },
+      });
+      expect(check({ groups: sendGroups(), roles }).ok).toBe(true);
+    });
+
     it("部署の ceiling の web.send はホストを書かなくてよい。書くなら名前で絞った形だけ", () => {
       const roles = sendRoles({ op: "web.send", params: { host: ["forms.example.com"] } });
       expect(check({ groups: sendGroups([{ op: "web.send" }]), roles }).ok).toBe(true);

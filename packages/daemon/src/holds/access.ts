@@ -1,7 +1,8 @@
 /**
  * 一時権限の申請（5.7.3 の1・2・4、5.3.3 の request_access）。
  *
- * 1. 入力を確かめる（型・上限。誤りは invalid_input）
+ * 1. 入力を確かめる（型・上限。誤りは invalid_input）。`params` には、パスのパラメーターと宛先のホスト `host` を書ける
+ *    （D-227 の2）。`host_limited` の操作の `host` は名前の形だけ（D-227 の3）
  * 2. `service.operation` が、その社員の部署（部長は役員室）の `ceiling` にない → outside_ceiling
  *    `params` が `ceiling` の範囲の外 → outside_ceiling
  * 3. `duration_hours` が `grants.max_hours` を超える → too_long
@@ -18,6 +19,8 @@
  */
 import {
   type CompiledOperation,
+  HOST_PARAM,
+  isNamedHostGlob,
   matchesGlob,
   type PermissionItem,
   resolveMember,
@@ -39,6 +42,8 @@ export const DEFAULT_DURATION_HOURS = 24;
 const MAX_PARAM_VALUES = 20;
 const MAX_PARAM_CHARS = 200;
 const KEYS = new Set(["service", "operation", "params", "reason", "duration_hours"]);
+/** 宛先のホスト（host）の glob：ホスト名の文字と `*` だけ（設定の E-013 と同じ形。D-227 の2） */
+const HOST_GLOB = /^[a-z0-9*](?:[a-z0-9.*-]{0,252})$/;
 
 export type AccessOutcome =
   | { readonly ok: true; readonly grant: Grant }
@@ -65,7 +70,8 @@ export function requestAccessInputSchema(maxHours: number) {
       params: {
         type: "object",
         additionalProperties: { type: "array", items: { type: "string" } },
-        description: 'パラメーターの範囲（例：{"repo": ["myorg/new"]}）。部署の上限の範囲の中だけ',
+        description:
+          'パラメーターの範囲（例：{"repo": ["myorg/new"]}。宛先のホストは {"host": ["forms.example.com"]}）。部署の上限の範囲の中だけ',
       },
       reason: {
         type: "string",
@@ -145,11 +151,26 @@ export function requestAccess(
       message: `操作 ${opId} は、あなたの部署（${member.group.id}）の上限にないので、申請できません`,
     };
   }
-  const names = pathParams(op);
+  // 5.7.3 の1・D-227 の2：パスのパラメーターと、宛先のホスト host
+  const names = new Set([...pathParams(op), HOST_PARAM]);
   const unknownParams = Object.keys(params).filter((n) => !names.has(n));
   if (unknownParams.length > 0) {
     return invalid(
-      `操作 ${opId} には、パラメーター ${unknownParams.join("・")} がありません${names.size > 0 ? `（使えるのは ${[...names].join("・")}）` : ""}`,
+      `操作 ${opId} には、パラメーター ${unknownParams.join("・")} がありません（使えるのは ${[...names].join("・")}）`,
+    );
+  }
+  const hosts = params[HOST_PARAM] ?? [];
+  if (op.hostLimited) {
+    // D-227 の3：送り先のホストを名前で絞る操作は、名前の形だけ（IP アドレス・公開の接尾辞も除く）
+    const bad = hosts.filter((h) => !isNamedHostGlob(h));
+    if (bad.length > 0) {
+      return invalid(
+        `${opId} の host は、example.com か *.example.com の形で書いてください（${bad.join("・")} は書けません。* だけ・*.com・IP アドレス・co.uk のような公開の接尾辞は使えません）`,
+      );
+    }
+  } else if (hosts.some((h) => !HOST_GLOB.test(h))) {
+    return invalid(
+      "host には宛先のホスト名（例：docs.example.com、*.example.com）を書いてください（https:// やパス・ポートは書けません）",
     );
   }
   const containing = ceiling.filter((c) => within(params, c));

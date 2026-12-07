@@ -3,6 +3,7 @@
  *
  * ルールを「GitHubにpushしてよい」のような言葉で書けるように、HTTPの細かい形はここに閉じ込める。
  */
+import { getPublicSuffix } from "tldts";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { configErrorMap, zodIssuesToConfigIssues } from "./config/messages.ts";
@@ -81,14 +82,21 @@ const operationSchema = z.strictObject({
 export const HOST_PARAM = "host";
 
 /**
- * 5.2.3 の7（D-227）：ホストを「名前で絞った」glob か。`example.com` か `*.example.com` の形
- * （ラベルは英小文字・数字・ハイフン、点を1つ以上含む。`*` は先頭の `*.` だけ）
+ * 5.2.3 の7（D-227 の3）：ホストを「名前で絞った」glob か。`example.com` か `*.example.com` の形
+ * （ラベルは英小文字・数字・ハイフン、点を1つ以上含む。`*` は先頭の `*.` だけ）。
+ * IP アドレスの形（最後のラベルが数字だけ・0x…。URL では IPv4 として読まれる）と、公開の接尾辞
+ * （Public Suffix List の co.uk・github.io など。だれでも下に名前を取れる）とその `*.` は、名前で絞ったことにならない
  */
 const NAMED_HOST =
   /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
+const IPV4_LIKE_LABEL = /^(?:\d+|0x[0-9a-f]*)$/;
+
 export function isNamedHostGlob(glob: string): boolean {
-  return glob.length <= 253 && NAMED_HOST.test(glob);
+  if (glob.length > 253 || !NAMED_HOST.test(glob)) return false;
+  const base = glob.startsWith("*.") ? glob.slice(2) : glob;
+  if (IPV4_LIKE_LABEL.test(base.slice(base.lastIndexOf(".") + 1))) return false;
+  return getPublicSuffix(base, { allowPrivateDomains: true, extractHostname: false }) !== base;
 }
 
 const secretSchema = z.strictObject({

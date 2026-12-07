@@ -279,21 +279,34 @@ export function draftOf(item: OrgPermissionItem): PermissionDraft {
 export const HOST_PARAM = "host";
 
 /**
- * D-227：送り先のホストを「名前で絞った」形か（`example.com`・`*.example.com`）。
- * 制御サーバーの判定（`@aicoop/shared` の isNamedHostGlob）と同じ形。最後の判定は制御サーバー（E-013）
+ * D-227 の3：送り先のホストを「名前で絞った」形か（`example.com`・`*.example.com`。IP アドレスの形は除く）。
+ * 公開の接尾辞（`*.co.uk`・`*.github.io` など）は、ここでは見ない（Public Suffix List を承認アプリに持たないため）。
+ * 最後の判定は制御サーバー（`@aicoop/shared` の isNamedHostGlob、E-013）
  */
 export function isNamedHostGlob(glob: string): boolean {
-  return (
-    glob.length <= 253 &&
-    /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(
+  if (
+    glob.length > 253 ||
+    !/^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(
       glob,
     )
-  );
+  ) {
+    return false;
+  }
+  // 最後のラベルが数字だけ・0x… なら、URL では IPv4 として読まれる
+  return !/^(?:\d+|0x[0-9a-f]*)$/.test(glob.slice(glob.lastIndexOf(".") + 1));
 }
 
-/** 許可の行で書けるパラメーター（パスのパラメーターと、送り先のホストを名前で絞る操作の host） */
+/** ほかの操作の宛先のホスト（host）の glob：ホスト名の文字と `*` だけ（制御サーバーの E-013 と同じ形） */
+export function isHostGlob(glob: string): boolean {
+  return /^[a-z0-9*](?:[a-z0-9.*-]{0,252})$/.test(glob);
+}
+
+/**
+ * 許可の行で書けるパラメーター（パスのパラメーターと、宛先のホスト host）。
+ * host はどの操作にも書ける（D-227 の2）。設定ファイルに書いた host を、フォームで落とさない（D-230 の2）
+ */
 export function draftParamNames(op: OrgOperationView): string[] {
-  return [...op.path_params, ...(op.host_limited === true ? [HOST_PARAM] : [])];
+  return [...op.path_params, HOST_PARAM];
 }
 
 /**
@@ -330,6 +343,14 @@ export function permissionItems(
       if (where === "allow" && hosts.length === 0) {
         problems.push(
           `${d.op} は、送ってよい送り先のホストを書いてください（例：forms.example.com）`,
+        );
+        continue;
+      }
+    } else {
+      const bad = splitGlobs(d.params[HOST_PARAM] ?? "").filter((h) => !isHostGlob(h));
+      if (bad.length > 0) {
+        problems.push(
+          `${d.op} の宛先のホストは、ホスト名で書いてください（例：docs.example.com、*.example.com。https:// やパス・ポートは書けません：${bad.join("、")}）`,
         );
         continue;
       }

@@ -478,7 +478,7 @@ class Checker {
         src,
         `${at}.params.${HOST_PARAM}.${i}`,
         definition.host_limited
-          ? `${item.op} の送り先のホストは、example.com か *.example.com の形で書いてください（${JSON.stringify(glob)} は書けません。* だけ・*.com・途中の *・ポート・大文字は使えません）`
+          ? `${item.op} の送り先のホストは、example.com か *.example.com の形で書いてください（${JSON.stringify(glob)} は書けません。* だけ・*.com・途中の *・ポート・大文字・IP アドレス・だれでも下に名前を取れる公開の接尾辞（co.uk・github.io など）とその *. は使えません）`
           : `params.host には宛先のホスト名（例：docs.example.com、*.example.com）を書いてください（${JSON.stringify(glob)} は読めません。https:// やパス・ポートは書けません）`,
       );
     });
