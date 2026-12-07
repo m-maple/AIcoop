@@ -26,7 +26,7 @@ import {
   toDirectoryBrief,
 } from "@aicoop/shared/api";
 import type { EventSourceLike } from "../lib/conversation-events.ts";
-import { DIRECTORY, ORG, orgProposal, participant } from "../testing/fixtures.ts";
+import { autoOrgProposal, DIRECTORY, ORG, orgProposal, participant } from "../testing/fixtures.ts";
 
 type Listener = (e: { readonly data: string }) => void;
 
@@ -367,6 +367,25 @@ function seedOffice() {
   });
   // D-184：やめる案（オン → オフ）は ⚠。会話に結びつけず、組織の画面の一覧だけに出す
   store.proposals.push(reviewProposal(null, "research", true, false));
+  // D-236〜D-238：部署の上限の中なので承認なしで効いた案（会話のカードに「元に戻す」）
+  const auto: OrgProposalView = {
+    ...autoOrgProposal(),
+    id: nextId("o"),
+    conversation_id: ceo.id,
+    created_at: now(),
+    decided_at: now(),
+  };
+  store.proposals.push(auto);
+  addMessage({
+    conversation_id: ceo.id,
+    author: "system",
+    member_id: "ceo",
+    body: `組織の提案 ${auto.id} を出しました。部署の上限の中なので、オーナーの承認なしで効きました：${auto.reason}`,
+    to: null,
+    reply_to: null,
+    task_id: null,
+    proposal_id: auto.id,
+  });
 }
 
 /** 「必ず部長を通す」を変える CEO の案（D-183。⚠ の文は daemon の要約と同じ形。D-184） */
@@ -494,7 +513,35 @@ export function mockOrgFetch(method: string, path: string, url: URL): Response |
       groups: MOCK_ORG_GROUPS,
       roles: MOCK_ORG_ROLES,
       pending_proposals: store.proposals.filter((p) => p.status === "pending_owner").length,
+      ceo_org_changes: "auto_within_ceiling",
     });
+  }
+  // D-238：承認なしで効いた案を元に戻す（モックはファイルを持たないので、状態だけ変える）
+  const revert = /^\/org\/proposals\/(o_[0-9A-Z]+)\/revert$/.exec(path);
+  if (method === "POST" && revert !== null) {
+    const p = store.proposals.find((x) => x.id === revert[1]);
+    if (p === undefined) return json(404, { error: "not_found", message: "その提案はありません" });
+    if (p.approval !== "none" || p.status !== "applied") {
+      return json(409, {
+        error: "invalid_state",
+        message: "元に戻せるのは、承認なしで効いた案だけです",
+      });
+    }
+    Object.assign(p, { status: "reverted", reverted_at: now(), reverted_by: "owner:local" });
+    if (p.conversation_id !== null) {
+      emit(p.conversation_id, { event: "proposal", data: { ...p } });
+      addMessage({
+        conversation_id: p.conversation_id,
+        author: "system",
+        member_id: "ceo",
+        body: `オーナーが組織の提案 ${p.id} を元に戻しました`,
+        to: null,
+        reply_to: null,
+        task_id: null,
+        proposal_id: p.id,
+      });
+    }
+    return json(200, { proposal: { ...p } });
   }
   if (method === "GET" && path === "/org/proposals") {
     const wanted = url.searchParams.get("status")?.split(",");

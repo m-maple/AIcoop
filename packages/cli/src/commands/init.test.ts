@@ -152,12 +152,23 @@ describe("D-99：aicoop init の既定は CEO だけの会社", () => {
     expect(loaded.ok, JSON.stringify(loaded.ok ? [] : loaded.issues)).toBe(true);
   });
 
-  it("雛形の ceo.md に、オーナーと話しながら会社を作ること・案は承認まで効かないことが書いてある", async () => {
+  it("D-237 の7：雛形の ceo.md に、オーナーと話しながら会社を作ること・案が効いたかは答えの status で確かめることが、設定によらない書き方で書いてある", async () => {
     await cli.run(["init"]);
     const md = readFileSync(join(cli.home, "prompts", "roles", "ceo.md"), "utf8");
     expect(md).toContain("propose_org_change");
     expect(md).toContain("get_org");
-    expect(md).toContain("オーナーが承認するまで何も変えません");
+    expect(md).toContain("答えの `status`");
+    // ceo.org_changes（D-239）でどちらにもなるので、決めつけない
+    expect(md).not.toContain("オーナーが承認するまで何も変えません");
+    expect(md).not.toContain("承認なしですぐ効きます");
+  });
+
+  it("6.2・D-239：雛形の aicoop.yaml に ceo.org_changes と説明があり、既定は auto_within_ceiling", async () => {
+    await cli.run(["init"]);
+    const text = readFileSync(join(cli.home, "aicoop.yaml"), "utf8");
+    expect(text).toContain("org_changes: auto_within_ceiling");
+    expect(text).toContain("approve");
+    expect(parseYaml(text).ceo).toEqual({ org_changes: "auto_within_ceiling" });
   });
 
   it("5.18 の3・D-198：雛形の ceo.md に、部署を作ったら set_group_background で似合う背景を割り当ててよいと書いてある", async () => {

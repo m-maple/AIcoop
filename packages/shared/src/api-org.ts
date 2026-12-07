@@ -227,6 +227,12 @@ export const ORG_LIMITS = {
   proposalHours: 72,
   /** トリガーのスレッドの文字数（6.6） */
   threadChars: 200,
+  /** 許可項目の params の名前の数（D-240 の9） */
+  paramNames: 10,
+  /** 許可項目の params の1つの名前に書ける値の数（D-240 の9） */
+  paramValues: 50,
+  /** 許可項目の params の値の文字数（D-240 の9。トリガーの絞り込みの値と同じ） */
+  paramValueChars: 200,
 } as const;
 
 /** cron のよく使う形（5.15 の7の3、D-132） */
@@ -301,12 +307,43 @@ export interface OrgChangeSummary {
   readonly image_rebuild?: readonly string[];
 }
 
-export type OrgProposalStatus = "pending_owner" | "applied" | "rejected" | "expired" | "stale";
+/**
+ * CEO の組織の提案の効かせ方（aicoop.yaml の `ceo.org_changes`。6.2、D-239）。
+ * `auto_within_ceiling`：部署の上限の中の案は承認なしで効かせる（D-236）。`approve`：すべての案をオーナーが承認する
+ */
+export const CEO_ORG_CHANGES_MODES = ["auto_within_ceiling", "approve"] as const;
+export type CeoOrgChangesMode = (typeof CEO_ORG_CHANGES_MODES)[number];
+
+/**
+ * `reverted`：承認なしで効いた案を、オーナーが元に戻した（D-238）
+ */
+export type OrgProposalStatus =
+  | "pending_owner"
+  | "applied"
+  | "rejected"
+  | "expired"
+  | "stale"
+  | "reverted";
+
+/** オーナーの承認が要る案（`owner`）か、部署の上限の中なので承認なしで効かせる案（`none`）か（D-236） */
+export type OrgProposalApproval = "owner" | "none";
 
 /** CEO の組織の提案（7.2 の org_proposals。`GET /org/proposals`） */
 export interface OrgProposalView {
   readonly id: string;
   readonly status: OrgProposalStatus;
+  /** 案を受けたときに決めた、承認が要るか（D-236。前の版の案は `owner`） */
+  readonly approval: OrgProposalApproval;
+  /** 承認が要る理由（`none` なら空。D-236 の3） */
+  readonly approval_reasons: readonly string[];
+  /**
+   * 承認なしで効いた案で書いたファイル（ホームからの相対パスだけ。中身は返さない）。元に戻すと、
+   * これらを書く前の中身に戻す（D-238）。ほかの案は空
+   */
+  readonly applied_paths: readonly string[];
+  /** 元に戻した時刻と者（D-238） */
+  readonly reverted_at: string | null;
+  readonly reverted_by: string | null;
   /** 提案の理由（CEO が書いた文。そう分かるように出す） */
   readonly reason: string;
   readonly changes: readonly OrgChange[];
@@ -324,6 +361,11 @@ export interface OrgProposalView {
 /** `GET /org/proposals?status=<状態,状態>`（新しい順、200件まで） */
 export interface ListOrgProposalsResponse {
   readonly proposals: readonly OrgProposalView[];
+}
+
+/** `POST /org/proposals/{id}/revert`（承認なしで効いた案を元に戻す。D-238）。戻したあとの案 */
+export interface RevertOrgProposalResponse {
+  readonly proposal: OrgProposalView;
 }
 
 /** 承認の対象 `org_change` の要約（`summary_sha256` のもと） */
@@ -480,4 +522,6 @@ export interface OrgResponse {
   readonly catalog: OrgCatalogView;
   /** 承認を待つ CEO の提案の数 */
   readonly pending_proposals: number;
+  /** CEO の組織の提案の効かせ方（aicoop.yaml の `ceo.org_changes`。D-239）。前の版の制御サーバーは返さない */
+  readonly ceo_org_changes?: CeoOrgChangesMode;
 }

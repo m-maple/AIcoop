@@ -604,8 +604,54 @@ export function orgProposal(overrides: Partial<OrgProposalView> = {}): OrgPropos
     expires_at: iso(NOW + 71 * HOUR),
     decided_at: null,
     decided_by: null,
+    approval: "owner",
+    approval_reasons: ["部署「growth」を作る（部署を作る・消すのはオーナーが決めます）"],
+    applied_paths: [],
+    reverted_at: null,
+    reverted_by: null,
     ...overrides,
   };
+}
+
+/** 承認なしで効いた CEO の組織の提案：調査担当を1人雇う（D-236・D-237） */
+export function autoOrgProposal(overrides: Partial<OrgProposalView> = {}): OrgProposalView {
+  return orgProposal({
+    id: id("o", 2),
+    status: "applied",
+    approval: "none",
+    approval_reasons: [],
+    reason: "調査を厚くするために、調査担当を1人雇います。",
+    changes: [
+      {
+        type: "hire",
+        member: "sales-researcher-2",
+        name: "調査AI 2",
+        group: "sales",
+        role: "researcher",
+      },
+    ],
+    summary: {
+      alerts: [],
+      changes: [
+        {
+          type: "hire",
+          target_kind: "member",
+          target: "sales-researcher-2",
+          fields: [
+            { key: "name", before: null, after: "調査AI 2" },
+            { key: "group", before: null, after: "sales" },
+            { key: "role", before: null, after: "researcher" },
+          ],
+        },
+      ],
+      permissions: [],
+      new_warnings: [],
+    },
+    decided_at: iso(NOW - HOUR),
+    decided_by: "member:ceo",
+    applied_paths: ["members.yaml", "prompts/members/sales-researcher-2.md"],
+    ...overrides,
+  });
 }
 
 /** `GET /org`：CEO・役員室（部長）・開発部（実装AI・レビューAI）と人間の社員 */
@@ -895,4 +941,5 @@ export const ORG: OrgResponse = {
     ],
   },
   pending_proposals: 1,
+  ceo_org_changes: "auto_within_ceiling",
 };

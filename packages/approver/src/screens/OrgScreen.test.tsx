@@ -6,7 +6,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import type { RelayClient } from "../lib/relay.ts";
 import { createFakeApi, type FakeApi, ok } from "../testing/fake-api.ts";
-import { LOCAL_ME, ORG, orgProposal, status } from "../testing/fixtures.ts";
+import { autoOrgProposal, LOCAL_ME, ORG, orgProposal, status } from "../testing/fixtures.ts";
 import { assertOk, fakeIntent } from "../testing/intent.ts";
 import { renderApp } from "../testing/render.tsx";
 
@@ -110,6 +110,63 @@ describe("5.15 の1・D-117：組織図", () => {
     expect(api.count("GET /org")).toBe(0);
     expect(api.count("GET /org/proposals")).toBe(0);
     expect(screen.queryByRole("link", { name: "組織" })).toBeNull();
+  });
+});
+
+describe("5.15 の6・D-239 の2・D-240 の2と3：CEO の提案の欄（承認なしで効いた案）", () => {
+  function withAuto(org = ORG): FakeApi {
+    return createFakeApi({
+      "GET /holds": ok({ holds: [] }),
+      "GET /grants": ok({ grants: [] }),
+      "GET /tool-pins": ok({ tool_pins: [] }),
+      "GET /tasks": ok({ tasks: [] }),
+      "GET /status": ok(status()),
+      "GET /org": ok(org),
+      "GET /org/proposals": ok({ proposals: [autoOrgProposal(), orgProposal()] }),
+    });
+  }
+
+  async function proposalsSection() {
+    const heading = await screen.findByRole("heading", { name: /CEO の提案/ });
+    return heading.closest("section") as HTMLElement;
+  }
+
+  test("今の設定（auto_within_ceiling）と、設定の画面の aicoop.yaml を開くリンクを出す", async () => {
+    renderApp({ api: withAuto(), hash: "#/org" });
+    const section = await proposalsSection();
+    expect(
+      await within(section).findByText(/部署の上限の中の案は、承認なしですぐ効きます/),
+    ).toBeTruthy();
+    const link = within(section).getByRole("link", { name: /aicoop\.yaml/ });
+    expect(link.getAttribute("href")).toBe("#/settings?file=aicoop.yaml");
+  });
+
+  test("approve のときは「すべての案をあなたが承認します」と出す", async () => {
+    renderApp({ api: withAuto({ ...ORG, ceo_org_changes: "approve" }), hash: "#/org" });
+    const section = await proposalsSection();
+    expect(await within(section).findByText(/すべての案をあなたが承認します/)).toBeTruthy();
+    expect(section.textContent).not.toContain("承認なしですぐ効きます");
+  });
+
+  test("承認を待つ件数に、承認なしで効いた案を入れない。最近決めた提案に「効いた（承認なし）」と出し、カードへのリンクにする", async () => {
+    renderApp({ api: withAuto(), hash: "#/org" });
+    const section = await proposalsSection();
+    expect(
+      await screen.findByRole("heading", { name: /CEO の提案（承認を待っているもの 1件）/ }),
+    ).toBeTruthy();
+    fireEvent.click(await within(section).findByText(/最近決めた提案（1件）/));
+    const row = within(section)
+      .getByText("効いた（承認なし）")
+      .closest("a") as HTMLAnchorElement | null;
+    expect(row?.getAttribute("href")).toBe(`#/org/proposals/${autoOrgProposal().id}`);
+  });
+
+  test("組織の画面の説明に「CEO の提案も、あなたのフォームも同じ」と書かない（上限の中の案は承認なしで効く）", async () => {
+    renderApp({ api: withAuto(), hash: "#/org" });
+    await proposalsSection();
+    const intro = screen.getByText(/部署・役職・社員と、それぞれの社員ができることです/);
+    expect(intro.textContent).not.toContain("CEO の提案も、あなたのフォームも同じ");
+    expect(intro.textContent).toContain("部署の上限");
   });
 });
 

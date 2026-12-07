@@ -100,7 +100,41 @@ const toolSchema = z
     TOOL_PATTERN,
     "tools に書けるのは generate_image、browser、<上流のID>.<道具名>、<上流のID>.* だけです",
   );
-const permissionListSchema = z.array(permissionItemSchema).max(100, "許可項目は100個までです");
+/**
+ * 組織の変更で書く許可項目（D-240 の9）。params の名前・値の数と値の長さに上限を置く。
+ * 大きすぎる案は、書いたファイルが読めなくなり、元に戻せなくなるため。
+ */
+const orgPermissionItemSchema = permissionItemSchema.superRefine((item, ctx) => {
+  const params = Object.entries(item.params ?? {});
+  if (params.length > ORG_LIMITS.paramNames) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["params"],
+      message: `params の名前は${ORG_LIMITS.paramNames}個までです`,
+    });
+  }
+  for (const [name, values] of params) {
+    if (values.length > ORG_LIMITS.paramValues) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["params", name],
+        message: `params の値は1つの名前に${ORG_LIMITS.paramValues}個までです`,
+      });
+    }
+    for (const value of values) {
+      if (value.length === 0) {
+        ctx.addIssue({ code: "custom", path: ["params", name], message: "params の値が空です" });
+      } else if ([...value].length > ORG_LIMITS.paramValueChars) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["params", name],
+          message: `params の値は${ORG_LIMITS.paramValueChars}文字までです`,
+        });
+      }
+    }
+  }
+});
+const permissionListSchema = z.array(orgPermissionItemSchema).max(100, "許可項目は100個までです");
 
 const groupFields = {
   name: nameSchema.optional(),

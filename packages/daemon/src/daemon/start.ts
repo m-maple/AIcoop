@@ -975,7 +975,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         now,
         config: cfg,
         warnings: () => warnings,
-        validate: (overrides) => loadConfig(home, { now: now(), overrides }),
+        validate: (overrides, removed) =>
+          loadConfig(home, { now: now(), overrides, ...(removed !== undefined && { removed }) }),
         reload: (by) => reloadConfig(by),
         settings,
         conversations: () => conversations,

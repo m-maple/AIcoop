@@ -92,6 +92,7 @@ import type {
   ReloadResponse,
   RepairSecretsPermissionResponse,
   RestartResponse,
+  RevertOrgProposalResponse,
   RevokeDeviceResponse,
   SeenConversationResponse,
   SetGroupBackgroundRequest,
@@ -326,6 +327,9 @@ export function createApiClient(options: ApiClientOptions = {}) {
     listOrgProposals: (statuses?: readonly OrgProposalStatus[]) =>
       get<ListOrgProposalsResponse>(`/org/proposals${query({ status: statuses })}`),
     getOrgProposal: (id: string) => get<OrgProposalView>(`/org/proposals/${seg(id)}`),
+    /** D-238：承認なしで効いた案を元に戻す（署名なしの軽い確かめのあと） */
+    revertOrgProposal: (id: string) =>
+      post<RevertOrgProposalResponse>(`/org/proposals/${seg(id)}/revert`, {}),
     /** cron 式の次の3回の時刻（D-132） */
     orgCronPreview: (schedule: string) =>
       get<OrgCronPreviewResponse>(`/org/cron${query({ schedule })}`),

@@ -45,8 +45,27 @@ describe("6.2 aicoop.yaml", () => {
       runtimes: { local_llm: "" },
       notifications: { desktop: true },
       approver: { local_passkey: false },
+      ceo: { org_changes: "auto_within_ceiling" },
     });
   });
+
+  it("6.2・D-239：ceo.org_changes は既定 auto_within_ceiling（部署の上限の中は承認なし）。approve にすると、すべての案をオーナーが承認する", () => {
+    expect(ok("aicoop.yaml", { company: COMPANY }).ceo.org_changes).toBe("auto_within_ceiling");
+    const c = ok("aicoop.yaml", { company: COMPANY, ceo: { org_changes: "approve" } });
+    expect(c.ceo.org_changes).toBe("approve");
+  });
+
+  it.each([
+    ["ceo.org_changes", { ceo: { org_changes: "auto" } }],
+    ["ceo.org_changes", { ceo: { org_changes: true } }],
+    ["ceo.org_changes", { ceo: { org_changes: "" } }],
+    ["ceo", { ceo: { orgChanges: "approve" } }],
+  ])(
+    "6.10 E-013・D-239：ceo の誤り（%s）は黙って無視しない（知らない値で承認なしに倒さない）",
+    (path, over) => {
+      expectE013("aicoop.yaml", { company: COMPANY, ...over }, path);
+    },
+  );
 
   it("5.8 の9・6.2・D-60：approver.local_passkey は既定 false（PC はパスキーなし）。true にすると PC でもパスキーが要る", () => {
     const c = ok("aicoop.yaml", { company: COMPANY, approver: { local_passkey: true } });
@@ -91,6 +110,7 @@ describe("6.2 aicoop.yaml", () => {
       runtimes: { local_llm: "" },
       notifications: { desktop: true },
       approver: { local_passkey: false },
+      ceo: { org_changes: "auto_within_ceiling" },
     });
     expect(c.daemon.home).toBe("~/.aicoop");
     expect(c.humans.intake_member).toBe("ceo");
