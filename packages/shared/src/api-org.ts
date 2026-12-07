@@ -7,6 +7,7 @@
  * CEO の提案の承認・却下は `POST /approvals/intent`（`type: "org_change"`、`id` は提案の ID）から。
  */
 import type { BoxKind } from "./box.ts";
+import type { ClaudeToolsConfig } from "./claude-tools.ts";
 import type { ConfigIssue } from "./config-issue.ts";
 
 /** 操作のタグ（6.7） */
@@ -103,6 +104,11 @@ export interface OrgRoleFields {
   readonly skills?: readonly string[];
   /** `plugins.yaml` のプラグインの ID（D-221） */
   readonly plugins?: readonly string[];
+  /**
+   * Claude Code の組み込みの道具の付け外し（D-241・D-244）。書いたものだけを置き換えるのではなく、
+   * 役職の `claude_tools` の全体を、この値にする（外すまとまりを `false` で書く。全部オンなら `{}`）
+   */
+  readonly claude_tools?: ClaudeToolsConfig;
   readonly instructions?: string;
 }
 
@@ -289,7 +295,7 @@ export interface OrgChangeSummary {
   readonly changes: readonly OrgChangeSummaryItem[];
   /** 影響を受ける社員ごとの有効な許可の前後（増える操作がある社員を先に） */
   readonly permissions: readonly OrgPermissionDelta[];
-  /** 変更で新しく出る警告（W-001〜W-003） */
+  /** 変更で新しく出る警告（W-001〜W-004） */
   readonly new_warnings: readonly ConfigIssue[];
   /** 箱のイメージを作り直す部署（`vm` の `packages` か箱が変わった。なければ書かない。D-133） */
   readonly image_rebuild?: readonly string[];
@@ -367,6 +373,8 @@ export interface OrgRoleView {
   readonly skills: readonly string[];
   /** 渡すプラグイン（D-218・D-221） */
   readonly plugins: readonly string[];
+  /** Claude Code の組み込みの道具の付け外し（D-241。書いていなければ `{}` で、全部使える） */
+  readonly claude_tools: ClaudeToolsConfig;
   /** ceo・manager（消せない） */
   readonly protected: boolean;
   /** この役職の社員 */
@@ -388,7 +396,7 @@ export interface OrgMemberView {
   readonly owner_can_change: boolean;
   /** 有効な許可（5.2.4 の E(m)。人間の社員は空） */
   readonly permissions: readonly OrgEffectivePermissionView[];
-  /** この社員にかかわる警告（W-001〜W-003） */
+  /** この社員にかかわる警告（W-001〜W-004） */
   readonly warnings: readonly ConfigIssue[];
 }
 

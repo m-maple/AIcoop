@@ -36,6 +36,8 @@ import {
 import { useApp } from "../lib/context.tsx";
 import { statusLabel } from "../lib/labels.ts";
 import {
+  claudeToolsLabels,
+  claudeToolsOff,
   PROPOSAL_STATUS_LABELS,
   permissionItemText,
   proposalStatusAt,
@@ -282,6 +284,22 @@ function OrgChart({ org, onForm }: { org: OrgResponse; onForm: (f: OrgForm) => v
   );
 }
 
+/** 役職の表の「道具・スキル」の欄：道具・スキルと、外した Claude Code の道具（D-244） */
+function roleToolsText(r: OrgResponse["roles"][number]): string {
+  // 古い daemon の応答には claude_tools がない（全部使える）
+  const off = claudeToolsOff(r.claude_tools ?? {});
+  const parts = [
+    ...r.tools,
+    ...r.skills,
+    ...(off === null
+      ? [`Claude Code の道具：${JSON.stringify(r.claude_tools)}`]
+      : off.length > 0
+        ? [`外した Claude Code の道具：${claudeToolsLabels(off)}`]
+        : []),
+  ];
+  return parts.join("・") || "なし";
+}
+
 function Roles({ org, onForm }: { org: OrgResponse; onForm: (f: OrgForm) => void }) {
   return (
     <section className="section" aria-labelledby="org-roles-heading">
@@ -327,18 +345,16 @@ function Roles({ org, onForm }: { org: OrgResponse; onForm: (f: OrgForm) => void
                   ? "なし"
                   : r.allow.map((a) => permissionItemText(a)).join("・")}
               </td>
-              <td className="small">{[...r.tools, ...r.skills].join("・") || "なし"}</td>
+              <td className="small">{roleToolsText(r)}</td>
               <td className="small">{r.members.join("・") || "なし"}</td>
               <td>
-                {r.id !== "ceo" && (
-                  <button
-                    type="button"
-                    className="button-small button-quiet"
-                    onClick={() => onForm({ kind: "role", role: r.id })}
-                  >
-                    {r.protected ? "名前・モデルを変える…" : "変える…"}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  className="button-small button-quiet"
+                  onClick={() => onForm({ kind: "role", role: r.id })}
+                >
+                  {r.protected ? "名前・モデル・道具を変える…" : "変える…"}
+                </button>
                 {!r.protected && (
                   <button
                     type="button"

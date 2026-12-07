@@ -15,6 +15,7 @@ import type {
   OrgRoleView,
   OrgTriggerView,
 } from "../api-org.ts";
+import { normalizeClaudeTools } from "../claude-tools.ts";
 import {
   type CompanyConfig,
   effectivePermissionsFor,
@@ -101,7 +102,7 @@ const items = (list: readonly PermissionItem[]): OrgPermissionItem[] =>
     ...(i.params !== undefined && { params: i.params }),
   }));
 
-/** その社員にかかわる警告（W-001 は役職と社員、W-002・W-003 は部署） */
+/** その社員にかかわる警告（W-001 は役職と社員、W-002・W-003 は部署、W-004 は役職） */
 export function warningsForMember(
   warnings: readonly ConfigIssue[],
   memberId: string,
@@ -112,6 +113,7 @@ export function warningsForMember(
     const path = w.path ?? "";
     if (w.code === "W-001")
       return path.startsWith(`roles.${roleId}.`) && w.message.includes(memberId);
+    if (w.code === "W-004") return path.startsWith(`roles.${roleId}.`);
     if (w.code === "W-002") return path === `groups.${groupId}`;
     if (w.code === "W-003") return path.startsWith(`groups.${groupId}.`);
     return false;
@@ -192,6 +194,8 @@ export function buildOrgView(config: CompanyConfig, opts: OrgViewOptions): OrgRe
       tools: [...r.tools],
       skills: [...r.skills],
       plugins: [...r.plugins],
+      // D-244：意味の変わらない true を落とした形
+      claude_tools: normalizeClaudeTools(r.claude_tools, { ceo: id === "ceo" }),
       protected: PROTECTED_ROLES.has(id),
       members: Object.entries(config.members)
         .filter(([, m]) => m.kind === "ai" && m.role === id)

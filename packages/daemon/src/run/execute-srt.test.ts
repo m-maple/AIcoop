@@ -122,7 +122,8 @@ describe("5.1.2・R-6 を外す：srt の部署の社員を srt の箱で動か�
       settings: {
         allowedMcpServers: [{ serverUrl: `http://127.0.0.1:${port}/*` }],
         disableAllHooks: true,
-        permissions: { deny: ["WebSearch"] },
+        // D-242：役職で外した道具がなければ、何も禁止しない（WebSearch も使える）
+        permissions: { deny: [] },
       },
       // 5.1.7 の4：スキルはホームの .claude/skills/ へ複製する
       skill: "描き方",
@@ -244,5 +245,38 @@ describe("5.1.2・R-6 を外す：srt の部署の社員を srt の箱で動か�
     const { task } = await runSrt(reporting);
     expect(task.status).toBe("failed");
     expect(task.error).toMatch(/箱（srt）を起動できませんでした.*socat/);
+  });
+});
+
+describe("D-241：役職の claude_tools（srt の箱）", () => {
+  it("外した道具が、起動の引数の --disallowedTools と settings.json の permissions.deny の両方に入る", async () => {
+    t.cleanup();
+    t = createTestRunEnv({
+      files: {
+        ...SRT_FILES,
+        roles: {
+          ...SRT_FILES.roles,
+          image: { ...SRT_FILES.roles.image, claude_tools: { web_search: false, bash: false } },
+        },
+      },
+    });
+    srt = new FakeBoxDriver(undefined, "srt");
+    t.env = { ...t.env, drivers: { vm: t.driver, srt } };
+    let settings: unknown;
+    const { outcome } = await runSrt(async (claude) => {
+      const at = claude.cmd.indexOf("--settings") + 1;
+      settings = JSON.parse(readFileSync(claude.cmd[at] as string, "utf8"));
+      return reporting(claude);
+    });
+    expect(outcome.status).toBe("done");
+    const off = ["WebSearch", "Bash", "Monitor", "PowerShell"];
+    const cmd = srt.lastBox.execCalls[0]?.cmd ?? [];
+    const i = cmd.indexOf("--disallowedTools");
+    expect(cmd.slice(i, i + off.length + 2)).toEqual([
+      "--disallowedTools",
+      ...off,
+      "--dangerously-skip-permissions",
+    ]);
+    expect(settings).toMatchObject({ permissions: { deny: off } });
   });
 });

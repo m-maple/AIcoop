@@ -19,17 +19,58 @@ describe("5.4.2：claude -p の起動のしかた（vm の箱）", () => {
       "--mcp-config",
       "/etc/aicoop/mcp.json",
       "--strict-mcp-config",
-      "--disallowedTools",
-      "WebSearch",
       "--dangerously-skip-permissions",
     ]);
   });
 
-  it("T-3：WebSearch は道具の一覧から外す（資格プロキシを通らない。Web は web.read の許可で読む）", () => {
+  it("D-242：役職で外した道具がなければ --disallowedTools を付けない（WebSearch も使える）", () => {
     const argv = claudeArgv({ prompt: "p", model: "sonnet", maxTurns: 1, resume: null });
+    expect(argv).not.toContain("--disallowedTools");
+    expect(argv).not.toContain("WebSearch");
+    expect(
+      claudeArgv({ prompt: "p", model: "sonnet", maxTurns: 1, resume: null, disallowedTools: [] }),
+    ).not.toContain("--disallowedTools");
+  });
+
+  it("D-241：役職の claude_tools で外した道具を、--disallowedTools に並べる（--dangerously-skip-permissions の前）", () => {
+    const argv = claudeArgv({
+      prompt: "p",
+      model: "sonnet",
+      maxTurns: 1,
+      resume: null,
+      disallowedTools: ["WebSearch", "Bash", "Monitor", "PowerShell"],
+    });
     const i = argv.indexOf("--disallowedTools");
-    expect(i).toBeGreaterThan(0);
-    expect(argv[i + 1]).toBe("WebSearch");
+    expect(argv.slice(i, i + 6)).toEqual([
+      "--disallowedTools",
+      "WebSearch",
+      "Bash",
+      "Monitor",
+      "PowerShell",
+      "--dangerously-skip-permissions",
+    ]);
+  });
+
+  it("拒否：知らない道具の名前・オプションに見えるものは --disallowedTools に渡さない", () => {
+    for (const name of [
+      "--settings=/x",
+      "",
+      "Bash(rm:*)",
+      "websearch",
+      "mcp__aicoop__report_result",
+    ]) {
+      expect(
+        () =>
+          claudeArgv({
+            prompt: "p",
+            model: "sonnet",
+            maxTurns: 1,
+            resume: null,
+            disallowedTools: [name],
+          }),
+        name,
+      ).toThrow();
+    }
   });
 
   it("5.4.5 の4：続きから始めるときだけ --resume <session_id> を付ける", () => {

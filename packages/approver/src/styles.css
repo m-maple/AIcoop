@@ -578,6 +578,15 @@ input[type="radio"] {
   padding-left: 1.2em;
 }
 
+/* D-244：役職の道具の欄（Claude Code の道具・ブラウザ・MCP サーバーの道具・プラグイン）は、見出しの下に字下げして並べる */
+.form fieldset fieldset {
+  padding-left: 14px;
+}
+
+.form fieldset fieldset legend {
+  font-size: 13px;
+}
+
 .field {
   display: grid;
   gap: 4px;

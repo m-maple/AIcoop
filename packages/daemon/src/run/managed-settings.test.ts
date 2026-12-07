@@ -36,8 +36,21 @@ describe("5.3.8：vm の箱の Claude Code の管理設定（V-8）", () => {
     });
   });
 
-  it("T-3：WebSearch を禁止する（Anthropic の側で動き、資格プロキシの判定を通らずに外へ文字列を出せる）", () => {
-    expect(settings.permissions).toEqual({ deny: ["WebSearch"] });
+  it("D-242：役職で外した道具がなければ、permissions.deny は空（WebSearch も使える）", () => {
+    expect(settings.permissions).toEqual({ deny: [] });
+  });
+
+  it("D-241：役職の claude_tools で外した道具を permissions.deny に並べる（vm・srt とも）", () => {
+    const off = ["WebSearch", "Bash", "Monitor", "PowerShell"];
+    expect(managedSettings(undefined, off).permissions).toEqual({ deny: off });
+    expect(srtClaudeSettings(41234, undefined, off).permissions).toEqual({ deny: off });
+  });
+
+  it("拒否：知らない道具の名前は permissions.deny に書かない（設定を作らずに止める）", () => {
+    for (const bad of ["Bash(rm:*)", "", "websearch", "mcp__aicoop__report_result"]) {
+      expect(() => managedSettings(undefined, [bad]), bad).toThrow();
+      expect(() => srtClaudeSettings(41234, undefined, [bad]), bad).toThrow();
+    }
   });
 
   it("決めたキーのほかは書かない（知らないキーで設定を緩めない）", () => {
@@ -102,11 +115,15 @@ describe("5.3.8・D-225 の2：ブラウザの stdio の MCP サーバーの許�
 
   it("D-225 の3：ブラウザを使う実行では、browser_run_code_unsafe を permissions.deny でも禁じる（vm・srt とも）", () => {
     const command = ["/usr/bin/node", "/opt/aicoop/browser/browser-mcp.cjs", "--config", "/x"];
-    const deny = ["WebSearch", "mcp__browser__browser_run_code_unsafe"];
+    const deny = ["mcp__browser__browser_run_code_unsafe"];
     expect(managedSettings(command).permissions).toEqual({ deny });
     expect(srtClaudeSettings(41234, command).permissions).toEqual({ deny });
-    // ブラウザのない実行は今までどおり
-    expect(managedSettings().permissions).toEqual({ deny: ["WebSearch"] });
-    expect(srtClaudeSettings(41234).permissions).toEqual({ deny: ["WebSearch"] });
+    // 役職で外した道具と重ねる
+    expect(managedSettings(command, ["WebSearch"]).permissions).toEqual({
+      deny: ["WebSearch", "mcp__browser__browser_run_code_unsafe"],
+    });
+    // ブラウザのない実行には足さない
+    expect(managedSettings().permissions).toEqual({ deny: [] });
+    expect(srtClaudeSettings(41234).permissions).toEqual({ deny: [] });
   });
 });

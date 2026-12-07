@@ -15,6 +15,7 @@ import type {
   OrgTriggerCreateChange,
   OrgTriggerUpdateChange,
 } from "../api-org.ts";
+import { normalizeClaudeTools } from "../claude-tools.ts";
 import type { CompanyConfig } from "../config/company.ts";
 import {
   DELETE_KEY,
@@ -56,6 +57,7 @@ const ROLE_KEYS = [
   "tools",
   "skills",
   "plugins",
+  "claude_tools",
 ] as const satisfies readonly (keyof OrgRoleFields)[];
 
 /** 役職のやり方の md（`prompts/` からの相対パス） */
@@ -79,11 +81,20 @@ function groupPatch(c: OrgGroupFields): YamlPatch {
   return patch;
 }
 
-function rolePatch(c: OrgRoleFields): YamlPatch {
-  const patch: Record<string, YamlValue | undefined> = {};
+function rolePatch(c: OrgRoleFields & { readonly role: string }): YamlPatch {
+  const patch: Record<string, YamlValue | typeof DELETE_KEY | undefined> = {};
   for (const key of ROLE_KEYS) {
     const v = c[key];
-    if (v !== undefined) patch[key] = v as YamlValue;
+    if (v === undefined) continue;
+    if (key === "claude_tools") {
+      // D-244：意味の変わらない true は書かない。全部使える（{}）なら行ごと消す
+      const normalized = normalizeClaudeTools(v as OrgRoleFields["claude_tools"] & object, {
+        ceo: c.role === "ceo",
+      });
+      patch[key] = Object.keys(normalized).length === 0 ? DELETE_KEY : (normalized as YamlValue);
+      continue;
+    }
+    patch[key] = v as YamlValue;
   }
   return patch;
 }
