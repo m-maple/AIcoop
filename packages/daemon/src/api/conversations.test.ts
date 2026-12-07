@@ -1,4 +1,5 @@
 import type { BoxDriver } from "@aicoop/shared";
+import { CONFIG_FILE_PATH_PATTERN } from "@aicoop/shared/api";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CHAT_DONE_WHEN } from "../conversations/service.ts";
 import { browser, sessionFromSetCookie } from "../testing/browser.ts";
@@ -169,6 +170,37 @@ describe("5.8 の10・D-103：会話の相手の一覧（GET /conversations/dire
       manages: "dev",
     });
     expect(res.json.ceo_member_id).toBe("ceo");
+  });
+
+  it("5.8 の11の11・D-231：社員ごとに、効いている設定のファイル（個人・役職・部署・会社の md と yaml）を返す", async () => {
+    const res = await t.api({ path: "/conversations/directory" });
+    expect(res.status, res.text).toBe(200);
+    const members = res.json.members as {
+      member_id: string;
+      config_files: { kind: string; path: string; exists: boolean }[];
+    }[];
+    const impl = members.find((m) => m.member_id === "dev-implementer");
+    expect(impl?.config_files.map((f) => f.kind)).toEqual([
+      "member",
+      "role",
+      "group",
+      "company",
+      "roles",
+      "groups",
+      "members",
+    ]);
+    expect(impl?.config_files.find((f) => f.kind === "member")?.path).toBe(
+      "prompts/members/dev-implementer.md",
+    );
+    expect(impl?.config_files.find((f) => f.kind === "company")).toEqual({
+      kind: "company",
+      path: "prompts/company.md",
+      exists: true,
+    });
+    // どのパスも、設定の画面で扱えるパスの形（5.14 の4）
+    for (const m of members) {
+      for (const f of m.config_files) expect(f.path, f.path).toMatch(CONFIG_FILE_PATH_PATTERN);
+    }
   });
 
   it("拒否：トークンがなければ 401", async () => {

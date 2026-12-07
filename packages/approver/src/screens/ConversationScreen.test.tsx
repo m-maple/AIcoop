@@ -907,3 +907,182 @@ describe("5.8 の11の9・D-168・D-169：会話を消す", () => {
     });
   });
 });
+
+describe("5.8 の11の11・D-231：この相手の設定（会話の画面から、相手に効いている設定のファイルを開いて編集する）", () => {
+  const ROLE_MD = "# 実装のやり方\nテストから書く。\n";
+  const ROLE_SHA = "a".repeat(64);
+  const settingsApi = () =>
+    base({
+      "GET /config/files/prompts/roles/implementer.md": ok({
+        path: "prompts/roles/implementer.md",
+        content: ROLE_MD,
+        sha256: ROLE_SHA,
+      }),
+      "POST /config/changes": {
+        status: 201,
+        body: {
+          id: id("k", 1),
+          summary: {
+            files: [
+              {
+                path: "prompts/roles/implementer.md",
+                before_sha256: ROLE_SHA,
+                after_sha256: "d".repeat(64),
+                diff: "--- a/prompts/roles/implementer.md\n+++ b/prompts/roles/implementer.md\n",
+              },
+            ],
+          },
+          warnings: [],
+          expires_at: new Date(Date.now() + 600_000).toISOString(),
+        },
+      },
+    });
+
+  const openPanel = async () => {
+    fireEvent.click(await screen.findByRole("button", { name: "この相手の設定" }));
+    return screen.findByRole("region", { name: "この相手の設定" });
+  };
+
+  test("1対1：個人・役職・部署・会社の md と yaml を近い順に並べ、ほかの会話と仕事にも効くと断る", async () => {
+    renderApp({ api: settingsApi(), wide: true, hash: "#/talk/member/dev-implementer" });
+    const panel = await openPanel();
+    expect(within(panel).getByText(/ほかの会話と仕事にも効きます/)).toBeTruthy();
+    const paths = within(panel)
+      .getAllByRole("listitem")
+      .map((li) => li.querySelector(".mono")?.textContent);
+    expect(paths).toEqual([
+      "prompts/members/dev-implementer.md",
+      "prompts/roles/implementer.md",
+      "prompts/groups/dev.md",
+      "prompts/company.md",
+      "roles.yaml",
+      "groups.yaml",
+      "members.yaml",
+    ]);
+  });
+
+  test("あるファイルを開いて編集し、「確かめる」で設定の変更を作る（もとにした SHA-256 を送る）", async () => {
+    const api = settingsApi();
+    renderApp({ api, wide: true, hash: "#/talk/member/dev-implementer" });
+    const panel = await openPanel();
+    fireEvent.click(
+      within(panel).getByRole("button", { name: "prompts/roles/implementer.md を開く" }),
+    );
+    const box = (await within(panel).findByLabelText(
+      "prompts/roles/implementer.md の中身",
+    )) as HTMLTextAreaElement;
+    expect(box.value).toBe(ROLE_MD);
+    fireEvent.change(box, { target: { value: `${ROLE_MD}小さく刻む。\n` } });
+    fireEvent.click(within(panel).getByRole("button", { name: "確かめる" }));
+    expect(await within(panel).findByText(/差分/)).toBeTruthy();
+    expect(api.calls.find((c) => c.path === "/config/changes")?.body).toEqual({
+      files: [
+        {
+          path: "prompts/roles/implementer.md",
+          content: `${ROLE_MD}小さく刻む。\n`,
+          base_sha256: ROLE_SHA,
+        },
+      ],
+    });
+  });
+
+  test("まだない個人の md は「作る」。読みに行かず、空から作り始め、base_sha256 は null で送る", async () => {
+    const api = settingsApi();
+    renderApp({ api, wide: true, hash: "#/talk/member/dev-implementer" });
+    const panel = await openPanel();
+    fireEvent.click(
+      within(panel).getByRole("button", { name: "prompts/members/dev-implementer.md を作る" }),
+    );
+    const box = (await within(panel).findByLabelText(
+      "prompts/members/dev-implementer.md の中身",
+    )) as HTMLTextAreaElement;
+    expect(box.value).toBe("");
+    expect(api.calls.some((c) => c.path.startsWith("/config/files/"))).toBe(false);
+    fireEvent.change(box, { target: { value: "返事は短く。\n" } });
+    fireEvent.click(within(panel).getByRole("button", { name: "確かめる" }));
+    await waitFor(() =>
+      expect(api.calls.find((c) => c.path === "/config/changes")?.body).toEqual({
+        files: [
+          {
+            path: "prompts/members/dev-implementer.md",
+            content: "返事は短く。\n",
+            base_sha256: null,
+          },
+        ],
+      }),
+    );
+  });
+
+  test("部署の部屋：社員ごとの個人・役職の md を並べ、部署・会社の md と yaml は1回だけ出す", async () => {
+    renderApp({ api: settingsApi(), wide: true, hash: "#/talk/group/dev" });
+    const panel = await openPanel();
+    const paths = within(panel)
+      .getAllByRole("listitem")
+      .map((li) => li.querySelector(".mono")?.textContent);
+    const devMembers = DIRECTORY.members.filter((m) => m.group_id === "dev");
+    expect(devMembers.length).toBeGreaterThan(1);
+    for (const m of devMembers) {
+      expect(paths).toContain(`prompts/members/${m.member_id}.md`);
+      expect(paths).toContain(`prompts/roles/${m.role_id}.md`);
+    }
+    expect(new Set(paths).size).toBe(paths.length);
+    expect(paths.slice(-5)).toEqual([
+      "prompts/groups/dev.md",
+      "prompts/company.md",
+      "roles.yaml",
+      "groups.yaml",
+      "members.yaml",
+    ]);
+  });
+
+  test("拒否側：スマホ（中継）では、設定のファイルが届いていても出さない", async () => {
+    const api = base();
+    withConversation(api, [chatMessage(1, { body: "こんにちは" })]);
+    api.on(`GET /conversations/${V}/updates`, () => new Promise(() => {}));
+    renderApp({ api, relay: phoneRelay(api), hash: `#/chat/${V}` });
+    expect(await screen.findByRole("link", { name: "会話の一覧" })).toBeTruthy();
+    await screen.findByRole("textbox", { name: "メッセージ" });
+    expect(screen.queryByRole("button", { name: "この相手の設定" })).toBeNull();
+  });
+
+  test("拒否側：設定のファイルが届かない相手の一覧（古い制御サーバー）では出さない", async () => {
+    const api = base();
+    api.on(
+      "GET /conversations/directory",
+      ok({
+        ...DIRECTORY,
+        members: DIRECTORY.members.map(({ config_files: _, ...m }) => m),
+      }),
+    );
+    renderApp({ api, wide: true, hash: "#/talk/member/dev-implementer" });
+    await screen.findByRole("textbox", { name: "メッセージ" });
+    expect(screen.queryByRole("button", { name: "この相手の設定" })).toBeNull();
+  });
+
+  test("拒否側：設定の画面で扱えない形のパスは並べない", async () => {
+    const api = base();
+    api.on(
+      "GET /conversations/directory",
+      ok({
+        ...DIRECTORY,
+        members: DIRECTORY.members.map((m) =>
+          m.member_id === "dev-implementer"
+            ? {
+                ...m,
+                config_files: [
+                  { kind: "member", path: "secrets.json", exists: true },
+                  { kind: "role", path: "prompts/roles/implementer.md", exists: true },
+                ],
+              }
+            : m,
+        ),
+      }),
+    );
+    renderApp({ api, wide: true, hash: "#/talk/member/dev-implementer" });
+    const panel = await openPanel();
+    const paths = within(panel)
+      .getAllByRole("listitem")
+      .map((li) => li.querySelector(".mono")?.textContent);
+    expect(paths).toEqual(["prompts/roles/implementer.md"]);
+  });
+});
