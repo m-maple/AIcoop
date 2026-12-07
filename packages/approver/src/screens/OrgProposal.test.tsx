@@ -292,6 +292,56 @@ describe("D-183・D-184：「必ず部長を通す」を変える CEO の提案�
   });
 });
 
+describe("D-251：外していた Web 検索を付け直す案のカード", () => {
+  const ALERT =
+    "⚠ 役職「researcher」で、外していた Web 検索を使えるようにします。検索の言葉は、資格プロキシの判定と監査ログを通らずに外へ出ます";
+  const tools = (before: unknown, after: unknown, alerts: string[] = []) =>
+    orgProposal({
+      reason: "調査担当は、また Web で調べられるようにします。",
+      changes: [{ type: "role_update", role: "researcher", claude_tools: {} }],
+      conversation_id: V,
+      summary: {
+        alerts,
+        changes: [
+          {
+            type: "role_update",
+            target_kind: "role",
+            target: "researcher",
+            fields: [{ key: "claude_tools", before, after }],
+          },
+        ],
+        permissions: [],
+        new_warnings: [],
+      },
+    });
+
+  test("付け直す案は、注意を変更の一覧より先に出し、表の「後」に注意の印を付ける", async () => {
+    const p = tools({ web_search: false }, {}, [ALERT]);
+    const api = base({ [`GET /org/proposals/${p.id}`]: ok(p) });
+    renderApp({ api, hash: `#/org/proposals/${p.id}` });
+    const c = await screen.findByRole("article", { name: `組織の提案 ${p.id}` });
+    const text = c.textContent ?? "";
+    expect(text.indexOf("外していた Web 検索を使えるようにします")).toBeGreaterThan(-1);
+    expect(text.indexOf("外していた Web 検索を使えるようにします")).toBeLessThan(
+      text.indexOf("役職を変える：役職 researcher"),
+    );
+    const row = within(c).getByRole("row", { name: /Claude Code の道具/ });
+    const after = within(row).getAllByRole("cell")[1];
+    expect(after?.textContent).toBe("すべて使える");
+    expect(after?.querySelector(".risk .icon-alert")).not.toBeNull();
+  });
+
+  test("拒否：外す向きの案には、注意も印も付けない", async () => {
+    const p = tools({}, { web_search: false });
+    const api = base({ [`GET /org/proposals/${p.id}`]: ok(p) });
+    renderApp({ api, hash: `#/org/proposals/${p.id}` });
+    const c = await screen.findByRole("article", { name: `組織の提案 ${p.id}` });
+    expect(c.textContent).not.toContain("先に確かめてください");
+    const row = within(c).getByRole("row", { name: /Claude Code の道具/ });
+    expect(within(row).getAllByRole("cell")[1]?.querySelector(".risk")).toBeNull();
+  });
+});
+
 describe("5.8 の11の6・5.15 の6・D-240：承認なしで効いた案のカード", () => {
   const A = autoOrgProposal();
   const withAuto = (extra: Record<string, FakeHandler> = {}, p = A) =>
@@ -324,6 +374,33 @@ describe("5.8 の11の6・5.15 の6・D-240：承認なしで効いた案のカ�
     expect(within(c).getByRole("button", { name: "元に戻す…" })).toBeTruthy();
     expect(within(c).queryByRole("button", { name: /承認する/ })).toBeNull();
     expect(within(c).queryByRole("button", { name: /却下する/ })).toBeNull();
+  });
+
+  test("同じ案を指す2回目からの発言の短い行も「効いた（承認なし）」（カード・組織の画面とそろえる）。オーナーが承認した案は「効いた」", async () => {
+    const owned = orgProposal({ id: id("o", 9), status: "applied", approval: "owner" });
+    const mention = (n: number, p: typeof A) =>
+      chatMessage(n, {
+        author: "system",
+        member_id: "ceo",
+        to: null,
+        body: `組織の提案 ${p.id} について`,
+        proposal_id: p.id,
+      });
+    const api = base({
+      [`GET /conversations/${V}/messages`]: ok({
+        messages: [mention(1, A), mention(2, A), mention(3, owned), mention(4, owned)],
+        turns: [],
+        proposals: [A, owned],
+      }),
+    });
+    renderApp({ api, hash: `#/chat/${V}` });
+    await screen.findByRole("article", { name: `組織の提案 ${A.id}` });
+    const short = (p: typeof A) =>
+      screen.getByRole("link", { name: `組織の提案 ${p.id}` }).closest("p")?.textContent ?? "";
+    await waitFor(() => expect(short(A)).toContain("効いた（承認なし）"));
+    // 拒否側：オーナーが承認した案には「承認なし」と出さない
+    expect(short(owned)).toContain("効いた");
+    expect(short(owned)).not.toContain("承認なし");
   });
 
   test("元に戻す：確かめの窓（はじめのフォーカスは「やめる」）に、案の ID・戻すファイル・戻らないものを書き、確定で POST /org/proposals/{id}/revert を送る（署名なし）", async () => {

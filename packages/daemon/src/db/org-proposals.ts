@@ -40,6 +40,11 @@ export interface AppliedOrgFile {
 }
 
 export interface NewOrgProposal {
+  /**
+   * 案の ID。書かなければ作る。承認なしの案は、書いたことの監査ログと同じトランザクションで案の行を作るので、
+   * 先に決めた ID を渡す（D-240 の10）
+   */
+  readonly id?: string;
   readonly taskId: string;
   readonly runId: string | null;
   readonly thread: string;
@@ -58,9 +63,12 @@ export function createOrgProposal(db: StateDb, input: NewOrgProposal): OrgPropos
   if (input.conversationId !== null && !isId(input.conversationId, "conversation")) {
     throw new TypeError("conversation_id の形が違います");
   }
+  if (input.id !== undefined && !isId(input.id, "proposal")) {
+    throw new TypeError("組織の提案の ID の形が違います");
+  }
   const now = db.now();
   const row: OrgProposalRow = {
-    id: newId("proposal", now.getTime()),
+    id: input.id ?? newId("proposal", now.getTime()),
     taskId: input.taskId,
     runId: input.runId,
     thread: input.thread,

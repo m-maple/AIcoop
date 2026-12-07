@@ -31,6 +31,7 @@ import {
   checkCronSchedule,
   checkOrgReason,
   checkOrgScope,
+  newId,
   nextCronRuns,
   type OrgActor,
   OrgYamlError,
@@ -780,46 +781,71 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
       const task = getTask(db, input.taskId);
       const turn = getConversationTurn(db, input.taskId);
       const ceo: AuditActor = `member:${input.memberId}`;
-      let row = createOrgProposal(db, {
-        taskId: input.taskId,
-        runId: input.runId,
-        thread: task?.thread ?? `org-${input.taskId}`,
-        conversationId: turn?.conversationId ?? null,
-        reason: input.reason as string,
-        changes: parsed.changes,
-        summary: prepared.summary,
-        approval: approval.ownerRequired ? "owner" : "none",
-        approvalReasons: approval.reasons,
-      });
-      appendAudit(db, {
-        actor: ceo,
-        kind: "org_proposal.state",
-        subject: row.id,
-        data: { from: null, to: "pending_owner", by: ceo, approval: row.approval },
-      });
+      /** 案の行を作り、CEO が出したことを監査ログに残す（呼ぶ側のトランザクションの中で） */
+      const create = (id?: string): OrgProposalRow => {
+        const created = createOrgProposal(db, {
+          ...(id !== undefined && { id }),
+          taskId: input.taskId,
+          runId: input.runId,
+          thread: task?.thread ?? `org-${input.taskId}`,
+          conversationId: turn?.conversationId ?? null,
+          reason: input.reason as string,
+          changes: parsed.changes,
+          summary: prepared.summary,
+          approval: approval.ownerRequired ? "owner" : "none",
+          approvalReasons: approval.reasons,
+        });
+        appendAudit(db, {
+          actor: ceo,
+          kind: "org_proposal.state",
+          subject: created.id,
+          data: { from: null, to: "pending_owner", by: ceo, approval: created.approval },
+        });
+        return created;
+      };
+      let row: OrgProposalRow;
       if (!approval.ownerRequired) {
-        // D-237 の1：承認と同じ道で、その場で書いて読み直し、後始末をする。書いたことと applied・後始末は
-        // 一緒に残し、残せなければ書いたファイルを元に戻す（承認なしで書いた案を pending_owner に残さない。D-240 の10）
-        const applied = writeAndReload(prepared, row.id, ceo, (files) => {
-          if (!decide(row, "applied", ceo, { appliedFiles: files })) {
-            throw new Error(`組織の提案 ${row.id} は、もう決まっていました`);
+        // D-237 の1：承認と同じ道で、その場で書いて読み直し、後始末をする。D-240 の10：承認なしの案が
+        // pending_owner のまま残らないよう、案の行は、書いたことの監査ログと applied・後始末と同じトランザクション
+        // で作る（残せなければ書いたファイルを元に戻す）。書けなければ、案の行と stale を同じトランザクションで
+        // 残す。それも残せなければ、案は何も残さず、例外で CEO に断る
+        const id = newId("proposal", db.now().getTime());
+        const applied = writeAndReload(prepared, id, ceo, (files) => {
+          const created = create(id);
+          if (!decide(created, "applied", ceo, { appliedFiles: files })) {
+            throw new Error(`組織の提案 ${id} は、もう決まっていました`);
           }
           settleMembers(parsed.changes, ceo);
         });
         if (applied === undefined) {
-          decide(row, "stale", "system");
+          try {
+            writeTransaction(db, () => {
+              if (!decide(create(id), "stale", "system")) {
+                throw new Error(`組織の提案 ${id} を stale にできませんでした`);
+              }
+            });
+          } catch (error) {
+            logger.error(
+              { err: error, proposal: id, task: input.taskId },
+              "CEO の組織の提案を書けず、stale も残せなかったので、案を残していません（何も書いていません）",
+            );
+            throw error;
+          }
           logger.info(
-            { proposal: row.id, task: input.taskId },
+            { proposal: id, task: input.taskId },
             "CEO の組織の提案を承認なしで効かせようとしましたが、書けなかったので何も書いていません（stale）",
           );
         } else {
           logger.info(
-            { proposal: row.id, task: input.taskId, changes: parsed.changes.length },
+            { proposal: id, task: input.taskId, changes: parsed.changes.length },
             "CEO の組織の提案は部署の上限の中なので、承認なしで書いて読み直しました",
           );
         }
-        row = getOrgProposal(db, row.id) ?? row;
+        const saved = getOrgProposal(db, id);
+        if (saved === undefined) throw new Error(`組織の提案 ${id} を読めませんでした`);
+        row = saved;
       } else {
+        row = writeTransaction(db, () => create());
         logger.info(
           { proposal: row.id, task: input.taskId, changes: parsed.changes.length },
           "CEO が組織の提案を出しました（オーナーの承認を待っています）",

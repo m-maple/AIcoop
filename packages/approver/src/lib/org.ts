@@ -237,9 +237,22 @@ export function claudeToolsLabels(groups: readonly ClaudeToolGroup[]): string {
   return groups.map((g) => CLAUDE_TOOL_LABELS[g]).join("・");
 }
 
-/** 守りを弱める向きの項目の変化（「必ず部長を通す」をやめる。D-184）。表で注意の印を付ける（D-200） */
+/** `claude_tools` の値で Web 検索を外しているか（読めない値は外していないとみなさない） */
+function webSearchOff(value: unknown): boolean | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  return (value as { web_search?: unknown }).web_search === false;
+}
+
+/**
+ * 守りを弱める向きの項目の変化（「必ず部長を通す」をやめる。D-184。外していた Web 検索を付け直す。D-251）。
+ * 表で注意の印を付ける（D-200）
+ */
 export function weakensField(f: OrgFieldDelta): boolean {
-  return f.key === "require_review" && f.before === true && f.after === false;
+  if (f.key === "require_review") return f.before === true && f.after === false;
+  if (f.key === "claude_tools") {
+    return webSearchOff(f.before) === true && webSearchOff(f.after) === false;
+  }
+  return false;
 }
 
 function isPermissionItem(v: unknown): v is OrgPermissionItem {

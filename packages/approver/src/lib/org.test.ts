@@ -21,6 +21,7 @@ import {
   splitGlobs,
   toggleClaudeTool,
   valueText,
+  weakensField,
 } from "./org.ts";
 
 const NOW = Date.parse("2026-12-01T00:00:00.000Z");
@@ -313,6 +314,41 @@ describe("D-243・D-244 の4：役職 ceo の claude_tools の前後の書き方
 
   test("拒否：CEO でも、知らないまとまり・真偽値でない値は書いたまま見せる", () => {
     expect(fieldValueText("claude_tools", { nope: false }, { ceo: true })).toContain("nope");
+  });
+});
+
+describe("D-184・D-251：守りを弱める向きの項目の変化（表の注意の印）", () => {
+  test("「必ず部長を通す」をやめる向きと、外していた Web 検索を付け直す向きに印を付ける", () => {
+    expect(weakensField({ key: "require_review", before: true, after: false })).toBe(true);
+    expect(
+      weakensField({ key: "claude_tools", before: { web_search: false, bash: false }, after: {} }),
+    ).toBe(true);
+    expect(
+      weakensField({
+        key: "claude_tools",
+        before: { web_search: false },
+        after: { bash: false },
+      }),
+    ).toBe(true);
+  });
+
+  test.each<[string, unknown, unknown]>([
+    ["Web 検索を外す向き", {}, { web_search: false }],
+    [
+      "Web 検索は外したまま、ほかを付け直す",
+      { web_search: false, bash: false },
+      { web_search: false },
+    ],
+    ["作る役職（前がない）", null, {}],
+    ["消す役職（後がない）", { web_search: false }, null],
+    ["読めない前（配列）", ["web_search"], {}],
+  ])("拒否：%s には印を付けない", (_label, before, after) => {
+    expect(weakensField({ key: "claude_tools", before, after })).toBe(false);
+  });
+
+  test("拒否：ほかの項目（Web 検索の名前に似たキーを含む）には印を付けない", () => {
+    expect(weakensField({ key: "require_review", before: false, after: true })).toBe(false);
+    expect(weakensField({ key: "tools", before: { web_search: false }, after: {} })).toBe(false);
   });
 });
 

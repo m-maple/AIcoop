@@ -1437,3 +1437,89 @@ describe("D-244：役職の claude_tools（オーナーのフォーム・CEO の
     expect(codes("ceo")).not.toContain("W-004");
   });
 });
+
+describe("D-251：役職の Web 検索を付け直す変更は、要約の ⚠ に出す（D-184 と同じ形）", () => {
+  const alert = (role: string) =>
+    `⚠ 役職「${role}」で、外していた Web 検索を使えるようにします。検索の言葉は、資格プロキシの判定と監査ログを通らずに外へ出ます`;
+  /** implementer は Web 検索とコマンドを外し、ceo は Web 検索を外した roles.yaml */
+  const OFF = {
+    ...TEXTS,
+    "roles.yaml": (TEXTS["roles.yaml"] ?? "")
+      .replace(
+        '    name: "実装担当"\n',
+        '    name: "実装担当"\n    claude_tools: { web_search: false, bash: false }\n',
+      )
+      .replace(
+        '  ceo:\n    name: "CEO"\n',
+        '  ceo:\n    name: "CEO"\n    claude_tools: { web_search: false }\n',
+      ),
+  };
+
+  it("外していた Web 検索を付け直す（{} に戻す）と、alerts に ⚠ で出す", () => {
+    const { summary } = summaryOf(
+      [{ type: "role_update", role: "implementer", claude_tools: {} }],
+      OFF,
+    );
+    expect(summary.changes[0]?.fields).toContainEqual({
+      key: "claude_tools",
+      before: { web_search: false, bash: false },
+      after: {},
+    });
+    expect(summary.alerts).toEqual([alert("implementer")]);
+  });
+
+  it("web_search: true と書いて付け直しても ⚠（ほかのまとまりは外したまま）", () => {
+    const { summary } = summaryOf(
+      [
+        {
+          type: "role_update",
+          role: "implementer",
+          claude_tools: { web_search: true, bash: false },
+        },
+      ],
+      OFF,
+    );
+    expect(summary.alerts).toEqual([alert("implementer")]);
+  });
+
+  it("役職 ceo の Web 検索を付け直す（オーナーのフォーム）も、同じ文で ⚠", () => {
+    const { summary } = summaryOf([{ type: "role_update", role: "ceo", claude_tools: {} }], OFF);
+    expect(summary.alerts).toEqual([alert("ceo")]);
+  });
+
+  it.each<[string, OrgChange, typeof TEXTS]>([
+    [
+      "外す向き（使える → false）",
+      { type: "role_update", role: "implementer", claude_tools: { web_search: false } },
+      TEXTS,
+    ],
+    [
+      "Web 検索は外したまま、ほかのまとまり（コマンド）だけを付け直す",
+      { type: "role_update", role: "implementer", claude_tools: { web_search: false } },
+      OFF,
+    ],
+    [
+      "claude_tools を書かない変更（名前だけ）",
+      { type: "role_update", role: "implementer", name: "実装担当2" },
+      OFF,
+    ],
+    [
+      "作る役職（claude_tools を書かない）",
+      { type: "role_create", role: "researcher", name: "調査担当", instructions: "調べる" },
+      TEXTS,
+    ],
+    [
+      "作る役職（web_search: true と書く）",
+      {
+        type: "role_create",
+        role: "researcher",
+        name: "調査担当",
+        claude_tools: { web_search: true },
+        instructions: "調べる",
+      },
+      TEXTS,
+    ],
+  ])("%s は ⚠ にしない", (_label, change, start) => {
+    expect(summaryOf([change], start).summary.alerts).toEqual([]);
+  });
+});

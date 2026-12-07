@@ -25,8 +25,16 @@ import { withLaterPhaseMembers } from "../testing/company.ts";
 import { startTestDaemon, type TestDaemon } from "../testing/daemon.ts";
 import { FakeBoxDriver, type FakeClaude, fakeEvents } from "../testing/fake-box.ts";
 
-/** D-237 の1・D-240 の10：書くところと、案の状態を変えるところを、1回だけ失敗させる */
-const fault = vi.hoisted(() => ({ write: false, decide: false }));
+/**
+ * D-237 の1・D-240 の9・10：書くところ・案の状態を変えるところを1回だけ失敗させる。`unreadable` は、
+ * そのパスを `after` 回読んだあとから、読めないファイル（UTF-8 でない）として扱う
+ */
+const fault = vi.hoisted(() => ({
+  write: false,
+  decide: false,
+  stale: false,
+  unreadable: null as { path: string; after: number } | null,
+}));
 vi.mock("../settings/files.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../settings/files.ts")>();
   return {
@@ -38,6 +46,16 @@ vi.mock("../settings/files.ts", async (importOriginal) => {
       }
       return actual.writeConfigFiles(...args);
     },
+    readConfigFile: (...args: Parameters<typeof actual.readConfigFile>) => {
+      const u = fault.unreadable;
+      if (u !== null && args[1] === u.path) {
+        if (u.after <= 0) {
+          throw new actual.ConfigFileError("not_text", "テスト：UTF-8 でない");
+        }
+        u.after -= 1;
+      }
+      return actual.readConfigFile(...args);
+    },
   };
 });
 vi.mock("../db/org-proposals.ts", async (importOriginal) => {
@@ -48,6 +66,10 @@ vi.mock("../db/org-proposals.ts", async (importOriginal) => {
       if (fault.decide && args[2] === "applied") {
         fault.decide = false;
         throw new Error("テスト：案の状態を変えられない");
+      }
+      if (fault.stale && args[2] === "stale") {
+        fault.stale = false;
+        throw new Error("テスト：stale にできない");
       }
       return actual.decideOrgProposal(...args);
     },
@@ -198,6 +220,8 @@ beforeEach(() => {
   ceoBehavior = undefined;
   fault.write = false;
   fault.decide = false;
+  fault.stale = false;
+  fault.unreadable = null;
 });
 
 /** オーナーが手で設定のファイルを書き換えて読み直す。戻す関数を返す */
@@ -800,6 +824,51 @@ describe("D-240 の9：大きすぎる案・読めないファイル（拒否側
     }
   }, 60_000);
 
+  it("案を作るとき、書くことになる今のファイルが読めない（UTF-8 でない）なら invalid_input で、何も書かず、何も残さない", async () => {
+    const path = "prompts/members/sales-unread.md";
+    const absolute = join(t.company.home, path);
+    const bytes = Buffer.from([0xff, 0xfe, 0x00, 0x41, 0x0a]);
+    writeFileSync(absolute, bytes);
+    try {
+      const before = snapshot();
+      const listBefore = (await owner.get("/org/proposals")).json.proposals.length;
+      const { result } = await propose("採用する（読めない指示書の場所）", [
+        {
+          type: "hire",
+          member: "sales-unread",
+          name: "読めない場所のAI",
+          group: "sales",
+          role: "researcher",
+          instructions: "指示書\n",
+        },
+      ]);
+      expect(result, JSON.stringify(result)).toMatchObject({ error: "invalid_input" });
+      expect(JSON.stringify(result)).toContain(`${path} を読めないので`);
+      // 読めないファイルを「ない」と取り違えて上書きしない
+      expect(readFileSync(absolute).equals(bytes)).toBe(true);
+      expect(snapshot()).toEqual(before);
+      expect((await owner.get("/org/proposals")).json.proposals.length).toBe(listBefore);
+    } finally {
+      rmSync(absolute, { force: true });
+    }
+  }, 60_000);
+
+  it("書く直前の確かめで、今のファイルが読めなくなっていたら、何も書かずに stale（system が決めた）", async () => {
+    const before = snapshot();
+    // 案を作るとき（1回目）は読め、書く直前の確かめ（2回目）で読めない
+    fault.unreadable = { path: "members.yaml", after: 1 };
+    const { result } = await propose("名前を変える（書く直前に読めない）", [
+      { type: "update", member: "sales-researcher", name: "調査AI（読めない）" },
+    ]);
+    fault.unreadable = null;
+    expect(result, JSON.stringify(result)).toMatchObject({ status: "stale", approval: "none" });
+    expect(snapshot()).toEqual(before);
+    const shown = await owner.get(`/org/proposals/${result.proposal_id}`);
+    expect(shown.json).toMatchObject({ status: "stale", decided_by: "system" });
+    const audit = await auditOf(result.proposal_id);
+    expect(audit.some((e) => e.kind === "config.change")).toBe(false);
+  }, 60_000);
+
   it("案が消したファイルの場所に、読めないファイル（UTF-8 でない）が置かれていたら、戻すと 409 で、そのファイルを書き換えない", async () => {
     const hired = await propose("採用する（読めないファイル）", [
       {
@@ -916,6 +985,30 @@ describe("D-237 の1・D-240 の10：書けない・案の状態を変えられ�
     // 書いたことの監査ログは、取り消した状態の変更と一緒に残さない
     const audit = await auditOf(result.proposal_id);
     expect(audit.some((e) => e.kind === "config.change")).toBe(false);
+  }, 60_000);
+
+  it("書けなかったあと stale にもできなければ、案を残さない（pending_owner・approval: none の案を残さない）。CEO には断りを返す", async () => {
+    const before = snapshot();
+    const listBefore = (await owner.get("/org/proposals")).json.proposals.length;
+    fault.write = true;
+    fault.stale = true;
+    const { result } = await propose("名前を変える（書けず、stale にもできない）", [
+      { type: "update", member: "sales-researcher", name: "調査AI（残らない）" },
+    ]);
+    expect(fault.write).toBe(false);
+    expect(fault.stale).toBe(false);
+    expect(result, JSON.stringify(result)).toHaveProperty("error");
+    expect(snapshot()).toEqual(before);
+    const all = (await owner.get("/org/proposals")).json.proposals as Array<{
+      status: string;
+      approval: string;
+    }>;
+    expect(all.some((p) => p.status === "pending_owner" && p.approval === "none")).toBe(false);
+    expect(all.length).toBe(listBefore);
+    // あなたの判断待ちにも入らない
+    expect((await owner.get("/org")).json.pending_proposals).toBe(
+      all.filter((p) => p.status === "pending_owner").length,
+    );
   }, 60_000);
 });
 
