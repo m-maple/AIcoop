@@ -5,7 +5,8 @@
  * claude -p "<タスク本文>" --output-format stream-json --verbose --model <model> --max-turns <n> \
  *   --mcp-config ~/.aicoop/runtime/<run_id>/etc/mcp.json --strict-mcp-config \
  *   --settings ~/.aicoop/runtime/<run_id>/etc/settings.json \
- *   [--disallowedTools <役職の claude_tools で外した道具…>] --dangerously-skip-permissions [--resume <session_id>]
+ *   [--disallowedTools <役職の claude_tools で外した道具…>] --dangerously-skip-permissions \
+ *   [--resume <session_id> [--fork-session]]
  * ```
  *
  * - srt はホストで動くので、ホストの管理設定は書き換えない。vm の箱の管理設定と同じ内容を `--settings` で渡す（5.3.8 の1）。

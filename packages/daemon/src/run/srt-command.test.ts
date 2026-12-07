@@ -30,6 +30,33 @@ describe("5.4.2：srt の箱の起動のしかた", () => {
     ]);
   });
 
+  it("5.4.5 の7・D-248：分けるときは --resume <元> --fork-session。拒否：--resume のない --fork-session", () => {
+    expect(srtClaudeArgv({ ...input, resume: "abc-123", forkSession: true }).slice(-3)).toEqual([
+      "--resume",
+      "abc-123",
+      "--fork-session",
+    ]);
+    expect(srtClaudeArgv({ ...input, resume: "abc-123" })).not.toContain("--fork-session");
+    expect(() => srtClaudeArgv({ ...input, resume: null, forkSession: true })).toThrow(/fork/);
+  });
+
+  it("D-241・D-248：役職で外した道具と --fork-session を一緒に渡すと、--disallowedTools <道具…> と --resume <元> --fork-session の両方が残る", () => {
+    const argv = srtClaudeArgv({
+      ...input,
+      resume: "abc-123",
+      forkSession: true,
+      disallowedTools: ["WebSearch", "WebFetch"],
+    });
+    const i = argv.indexOf("--disallowedTools");
+    expect(argv.slice(i, i + 4)).toEqual([
+      "--disallowedTools",
+      "WebSearch",
+      "WebFetch",
+      "--dangerously-skip-permissions",
+    ]);
+    expect(argv.slice(-3)).toEqual(["--resume", "abc-123", "--fork-session"]);
+  });
+
   it("D-241：役職の claude_tools で外した道具を --disallowedTools に並べる", () => {
     const argv = srtClaudeArgv({ ...input, disallowedTools: ["WebSearch", "WebFetch"] });
     const i = argv.indexOf("--disallowedTools");

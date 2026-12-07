@@ -13,9 +13,41 @@ import {
   filterMentions,
   insertMention,
   mentionAt,
+  newChatTitle,
   RETRY_DELAYS_MS,
   retryDelay,
 } from "./chat.ts";
+
+describe("5.8 の11の12・D-247 の2：新しいチャットの題（最初の発言の1行目）", () => {
+  test("前後の空白を除いた1行目を題にする", () => {
+    expect(newChatTitle("  README の誤字を直してください\n場所は2行目です")).toBe(
+      "README の誤字を直してください",
+    );
+    expect(newChatTitle("\n\n見積もりを作って\r\nください")).toBe("見積もりを作って");
+    expect(newChatTitle("ひとこと")).toBe("ひとこと");
+  });
+
+  test("60文字を超えたら59文字と「…」。文字は書記素でなくコードポイントで数える（制御サーバーと同じ）", () => {
+    const long = "あ".repeat(70);
+    const title = newChatTitle(long);
+    expect(Array.from(title ?? "")).toHaveLength(60);
+    expect(title).toBe(`${"あ".repeat(59)}…`);
+    expect(newChatTitle("い".repeat(60))).toBe("い".repeat(60));
+    expect(newChatTitle(`${"😀".repeat(61)}`)).toBe(`${"😀".repeat(59)}…`);
+  });
+
+  test("拒否：制御文字・見えない書式文字・向きを変える文字は題に入れない。タブは空白にする。残りが空なら題を付けない", () => {
+    expect(newChatTitle("a\u0007b​c‮d⁦e\tf")).toBe("abcde f");
+    expect(newChatTitle("​​")).toBeNull();
+    expect(newChatTitle("   ")).toBeNull();
+    expect(newChatTitle("")).toBeNull();
+    // 1行目は、行を分ける文字（U+2028・U+2029）でも区切る
+    expect(newChatTitle("一行目 二行目")).toBe("一行目");
+    const title = newChatTitle("x\u0000y\u009fz") ?? "";
+    expect(title).toBe("xyz");
+    expect(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(title)).toBe(false);
+  });
+});
 
 const V = "v_01JQ0000000000000000000001";
 const msg = (n: number, over: Partial<ConversationMessageView> = {}): ConversationMessageView => ({

@@ -83,6 +83,54 @@ describe("5.4.2：claude -p の起動のしかた（vm の箱）", () => {
     expect(argv.slice(-2)).toEqual(["--resume", "0b1c2d3e-aaaa-bbbb-cccc-1234567890ab"]);
   });
 
+  it("5.4.5 の7・D-248：仕事のセッションから分けるときは --resume <元> --fork-session を付ける", () => {
+    const argv = claudeArgv({
+      prompt: "p",
+      model: "opus",
+      maxTurns: 5,
+      resume: "0b1c2d3e-aaaa-bbbb-cccc-1234567890ab",
+      forkSession: true,
+    });
+    expect(argv.slice(-3)).toEqual([
+      "--resume",
+      "0b1c2d3e-aaaa-bbbb-cccc-1234567890ab",
+      "--fork-session",
+    ]);
+    // 分けないときは付けない
+    expect(
+      claudeArgv({ prompt: "p", model: "opus", maxTurns: 5, resume: "abc", forkSession: false }),
+    ).not.toContain("--fork-session");
+  });
+
+  it("D-241・D-248：役職で外した道具と --fork-session を一緒に渡すと、--disallowedTools <道具…> と --resume <元> --fork-session の両方が残る", () => {
+    const argv = claudeArgv({
+      prompt: "p",
+      model: "opus",
+      maxTurns: 5,
+      resume: "0b1c2d3e-aaaa-bbbb-cccc-1234567890ab",
+      forkSession: true,
+      disallowedTools: ["WebSearch", "Bash"],
+    });
+    const i = argv.indexOf("--disallowedTools");
+    expect(argv.slice(i, i + 4)).toEqual([
+      "--disallowedTools",
+      "WebSearch",
+      "Bash",
+      "--dangerously-skip-permissions",
+    ]);
+    expect(argv.slice(-3)).toEqual([
+      "--resume",
+      "0b1c2d3e-aaaa-bbbb-cccc-1234567890ab",
+      "--fork-session",
+    ]);
+  });
+
+  it("拒否（D-248）：--resume のない --fork-session は作らない", () => {
+    expect(() =>
+      claudeArgv({ prompt: "p", model: "opus", maxTurns: 5, resume: null, forkSession: true }),
+    ).toThrow(/fork/);
+  });
+
   it("D-218 の4：役職のプラグインは --plugin-dir で1つずつ渡す（ないときは付けない）", () => {
     const argv = claudeArgv({
       prompt: "p",

@@ -178,6 +178,13 @@ const DESIGN_TABLES: Record<string, string[]> = {
     // 版9（D-123・D-124）
     "seen_message_id",
     "wake_paused_at",
+    // 版14（D-248：仕事のセッションから分けた会話の元）
+    "source_thread",
+    "source_task_id",
+    "source_session_id",
+    "source_forked_at",
+    "source_group_id",
+    "source_role_id",
   ],
   conversation_messages: [
     "id",
@@ -393,6 +400,42 @@ describe("7.1・11.4：openStateDb", () => {
         applied_files: null,
         reverted_at: null,
         reverted_by: null,
+      },
+    ]);
+    db.close();
+  });
+
+  it("7.2・D-248 の版14：版13 の state.db を開くと、前からある会話は分けていない会話（元の列がどれも NULL）になる", () => {
+    const path = join(dir.path, "state.db");
+    const raw = new Database(path);
+    for (const sql of MIGRATIONS.slice(0, 13)) raw.exec(sql);
+    raw.pragma("user_version = 13");
+    raw
+      .prepare(
+        `INSERT INTO conversations (id, kind, member_id, group_id, title, created_at, last_message_at)
+         VALUES ('c_1', 'direct', 'm_1', NULL, '会話', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')`,
+      )
+      .run();
+    raw.close();
+
+    const db = openStateDb(path);
+    expect(db.sqlite.pragma("user_version", { simple: true })).toBe(STATE_DB_VERSION);
+    expect(STATE_DB_VERSION).toBe(14);
+    expect(
+      db.sqlite
+        .prepare(
+          "SELECT id, source_thread, source_task_id, source_session_id, source_forked_at, source_group_id, source_role_id FROM conversations",
+        )
+        .all(),
+    ).toEqual([
+      {
+        id: "c_1",
+        source_thread: null,
+        source_task_id: null,
+        source_session_id: null,
+        source_forked_at: null,
+        source_group_id: null,
+        source_role_id: null,
       },
     ]);
     db.close();

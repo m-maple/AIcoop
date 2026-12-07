@@ -11,6 +11,14 @@ import { MAX_CONFIG_FILE_BYTES } from "@aicoop/shared/api";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseDocument, parse as parseYaml } from "yaml";
+import {
+  createConversation,
+  getConversation,
+  markConversationForked,
+} from "../db/conversations.ts";
+import { openStateDb } from "../db/open.ts";
+import { getSession, saveSession } from "../db/sessions.ts";
+import { aicoopPaths } from "../paths.ts";
 import { createStartRun } from "../run/execute.ts";
 import { type Browser, browser } from "../testing/browser.ts";
 import { withLaterPhaseMembers } from "../testing/company.ts";
@@ -616,6 +624,101 @@ describe("5.15 の6・D-238：承認なしで効いた案を元に戻す", () =>
     // もう一度は戻せない（409）
     const again = await owner.post(`/org/proposals/${result.proposal_id}/revert`);
     expect(again.status).toBe(409);
+  }, 60_000);
+
+  it("D-237・D-248 の8：承認なしで効いた案で役職が変わる社員は、sessions の行が消え、まだ分けていない会話の元のセッション ID が外れる（分けた会話は残る）", async () => {
+    const db = openStateDb(aicoopPaths(t.company.home).stateDb);
+    try {
+      // いまの役職で、仕事のセッションから会話を分けた（まだ最初のターンの前）
+      const role = parseYaml(read("members.yaml")).members["sales-mailer"].role as string;
+      const SID = "0b1c2d3e-0000-4000-8000-000000000044";
+      saveSession(db, { memberId: "sales-mailer", thread: "mail-9", sessionId: SID });
+      const source = {
+        thread: "mail-9",
+        taskId: null,
+        sessionId: SID,
+        groupId: "sales",
+        roleId: role,
+      };
+      const pending = createConversation(db, {
+        kind: "direct",
+        memberId: "sales-mailer",
+        title: "mail-9の続き",
+        source,
+      });
+      const done = createConversation(db, {
+        kind: "direct",
+        memberId: "sales-mailer",
+        title: "mail-9の続き",
+        source,
+      });
+      markConversationForked(db, done.id, SID);
+
+      const { result } = await propose("役職を変える（承認なし）", [
+        { type: "update", member: "sales-mailer", role: "researcher" },
+      ]);
+      expect(result.status, JSON.stringify(result)).toBe("applied");
+      expect(result.approval).toBe("none");
+      expect(getSession(db, "sales-mailer", "mail-9")).toBeUndefined();
+      expect(getConversation(db, pending.id)).toMatchObject({
+        sourceThread: "mail-9",
+        sourceSessionId: null,
+      });
+      expect(getConversation(db, done.id)?.sourceSessionId).toBe(SID);
+
+      // ほかのテストのために元に戻す
+      const res = await owner.post(`/org/proposals/${result.proposal_id}/revert`);
+      expect(res.status, res.text).toBe(200);
+      expect(parseYaml(read("members.yaml")).members["sales-mailer"].role).toBe(role);
+    } finally {
+      db.close();
+    }
+  }, 60_000);
+
+  it("D-238 の3・D-248 の8：戻して役職が変わる社員は、sessions の行が消え、まだ分けていない会話の元のセッション ID が外れる（分けた会話は残る）", async () => {
+    const { result } = await propose("役職を変える（あとで戻す）", [
+      { type: "update", member: "sales-mailer", role: "researcher" },
+    ]);
+    expect(result.status, JSON.stringify(result)).toBe("applied");
+    expect(parseYaml(read("members.yaml")).members["sales-mailer"].role).toBe("researcher");
+    const db = openStateDb(aicoopPaths(t.company.home).stateDb);
+    try {
+      // 効いたあとの役職で、仕事のセッションから会話を分けた（まだ最初のターンの前）
+      const SID = "0b1c2d3e-0000-4000-8000-000000000043";
+      saveSession(db, { memberId: "sales-mailer", thread: "mail-8", sessionId: SID });
+      const source = {
+        thread: "mail-8",
+        taskId: null,
+        sessionId: SID,
+        groupId: "sales",
+        roleId: "researcher",
+      };
+      const pending = createConversation(db, {
+        kind: "direct",
+        memberId: "sales-mailer",
+        title: "mail-8の続き",
+        source,
+      });
+      const done = createConversation(db, {
+        kind: "direct",
+        memberId: "sales-mailer",
+        title: "mail-8の続き",
+        source,
+      });
+      markConversationForked(db, done.id, SID);
+
+      const res = await owner.post(`/org/proposals/${result.proposal_id}/revert`);
+      expect(res.status, res.text).toBe(200);
+      expect(parseYaml(read("members.yaml")).members["sales-mailer"].role).not.toBe("researcher");
+      expect(getSession(db, "sales-mailer", "mail-8")).toBeUndefined();
+      expect(getConversation(db, pending.id)).toMatchObject({
+        sourceThread: "mail-8",
+        sourceSessionId: null,
+      });
+      expect(getConversation(db, done.id)?.sourceSessionId).toBe(SID);
+    } finally {
+      db.close();
+    }
   }, 60_000);
 
   it("拒否：あいだにファイルが変わっていたら、何も書かずに 409（あいだに設定が変わったので戻せません）", async () => {

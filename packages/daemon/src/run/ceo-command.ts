@@ -6,7 +6,7 @@
  *   --mcp-config ~/.aicoop/runtime/<run_id>/etc/mcp.json --strict-mcp-config \
  *   --settings ~/.aicoop/runtime/<run_id>/etc/ceo-settings.json \
  *   --tools "WebSearch"|"" --allowedTools "mcp__aicoop__*" [WebSearch] \
- *   --disallowedTools <禁止する道具...> [--resume <session_id>]
+ *   --disallowedTools <禁止する道具...> [--resume <session_id> [--fork-session]]
  * ```
  *
  * CEO はホストで動くので、ファイルを読む・コマンドを動かす道具を持つと `secrets.json` を読めてしまう（5.11 の2）。
@@ -27,7 +27,7 @@ import {
   ceoAllowedClaudeTools,
   ceoDeniedClaudeTools,
 } from "@aicoop/shared";
-import { isSafeSessionId } from "./claude-command.ts";
+import { checkResume, resumeArgs } from "./claude-command.ts";
 import { GATEWAY_SERVER_NAME } from "./managed-settings.ts";
 
 /**
@@ -50,6 +50,8 @@ export interface CeoCommandInput {
   readonly maxTurns: number;
   /** 続きから始めるセッションID。なければ null */
   readonly resume: string | null;
+  /** `resume` の続きを新しいセッション ID で始める（`--fork-session`。5.4.5 の7、D-248） */
+  readonly forkSession?: boolean;
   /** `runtime/<run_id>/etc/mcp.json` のホストのパス */
   readonly mcpConfigPath: string;
   /** `runtime/<run_id>/etc/ceo-settings.json` のホストのパス */
@@ -65,9 +67,7 @@ export function ceoClaudeArgv(input: CeoCommandInput): string[] {
   if (!Number.isInteger(input.maxTurns) || input.maxTurns < 1) {
     throw new RangeError("max_turns は1以上の整数にしてください");
   }
-  if (input.resume !== null && !isSafeSessionId(input.resume)) {
-    throw new TypeError("セッションIDの形が不正です");
-  }
+  checkResume(input.resume, input.forkSession);
   for (const path of [input.mcpConfigPath, input.settingsPath]) {
     if (path === "" || path.startsWith("-")) throw new TypeError("設定のパスが不正です");
   }
@@ -96,7 +96,7 @@ export function ceoClaudeArgv(input: CeoCommandInput): string[] {
     ...ceoAllowedClaudeTools(input.claudeTools),
     "--disallowedTools",
     ...ceoDeniedClaudeTools(input.claudeTools),
-    ...(input.resume === null ? [] : ["--resume", input.resume]),
+    ...resumeArgs(input.resume, input.forkSession),
   ];
 }
 

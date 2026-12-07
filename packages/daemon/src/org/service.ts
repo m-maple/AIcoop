@@ -62,7 +62,7 @@ import { isRecord } from "../approvals/context.ts";
 import { ApprovalFailure, invalidInput } from "../approvals/errors.ts";
 import type { ApprovalTarget } from "../approvals/types.ts";
 import { appendAudit } from "../db/audit.ts";
-import { getConversationTurn } from "../db/conversations.ts";
+import { getConversationTurn, releasePendingForkSources } from "../db/conversations.ts";
 import { activeGrantsFor, listGrants, transitionGrant } from "../db/grants.ts";
 import { listHolds, transitionHold } from "../db/holds.ts";
 import { type StateDb, writeTransaction } from "../db/open.ts";
@@ -405,6 +405,9 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
         });
       }
       db.orm.delete(sessions).where(eq(sessions.memberId, memberId)).run();
+      // D-248 の8：まだ分けていない、仕事のセッションから分けた会話の元を外す（前の部署・役職の会話を
+      // 持ち込まない。D-65）。分けた会話は、会話のスレッドの行が消えても元からは分け直さない（D-248 の2）
+      releasePendingForkSources(db, memberId);
     }
   };
 

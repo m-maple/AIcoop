@@ -21,6 +21,7 @@ function conversation(over: Partial<ConversationView> = {}): ConversationView {
     last_message_id: null,
     unread: false,
     orphaned: false,
+    source: null,
     ...over,
   };
 }

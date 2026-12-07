@@ -127,6 +127,30 @@ describe("5.11 の2：CEO の Claude Code の起動のしかた", () => {
     expect(argv.slice(-2)).toEqual(["--resume", "sess-1"]);
   });
 
+  it('D-243・D-248：web_search: false と --fork-session を一緒に渡すと、--tools ""・--disallowedTools WebSearch と --resume <元> --fork-session の両方が残る', () => {
+    const argv = ceoClaudeArgv({
+      ...input,
+      claudeTools: { web_search: false },
+      resume: "sess-1",
+      forkSession: true,
+    });
+    expect(argv[argv.indexOf("--tools") + 1]).toBe("");
+    expect(argv.filter((a) => a === "--tools")).toHaveLength(1);
+    // --disallowedTools の並びは --resume の手前で終わり、セッション ID を道具の名前として読ませない
+    expect(disallowed(argv)).toEqual(expect.arrayContaining([...ALWAYS_DENIED, "WebSearch"]));
+    expect(disallowed(argv)).not.toContain("sess-1");
+    expect(allowed(argv)).toEqual(["mcp__aicoop__*"]);
+    expect(argv.slice(-3)).toEqual(["--resume", "sess-1", "--fork-session"]);
+  });
+
+  it("5.4.5 の7・D-248：CEO も、分けるときは --resume <元> --fork-session。拒否：--resume のない --fork-session", () => {
+    const argv = ceoClaudeArgv({ ...input, resume: "sess-1", forkSession: true });
+    expect(argv.slice(-3)).toEqual(["--resume", "sess-1", "--fork-session"]);
+    expect(argv.some((a) => a.includes("dangerously"))).toBe(false);
+    expect(ceoClaudeArgv({ ...input, resume: "sess-1" })).not.toContain("--fork-session");
+    expect(() => ceoClaudeArgv({ ...input, resume: null, forkSession: true })).toThrow(/fork/);
+  });
+
   it("拒否：オプションに見えるモデル名・セッションID・設定のパスは渡さない", () => {
     expect(() => ceoClaudeArgv({ ...input, model: "--dangerously-skip-permissions" })).toThrow();
     expect(() => ceoClaudeArgv({ ...input, resume: "--dangerously-skip-permissions" })).toThrow();

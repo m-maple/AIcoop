@@ -11,7 +11,9 @@
  * - 開発部の部屋は、はじめから未読にしておく（サイドバーの印。D-124）
  * - 「必ず部長を通す」（D-182〜D-184）の見本：組織図の調査部（部長がいないのにオン）と、CEO の案2つ
  *   （会話の中の「開発部：オフ → オン」と、組織の画面だけの「調査部：オン → オフ」の ⚠）
- * - `?mock&phone` はスマホ（中継）の真似：取りに行き（`/updates`。D-158）で流し、SSE・消すは 404、
+ * - 社員のセッション（5.8 の11の12・D-246〜D-250）：実装AI・レビューAI の仕事のセッション（1つは動いていて
+ *   分けられない）と、仕事のセッションから分けた会話。分けると、元のスレッドつきの1対1の会話ができる
+ * - `?mock&phone` はスマホ（中継）の真似：取りに行き（`/updates`。D-158）で流し、SSE・消す・仕事のセッションは 404、
  *   組織の提案の姿は返さない（D-157・D-159・D-162）。会話は作れ、相手の一覧は最小限の形（`toDirectoryBrief`）で
  *   返す（D-188・D-189）
  */
@@ -24,6 +26,7 @@ import {
   type OrgProposalView,
   type OrgResponse,
   toDirectoryBrief,
+  type WorkSessionView,
 } from "@aicoop/shared/api";
 import type { EventSourceLike } from "../lib/conversation-events.ts";
 import { autoOrgProposal, DIRECTORY, ORG, orgProposal, participant } from "../testing/fixtures.ts";
@@ -61,7 +64,10 @@ const store: Store = {
 const wakeTurns = new Set<string>();
 
 function addConversation(
-  c: Omit<ConversationView, "thread" | "active_turns" | "last_message_id" | "unread" | "orphaned">,
+  c: Omit<
+    ConversationView,
+    "thread" | "active_turns" | "last_message_id" | "unread" | "orphaned" | "source"
+  > & { source?: ConversationView["source"] },
 ): ConversationView {
   // D-168：相手（社員・部署）が相手の一覧にいなければ orphaned
   const orphaned =
@@ -75,6 +81,7 @@ function addConversation(
     last_message_id: null,
     unread: false,
     orphaned,
+    source: c.source ?? null,
   };
   store.conversations.push(view);
   store.messages.set(c.id, []);
@@ -244,6 +251,26 @@ function seed() {
     to: null,
     reply_to: null,
     task_id: nextId("t"),
+  });
+  // D-249：仕事のセッション issue-42 から分けた会話
+  const forked = addConversation({
+    id: nextId("v"),
+    kind: "direct",
+    member_id: "dev-implementer",
+    group_id: null,
+    title: "issue-42の続き",
+    created_at: ago(40),
+    last_message_at: ago(30),
+    source: { thread: "issue-42", task_id: "t_01JQ0000000000000000000042" },
+  });
+  addMessage({
+    conversation_id: forked.id,
+    author: "owner",
+    member_id: null,
+    body: "前回の修正の続きで、ログイン画面のテストも足してください",
+    to: ["dev-implementer"],
+    reply_to: null,
+    task_id: null,
   });
   // D-168：解雇した社員・消した部署との会話（相手がいない）
   const fired = addConversation({
@@ -745,6 +772,61 @@ ${point}`,
   }, 9000);
 }
 
+/** 今から minutes 分前の時刻 */
+function ago(minutes: number): string {
+  return new Date(Date.now() - minutes * 60_000).toISOString();
+}
+
+/** 5.17 の14・D-246：社員の仕事のセッション（最後に使った順） */
+function mockWorkSessions(memberId: string): WorkSessionView[] {
+  const session = (
+    thread: string,
+    title: string,
+    usedMinutesAgo: number,
+    status: NonNullable<WorkSessionView["last_task"]>["status"],
+    taskNo: number,
+    over: Partial<WorkSessionView> = {},
+  ): WorkSessionView => ({
+    member_id: memberId,
+    thread,
+    title,
+    created_at: ago(usedMinutesAgo + 60),
+    last_used_at: ago(usedMinutesAgo),
+    last_task: {
+      id: `t_01JQ00000000000000000000${String(taskNo).padStart(2, "0")}`,
+      trigger_kind: "github",
+      status,
+      created_at: ago(usedMinutesAgo + 5),
+    },
+    running: false,
+    forkable: true,
+    reason: null,
+    ...over,
+  });
+  if (memberId === "dev-implementer") {
+    return [
+      session("issue-57", "Issue #57 のビルドの失敗を直す", 4, "running", 57, {
+        running: true,
+        forkable: false,
+        reason: "この仕事のセッションは、いま動いています。終わってから分けてください",
+      }),
+      session("issue-42", "Issue #42 のログイン画面の不具合を直す", 180, "done", 42),
+      session("readme-typo", "README の誤字を直す", 60 * 26, "done", 12),
+      session("release-1", "リリース 1.0 の変更点をまとめる", 60 * 72, "failed", 31),
+      session("issue-18", "Issue #18 の古い依存を上げる", 60 * 24 * 9, "done", 18, {
+        forkable: false,
+        reason:
+          "元のセッションの記録が見つかりません（Claude Code が古い記録を消したなど）。新しいチャットで始めてください",
+      }),
+      session("issue-9", "Issue #9 のエラーの文言を直す", 60 * 24 * 12, "done", 9),
+    ];
+  }
+  if (memberId === "dev-reviewer") {
+    return [session("pr-77", "PR #77 をレビューする", 90, "done", 77)];
+  }
+  return [];
+}
+
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -753,6 +835,60 @@ function json(status: number, body: unknown): Response {
 }
 
 /** 会話の道なら応答、そうでなければ null */
+/** オーナーの発言を足し、宛先ごとにターンを動かす。宛先が決まらなければ null（何も足さない） */
+function postOwnerMessage(
+  c: ConversationView,
+  text: string,
+): { message: ConversationMessageView; turns: ConversationTurnView[] } | null {
+  const to = recipients(c, text);
+  if (to.length === 0) return null;
+  const message = addMessage({
+    conversation_id: c.id,
+    author: "owner",
+    member_id: null,
+    body: text,
+    to,
+    reply_to: null,
+    task_id: null,
+  });
+  const turns = to.map((memberId) => {
+    const turn: ConversationTurnView = {
+      task_id: nextId("t"),
+      conversation_id: c.id,
+      message_id: message.id,
+      member_id: memberId,
+      status: "queued",
+      error: null,
+      created_at: now(),
+      started_at: null,
+      ended_at: null,
+    };
+    store.turns.get(c.id)?.push(turn);
+    setTurn(turn, {});
+    play(turn, text);
+    return { ...turn };
+  });
+  return { message, turns };
+}
+
+/**
+ * D-247 の3・D-248 の1：作った会話に最初の発言（`message`）があれば足す。宛先が決まらなければ、会話も
+ * 消して 422（制御サーバーの1つのトランザクションの真似）
+ */
+function createdResponse(c: ConversationView, body: unknown): Response {
+  const first = (body as { message?: { text?: unknown } } | null)?.message;
+  if (first === undefined) return json(201, { conversation: c });
+  const posted = postOwnerMessage(c, String(first.text ?? ""));
+  if (posted === null) {
+    store.conversations = store.conversations.filter((x) => x.id !== c.id);
+    store.messages.delete(c.id);
+    store.turns.delete(c.id);
+    return json(422, { error: "unknown_member", message: "宛先が決まりません" });
+  }
+  const current = store.conversations.find((x) => x.id === c.id) ?? c;
+  return json(201, { conversation: current, posted });
+}
+
 export function mockChatFetch(
   method: string,
   path: string,
@@ -771,6 +907,39 @@ export function mockChatFetch(
     return json(200, mockPhone ? toDirectoryBrief(DIRECTORY) : DIRECTORY);
   }
   if (method === "POST" && path === "/conversations/delete") return deleteConversations(body);
+  // 5.17 の14・D-246・D-248：社員の仕事のセッションと、分けた会話（スマホ（中継）からは 404）
+  if (path === "/conversations/work-sessions" || path === "/conversations/fork") {
+    if (mockPhone) return json(404, { error: "not_found", message: "その道はありません" });
+    if (method === "GET" && path === "/conversations/work-sessions") {
+      const member = url.searchParams.get("member") ?? "";
+      if (!DIRECTORY.members.some((m) => m.member_id === member)) {
+        return json(404, { error: "not_found", message: `社員「${member}」はいません` });
+      }
+      const limit = Number(url.searchParams.get("limit") ?? "100");
+      return json(200, { member_id: member, sessions: mockWorkSessions(member).slice(0, limit) });
+    }
+    if (method === "POST" && path === "/conversations/fork") {
+      const req = body as { member?: string; thread?: string; title?: string };
+      const s = mockWorkSessions(req.member ?? "").find((x) => x.thread === req.thread);
+      if (s === undefined) {
+        return json(404, { error: "not_found", message: "その仕事のセッションはありません" });
+      }
+      if (!s.forkable) {
+        return json(409, { error: "invalid_state", message: s.reason ?? "いまは分けられません" });
+      }
+      const c = addConversation({
+        id: nextId("v"),
+        kind: "direct",
+        member_id: s.member_id,
+        group_id: null,
+        title: req.title ?? `${s.thread}の続き`,
+        created_at: now(),
+        last_message_at: now(),
+        source: { thread: s.thread, task_id: s.last_task?.id ?? null },
+      });
+      return createdResponse(c, body);
+    }
+  }
   if (path === "/conversations") {
     if (method === "GET") {
       const list = [...store.conversations].sort((a, b) =>
@@ -791,7 +960,7 @@ export function mockChatFetch(
         created_at: now(),
         last_message_at: now(),
       });
-      return json(201, { conversation: c });
+      return createdResponse(c, body);
     }
     if (req.kind === "room" && group !== undefined) {
       const c = addConversation({
@@ -803,7 +972,7 @@ export function mockChatFetch(
         created_at: now(),
         last_message_at: now(),
       });
-      return json(201, { conversation: c });
+      return createdResponse(c, body);
     }
     return json(422, { error: "unknown_member", message: "その相手とは話せません" });
   }
@@ -842,36 +1011,11 @@ export function mockChatFetch(
   }
   if (m[2] === "/messages") {
     const text = String((body as { text?: unknown }).text ?? "");
-    const to = recipients(c, text);
-    if (to.length === 0)
+    const posted = postOwnerMessage(c, text);
+    if (posted === null) {
       return json(422, { error: "unknown_member", message: "宛先が決まりません" });
-    const message = addMessage({
-      conversation_id: c.id,
-      author: "owner",
-      member_id: null,
-      body: text,
-      to,
-      reply_to: null,
-      task_id: null,
-    });
-    const turns = to.map((memberId) => {
-      const turn: ConversationTurnView = {
-        task_id: nextId("t"),
-        conversation_id: c.id,
-        message_id: message.id,
-        member_id: memberId,
-        status: "queued",
-        error: null,
-        created_at: now(),
-        started_at: null,
-        ended_at: null,
-      };
-      store.turns.get(c.id)?.push(turn);
-      setTurn(turn, {});
-      play(turn, text);
-      return { ...turn };
-    });
-    return json(201, { message, turns });
+    }
+    return json(201, posted);
   }
   // 止める
   const taskId = (body as { task_id?: string }).task_id;

@@ -1,7 +1,7 @@
 /**
  * セッション（7.2 の sessions、5.4.5）：（社員, スレッド）ごとに1つの Claude Code のセッション。
  */
-import { and, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 import { type StateDb, writeTransaction } from "./open.ts";
 import { sessions } from "./schema.ts";
 import { assertMemberId, assertSessionId, assertThread } from "./validate.ts";
@@ -59,4 +59,14 @@ export function touchSession(db: StateDb, memberId: string, thread: string): boo
     .where(and(eq(sessions.memberId, memberId), eq(sessions.thread, thread)))
     .run().changes;
   return changed === 1;
+}
+
+/** その社員のセッション（最後に使った順。新しいものが先。5.17 の14、D-246） */
+export function listMemberSessions(db: StateDb, memberId: string): Session[] {
+  return db.orm
+    .select()
+    .from(sessions)
+    .where(eq(sessions.memberId, memberId))
+    .orderBy(desc(sessions.lastUsedAt), asc(sessions.thread))
+    .all();
 }

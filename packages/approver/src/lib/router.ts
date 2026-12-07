@@ -32,6 +32,12 @@ export type Route =
   | { readonly name: "chat"; readonly id: string }
   /** 相手（社員・部署）といちばん新しく話した会話（なければ最初の発言で作る） */
   | { readonly name: "talk"; readonly target: TalkTarget }
+  /** 5.8 の11の12・D-247：その社員との新しいチャット（最初の発言で、題を1行目にした会話を作る） */
+  | { readonly name: "new-chat"; readonly member: string }
+  /** 5.8 の11の12・D-250：社員のセッション（1対1の会話と仕事のセッション）。PC だけ */
+  | { readonly name: "sessions"; readonly member: string }
+  /** 5.8 の11の12・D-248：仕事のセッション（`thread`）から分けて話す画面。PC だけ */
+  | { readonly name: "fork"; readonly member: string; readonly thread: string }
   | { readonly name: "secrets" }
   /** D-88：社員の記憶（一覧と、社員ごと） */
   | { readonly name: "memory" }
@@ -63,6 +69,23 @@ const CONFIG_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
 /** 社員の ID（6.5 の形） */
 const MEMBER_ID = /^[a-z0-9-]{1,40}$/;
+
+/**
+ * 仕事のスレッドの名前（7.2 の sessions.thread と同じ形：1〜200文字、制御文字・見えない書式文字・行区切りを
+ * 含まない）。道ではエスケープして持つ
+ */
+const THREAD = /^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]{1,200}$/u;
+
+/** 道の1区切りからスレッドの名前を戻す。形が違えば（壊れたエスケープを含む）null */
+function threadOf(segment: string): string | null {
+  let thread: string;
+  try {
+    thread = decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+  return THREAD.test(thread) ? thread : null;
+}
 
 /** 承認の対象 tool_pin の ID（daemon の形と同じ：上流のID . 道具名） */
 const TOOL_PIN_ID = /^[a-z0-9][a-z0-9-]{0,39}\.[A-Za-z0-9_-]{1,64}$/;
@@ -130,9 +153,18 @@ export function parseRoute(hash: string): Route {
     case "office":
       return b === undefined ? { name: "office" } : notFound;
     case "chat":
+      if (b === "new") {
+        return c !== undefined && MEMBER_ID.test(c) ? { name: "new-chat", member: c } : notFound;
+      }
       if (c !== undefined) return notFound;
       if (b === undefined) return { name: "chats" };
       return isId(b, "v") ? { name: "chat", id: b } : notFound;
+    case "sessions": {
+      if (b === undefined || !MEMBER_ID.test(b)) return notFound;
+      if (c === undefined) return { name: "sessions", member: b };
+      const thread = threadOf(c);
+      return thread === null ? notFound : { name: "fork", member: b, thread };
+    }
     case "talk":
       if ((b === "member" || b === "group") && c !== undefined && CONFIG_ID.test(c)) {
         return { name: "talk", target: { kind: b, id: c } };
@@ -202,6 +234,12 @@ export function hrefOf(route: Route): string {
       return `#/chat/${route.id}`;
     case "talk":
       return `#/talk/${route.target.kind}/${route.target.id}`;
+    case "new-chat":
+      return `#/chat/new/${route.member}`;
+    case "sessions":
+      return `#/sessions/${route.member}`;
+    case "fork":
+      return `#/sessions/${route.member}/${encodeURIComponent(route.thread)}`;
     case "new-task":
       return route.from === null ? "#/tasks/new" : `#/tasks/new?from=${route.from}`;
     case "pair":

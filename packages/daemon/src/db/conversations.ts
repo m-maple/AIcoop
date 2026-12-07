@@ -8,7 +8,7 @@
  *   （`conversations/service.ts`）が同じトランザクションの中で確かめる
  */
 import { isId, isTerminalTaskStatus, newId, type TaskStatus } from "@aicoop/shared";
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { type StateDb, writeTransaction } from "./open.ts";
 import {
   conversationAssignments,
@@ -20,7 +20,7 @@ import {
   sessions,
   tasks,
 } from "./schema.ts";
-import { assertGroupId, assertMemberId } from "./validate.ts";
+import { assertGroupId, assertMemberId, assertSessionId, assertThread } from "./validate.ts";
 
 export type Conversation = typeof conversations.$inferSelect;
 export type ConversationMessage = typeof conversationMessages.$inferSelect;
@@ -60,8 +60,25 @@ export function conversationIdOfThread(thread: string): string | null {
   return isId(id, "conversation") ? id : null;
 }
 
+/** 仕事のセッションから分けた会話の元（5.17 の14、D-248） */
+export interface ConversationSource {
+  readonly thread: string;
+  readonly taskId: string | null;
+  readonly sessionId: string;
+  /** 分けたときの、その社員の部署（最初のターンで、いまの部署と比べる。D-248 の7） */
+  readonly groupId: string;
+  /** 分けたときの、その社員の役職（最初のターンで、いまの役職と比べる。D-248 の7） */
+  readonly roleId: string;
+}
+
 export type NewConversationInput =
-  | { readonly kind: "direct"; readonly memberId: string; readonly title: string }
+  | {
+      readonly kind: "direct";
+      readonly memberId: string;
+      readonly title: string;
+      /** 仕事のセッションから分けた会話なら、その元（D-248） */
+      readonly source?: ConversationSource;
+    }
   | { readonly kind: "room"; readonly groupId: string; readonly title: string };
 
 function assertTitle(title: unknown): asserts title is string {
@@ -75,6 +92,16 @@ export function createConversation(db: StateDb, input: NewConversationInput): Co
   if (input.kind === "direct") assertMemberId(input.memberId);
   else if (input.kind === "room") assertGroupId(input.groupId);
   else throw new TypeError("会話の種類は direct か room です");
+  const source = input.kind === "direct" ? input.source : undefined;
+  if (source !== undefined) {
+    assertThread(source.thread);
+    assertSessionId(source.sessionId);
+    assertGroupId(source.groupId);
+    assertMemberId(source.roleId, "役職ID");
+    if (source.taskId !== null && !isId(source.taskId, "task")) {
+      throw new TypeError("元のタスクの ID の形が違います");
+    }
+  }
   const now = db.now().toISOString();
   const row: Conversation = {
     id: newId("conversation", db.now().getTime()),
@@ -86,9 +113,58 @@ export function createConversation(db: StateDb, input: NewConversationInput): Co
     lastMessageAt: now,
     seenMessageId: null,
     wakePausedAt: null,
+    sourceThread: source?.thread ?? null,
+    sourceTaskId: source?.taskId ?? null,
+    sourceSessionId: source?.sessionId ?? null,
+    sourceForkedAt: null,
+    sourceGroupId: source?.groupId ?? null,
+    sourceRoleId: source?.roleId ?? null,
   };
   db.orm.insert(conversations).values(row).run();
   return row;
+}
+
+/**
+ * 分けた会話の最初のターンで、init の新しいセッション ID を記録したときに、分けた時刻を入れる（D-248 の2）。
+ * 入ったら二度と分けない。元のセッション ID（`sourceSessionId`）が分けた元のままのときだけ入れる
+ * （異動・役職の変更・解雇の後始末で外されていたら入れない）。分けた会話でない・もう入っている・元が外された・
+ * 替わったときは何もしない（false）
+ */
+export function markConversationForked(db: StateDb, id: string, sourceSessionId: string): boolean {
+  if (!isId(id, "conversation")) return false;
+  return (
+    db.orm
+      .update(conversations)
+      .set({ sourceForkedAt: db.now().toISOString() })
+      .where(
+        and(
+          eq(conversations.id, id),
+          isNotNull(conversations.sourceThread),
+          eq(conversations.sourceSessionId, sourceSessionId),
+          isNull(conversations.sourceForkedAt),
+        ),
+      )
+      .run().changes === 1
+  );
+}
+
+/**
+ * 異動・役職の変更・解雇（5.15 の4）で、その社員の、まだ分けていない会話の元のセッション ID を外す
+ * （D-248 の8）。会話と元のスレッド・タスクは残す（画面の元の表示も残る）。外した数を返す
+ */
+export function releasePendingForkSources(db: StateDb, memberId: string): number {
+  return db.orm
+    .update(conversations)
+    .set({ sourceSessionId: null })
+    .where(
+      and(
+        eq(conversations.memberId, memberId),
+        isNotNull(conversations.sourceThread),
+        isNotNull(conversations.sourceSessionId),
+        isNull(conversations.sourceForkedAt),
+      ),
+    )
+    .run().changes;
 }
 
 export function getConversation(db: StateDb, id: string): Conversation | undefined {
@@ -572,6 +648,8 @@ export const DELETED_TURN_PURPOSE = "（消した会話の発言）";
 /**
  * 会話と、その発言・ターン・振った仕事の結びつき・`chat-<会話ID>` のセッションの行を消し、
  * 組織の提案の `conversation_id` を空にする（D-165）。タスク・実行（runs）・監査ログは消さない。
+ * 返すセッション（ファイルを消すもの）からは、その会話の元のセッション（分けた会話）・`sessions` のほかの
+ * スレッドの行が指すセッション・ほかの会話の元のセッションを除く（D-249 の1）。
  * 1つのトランザクションで行う（呼ぶ側のトランザクションの中でもよい）
  */
 export function deleteConversationRecords(
@@ -603,6 +681,34 @@ export function deleteConversationRecords(
         add(r.memberId, r.sessionId);
       }
     }
+    // D-249 の1：元の仕事のセッションと、ほかのスレッド・ほかの会話が使うセッションは消さない
+    const ids = [...new Set([...found.values()].map((f) => f.sessionId))];
+    const kept = new Set<string>();
+    if (ids.length > 0) {
+      const self = db.orm
+        .select({ source: conversations.sourceSessionId })
+        .from(conversations)
+        .where(eq(conversations.id, conversationId))
+        .get();
+      if (self?.source != null) kept.add(self.source);
+      for (const r of db.orm
+        .select({ sessionId: sessions.sessionId })
+        .from(sessions)
+        .where(and(inArray(sessions.sessionId, ids), ne(sessions.thread, thread)))
+        .all()) {
+        kept.add(r.sessionId);
+      }
+      for (const r of db.orm
+        .select({ source: conversations.sourceSessionId })
+        .from(conversations)
+        .where(
+          and(inArray(conversations.sourceSessionId, ids), ne(conversations.id, conversationId)),
+        )
+        .all()) {
+        if (r.source !== null) kept.add(r.source);
+      }
+    }
+    for (const [key, f] of found) if (kept.has(f.sessionId)) found.delete(key);
     // D-171：ターンのタスクは残すが、オーナーの発言（目的）と返事の要点は伏せる
     let redactedTasks = 0;
     const runLogs: string[] = [];

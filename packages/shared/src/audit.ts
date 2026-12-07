@@ -185,6 +185,10 @@ export interface AuditDataMap {
     /** room の部署（direct は null） */
     readonly group: string | null;
     readonly by: string;
+    /** 仕事のセッションから分けた会話の、元のスレッド（D-249。分けていない会話には書かない） */
+    readonly source_thread?: string;
+    /** 分けたときの元のタスク（なければ null。D-249。分けていない会話には書かない） */
+    readonly source_task?: string | null;
   };
   /**
    * オーナーが会話を消した（5.17 の13、D-167。subject は会話の ID）。数だけを書き、題・発言の本文・

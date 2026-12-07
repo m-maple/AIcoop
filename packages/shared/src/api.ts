@@ -339,8 +339,11 @@ export interface CeoMessageResponse {
 // | `GET /conversations/{id}/updates?cursor=&wait=` | — | `ConversationUpdatesResponse`（取りに行き。スマホの中継用。D-158） |
 // | `POST /conversations/{id}/seen` | `SeenConversationRequest` | `SeenConversationResponse`（オーナーが見た最後の発言。D-124） |
 // | `POST /conversations/delete` | `DeleteConversationsRequest` | `DeleteConversationsResponse`（会話を消す。5.17 の13、D-165〜D-167） |
+// | `GET /conversations/work-sessions?member=&limit=` | — | `ListWorkSessionsResponse`（社員の仕事のセッション。5.17 の14、D-246） |
+// | `POST /conversations/fork` | `ForkConversationRequest` | 201 `CreateConversationResponse`（仕事のセッションから分けた会話。D-248） |
 //
 // `POST /conversations/delete` は、スマホの会話を中継につないだあとも、中継から来たものは 404 とする（D-167）。
+// `GET /conversations/work-sessions`・`POST /conversations/fork` も、中継から来たものは 404 とする（D-246）。
 //
 // SSE（`GET /conversations/{id}/events`）：
 // - 1つのイベントは `event: <名前>` と `data: <JSON>` の2行（と空行）。名前と data の形は `ConversationEvent`
@@ -425,6 +428,16 @@ export interface ConversationView {
    * 発言はできない（422）が、読める・消せる（D-168）
    */
   readonly orphaned: boolean;
+  /** 仕事のセッションから分けた会話なら、その元（D-248・D-249）。分けていなければ null */
+  readonly source: ConversationSourceView | null;
+}
+
+/** 分けた会話の元（5.17 の14、D-249）。セッション ID は返さない */
+export interface ConversationSourceView {
+  /** 元のスレッド（例：`issue-42`） */
+  readonly thread: string;
+  /** 分けたときの、元のスレッドのその社員のいちばん新しいタスク（なければ null） */
+  readonly task_id: string | null;
 }
 
 /** 会話に参加する AI の社員（direct は相手1人、room はその部署の AI の社員。@ の候補） */
@@ -444,6 +457,61 @@ export interface ConversationParticipantView {
   readonly setup_step: SetupStepId | null;
 }
 
+// ---- 社員のセッション（5.17 の14、D-246〜D-250） ----
+
+/** 仕事のセッションのいちばん新しいタスク（D-246） */
+export interface WorkSessionTaskView {
+  readonly id: string;
+  readonly trigger_kind: TriggerKind;
+  readonly status: TaskStatus;
+  readonly created_at: string;
+}
+
+/**
+ * 社員の仕事のセッション（`sessions` の行のうち、会話のスレッドでないもの。D-246）。
+ * セッション ID は返さない
+ */
+export interface WorkSessionView {
+  readonly member_id: string;
+  readonly thread: string;
+  /**
+   * 題：そのスレッドのその社員の最初のタスクの目的の1行目（40文字まで。見えない文字・向きを変える文字は `?`。
+   * D-174 と同じ作り方）。外から来た文章が入ることがあるので、ただの文字として出す
+   */
+  readonly title: string;
+  /** セッションを作った時刻 */
+  readonly created_at: string;
+  /** 最後に使った時刻 */
+  readonly last_used_at: string;
+  /** そのスレッドのその社員のいちばん新しいタスク（なければ null） */
+  readonly last_task: WorkSessionTaskView | null;
+  /** そのスレッドのその社員のタスクが動いている（starting・running） */
+  readonly running: boolean;
+  /** いま分けられるか（D-248 の3） */
+  readonly forkable: boolean;
+  /** 分けられない理由（日本語。分けられるなら null） */
+  readonly reason: string | null;
+}
+
+/** `GET /conversations/work-sessions?member=<社員ID>&limit=<1〜500、既定100>`（最後に使った順） */
+export interface ListWorkSessionsResponse {
+  readonly member_id: string;
+  readonly sessions: readonly WorkSessionView[];
+}
+
+/**
+ * `POST /conversations/fork`：その社員の仕事のセッション（`thread`）から分けた1対1の会話を作る（D-248）。
+ * 題（1〜60文字）がなければ「<スレッド>の続き」。応答は 201 `CreateConversationResponse`。
+ * `message`（最初の発言）があれば、会話を作ることと発言を1つのトランザクションでする（どちらかが断られたら
+ * 何も残さない。D-248 の1）
+ */
+export interface ForkConversationRequest {
+  readonly member: string;
+  readonly thread: string;
+  readonly title?: string;
+  readonly message?: PostConversationMessageRequest;
+}
+
 /** `GET /conversations?limit=<1〜500、既定100>` */
 export interface ListConversationsResponse {
   readonly conversations: readonly ConversationView[];
@@ -451,15 +519,27 @@ export interface ListConversationsResponse {
 
 /**
  * `POST /conversations`。direct は AI の社員（CEO を含む）、room は部署（`ceo`・`executives` は不可）。
- * 題（1〜60文字）がなければ「<名前>との会話」「<部署名>の部屋」
+ * 題（1〜60文字）がなければ「<名前>との会話」「<部署名>の部屋」。`message`（最初の発言。発言と同じ確かめ）が
+ * あれば、会話を作ることと発言を1つのトランザクションでし、発言が断られたら会話も残さない（D-247 の3）
  */
 export type CreateConversationRequest =
-  | { readonly kind: "direct"; readonly member: string; readonly title?: string }
-  | { readonly kind: "room"; readonly group: string; readonly title?: string };
+  | {
+      readonly kind: "direct";
+      readonly member: string;
+      readonly title?: string;
+      readonly message?: PostConversationMessageRequest;
+    }
+  | {
+      readonly kind: "room";
+      readonly group: string;
+      readonly title?: string;
+      readonly message?: PostConversationMessageRequest;
+    };
 
-/** `POST /conversations` は 201 */
+/** `POST /conversations`・`POST /conversations/fork` は 201。`message` を付けたときだけ `posted` がある */
 export interface CreateConversationResponse {
   readonly conversation: ConversationView;
+  readonly posted?: PostConversationMessageResponse;
 }
 
 /** `GET /conversations/{id}` */

@@ -9,8 +9,13 @@ import { canonicalJson } from "@aicoop/shared";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
-import { createConversation } from "../db/conversations.ts";
+import {
+  createConversation,
+  getConversation,
+  markConversationForked,
+} from "../db/conversations.ts";
 import { openStateDb } from "../db/open.ts";
+import { getSession, saveSession } from "../db/sessions.ts";
 import { createTicket, getTicket } from "../db/tickets.ts";
 import { aicoopPaths } from "../paths.ts";
 import { createStartRun } from "../run/execute.ts";
@@ -630,6 +635,110 @@ describe("D-126・D-127・D-132：トリガーのフォーム（POST /org/change
     expect(external.status).toBe(422);
     expect(external.text).toContain("E-013");
   });
+});
+
+describe("5.15 の4・D-248 の8：異動・役職の変更で、まだ分けていない会話の元を外す", () => {
+  it("役職を変えると、その社員の sessions の行が消え、まだ分けていない会話の元のセッション ID が外れる（分けた会話と会話の元の表示は残る）", async () => {
+    const db = openStateDb(aicoopPaths(t.company.home).stateDb);
+    try {
+      const SID = "0b1c2d3e-0000-4000-8000-000000000042";
+      saveSession(db, { memberId: "sales-mailer", thread: "mail-7", sessionId: SID });
+      const source = {
+        thread: "mail-7",
+        taskId: null,
+        sessionId: SID,
+        groupId: "sales",
+        roleId: "mail-writer",
+      };
+      const pending = createConversation(db, {
+        kind: "direct",
+        memberId: "sales-mailer",
+        title: "mail-7の続き",
+        source,
+      });
+      const done = createConversation(db, {
+        kind: "direct",
+        memberId: "sales-mailer",
+        title: "mail-7の続き",
+        source,
+      });
+      markConversationForked(db, done.id, SID);
+
+      await ownerApply([{ type: "update", member: "sales-mailer", role: "researcher" }]);
+      expect(parseYaml(read("members.yaml")).members["sales-mailer"].role).toBe("researcher");
+      expect(getSession(db, "sales-mailer", "mail-7")).toBeUndefined();
+      expect(getConversation(db, pending.id)).toMatchObject({
+        sourceThread: "mail-7",
+        sourceSessionId: null,
+      });
+      expect(getConversation(db, done.id)?.sourceSessionId).toBe(SID);
+      const view = await t.api({ path: `/conversations/${pending.id}` });
+      expect(view.json.conversation.source).toMatchObject({ thread: "mail-7" });
+    } finally {
+      db.close();
+    }
+  }, 60_000);
+
+  it("5.11 の7・D-248 の8：CEO の案（役職の変更）をオーナーが承認すると、その社員の sessions の行が消え、まだ分けていない会話の元のセッション ID が外れる（分けた会話は残る）", async () => {
+    const db = openStateDb(aicoopPaths(t.company.home).stateDb);
+    try {
+      const role = parseYaml(read("members.yaml")).members["sales-mailer"].role as string;
+      const next = role === "researcher" ? "mail-writer" : "researcher";
+      const SID = "0b1c2d3e-0000-4000-8000-000000000045";
+      saveSession(db, { memberId: "sales-mailer", thread: "mail-10", sessionId: SID });
+      const source = {
+        thread: "mail-10",
+        taskId: null,
+        sessionId: SID,
+        groupId: "sales",
+        roleId: role,
+      };
+      const pending = createConversation(db, {
+        kind: "direct",
+        memberId: "sales-mailer",
+        title: "mail-10の続き",
+        source,
+      });
+      const done = createConversation(db, {
+        kind: "direct",
+        memberId: "sales-mailer",
+        title: "mail-10の続き",
+        source,
+      });
+      markConversationForked(db, done.id, SID);
+
+      toolResults.length = 0;
+      ceoBehavior = ceoCalls([
+        [
+          "propose_org_change",
+          {
+            reason: "メールの担当の役職を変えたい",
+            changes: [{ type: "update", member: "sales-mailer", role: next }],
+          },
+        ],
+      ]);
+      await say("メールの担当の役職を変えたい");
+      const proposed = parse(toolResults[0]?.result as CallToolResult);
+      expect(proposed.ok, JSON.stringify(proposed)).toBe(true);
+      expect(proposed.status).toBe("pending_owner");
+      // 承認するまでは、何も外さない
+      expect(getSession(db, "sales-mailer", "mail-10")?.sessionId).toBe(SID);
+      expect(getConversation(db, pending.id)?.sourceSessionId).toBe(SID);
+
+      const decided = await decideProposal(proposed.proposal_id, "approve");
+      expect(decided.status, decided.text).toBe(200);
+      expect(decided.json.subject_status).toBe("applied");
+      expect(parseYaml(read("members.yaml")).members["sales-mailer"].role).toBe(next);
+      expect(getSession(db, "sales-mailer", "mail-10")).toBeUndefined();
+      expect(getConversation(db, pending.id)).toMatchObject({
+        sourceThread: "mail-10",
+        sourceSessionId: null,
+      });
+      expect(getConversation(db, done.id)?.sourceSessionId).toBe(SID);
+    } finally {
+      db.close();
+    }
+  }, 60_000);
 });
 
 describe("D-128・D-129：部長の解雇と、レビュー待ちの回し直し", () => {

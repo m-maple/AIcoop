@@ -5,7 +5,7 @@
  * claude -p "<タスク本文>" --output-format stream-json --verbose --model <model> \
  *   --max-turns <n> --mcp-config /etc/aicoop/mcp.json --strict-mcp-config \
  *   [--disallowedTools <役職の claude_tools で外した道具…>] \
- *   --dangerously-skip-permissions [--resume <session_id>]
+ *   --dangerously-skip-permissions [--resume <session_id> [--fork-session]]
  * ```
  *
  * `--disallowedTools`：役職の `claude_tools` で外した Claude Code の道具（D-241）。管理設定（vm）・`--settings`（srt）の
@@ -36,6 +36,11 @@ export interface ClaudeCommandInput {
   /** 続きから始めるセッションID（5.4.5 の4）。なければ null */
   readonly resume: string | null;
   /**
+   * `resume` のセッションの続きを、新しいセッション ID で始める（`--fork-session`。仕事のセッションから
+   * 分けた会話の最初のターン。5.4.5 の7、D-248）。`resume` がなければ使えない
+   */
+  readonly forkSession?: boolean;
+  /**
    * 役職のプラグイン（D-218 の4）：箱の中から見た、承認した中身の複製のフォルダ（絶対パス）。
    * 1つずつ `--plugin-dir` で渡す
    */
@@ -61,9 +66,7 @@ export function claudeArgv(input: ClaudeCommandInput): string[] {
   if (!Number.isInteger(input.maxTurns) || input.maxTurns < 1) {
     throw new RangeError("max_turns は1以上の整数にしてください");
   }
-  if (input.resume !== null && !isSafeSessionId(input.resume)) {
-    throw new TypeError("セッションIDの形が不正です");
-  }
+  checkResume(input.resume, input.forkSession);
   const pluginDirs = input.pluginDirs ?? [];
   for (const dir of pluginDirs) {
     if (!isSafePluginDir(dir)) throw new TypeError("プラグインのフォルダのパスが不正です");
@@ -86,8 +89,24 @@ export function claudeArgv(input: ClaudeCommandInput): string[] {
     ...(disallowed.length === 0 ? [] : ["--disallowedTools", ...disallowed]),
     "--dangerously-skip-permissions",
     ...pluginDirs.flatMap((dir) => ["--plugin-dir", dir]),
-    ...(input.resume === null ? [] : ["--resume", input.resume]),
+    ...resumeArgs(input.resume, input.forkSession),
   ];
+}
+
+/** `--resume` に渡すセッションIDと、`--fork-session`（D-248）を確かめる。だめなら例外 */
+export function checkResume(resume: string | null, forkSession: boolean | undefined): void {
+  if (resume !== null && !isSafeSessionId(resume)) {
+    throw new TypeError("セッションIDの形が不正です");
+  }
+  if (forkSession === true && resume === null) {
+    throw new TypeError("--fork-session は --resume と一緒にしか使えません");
+  }
+}
+
+/** `--resume <id>`（と、分けるなら `--fork-session`）。続きでなければ空 */
+export function resumeArgs(resume: string | null, forkSession: boolean | undefined): string[] {
+  if (resume === null) return [];
+  return forkSession === true ? ["--resume", resume, "--fork-session"] : ["--resume", resume];
 }
 
 /**

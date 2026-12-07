@@ -14,12 +14,16 @@ import {
   type ConversationParticipantView,
   type ConversationTurnView,
   type ConversationView,
+  type CreateConversationResponse,
   type DirectoryMemberView,
   type OrgProposalView,
+  type PostConversationMessageResponse,
+  type WorkSessionView,
 } from "@aicoop/shared/api";
 import {
   type FormEvent,
   type KeyboardEvent,
+  type ReactNode,
   useCallback,
   useEffect,
   useId,
@@ -33,6 +37,7 @@ import { ConversationSettings } from "../components/ConversationSettings.tsx";
 import { DeleteConversationsDialog } from "../components/DeleteConversations.tsx";
 import { Icon } from "../components/icons.tsx";
 import { OrgProposalCard } from "../components/OrgProposalCard.tsx";
+import { forkHeading } from "../components/Sessions.tsx";
 import { SetupHint } from "../components/SetupHint.tsx";
 import { SafeText } from "../components/text.tsx";
 import { ErrorBox, Loading, StatusText, TimeText } from "../components/ui.tsx";
@@ -44,6 +49,7 @@ import {
   insertMention,
   type MentionQuery,
   mentionAt,
+  newChatTitle,
   type StreamItem,
 } from "../lib/chat.ts";
 import {
@@ -158,7 +164,22 @@ interface PaneProps {
   readonly conversationId: string | null;
   readonly target: TalkTarget | null;
   readonly office: boolean;
+  /**
+   * 最初の発言で作る会話の作り方（5.8 の11の12）。なければ、相手との会話を題なしで作り、この画面のまま。
+   * あれば、作って発言したあと、その会話の画面（`#/chat/<ID>`）に移る
+   */
+  readonly start?: PaneStart;
+  /** まだ発言がないときに、発言の欄に出すもの（分けて話す画面の、元の仕事のセッション） */
+  readonly intro?: ReactNode;
 }
+
+/**
+ * - `new-chat`：新しいチャット（D-247）。題は最初の発言の1行目
+ * - `fork`：仕事のセッションから分けた会話（D-248。`POST /conversations/fork`）
+ */
+export type PaneStart =
+  | { readonly kind: "new-chat" }
+  | { readonly kind: "fork"; readonly session: WorkSessionView };
 
 function participantFromMember(
   m: DirectoryMemberView,
@@ -205,7 +226,7 @@ async function loadAll(
   return { messages, turns, proposals, assignments };
 }
 
-export function ConversationPane({ conversationId, target, office }: PaneProps) {
+export function ConversationPane({ conversationId, target, office, start, intro }: PaneProps) {
   const app = useApp();
   const chat = useChatData();
   const dir = chat?.directory.data;
@@ -327,7 +348,24 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
   const isRoom = resolvedTarget?.kind === "group" || conversation?.kind === "room";
   const title = office
     ? "社長室"
-    : (conversation?.title ?? (resolvedTarget !== null ? targetName(dir, resolvedTarget) : "会話"));
+    : (conversation?.title ??
+      (start?.kind === "new-chat"
+        ? "新しいチャット"
+        : start?.kind === "fork"
+          ? forkHeading(start.session.thread)
+          : resolvedTarget !== null
+            ? targetName(dir, resolvedTarget)
+            : "会話"));
+  // 5.8 の11の12の6・D-250 の3：1対1の会話の見出しには「セッション」と「新しいチャット」（相手がいるときだけ）
+  const sessionsOf =
+    !isRoom &&
+    resolvedTarget?.kind === "member" &&
+    dir !== undefined &&
+    findMember(dir, resolvedTarget.id) !== undefined
+      ? resolvedTarget.id
+      : null;
+  // D-249：分けた会話の元
+  const source = conversation?.source ?? null;
 
   const unknownTarget =
     id === null &&
@@ -353,20 +391,48 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
 
   const send = async (text: string): Promise<boolean> => {
     let cid = id;
+    // D-247 の3・D-248 の1：新しいチャットと分けて話すの最初の発言は、会話を作るのと1回で送る
+    // （発言が断られたら会話も残らない）。それ以外（社長室・部屋など）は、作ってから発言する（前から）
+    const withCreate = id === null && start !== undefined;
+    let posted: PostConversationMessageResponse | null = null;
     if (cid === null) {
-      if (resolvedTarget === null) return false;
-      const res = await app.api.createConversation(
-        resolvedTarget.kind === "member"
-          ? { kind: "direct", member: resolvedTarget.id }
-          : { kind: "room", group: resolvedTarget.id },
-      );
-      cid = res.conversation.id;
+      let created: CreateConversationResponse;
+      if (start?.kind === "fork") {
+        created = await app.api.forkConversation({
+          member: start.session.member_id,
+          thread: start.session.thread,
+          message: { text },
+        });
+      } else {
+        if (resolvedTarget === null) return false;
+        // D-247 の2：新しいチャットの題は、最初の発言の1行目
+        const chatTitle = start?.kind === "new-chat" ? newChatTitle(text) : null;
+        const message = withCreate ? { message: { text } } : {};
+        created = await app.api.createConversation(
+          resolvedTarget.kind === "member"
+            ? {
+                kind: "direct",
+                member: resolvedTarget.id,
+                ...(chatTitle !== null && { title: chatTitle }),
+                ...message,
+              }
+            : { kind: "room", group: resolvedTarget.id, ...message },
+        );
+      }
+      cid = created.conversation.id;
       prevId.current = cid;
       setCreatedId(cid);
-      setConversation(res.conversation);
+      setConversation(created.conversation);
+      posted = created.posted ?? null;
     }
-    const res = await app.api.postConversationMessage(cid, { text });
-    dispatch({ type: "posted", message: res.message, turns: res.turns });
+    if (!withCreate) posted = await app.api.postConversationMessage(cid, { text });
+    if (posted !== null) dispatch({ type: "posted", message: posted.message, turns: posted.turns });
+    if (start !== undefined) {
+      // D-247 の3・D-248：作った会話の画面に移る（一覧を読み直してから。社長室かどうかを見分けるため）
+      await chat?.conversations.reload();
+      navigate({ name: "chat", id: cid });
+      return true;
+    }
     void chat?.conversations.reload();
     return true;
   };
@@ -449,11 +515,24 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
             </span>
           )}
           {phone ? (
-            // D-162：スマホでは、会話を作る・消すは出さない（中継からは 404。D-157）
+            // D-162：スマホでは、会話を作る・消すは出さない（中継からは 404。D-157）。社員のセッションも出さない（D-250）
             <a className="quiet" href={hrefOf({ name: "chats" })}>
               <Icon name="chat" size={14} />
               会話の一覧
             </a>
+          ) : sessionsOf !== null ? (
+            <>
+              <a className="quiet" href={hrefOf({ name: "sessions", member: sessionsOf })}>
+                <Icon name="list" size={14} />
+                セッション
+              </a>
+              {start?.kind !== "new-chat" && (
+                <a className="quiet" href={hrefOf({ name: "new-chat", member: sessionsOf })}>
+                  <Icon name="plus" size={14} />
+                  新しいチャット
+                </a>
+              )}
+            </>
           ) : (
             <a className="quiet" href={hrefOf({ name: "chats" })}>
               <Icon name="plus" size={14} />
@@ -501,6 +580,20 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
           }}
         />
       )}
+      {source !== null && (
+        <p className="notice chat-source">
+          <Icon name="info" className="notice-icon" />
+          仕事のセッション「
+          <SafeText text={source.thread} />
+          」から分けた会話です。元の仕事のセッションには書き込みません。
+          {source.task_id !== null && (
+            <>
+              {" "}
+              <a href={hrefOf({ name: "task", id: source.task_id })}>元のタスク</a>
+            </>
+          )}
+        </p>
+      )}
       {conversation?.orphaned === true && (
         <p className="notice notice-warn">
           <Icon name="alert" className="notice-icon" />
@@ -533,9 +626,14 @@ export function ConversationPane({ conversationId, target, office }: PaneProps) 
       >
         {id !== null && !loaded && loadError === null && <Loading what="発言" />}
         {empty && office && <OfficeIntro />}
+        {empty && !office && intro}
         {empty && !office && (
           <p className="muted chat-empty">
-            まだ発言はありません。{id === null ? "最初の発言で会話を始めます。" : ""}
+            {start?.kind === "new-chat" && id === null
+              ? "最初の発言で新しいチャットを始めます。題は最初の発言の1行目になります。"
+              : start?.kind === "fork" && id === null
+                ? "最初の発言で、仕事のセッションから分けた会話を始めます。"
+                : `まだ発言はありません。${id === null ? "最初の発言で会話を始めます。" : ""}`}
           </p>
         )}
         {state.messages.length > 0 && (
