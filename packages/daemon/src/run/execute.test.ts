@@ -13,8 +13,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { listAuditLog, verifyAuditLog } from "../db/audit.ts";
+import { createConversation } from "../db/conversations.ts";
 import { getRun, listRunsForTask } from "../db/runs.ts";
-import { getSession } from "../db/sessions.ts";
+import { getSession, saveSession } from "../db/sessions.ts";
 import { getTask, taskResultFiles } from "../db/tasks.ts";
 import { getUsageState } from "../db/usage.ts";
 import { setSecret } from "../secrets/store.ts";
@@ -1382,5 +1383,124 @@ describe("5.17 の3・4・D-92・D-93：会話のターンの実行", () => {
     });
     expect(outcome.status).toBe("done_without_report");
     expect(events).toEqual([]);
+  });
+});
+
+describe("5.4.5 の7・D-233：仕事のセッションから分けた会話のターン（--fork-session）", () => {
+  const SOURCE = "sess-issue-42";
+  /** dev-implementer の仕事のセッション issue-42 と、そこから分けた会話 */
+  function forked(memberId = "dev-implementer") {
+    saveSession(t.db, { memberId: "dev-implementer", thread: "issue-42", sessionId: SOURCE });
+    const conversation = createConversation(t.db, {
+      kind: "direct",
+      memberId,
+      title: "issue-42の続き",
+      source: { thread: "issue-42", taskId: null, sessionId: SOURCE },
+    });
+    return conversation;
+  }
+  const turn = (conversationId: string, memberId = "dev-implementer", purpose = "続きを教えて") =>
+    t.queueTask({
+      memberId,
+      triggerKind: "chat",
+      thread: `chat-${conversationId}`,
+      purpose,
+      doneWhen: "オーナーの発言に、返事の文で答えた",
+    });
+  const answers =
+    (sessionId: string): FakeClaude =>
+    (claude) => {
+      claude.emit(fakeEvents.init(sessionId));
+      claude.emit(fakeEvents.result({ result: "はい" }));
+      return 0;
+    };
+
+  it("最初のターンは --resume <元> --fork-session で始まり、新しい ID を会話のスレッドに記録する。元のスレッドの行と、実行の記録の始めの ID は元のものにしない", async () => {
+    const c = forked();
+    const before = getSession(t.db, "dev-implementer", "issue-42");
+    t.clock.advance(60_000);
+    let sessionAtStart: string | null | undefined;
+    const task = turn(c.id);
+    t.driver.claude = (claude) => {
+      sessionAtStart = listRunsForTask(t.db, task.id)[0]?.sessionId;
+      return answers("sess-forked")(claude);
+    };
+    const outcome = await start(task.id).done;
+    expect(outcome.status).toBe("done");
+    expect(t.driver.lastBox.execCalls[0]?.cmd.slice(-3)).toEqual([
+      "--resume",
+      SOURCE,
+      "--fork-session",
+    ]);
+    expect(sessionAtStart).toBeNull();
+    expect(getRun(t.db, outcome.runId as string)?.sessionId).toBe("sess-forked");
+    expect(getSession(t.db, "dev-implementer", `chat-${c.id}`)?.sessionId).toBe("sess-forked");
+    expect(getSession(t.db, "dev-implementer", "issue-42")).toEqual(before);
+  });
+
+  it("2回目のターンは、会話のセッションの続き（--fork-session なし）", async () => {
+    const c = forked();
+    t.driver.claude = answers("sess-forked");
+    await start(turn(c.id, "dev-implementer", "1回目").id).done;
+    await start(turn(c.id, "dev-implementer", "2回目").id).done;
+    const second = t.driver.lastBox.execCalls[0]?.cmd ?? [];
+    expect(second.slice(-2)).toEqual(["--resume", "sess-forked"]);
+    expect(second).not.toContain("--fork-session");
+    expect(second).not.toContain(SOURCE);
+  });
+
+  it("会話のセッションが max_idle_days を過ぎたら、元からは分け直さず、新しいセッションで始める（5.4.5 の5）", async () => {
+    const c = forked();
+    t.driver.claude = answers("sess-forked");
+    await start(turn(c.id).id).done;
+    t.clock.advance(31 * 24 * 60 * 60 * 1000);
+    t.driver.claude = answers("sess-fresh");
+    await start(turn(c.id).id).done;
+    const cmd = t.driver.lastBox.execCalls[0]?.cmd ?? [];
+    expect(cmd).not.toContain("--resume");
+    expect(cmd).not.toContain("--fork-session");
+  });
+
+  it("拒否：元のセッションが見つからなければ、新しいセッションでやり直さずに failed にし、新しいチャットで始めるよう書く", async () => {
+    const c = forked();
+    const task = turn(c.id);
+    t.driver.claude = (claude) => {
+      claude.emitStderr(`No conversation found with session ID: ${SOURCE}`);
+      return 1;
+    };
+    const outcome = await start(task.id).done;
+    expect(t.driver.lastBox.execCalls).toHaveLength(1);
+    expect(outcome.status).toBe("failed");
+    expect(getTask(t.db, task.id)?.error).toContain("元の仕事のセッションから続けられませんでした");
+    expect(getTask(t.db, task.id)?.error).toContain("新しいチャット");
+    expect(getSession(t.db, "dev-implementer", `chat-${c.id}`)).toBeUndefined();
+  });
+
+  it("拒否：init の ID が元と同じ（--fork-session が効いていない）なら、すぐ止めて記録せずに failed", async () => {
+    const c = forked();
+    const before = getSession(t.db, "dev-implementer", "issue-42");
+    const task = turn(c.id);
+    t.driver.claude = async (claude) => {
+      claude.emit(fakeEvents.init(SOURCE));
+      await claude.sleep(30_000);
+      claude.emit(fakeEvents.result({ result: "元のセッションに書き足しました" }));
+      return 0;
+    };
+    const outcome = await start(task.id).done;
+    expect(outcome.status).toBe("failed");
+    expect(getTask(t.db, task.id)?.error).toContain("--fork-session");
+    expect(t.driver.lastBox.killed).toBeGreaterThan(0);
+    expect(getSession(t.db, "dev-implementer", `chat-${c.id}`)).toBeUndefined();
+    expect(getRun(t.db, outcome.runId as string)?.sessionId).toBeNull();
+    expect(getSession(t.db, "dev-implementer", "issue-42")).toEqual(before);
+  });
+
+  it("拒否：会話の相手でない社員のターンでは、元のセッションを使わない", async () => {
+    const c = forked();
+    t.driver.claude = answers("sess-other");
+    await start(turn(c.id, "dev-reviewer").id).done;
+    const cmd = t.driver.lastBox.execCalls[0]?.cmd ?? [];
+    expect(cmd).not.toContain("--resume");
+    expect(cmd).not.toContain("--fork-session");
   });
 });

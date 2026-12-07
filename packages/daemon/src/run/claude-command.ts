@@ -4,7 +4,7 @@
  * ```sh
  * claude -p "<タスク本文>" --output-format stream-json --verbose --model <model> \
  *   --max-turns <n> --mcp-config /etc/aicoop/mcp.json --strict-mcp-config \
- *   --dangerously-skip-permissions [--resume <session_id>]
+ *   --dangerously-skip-permissions [--resume <session_id> [--fork-session]]
  * ```
  *
  * `--disallowedTools WebSearch`：WebSearch は Anthropic の側で動き、資格プロキシの判定を通らないので渡さない
@@ -34,6 +34,11 @@ export interface ClaudeCommandInput {
   /** 続きから始めるセッションID（5.4.5 の4）。なければ null */
   readonly resume: string | null;
   /**
+   * `resume` のセッションの続きを、新しいセッション ID で始める（`--fork-session`。仕事のセッションから
+   * 分けた会話の最初のターン。5.4.5 の7、D-233）。`resume` がなければ使えない
+   */
+  readonly forkSession?: boolean;
+  /**
    * 役職のプラグイン（D-218 の4）：箱の中から見た、承認した中身の複製のフォルダ（絶対パス）。
    * 1つずつ `--plugin-dir` で渡す
    */
@@ -54,9 +59,7 @@ export function claudeArgv(input: ClaudeCommandInput): string[] {
   if (!Number.isInteger(input.maxTurns) || input.maxTurns < 1) {
     throw new RangeError("max_turns は1以上の整数にしてください");
   }
-  if (input.resume !== null && !isSafeSessionId(input.resume)) {
-    throw new TypeError("セッションIDの形が不正です");
-  }
+  checkResume(input.resume, input.forkSession);
   const pluginDirs = input.pluginDirs ?? [];
   for (const dir of pluginDirs) {
     if (!isSafePluginDir(dir)) throw new TypeError("プラグインのフォルダのパスが不正です");
@@ -79,8 +82,24 @@ export function claudeArgv(input: ClaudeCommandInput): string[] {
     "WebSearch",
     "--dangerously-skip-permissions",
     ...pluginDirs.flatMap((dir) => ["--plugin-dir", dir]),
-    ...(input.resume === null ? [] : ["--resume", input.resume]),
+    ...resumeArgs(input.resume, input.forkSession),
   ];
+}
+
+/** `--resume` に渡すセッションIDと、`--fork-session`（D-233）を確かめる。だめなら例外 */
+export function checkResume(resume: string | null, forkSession: boolean | undefined): void {
+  if (resume !== null && !isSafeSessionId(resume)) {
+    throw new TypeError("セッションIDの形が不正です");
+  }
+  if (forkSession === true && resume === null) {
+    throw new TypeError("--fork-session は --resume と一緒にしか使えません");
+  }
+}
+
+/** `--resume <id>`（と、分けるなら `--fork-session`）。続きでなければ空 */
+export function resumeArgs(resume: string | null, forkSession: boolean | undefined): string[] {
+  if (resume === null) return [];
+  return forkSession === true ? ["--resume", resume, "--fork-session"] : ["--resume", resume];
 }
 
 /** `--plugin-dir` に渡してよいパス：絶対パスで、`.`・`..`・制御文字を含まない */

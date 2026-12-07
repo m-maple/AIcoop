@@ -14,10 +14,12 @@
  * | `POST /conversations/delete` | 会話を消す（`{ ids }`。動いているターンは止めてから。D-165〜D-167） |
  * | `GET /conversations/{id}/events?after=` | Server-Sent Events（message・turn・text・tool・proposal・assignment） |
  * | `GET /conversations/{id}/updates?cursor=&wait=` | 出来事の取りに行き（スマホの中継用。D-158） |
+ * | `GET /conversations/work-sessions?member=&limit=` | 社員の仕事のセッション（5.17 の14、D-231） |
+ * | `POST /conversations/fork` | 仕事のセッションから分けた会話を作る（D-233） |
  *
  * CLI の Bearer と PC のブラウザのセッションからは、すべてを受ける。中継（スマホ）からは、一覧・詳細・発言の一覧・
- * 発言・止める・既読・取りに行き・会話を作る・相手の一覧を受け、SSE・会話を消すは、道がないもの（404。
- * `requirePcOwner`）とする（D-157・D-188）。中継には組織の提案の姿を返さず（D-159）、相手の一覧は最小限の形
+ * 発言・止める・既読・取りに行き・会話を作る・相手の一覧を受け、SSE・会話を消す・仕事のセッション・分けるは、
+ * 道がないもの（404。`requirePcOwner`）とする（D-157・D-188・D-231）。中継には組織の提案の姿を返さず（D-159）、相手の一覧は最小限の形
  * （`toDirectoryBrief`。社員ごとの許可の要約を含めない）にする（D-189）。スマホからの取りに行きは
  * 端末ごとに同時に4本まで（D-160）。発言の回数の上限は PC と同じ（D-179）。会話を作ったら監査ログ
  * `conversation.create`（actor は作った者）を書く（D-190）。
@@ -33,6 +35,7 @@ import {
   type GetConversationResponse,
   type ListConversationMessagesResponse,
   type ListConversationsResponse,
+  type ListWorkSessionsResponse,
   type PostConversationMessageResponse,
   type SeenConversationResponse,
   type StopConversationResponse,
@@ -117,6 +120,26 @@ export function registerConversationRoutes(api: Hono, options: ConversationRoute
       return c.json(brief);
     }
     return c.json(full);
+  });
+
+  // 5.17 の14・D-231：社員の仕事のセッション（`/conversations/:id` より先に置く）。中継からは 404
+  api.get("/conversations/work-sessions", requirePcOwner, (c) => {
+    const member = c.req.query("member");
+    if (member === undefined || member === "") {
+      throw new ConversationError(400, "invalid_input", "member（社員ID）を付けてください");
+    }
+    const limit = intParam(c.req.query("limit"), "limit", 500, 100);
+    const body: ListWorkSessionsResponse = conversations.workSessions(member, limit);
+    return c.json(body);
+  });
+
+  // 5.17 の14・D-233：仕事のセッションから分けた会話を作る。中継からは 404。監査ログの actor は作った者（D-234）
+  api.post("/conversations/fork", requirePcOwner, async (c) => {
+    const req = await readJson(c);
+    const body: CreateConversationResponse = {
+      conversation: conversations.fork(req as never, actorOf(c)),
+    };
+    return c.json(body, 201);
   });
 
   api.get("/conversations/:id", (c) => {

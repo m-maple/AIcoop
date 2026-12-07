@@ -58,6 +58,7 @@ import {
 } from "../claude/login.ts";
 import { cleanDisplayText } from "../conversations/text.ts";
 import { appendAudit } from "../db/audit.ts";
+import { conversationIdOfThread, getConversation } from "../db/conversations.ts";
 import { activeGrantsFor } from "../db/grants.ts";
 import { createRun, finishRun, setRunSessionId } from "../db/runs.ts";
 import type { RunEndReason } from "../db/schema.ts";
@@ -243,6 +244,13 @@ class RunExecution {
   #sessionSaved = false;
   /** --resume に渡したセッションID（やり直したら null） */
   #resumed: string | null = null;
+  /**
+   * 仕事のセッションから分けた会話の最初のターンなら、元のセッションID（`--resume <これ> --fork-session`。
+   * 5.4.5 の7、D-233）。分けないなら null
+   */
+  #forkFrom: string | null = null;
+  /** init の ID が元のセッションと同じだった（--fork-session が効いていない。止めて failed にする。D-233 の5） */
+  #forkRefused = false;
   /** Claude Code が「セッションが見つからない」と言った（5.4.5 の5 の考え方でやり直す） */
   #sawSessionNotFound = false;
   /** 時間制限の締め切り（Date.now() の値。最初に Claude Code を起動するときに決める） */
@@ -466,7 +474,11 @@ class RunExecution {
       logger: this.#log,
     });
     const resume = this.#resumeSessionId();
-    this.#resumed = resume;
+    // D-233：分けた会話の最初のターンは、元の仕事のセッションの続きを新しい ID で始める。実行の記録には
+    // 元の ID を書かない（会話を消すときに、元のセッションを集めないように。init の ID だけを書く）
+    const fork = resume === null ? this.#forkSourceId() : null;
+    this.#resumed = resume ?? fork;
+    this.#forkFrom = fork;
     const run = createRun(db, {
       taskId: this.#task.id,
       groupId: this.#groupId,
@@ -479,7 +491,7 @@ class RunExecution {
     this.runId = run.id;
     this.#logPath = run.logPath;
     this.#log = this.#log.child({ run: run.id });
-    this.#log.info({ resume: resume !== null }, "実行を始めます");
+    this.#log.info({ resume: resume !== null, fork: fork !== null }, "実行を始めます");
     this.#checkStop();
 
     // 5.4.4：掃除（箱を起こす前に、ホスト側で）
@@ -823,13 +835,14 @@ class RunExecution {
           contextUntrusted: this.#task.contextUntrusted,
           holdResults,
         });
-    const argv = (session: string | null) =>
+    const argv = (session: string | null, forkSession = false) =>
       ceoFiles !== null
         ? ceoClaudeArgv({
             prompt,
             model: member.role.model,
             maxTurns: member.role.max_turns,
             resume: session,
+            forkSession,
             mcpConfigPath: ceoFiles.mcpConfigPath,
             settingsPath: ceoFiles.settingsPath,
           })
@@ -839,6 +852,7 @@ class RunExecution {
               model: member.role.model,
               maxTurns: member.role.max_turns,
               resume: session,
+              forkSession,
               mcpConfigPath: srtFiles.mcpConfigPath,
               settingsPath: srtFiles.settingsPath,
               pluginDirs,
@@ -848,6 +862,7 @@ class RunExecution {
               model: member.role.model,
               maxTurns: member.role.max_turns,
               resume: session,
+              forkSession,
               pluginDirs,
             });
     const execEnv =
@@ -857,8 +872,9 @@ class RunExecution {
           ? srtExecEnv(hostHome)
           : claudeExecEnv();
     this.#execCwd = kind === "vm" ? GUEST_PATHS.work : hostWork;
-    await this.#runClaude(this.#box, argv(resume), execEnv);
-    // 5.4.5 の5 の考え方：前のセッションのファイルが無い・読めないなら、新しいセッションで1回だけやり直す
+    await this.#runClaude(this.#box, argv(resume ?? fork, fork !== null), execEnv);
+    // 5.4.5 の5 の考え方：前のセッションのファイルが無い・読めないなら、新しいセッションで1回だけやり直す。
+    // 分けた会話の最初のターン（fork）はやり直さない（元の仕事の文脈がないまま答えさせない。D-233 の5）
     if (resume !== null && this.#resumeMissing()) {
       this.#log.warn(
         "前のセッションから再開できなかったので、新しいセッションで1回だけやり直します",
@@ -880,8 +896,10 @@ class RunExecution {
           this.#loginWatcher = watchClaudeLogin(this.#env.claudeLogin, claudeDir, relinked);
         }
         const session = this.#savedSessionId ?? this.#resumed;
+        // まだ新しいセッションが始まっていなければ、もう一度元から分ける（D-233）
+        const forkAgain = this.#savedSessionId === null && this.#forkFrom !== null;
         this.#resetAttempt();
-        await this.#runClaude(this.#box, argv(session), execEnv);
+        await this.#runClaude(this.#box, argv(session, forkAgain), execEnv);
       }
     }
     return this.#decide();
@@ -962,13 +980,14 @@ class RunExecution {
       // 終わった・止めると決めたら、もう通信と報告を受け付けない
       this.#claudeActive = false;
       if (first.kind === "stop") {
-        this.#log.info({ reason: this.#cancel ?? "timeout" }, "Claude Code を止めます");
+        const reason = this.#cancel ?? (this.#forkRefused ? "fork_not_honored" : "timeout");
+        this.#log.info({ reason }, "Claude Code を止めます");
         await box.kill().catch((error: unknown) => {
           this.#log.warn({ err: this.#safeError(error) }, "Claude Code を止められませんでした");
         });
         const late = await withTimeout(exited, this.#stopWaitMs());
         this.#exitCode = late?.kind === "exit" ? late.code : null;
-        this.#endReason = this.#cancel !== null ? "killed" : "timeout";
+        this.#endReason = this.#cancel !== null || this.#forkRefused ? "killed" : "timeout";
       } else if (first.kind === "exit") {
         this.#exitCode = first.code;
       } else {
@@ -988,6 +1007,8 @@ class RunExecution {
   /** 7. 結果を決める */
   #decide(): Outcome {
     if (this.#cancel !== null) return this.#stoppedOutcome();
+    // D-233 の5：--fork-session が効かずに元のセッションを続けようとしたので止めた
+    if (this.#forkRefused) return { status: "failed", error: FORK_NOT_FORKED_TEXT };
     // 5.12 の6：ホストの道具が止まっていたら、道具待ち（利用枠で止まったなら、利用枠を先に。HT-9）
     if (this.#hostToolMissing !== null) {
       return this.#usageLimit() ?? { status: "blocked_host_tool" };
@@ -1025,6 +1046,10 @@ class RunExecution {
     if (this.#reported) return { status: "done" };
     const limited = this.#usageLimit();
     if (limited !== null) return limited;
+    // D-233 の5：分けた会話の最初のターンで、元のセッションが見つからなかった（会話に出すので、理由を先に書く）
+    if (this.#forkFrom !== null && !this.#sessionSaved && this.#sawSessionNotFound) {
+      return { status: "failed", error: FORK_MISSING_TEXT };
+    }
     return { status: "failed", error: this.#failureReason() + this.#resumeHint() };
   }
 
@@ -1110,6 +1135,7 @@ class RunExecution {
   /** --resume を付けて、セッションが始まらずに失敗したときの手がかり */
   #resumeHint(): string {
     if (this.#resumed === null || this.#sessionSaved) return "";
+    if (this.#forkFrom !== null) return FORK_HINT;
     return `。前のセッション（--resume ${this.#resumed}）から再開できなかったのかもしれません（セッションのファイルが消えた・壊れたなど）。続けて失敗するときは、別のスレッド名で頼み直すと新しいセッションで始まります`;
   }
 
@@ -1181,6 +1207,17 @@ class RunExecution {
     if (this.#sessionSaved || this.runId === null) return;
     if (!isSafeSessionId(sessionId)) {
       this.#log.warn("形の不正なセッションIDなので、記録しません");
+      return;
+    }
+    // D-233 の5：分けたのに元と同じ ID なら、元の仕事のセッションに書き足している。記録せずにすぐ止める
+    if (this.#forkFrom !== null && sessionId === this.#forkFrom) {
+      if (!this.#forkRefused) {
+        this.#forkRefused = true;
+        this.#log.error(
+          "--fork-session が効かず、元の仕事のセッションを続けようとしたので止めます",
+        );
+        this.#onStop?.();
+      }
       return;
     }
     this.#sessionSaved = true;
@@ -1307,6 +1344,24 @@ class RunExecution {
     const idle = this.#now().getTime() - Date.parse(session.lastUsedAt);
     const maxIdle = this.#config.aicoop.sessions.max_idle_days * DAY_MS;
     return Number.isFinite(idle) && idle <= maxIdle ? session.sessionId : null;
+  }
+
+  /**
+   * 5.4.5 の7・D-233：仕事のセッションから分けた会話の最初のターンなら、元のセッションID。
+   * 会話のスレッドにセッションの行がまだなく、その会話の相手（direct）がこの社員のときだけ
+   */
+  #forkSourceId(): string | null {
+    if (!this.#isChat()) return null;
+    const db = this.#env.db;
+    if (getSession(db, this.#task.memberId, this.#task.thread) !== undefined) return null;
+    const conversationId = conversationIdOfThread(this.#task.thread);
+    if (conversationId === null) return null;
+    const conversation = getConversation(db, conversationId);
+    if (conversation?.kind !== "direct" || conversation.memberId !== this.#task.memberId) {
+      return null;
+    }
+    const source = conversation.sourceSessionId;
+    return source !== null && isSafeSessionId(source) ? source : null;
   }
 
   /**
@@ -1576,6 +1631,16 @@ class RunExecution {
  * 箱の中から来る文字列だが、偽っても新しいセッションで1回やり直すだけ
  */
 const SESSION_NOT_FOUND = /No conversation found with session ID/i;
+
+/** D-233 の5：分けた会話の最初のターンで、元のセッションが見つからなかった（新しいセッションでやり直さない） */
+export const FORK_MISSING_TEXT =
+  "元の仕事のセッションから続けられませんでした（セッションの記録が消えた・壊れたなど）。新しいチャットで始めてください";
+/** D-233 の5：分けた会話の最初のターンが、セッションを始める前に失敗した */
+const FORK_HINT =
+  "。元の仕事のセッションから続けられなかったのかもしれません。続けて失敗するときは、新しいチャットで始めてください";
+/** D-233 の5：--fork-session が効かず、元のセッションに書き足し始めた（すぐ止めた） */
+export const FORK_NOT_FORKED_TEXT =
+  "Claude Code が新しいセッションを作らずに元の仕事のセッションを続けようとしたので、止めました（--fork-session が効いていません。Claude Code の版を確かめてください）";
 
 /** 未登録の資格を「使える道具とルール」に書き足す */
 function missingSecretsNote(missing: readonly string[]): string {

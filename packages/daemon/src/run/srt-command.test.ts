@@ -29,6 +29,16 @@ describe("5.4.2：srt の箱の起動のしかた", () => {
     ]);
   });
 
+  it("5.4.5 の7・D-233：分けるときは --resume <元> --fork-session。拒否：--resume のない --fork-session", () => {
+    expect(srtClaudeArgv({ ...input, resume: "abc-123", forkSession: true }).slice(-3)).toEqual([
+      "--resume",
+      "abc-123",
+      "--fork-session",
+    ]);
+    expect(srtClaudeArgv({ ...input, resume: "abc-123" })).not.toContain("--fork-session");
+    expect(() => srtClaudeArgv({ ...input, resume: null, forkSession: true })).toThrow(/fork/);
+  });
+
   it("拒否：設定のパス・モデル・セッションIDが不正なら起動しない", () => {
     expect(() => srtClaudeArgv({ ...input, settingsPath: "--evil" })).toThrow(/パス/);
     expect(() => srtClaudeArgv({ ...input, mcpConfigPath: "" })).toThrow(/パス/);

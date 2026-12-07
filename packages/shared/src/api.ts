@@ -337,8 +337,11 @@ export interface CeoMessageResponse {
 // | `GET /conversations/{id}/updates?cursor=&wait=` | — | `ConversationUpdatesResponse`（取りに行き。スマホの中継用。D-158） |
 // | `POST /conversations/{id}/seen` | `SeenConversationRequest` | `SeenConversationResponse`（オーナーが見た最後の発言。D-124） |
 // | `POST /conversations/delete` | `DeleteConversationsRequest` | `DeleteConversationsResponse`（会話を消す。5.17 の13、D-165〜D-167） |
+// | `GET /conversations/work-sessions?member=&limit=` | — | `ListWorkSessionsResponse`（社員の仕事のセッション。5.17 の14、D-231） |
+// | `POST /conversations/fork` | `ForkConversationRequest` | 201 `CreateConversationResponse`（仕事のセッションから分けた会話。D-233） |
 //
 // `POST /conversations/delete` は、スマホの会話を中継につないだあとも、中継から来たものは 404 とする（D-167）。
+// `GET /conversations/work-sessions`・`POST /conversations/fork` も、中継から来たものは 404 とする（D-231）。
 //
 // SSE（`GET /conversations/{id}/events`）：
 // - 1つのイベントは `event: <名前>` と `data: <JSON>` の2行（と空行）。名前と data の形は `ConversationEvent`
@@ -423,6 +426,16 @@ export interface ConversationView {
    * 発言はできない（422）が、読める・消せる（D-168）
    */
   readonly orphaned: boolean;
+  /** 仕事のセッションから分けた会話なら、その元（D-233・D-234）。分けていなければ null */
+  readonly source: ConversationSourceView | null;
+}
+
+/** 分けた会話の元（5.17 の14、D-234）。セッション ID は返さない */
+export interface ConversationSourceView {
+  /** 元のスレッド（例：`issue-42`） */
+  readonly thread: string;
+  /** 分けたときの、元のスレッドのその社員のいちばん新しいタスク（なければ null） */
+  readonly task_id: string | null;
 }
 
 /** 会話に参加する AI の社員（direct は相手1人、room はその部署の AI の社員。@ の候補） */
@@ -440,6 +453,58 @@ export interface ConversationParticipantView {
   readonly message: string | null;
   /** 準備の画面のこの段で直せる理由なら、その段（Claude へのログインがないなら claude。D-154） */
   readonly setup_step: SetupStepId | null;
+}
+
+// ---- 社員のセッション（5.17 の14、D-231〜D-235） ----
+
+/** 仕事のセッションのいちばん新しいタスク（D-231） */
+export interface WorkSessionTaskView {
+  readonly id: string;
+  readonly trigger_kind: TriggerKind;
+  readonly status: TaskStatus;
+  readonly created_at: string;
+}
+
+/**
+ * 社員の仕事のセッション（`sessions` の行のうち、会話のスレッドでないもの。D-231）。
+ * セッション ID は返さない
+ */
+export interface WorkSessionView {
+  readonly member_id: string;
+  readonly thread: string;
+  /**
+   * 題：そのスレッドのその社員の最初のタスクの目的の1行目（40文字まで。見えない文字・向きを変える文字は `?`。
+   * D-174 と同じ作り方）。外から来た文章が入ることがあるので、ただの文字として出す
+   */
+  readonly title: string;
+  /** セッションを作った時刻 */
+  readonly created_at: string;
+  /** 最後に使った時刻 */
+  readonly last_used_at: string;
+  /** そのスレッドのその社員のいちばん新しいタスク（なければ null） */
+  readonly last_task: WorkSessionTaskView | null;
+  /** そのスレッドのその社員のタスクが動いている（starting・running） */
+  readonly running: boolean;
+  /** いま分けられるか（D-233 の3） */
+  readonly forkable: boolean;
+  /** 分けられない理由（日本語。分けられるなら null） */
+  readonly reason: string | null;
+}
+
+/** `GET /conversations/work-sessions?member=<社員ID>&limit=<1〜500、既定100>`（最後に使った順） */
+export interface ListWorkSessionsResponse {
+  readonly member_id: string;
+  readonly sessions: readonly WorkSessionView[];
+}
+
+/**
+ * `POST /conversations/fork`：その社員の仕事のセッション（`thread`）から分けた1対1の会話を作る（D-233）。
+ * 題（1〜60文字）がなければ「<スレッド>の続き」。応答は 201 `CreateConversationResponse`
+ */
+export interface ForkConversationRequest {
+  readonly member: string;
+  readonly thread: string;
+  readonly title?: string;
 }
 
 /** `GET /conversations?limit=<1〜500、既定100>` */

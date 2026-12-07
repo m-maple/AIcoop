@@ -1,0 +1,252 @@
+/**
+ * 9.2・5.17 の14・D-231・D-233：社員の仕事のセッションの一覧（`GET /conversations/work-sessions`）と、
+ * 仕事のセッションから分けた会話（`POST /conversations/fork`）の道。
+ *
+ * 道の前の確かめ（Host・認証）は本物の `createApiFrame` を通し、呼び手は CLI の Bearer・PC のブラウザの
+ * クッキー（パスキーあり・なし）・中継（スマホ。`relayEnv` は relay/service.ts が使うものと同じ）で確かめる。
+ * 一覧と分ける中身は conversations/sessions.test.ts。
+ */
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { type CompanyConfig, resolveMember } from "@aicoop/shared";
+import { pino } from "pino";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { ApprovalService } from "../../approvals/service.ts";
+import {
+  type ConversationService,
+  createConversationService,
+} from "../../conversations/service.ts";
+import { listAuditLog } from "../../db/audit.ts";
+import { countConversations } from "../../db/conversations.ts";
+import type { StateDb } from "../../db/open.ts";
+import { saveSession } from "../../db/sessions.ts";
+import { createTask, transitionTask } from "../../db/tasks.ts";
+import { createTestCompany, withLaterPhaseMembers } from "../../testing/company.ts";
+import { memoryDb, type TempDir, tempDir } from "../../testing/state-db.ts";
+import { relayEnv } from "../auth.ts";
+import { createApiFrame, readJson } from "../server.ts";
+import { registerConversationRoutes } from "./conversations.ts";
+
+const PORT = 7070;
+const TOKEN = "t".repeat(43);
+const ORIGIN = `http://localhost:${PORT}`;
+const SID = "0b1c2d3e-0000-4000-8000-000000000042";
+
+let dir: TempDir;
+let db: StateDb;
+let config: CompanyConfig;
+let conversations: ConversationService;
+let app: ReturnType<typeof createApiFrame>;
+
+beforeEach(() => {
+  dir = tempDir();
+  ({ db } = memoryDb());
+  config = createTestCompany(join(dir.path, "company"), {
+    transform: withLaterPhaseMembers,
+  }).load();
+  const memberHome = (memberId: string) => join(dir.path, "members", memberId, "home");
+  conversations = createConversationService({
+    db,
+    logger: pino({ level: "silent" }),
+    config: () => config,
+    canRun: (memberId) => {
+      const member = resolveMember(config, memberId);
+      if (member === undefined) return { ok: false, message: `社員「${memberId}」はいません` };
+      return { ok: true, member };
+    },
+    taskCreated: () => {},
+    handleFor: () => undefined,
+    memberHome,
+  });
+  // dev-implementer の仕事のセッション issue-42（記録のファイルもある）
+  const task = createTask(db, {
+    memberId: "dev-implementer",
+    groupId: "dev",
+    triggerKind: "github",
+    thread: "issue-42",
+    purpose: "Issue #42 を直す",
+    doneWhen: "直した",
+    timeoutMinutes: 30,
+  });
+  transitionTask(db, task.id, "starting");
+  transitionTask(db, task.id, "running");
+  transitionTask(db, task.id, "done");
+  saveSession(db, { memberId: "dev-implementer", thread: "issue-42", sessionId: SID });
+  const project = join(memberHome("dev-implementer"), ".claude", "projects", "-work");
+  mkdirSync(project, { recursive: true });
+  writeFileSync(join(project, `${SID}.jsonl`), "{}\n");
+
+  const future = () => new Date(Date.now() + 60_000);
+  const approvals = {
+    sessionFor: (token: string | undefined) =>
+      token === "pc-session"
+        ? { device: { id: "d_pc", kind: "pc" }, expiresAt: future() }
+        : token === "phone-session"
+          ? { device: { id: "d_phone", kind: "phone" }, expiresAt: future() }
+          : undefined,
+    localSessionFor: (token: string | undefined) =>
+      token === "local-session" ? { expiresAt: future() } : undefined,
+    passkeyRequired: () => true,
+  } as unknown as ApprovalService;
+  app = createApiFrame(
+    {
+      logger: pino({ level: "silent" }),
+      token: TOKEN,
+      port: () => PORT,
+      approvals,
+      approverDir: "/nonexistent",
+    },
+    (api) =>
+      registerConversationRoutes(api, {
+        conversations,
+        logger: pino({ level: "silent" }),
+        readJson,
+      }),
+  );
+});
+afterEach(() => {
+  conversations.close();
+  db.close();
+  dir.cleanup();
+});
+
+type Caller =
+  | { kind: "bearer" }
+  | { kind: "none" }
+  | { kind: "cookie"; session: string; origin?: string | null }
+  | { kind: "phone"; session: string | undefined };
+
+async function call(
+  caller: Caller,
+  method: "GET" | "POST",
+  path: string,
+  body?: unknown,
+): Promise<{ status: number; json: Record<string, unknown> }> {
+  const headers: Record<string, string> = { host: `127.0.0.1:${PORT}` };
+  if (method === "POST") headers["content-type"] = "application/json";
+  if (caller.kind === "bearer") headers.authorization = `Bearer ${TOKEN}`;
+  if (caller.kind === "cookie") {
+    headers.cookie = `aicoop_session=${caller.session}`;
+    if (caller.origin !== null) headers.origin = caller.origin ?? ORIGIN;
+  }
+  const request = new Request(`http://127.0.0.1:${PORT}/api/v1${path}`, {
+    method,
+    headers,
+    ...(method === "POST" ? { body: JSON.stringify(body ?? {}) } : {}),
+  });
+  const res =
+    caller.kind === "phone"
+      ? await app.fetch(request, relayEnv({ deviceId: "d_phone", sessionToken: caller.session }))
+      : await app.fetch(request);
+  return { status: res.status, json: (await res.json()) as Record<string, unknown> };
+}
+
+const LIST = "/conversations/work-sessions?member=dev-implementer";
+const FORK = { member: "dev-implementer", thread: "issue-42" };
+const creates = () =>
+  listAuditLog(db, { limit: 100 }).filter((e) => e.kind === "conversation.create");
+
+describe("5.17 の14の2・D-231：GET /conversations/work-sessions", () => {
+  it("CLI の Bearer と PC のブラウザ（パスキーあり・なし）から読める。会話の ID の道としては読まない", async () => {
+    for (const caller of [
+      { kind: "bearer" },
+      { kind: "cookie", session: "pc-session" },
+      { kind: "cookie", session: "local-session" },
+    ] as const) {
+      const res = await call(caller, "GET", LIST);
+      expect(res.status, JSON.stringify(res.json)).toBe(200);
+      expect(res.json.member_id).toBe("dev-implementer");
+      expect((res.json.sessions as Array<{ thread: string }>).map((s) => s.thread)).toEqual([
+        "issue-42",
+      ]);
+    }
+  });
+
+  it("拒否：中継（スマホ。ログインしていても）からは 404。認証なしは 401", async () => {
+    const phone = await call({ kind: "phone", session: "phone-session" }, "GET", LIST);
+    expect(phone.status).toBe(404);
+    expect(JSON.stringify(phone.json)).not.toContain("issue-42");
+    expect((await call({ kind: "none" }, "GET", LIST)).status).toBe(401);
+  });
+
+  it("拒否：member がない・形が違う・limit が範囲の外は 400、いない社員は 404", async () => {
+    expect((await call({ kind: "bearer" }, "GET", "/conversations/work-sessions")).status).toBe(
+      400,
+    );
+    expect(
+      (await call({ kind: "bearer" }, "GET", "/conversations/work-sessions?member=..%2Fceo"))
+        .status,
+    ).toBe(400);
+    expect((await call({ kind: "bearer" }, "GET", `${LIST}&limit=0`)).status).toBe(400);
+    expect((await call({ kind: "bearer" }, "GET", `${LIST}&limit=501`)).status).toBe(400);
+    expect(
+      (await call({ kind: "bearer" }, "GET", "/conversations/work-sessions?member=ghost")).status,
+    ).toBe(404);
+  });
+});
+
+describe("5.17 の14の4・D-233：POST /conversations/fork", () => {
+  it("CLI の Bearer で分けると 201 で会話を返し、監査ログの actor は owner:cli。PC のブラウザからは、その端末", async () => {
+    const res = await call({ kind: "bearer" }, "POST", "/conversations/fork", FORK);
+    expect(res.status, JSON.stringify(res.json)).toBe(201);
+    const conversation = res.json.conversation as { id: string; source: unknown; kind: string };
+    expect(conversation.kind).toBe("direct");
+    expect(conversation.source).toMatchObject({ thread: "issue-42" });
+
+    const pc = await call(
+      { kind: "cookie", session: "pc-session" },
+      "POST",
+      "/conversations/fork",
+      FORK,
+    );
+    expect(pc.status).toBe(201);
+    expect(creates().map((e) => e.actor)).toEqual(["owner:cli", "owner:d_pc"]);
+
+    // 分けた会話は、会話の一覧にも元のスレッドつきで出る
+    const list = await call({ kind: "bearer" }, "GET", "/conversations");
+    const found = (list.json.conversations as Array<{ id: string; source: unknown }>).find(
+      (c) => c.id === conversation.id,
+    );
+    expect(found?.source).toMatchObject({ thread: "issue-42" });
+  });
+
+  it("拒否：中継（スマホ。ログインしていても）からは 404 で、会話を作らず監査ログも書かない", async () => {
+    const res = await call(
+      { kind: "phone", session: "phone-session" },
+      "POST",
+      "/conversations/fork",
+      FORK,
+    );
+    expect(res.status).toBe(404);
+    expect(countConversations(db)).toBe(0);
+    expect(creates()).toEqual([]);
+  });
+
+  it("拒否：Origin が承認アプリでないクッキーは 403、認証なしは 401。どちらも作らない", async () => {
+    const evil = await call(
+      { kind: "cookie", session: "pc-session", origin: "http://evil.example" },
+      "POST",
+      "/conversations/fork",
+      FORK,
+    );
+    expect(evil.status).toBe(403);
+    expect((await call({ kind: "none" }, "POST", "/conversations/fork", FORK)).status).toBe(401);
+    expect(countConversations(db)).toBe(0);
+  });
+
+  it("拒否：ほかの社員のスレッド・知らないスレッドは 404、解雇した社員は 422、形の違う本文は 400", async () => {
+    const cases: [unknown, number][] = [
+      [{ member: "dev-reviewer", thread: "issue-42" }, 404],
+      [{ member: "dev-implementer", thread: "issue-43" }, 404],
+      [{ member: "ghost", thread: "issue-42" }, 422],
+      [{ member: "dev-implementer", thread: "issue-42", session_id: SID }, 400],
+      [{ member: "dev-implementer" }, 400],
+    ];
+    for (const [body, status] of cases) {
+      const res = await call({ kind: "bearer" }, "POST", "/conversations/fork", body);
+      expect(res.status, JSON.stringify(body)).toBe(status);
+    }
+    expect(countConversations(db)).toBe(0);
+    expect(creates()).toEqual([]);
+  });
+});

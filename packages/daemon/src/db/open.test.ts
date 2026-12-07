@@ -177,6 +177,10 @@ const DESIGN_TABLES: Record<string, string[]> = {
     // 版9（D-123・D-124）
     "seen_message_id",
     "wake_paused_at",
+    // 版13（D-233：仕事のセッションから分けた会話の元）
+    "source_thread",
+    "source_task_id",
+    "source_session_id",
   ],
   conversation_messages: [
     "id",

@@ -61,7 +61,10 @@ const store: Store = {
 const wakeTurns = new Set<string>();
 
 function addConversation(
-  c: Omit<ConversationView, "thread" | "active_turns" | "last_message_id" | "unread" | "orphaned">,
+  c: Omit<
+    ConversationView,
+    "thread" | "active_turns" | "last_message_id" | "unread" | "orphaned" | "source"
+  > & { source?: ConversationView["source"] },
 ): ConversationView {
   // D-168：相手（社員・部署）が相手の一覧にいなければ orphaned
   const orphaned =
@@ -75,6 +78,7 @@ function addConversation(
     last_message_id: null,
     unread: false,
     orphaned,
+    source: c.source ?? null,
   };
   store.conversations.push(view);
   store.messages.set(c.id, []);

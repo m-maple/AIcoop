@@ -50,6 +50,23 @@ export function removeSessionFiles(homeDir: string, sessionId: string): number {
 }
 
 /**
+ * そのセッションの記録（`.claude/projects/<プロジェクト>/<セッションID>.jsonl`）が、社員のホームにふつうの
+ * ファイルとしてあるか（5.17 の14、D-233 の3）。形の違う ID・リンク・ホームがないときは false
+ */
+export function hasSessionFile(homeDir: string, sessionId: string): boolean {
+  if (!SESSION_FILE_ID.test(sessionId)) return false;
+  const projects = join(homeDir, ".claude", "projects");
+  if (!realDir(homeDir) || !realDir(join(homeDir, ".claude")) || !realDir(projects)) return false;
+  for (const name of readdirSync(projects)) {
+    const project = join(projects, name);
+    if (!realDir(project)) continue;
+    const st = lstatOrNull(join(project, `${sessionId}.jsonl`));
+    if (st?.isFile() === true && !st.isSymbolicLink()) return true;
+  }
+  return false;
+}
+
+/**
  * 会話を消したときに、ターンのタスクの実行の記録の中身を空にする（D-171）。
  * ファイルは残す（`aicoop logs` は空の記録として読める）。ふつうのファイルだけを扱い、
  * リンクは辿らない。なければ何もしない。空にしたら true

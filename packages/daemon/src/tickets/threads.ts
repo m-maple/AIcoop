@@ -16,7 +16,8 @@ export function isChatThreadName(thread: string): boolean {
   return thread.startsWith("chat-");
 }
 
-function hasChatTask(db: StateDb, memberId: string, thread: string): boolean {
+/** その社員のそのスレッドに、トリガー chat のタスク（会話のターン）があるか */
+export function hasChatTask(db: StateDb, memberId: string, thread: string): boolean {
   return (
     db.orm
       .select({ id: tasks.id })

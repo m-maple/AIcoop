@@ -458,6 +458,7 @@ export function conversation(overrides: Partial<ConversationView> = {}): Convers
     last_message_id: null,
     unread: false,
     orphaned: false,
+    source: null,
     ...overrides,
   };
 }

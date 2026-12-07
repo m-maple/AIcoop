@@ -332,4 +332,10 @@ CREATE TABLE group_backgrounds (
   ceo_set_at TEXT
 );
 `,
+  // 版13（P5）：仕事のセッションから分けた会話の元（元のスレッド・タスク・セッション。5.17 の14、7.2・D-233）
+  `
+ALTER TABLE conversations ADD COLUMN source_thread TEXT;
+ALTER TABLE conversations ADD COLUMN source_task_id TEXT;
+ALTER TABLE conversations ADD COLUMN source_session_id TEXT;
+`,
 ];

@@ -31,6 +31,7 @@ import {
   type CreateConversationRequest,
   type DeleteConversationsRequest,
   type DeleteConversationsResponse,
+  type ForkConversationRequest,
   type GetConversationResponse,
   type ListConversationMessagesResponse,
   type OrgProposalView,
@@ -39,6 +40,7 @@ import {
   type SeenConversationRequest,
   type SeenConversationResponse,
   type StopConversationResponse,
+  type WorkSessionView,
 } from "@aicoop/shared/api";
 import type { Logger } from "pino";
 import { appendAudit } from "../db/audit.ts";
@@ -79,6 +81,7 @@ import {
 } from "../db/conversations.ts";
 import { type StateDb, writeTransaction } from "../db/open.ts";
 import { getOrgProposal, toOrgProposalView } from "../db/org-proposals.ts";
+import { getSession } from "../db/sessions.ts";
 import {
   cancelTask,
   createTask,
@@ -86,10 +89,18 @@ import {
   InvalidTaskTransitionError,
   type Task,
 } from "../db/tasks.ts";
+import { isSafeSessionId } from "../run/claude-command.ts";
 import type { ChatRunEvent, RunHandle } from "../run/types.ts";
 import type { RunnableCheck } from "../triggers/runnable.ts";
-import { emptyRunLog, removeSessionFiles } from "./session-files.ts";
+import { emptyRunLog, hasSessionFile, removeSessionFiles } from "./session-files.ts";
 import { cleanDisplayText, oneLine, plainText, truncateChars } from "./text.ts";
+import {
+  type ForkChecks,
+  forkProblem,
+  isWorkThread,
+  latestThreadTask,
+  listWorkSessions,
+} from "./work-sessions.ts";
 
 /** 会話のターンの完了の条件（決まった文。5.17 の2・D-92） */
 export const CHAT_DONE_WHEN = "オーナーの発言に、返事の文で答えた";
@@ -98,6 +109,9 @@ export const CHAT_DONE_WHEN = "オーナーの発言に、返事の文で答え�
 const NO_ROOM_GROUPS: ReadonlySet<string> = new Set(["ceo", "executives"]);
 
 const MEMBER_ID = /^[a-z0-9-]{1,40}$/;
+
+/** スレッド名（7.2 の sessions.thread と同じ形：1〜200文字、制御文字・見えない書式文字・行区切りを含まない） */
+const THREAD = /^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]{1,200}$/u;
 /** 本文の `@<社員ID>`（行の頭か空白のあと） */
 const MENTION = /(?:^|\s)@([a-z0-9-]{1,40})(?![a-z0-9-])/g;
 
@@ -157,6 +171,15 @@ export interface ConversationService {
   get(id: string): GetConversationResponse;
   /** 5.8 の10・D-103：会話の相手の一覧（部署と AI の社員） */
   directory(now: Date): ConversationDirectoryResponse;
+  /**
+   * 5.17 の14・D-231：社員の仕事のセッション（最後に使った順。`limit` 個まで）。members.yaml にいない社員は 404
+   */
+  workSessions(memberId: string, limit: number): { member_id: string; sessions: WorkSessionView[] };
+  /**
+   * 5.17 の14・D-233：仕事のセッションから分けた1対1の会話を作る。監査ログ `conversation.create` に元の
+   * スレッドとタスクを書く（D-234）。分けられなければ ConversationError（会話を作らない）
+   */
+  fork(req: ForkConversationRequest, actor: AuditActor): ConversationView;
   messages(
     id: string,
     opts: { readonly after?: string; readonly limit: number },
@@ -244,6 +267,7 @@ export function toConversationView(
     active_turns: activeConversationTurns(db, c.id).length,
     ...unreadOf(db, c),
     orphaned: isOrphaned(c, config),
+    source: c.sourceThread === null ? null : { thread: c.sourceThread, task_id: c.sourceTaskId },
   };
 }
 
@@ -343,6 +367,15 @@ function checkTitle(title: unknown): string | undefined {
     );
   }
   return title;
+}
+
+/** D-233 の1：分けた会話の既定の題「<スレッド>の続き」（60文字まで） */
+export function forkTitle(thread: string): string {
+  const suffix = "の続き";
+  const room = CONVERSATION_LIMITS.titleChars - [...suffix].length;
+  const chars = [...thread];
+  const head = chars.length > room ? `${chars.slice(0, room - 1).join("")}…` : thread;
+  return `${head}${suffix}`;
 }
 
 /** D-167：`POST /conversations/delete` の本文（`{ ids }`、1〜100個の会話の ID、重複なし） */
@@ -630,6 +663,18 @@ export function createConversationService(
     }
   };
 
+  /** D-233 の3：その社員の仕事のセッションを分けられるかの確かめ */
+  const forkChecks = (memberId: string): ForkChecks => ({
+    canRun: () => {
+      const check = options.canRun(memberId);
+      return check.ok ? { ok: true } : { ok: false, message: check.message };
+    },
+    hasTranscript: (sessionId) =>
+      options.memberHome !== undefined &&
+      isSafeSessionId(sessionId) &&
+      hasSessionFile(options.memberHome(memberId), sessionId),
+  });
+
   /**
    * 会話を作り、同じトランザクションで監査ログ `conversation.create` を書く（5.17 の9、D-190）。
    * actor は作った者（スマホなら `owner:<端末ID>`）。題は書かない
@@ -642,7 +687,17 @@ export function createConversationService(
         actor,
         kind: "conversation.create",
         subject: row.id,
-        data: { kind: row.kind, member: row.memberId, group: row.groupId, by: actor },
+        data: {
+          kind: row.kind,
+          member: row.memberId,
+          group: row.groupId,
+          by: actor,
+          // D-234 の2：分けた会話だけ、元のスレッドとタスク（セッション ID と題は書かない）
+          ...(row.sourceThread !== null && {
+            source_thread: row.sourceThread,
+            source_task: row.sourceTaskId,
+          }),
+        },
       });
       return row;
     });
@@ -1022,6 +1077,82 @@ export function createConversationService(
         });
       }
       return { groups, members, ceo_member_id: ceoId };
+    },
+
+    workSessions(memberId, limit) {
+      if (typeof memberId !== "string" || !MEMBER_ID.test(memberId)) {
+        throw invalid("member は社員 ID にしてください");
+      }
+      if (resolveMember(options.config(), memberId) === undefined) {
+        throw new ConversationError(404, "not_found", `社員「${memberId}」はいません`);
+      }
+      return {
+        member_id: memberId,
+        sessions: listWorkSessions(db, memberId, limit, forkChecks(memberId)),
+      };
+    },
+
+    fork(req, actor) {
+      if (typeof req !== "object" || req === null || Array.isArray(req)) {
+        throw invalid("本文は { member, thread, title? } にしてください");
+      }
+      const r = req as unknown as Record<string, unknown>;
+      const allowed = ["member", "thread", "title"];
+      const unknown = Object.keys(r).filter((k) => !allowed.includes(k));
+      if (unknown.length > 0) {
+        throw invalid(
+          `知らないキーがあります：${unknown.join("、")}（書けるのは ${allowed.join("・")}）`,
+        );
+      }
+      if (typeof r.member !== "string" || !MEMBER_ID.test(r.member)) {
+        throw invalid("member（社員ID）を書いてください");
+      }
+      if (typeof r.thread !== "string" || !THREAD.test(r.thread)) {
+        throw invalid(
+          "thread（分ける仕事のスレッド）を1〜200文字で、改行や制御文字を含めずに書いてください",
+        );
+      }
+      const title = checkTitle(r.title);
+      const memberId = r.member;
+      const thread = r.thread;
+      const check = options.canRun(memberId);
+      if (!check.ok) throw new ConversationError(422, "unknown_member", check.message);
+      const row = writeTransaction(db, () => {
+        const session = getSession(db, memberId, thread);
+        if (session === undefined || !isWorkThread(db, memberId, thread)) {
+          throw new ConversationError(
+            404,
+            "not_found",
+            `社員「${memberId}」の仕事のセッション「${thread}」はありません`,
+          );
+        }
+        const problem = forkProblem(db, session, forkChecks(memberId));
+        if (problem !== null) {
+          throw new ConversationError(
+            problem.status,
+            problem.status === 422 ? "unknown_member" : "invalid_state",
+            problem.message,
+          );
+        }
+        return newConversation(
+          {
+            kind: "direct",
+            memberId: check.member.id,
+            title: title ?? forkTitle(thread),
+            source: {
+              thread,
+              taskId: latestThreadTask(db, memberId, thread)?.id ?? null,
+              sessionId: session.sessionId,
+            },
+          },
+          actor,
+        );
+      });
+      logger.info(
+        { conversation: row.id, member: memberId },
+        "仕事のセッションから会話を分けました",
+      );
+      return toConversationView(db, row, options.config());
     },
 
     messages(id, opts) {

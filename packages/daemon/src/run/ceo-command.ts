@@ -5,7 +5,7 @@
  * claude -p "<タスク本文>" --output-format stream-json --verbose --model <model> --max-turns <n> \
  *   --mcp-config ~/.aicoop/runtime/<run_id>/etc/mcp.json --strict-mcp-config \
  *   --settings ~/.aicoop/runtime/<run_id>/etc/ceo-settings.json \
- *   --allowedTools "mcp__aicoop__*" --disallowedTools <禁止する道具...> [--resume <session_id>]
+ *   --allowedTools "mcp__aicoop__*" --disallowedTools <禁止する道具...> [--resume <session_id> [--fork-session]]
  * ```
  *
  * CEO はホストで動くので、ファイルを読む・コマンドを動かす道具を持つと `secrets.json` を読めてしまう（5.11 の2）。
@@ -18,7 +18,7 @@
  * キーの名前は 5.3.8（V-8）で確かめたものだけを使う。`--settings` と `--allowedTools` が本物の
  * Claude Code でどう効くかは、P4 の V-8 で確かめる（development.md の CE-3）。
  */
-import { isSafeSessionId } from "./claude-command.ts";
+import { checkResume, resumeArgs } from "./claude-command.ts";
 import { GATEWAY_SERVER_NAME } from "./managed-settings.ts";
 
 /**
@@ -55,6 +55,8 @@ export interface CeoCommandInput {
   readonly maxTurns: number;
   /** 続きから始めるセッションID。なければ null */
   readonly resume: string | null;
+  /** `resume` の続きを新しいセッション ID で始める（`--fork-session`。5.4.5 の7、D-233） */
+  readonly forkSession?: boolean;
   /** `runtime/<run_id>/etc/mcp.json` のホストのパス */
   readonly mcpConfigPath: string;
   /** `runtime/<run_id>/etc/ceo-settings.json` のホストのパス */
@@ -68,9 +70,7 @@ export function ceoClaudeArgv(input: CeoCommandInput): string[] {
   if (!Number.isInteger(input.maxTurns) || input.maxTurns < 1) {
     throw new RangeError("max_turns は1以上の整数にしてください");
   }
-  if (input.resume !== null && !isSafeSessionId(input.resume)) {
-    throw new TypeError("セッションIDの形が不正です");
-  }
+  checkResume(input.resume, input.forkSession);
   for (const path of [input.mcpConfigPath, input.settingsPath]) {
     if (path === "" || path.startsWith("-")) throw new TypeError("設定のパスが不正です");
   }
@@ -94,7 +94,7 @@ export function ceoClaudeArgv(input: CeoCommandInput): string[] {
     CEO_ALLOWED_TOOLS,
     "--disallowedTools",
     ...CEO_DENIED_TOOLS,
-    ...(input.resume === null ? [] : ["--resume", input.resume]),
+    ...resumeArgs(input.resume, input.forkSession),
   ];
 }
 
