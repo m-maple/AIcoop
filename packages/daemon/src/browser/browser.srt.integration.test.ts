@@ -191,6 +191,7 @@ describe.skipIf(!ENABLED)(
           await box.destroy();
         }
         console.log(`[5.19] 判定：${decided.join(" / ")}`);
+        for (const r of out.results) console.log(`[5.19] ${JSON.stringify(r).slice(0, 1500)}`);
         const [tools, open, submit, , steal, , ws, download, , direct, external, dns] = out.results;
         const text = (r: Record<string, unknown> | undefined) => String(r?.text ?? r?.error ?? "");
         if (tools?.tools === undefined) throw new Error(JSON.stringify(out).slice(0, 4000));
