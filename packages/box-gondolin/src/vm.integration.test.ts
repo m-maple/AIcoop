@@ -108,6 +108,8 @@ describe.skipIf(!ENABLED)("Gondolin の VM（実機）", () => {
   const proxied: ProxiedRequest[] = [];
   /** 箱の外へ出た HTTP（upstreamFetch で受ける api.github.com 宛てのもの） */
   const upstream: { url: string; headers: Record<string, string>; body: string }[] = [];
+  /** Gondolin が外へ送ろうとした URL（すべて。内部アドレスへ送ろうとしていないことを確かめる） */
+  const fetched: string[] = [];
 
   let vm: VM | null = null;
   let box: Box | null = null;
@@ -172,6 +174,7 @@ describe.skipIf(!ENABLED)("Gondolin の VM（実機）", () => {
       // api.github.com 宛てだけは外へ出さずに受け取り、置き換えのあとのヘッダーを確かめる
       upstreamFetch: (async (input: string, init?: RequestInit) => {
         const url = new URL(String(input));
+        fetched.push(url.toString());
         if (url.hostname !== "api.github.com") return fetch(input, init);
         const headers: Record<string, string> = {};
         new Headers(init?.headers).forEach((v, k) => {
@@ -328,6 +331,11 @@ describe.skipIf(!ENABLED)("Gondolin の VM（実機）", () => {
         expect(r.stdout.startsWith("200")).toBe(false);
       }
       expect(gatewayHits.length).toBe(hitsBefore);
+      // D-226 の7：判定（onRequest）が先に動き、forward のあとで Gondolin がアドレスを確かめて止める。
+      // 判定には渡るが、外へ送る fetch には渡らない
+      expect(proxied.some((p) => p.host === "169.254.169.254")).toBe(true);
+      const internal = ["192.168.127.1", "127.0.0.1", "10.0.0.1", "169.254.169.254"];
+      expect(fetched.filter((u) => internal.includes(new URL(u).hostname))).toEqual([]);
       console.log(`[未決 #2] 内部アドレスへの HTTP: ${results.join(" / ")}`);
     },
     T,

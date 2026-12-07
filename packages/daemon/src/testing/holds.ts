@@ -4,6 +4,7 @@
  * - 一時ディレクトリの `~/.aicoop`（P2 の会社 `P2_FILES`）と、メモリの中の state.db・進められる時計
  * - 偽の Gmail・GitHub（`fakeServices`）と、登録済みの資格（gmail は google_oauth、github は static_token）
  * - `HoldDeps`（canRun は常に true。onTaskCreated の回数を数える）
+ * - 名前の引き方（`resolve`。既定はどの名前も外の公開アドレス。本物の DNS は引かない。D-226 の8）
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -17,6 +18,7 @@ import { type AicoopPaths, aicoopPaths } from "../paths.ts";
 import { setSecret } from "../secrets/store.ts";
 import { type CompanyFiles, loadTestCompany, P2_FILES } from "./company-config.ts";
 import { type FakeServices, fakeServices } from "./fake-services.ts";
+import { PUBLIC_TEST_ADDRESS } from "./lookup.ts";
 import { type FakeClock, memoryDb, type TempDir, tempDir } from "./state-db.ts";
 
 export interface HoldTestEnv {
@@ -30,6 +32,9 @@ export interface HoldTestEnv {
   readonly logs: string[];
   /** onTaskCreated が呼ばれた回数 */
   kicks: number;
+  /** 名前の引き方（`deps.lookup`）。差し替えると、次に引くときから効く。引いた名前は `lookups` に残る */
+  resolve: (host: string) => readonly string[];
+  readonly lookups: string[];
   /** 箱が動いている部署（`deps.groupBusy` が true を返す。SEC-1）。はじめは空 */
   readonly busy: Set<string>;
   /** 保留を、保存したリクエストのファイルごと作る */
@@ -61,6 +66,8 @@ export function createHoldTestEnv(files: CompanyFiles = P2_FILES): HoldTestEnv {
     services,
     logs,
     kicks: 0,
+    resolve: () => [PUBLIC_TEST_ADDRESS],
+    lookups: [],
     busy: new Set<string>(),
     deps: {
       db,
@@ -74,6 +81,10 @@ export function createHoldTestEnv(files: CompanyFiles = P2_FILES): HoldTestEnv {
       },
       canRun: () => true,
       groupBusy: (groupId) => env.busy.has(groupId),
+      lookup: async (host) => {
+        env.lookups.push(host);
+        return env.resolve(host);
+      },
     },
     hold(over = {}) {
       const { request, ...input } = over;

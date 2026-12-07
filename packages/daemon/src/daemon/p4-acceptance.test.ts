@@ -28,6 +28,7 @@ import { fakeComfyuiTools, freePort, writePreset } from "../testing/comfyui.ts";
 import { type CompanyFiles, writeCompanyFiles } from "../testing/company-config.ts";
 import { FakeBoxDriver, type FakeClaude, fakeEvents } from "../testing/fake-box.ts";
 import { apiRequest, type TestRequest } from "../testing/http.ts";
+import { publicTestLookup } from "../testing/lookup.ts";
 import { type TempDir, tempDir } from "../testing/state-db.ts";
 import { type DaemonHandle, startDaemon } from "./start.ts";
 
@@ -309,6 +310,8 @@ beforeAll(async () => {
     },
     port: 0,
     fetch: snsFetch,
+    // 保留にする前・再送の直前に引く名前（D-226 の8）。本物の DNS は引かない
+    lookup: publicTestLookup,
   });
   owner = browser(daemon.port);
   await owner.pair(daemon.token, "オーナーのPC");

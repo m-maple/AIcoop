@@ -152,6 +152,8 @@ export interface TransitionHoldOptions {
   readonly responseStatus?: number | null;
   /** 再送の結果の本文のファイル（送らなかったときは null に戻す） */
   readonly responsePath?: string | null;
+  /** 監査ログに残す理由（再送で宛先のアドレスを断ったとき。D-226 の8） */
+  readonly reason?: "blocked_address";
 }
 
 /**
@@ -191,7 +193,12 @@ export function transitionHold(db: StateDb, id: string, opts: TransitionHoldOpti
       actor: opts.actor,
       kind: "hold.state",
       subject: id,
-      data: { from: hold.status, to: opts.to, by: opts.by },
+      data: {
+        from: hold.status,
+        to: opts.to,
+        by: opts.by,
+        ...(opts.reason !== undefined && { reason: opts.reason }),
+      },
     });
     return getHold(db, id) as Hold;
   });

@@ -364,6 +364,7 @@ class RunExecution {
       paths: this.#env.paths,
       config: () => this.#config,
       fetch: this.#env.fetch ?? globalThis.fetch,
+      ...(this.#env.lookup !== undefined && { lookup: this.#env.lookup }),
       now: this.#now,
       logger: this.#log,
       ...(this.#env.onTaskCreated !== undefined && { onTaskCreated: this.#env.onTaskCreated }),
@@ -636,6 +637,7 @@ class RunExecution {
         now: this.#now,
         active: () => this.#claudeActive,
         fetch: holdDeps.fetch,
+        ...(holdDeps.lookup !== undefined && { lookup: holdDeps.lookup }),
         ...(this.#env.onTaskCreated !== undefined && {
           onTaskCreated: this.#env.onTaskCreated,
         }),

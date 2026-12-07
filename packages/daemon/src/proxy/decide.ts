@@ -15,7 +15,9 @@
  *           部長がいれば、同じトランザクションで部長のレビューのタスクを作る（5.7.1 の1・2）。
  *           中身を確かめられなければ、保留にせず 403（`hold_failed`）。
  *           保留にできる数の上限（1つの実行・1人の社員の直近24時間。`holds/limits.ts`）を超えたら、
- *           本文を読む前に 403（`hold_limit`）
+ *           本文を読む前に 403（`hold_limit`）。
+ *           宛先の名前を引き、届いてはならないアドレスが1つでもあれば 403（`blocked_address`）、
+ *           引けなければ 403（`hold_failed`）（D-226 の8。保留の再送はホストの網から送るため）
  *
  * 加えて、拒否側に倒す決まり：
  * - 実行が動いていない（Claude Code の起動前・終了後。箱を壊せずに残ったときも）ときは、何も送らない
@@ -23,6 +25,7 @@
  * - ポートは、そのプロトコルの既定（https は 443、http は 80）だけ。ほかは、どの操作にも当てない
  * - 資格を使うサービスへの http（暗号なし）は、どの操作にも当てない（本物の資格を平文で流さない）
  * - 監査ログのパスと保留の URL の中の仮の札は伏せ字にし、仮の札の入ったヘッダーは保留に保存しない（11.5）
+ * - 本文やメソッドの上書きのある GET・HEAD・OPTIONS は POST として判定する（5.2.4 の8、D-227 の5）
  */
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import {
@@ -32,6 +35,7 @@ import {
   effectivePermissionsFor,
   evaluateRequest,
   holdResponse,
+  judgedMethod,
   newId,
   type ProxiedRequest,
   type ProxyDecision,
@@ -49,6 +53,7 @@ import { createHoldReviewTask, reviewerFor } from "../holds/review.ts";
 import type { AicoopPaths } from "../paths.ts";
 import { maskPlaceholders } from "../run/redact.ts";
 import type { GhCli } from "../secrets/gh-cli.ts";
+import { checkDestination, type HostLookup } from "./address.ts";
 
 export {
   HOLD_FILE_FORMAT,
@@ -93,6 +98,8 @@ export interface ProxyContext {
   readonly repoBoundServices?: ReadonlySet<string>;
   /** GitHub CLI のログイン（D-81）。保留の要約で PR を取りに行くときに使う */
   readonly ghCli?: GhCli;
+  /** 保留にする前に宛先の名前を引く（D-226 の8）。なければホストの DNS */
+  readonly lookup?: HostLookup;
 }
 
 export function createProxyHandler(
@@ -161,7 +168,7 @@ export function createProxyHandler(
     const result = evaluateRequest(
       ctx.config.catalog,
       effective,
-      { method: req.method, host: req.host, path: req.path },
+      { method: judgedMethod(req), host: req.host, path: req.path },
       ctx.repoBoundServices === undefined ? {} : { repoBoundServices: ctx.repoBoundServices },
     );
 
@@ -192,6 +199,19 @@ export function createProxyHandler(
     if (req.bodyBytes !== null && req.bodyBytes > MAX_HOLD_BODY_BYTES) {
       audit("deny", op.id, "too_large_to_hold", req.bodyBytes);
       return denyResponse(op.id, "too_large_to_hold");
+    }
+    // D-226 の8：保留の再送はホストの網から送るので、保留にする前に宛先のアドレスを確かめる
+    const destination = await checkDestination(req.host, ctx.lookup);
+    if (!destination.ok) {
+      const reason = destination.reason === "blocked_address" ? "blocked_address" : "hold_failed";
+      audit("deny", op.id, reason, req.bodyBytes);
+      ctx.logger?.warn(
+        { run: ctx.runId, member: ctx.memberId, operation: op.id, host: req.host, reason },
+        destination.reason === "blocked_address"
+          ? "保留にする送信の宛先が、届いてはならないアドレスに引けたので、保留にしませんでした"
+          : "保留にする送信の宛先の名前が引けなかったので、保留にしませんでした",
+      );
+      return denyResponse(op.id, reason);
     }
     const body = await req.readBody();
     if (body.byteLength > MAX_HOLD_BODY_BYTES) {

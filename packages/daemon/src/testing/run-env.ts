@@ -19,11 +19,13 @@ import pino from "pino";
 import type { StateDb } from "../db/open.ts";
 import { createTask, type NewTaskInput, type Task } from "../db/tasks.ts";
 import { type AicoopPaths, aicoopPaths } from "../paths.ts";
+import type { HostLookup } from "../proxy/address.ts";
 import type { RunEnvironment } from "../run/types.ts";
 import { setSecret } from "../secrets/store.ts";
 import { fakeClaudeLogin, TEST_ANTHROPIC_TOKEN } from "./claude-login.ts";
 import { type CompanyFiles, loadTestCompany } from "./company-config.ts";
 import { FakeBoxDriver, type FakeClaude } from "./fake-box.ts";
+import { publicTestLookup } from "./lookup.ts";
 import { type FakeClock, memoryDb, type TempDir, tempDir } from "./state-db.ts";
 
 /** 偽のオーナーの Claude のログインのファイルの中のトークン（本物ではない） */
@@ -35,6 +37,8 @@ export interface TestRunEnvOptions {
   /** オーナーが Claude にログインしているか（偽のログインのファイルを置くか）。既定 true */
   readonly claudeLogin?: boolean;
   readonly fetch?: typeof fetch;
+  /** 名前の引き方（D-226 の8）。既定はどの名前も外の公開アドレス（本物の DNS は引かない） */
+  readonly lookup?: HostLookup;
 }
 
 export interface TestRunEnv {
@@ -84,6 +88,7 @@ export function createTestRunEnv(options: TestRunEnvOptions = {}): TestRunEnv {
       (async () => {
         throw new Error("テストでは外へ通信しない");
       }),
+    lookup: options.lookup ?? publicTestLookup,
   };
 
   const t: TestRunEnv = {

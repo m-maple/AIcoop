@@ -5,6 +5,7 @@ import type { CompanyConfig } from "@aicoop/shared";
 import type { Logger } from "pino";
 import type { StateDb } from "../db/open.ts";
 import type { AicoopPaths } from "../paths.ts";
+import type { HostLookup } from "../proxy/address.ts";
 import type { GhCli } from "../secrets/gh-cli.ts";
 
 export interface HoldDeps {
@@ -27,4 +28,9 @@ export interface HoldDeps {
   readonly groupBusy?: (groupId: string) => boolean;
   /** GitHub CLI のログイン（D-81）。再送・要約で、`gh_cli` のサービスの資格を取るときに使う */
   readonly ghCli?: GhCli;
+  /**
+   * 宛先の名前を引く（保留にする前・再送の直前。D-226 の8）。なければホストの DNS。
+   * テストでは差し替えて、本物の DNS を引かない
+   */
+  readonly lookup?: HostLookup;
 }

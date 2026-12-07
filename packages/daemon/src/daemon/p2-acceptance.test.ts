@@ -19,6 +19,7 @@ import { P2_FILES, writeCompanyFiles } from "../testing/company-config.ts";
 import { FakeBoxDriver, type FakeClaude, fakeEvents } from "../testing/fake-box.ts";
 import { base64url, fakeServices, rfc2822 } from "../testing/fake-services.ts";
 import { apiRequest, type TestRequest } from "../testing/http.ts";
+import { publicTestLookup } from "../testing/lookup.ts";
 import { type TempDir, tempDir } from "../testing/state-db.ts";
 import { type DaemonHandle, startDaemon } from "./start.ts";
 
@@ -205,6 +206,8 @@ beforeAll(async () => {
     drivers: { vm: new FakeBoxDriver(claude) },
     port: 0,
     fetch: services.fetch,
+    // 保留にする前・再送の直前に引く名前（D-226 の8）。本物の DNS は引かない
+    lookup: publicTestLookup,
     now: () => new Date(Date.now() + offset),
   });
   owner = browser(daemon.port);

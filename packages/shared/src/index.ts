@@ -76,6 +76,8 @@ export {
 } from "./memory.ts";
 export {
   identifyOperations,
+  judgedMethod,
+  METHOD_OVERRIDE_HEADERS,
   normalizeHost,
   type OperationMatch,
   type RequestTarget,

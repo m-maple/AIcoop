@@ -13,6 +13,40 @@ export interface RequestTarget {
   readonly path: string;
 }
 
+/** メソッドを上書きするヘッダー（小文字。5.2.4 の8） */
+export const METHOD_OVERRIDE_HEADERS: readonly string[] = Object.freeze([
+  "x-http-method-override",
+  "x-http-method",
+  "x-method-override",
+]);
+
+/** 本文を運ばないものとして扱うメソッド（5.2.4 の8） */
+const BODYLESS_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD", "OPTIONS"]);
+
+/**
+ * 5.2.4 の8（D-227 の5）：判定（操作の特定）に使うメソッド。`GET`・`HEAD`・`OPTIONS` でも、
+ * 本文がある（`Content-Length` が 0 でない・読めない、`Transfer-Encoding` がある、`bodyBytes` が 0 より大きい）か、
+ * メソッドを上書きするヘッダーがあれば `POST` とする（URL にしかデータを載せない読み取りとは言えない）
+ */
+export function judgedMethod(request: {
+  readonly method: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly bodyBytes?: number | null;
+}): string {
+  if (!BODYLESS_METHODS.has(request.method.toUpperCase())) return request.method;
+  const headers = new Map<string, string>();
+  for (const [name, value] of Object.entries(request.headers)) {
+    headers.set(name.toLowerCase(), value);
+  }
+  const length = headers.get("content-length");
+  const hasBody =
+    (request.bodyBytes ?? 0) > 0 ||
+    (length !== undefined && length.trim() !== "0") ||
+    headers.has("transfer-encoding");
+  const overridden = METHOD_OVERRIDE_HEADERS.some((name) => headers.has(name));
+  return hasBody || overridden ? "POST" : request.method;
+}
+
 export interface OperationMatch {
   readonly operation: CompiledOperation;
   /** パスから取り出したパラメーターの値（例：`{ repo: "myorg/app" }`） */

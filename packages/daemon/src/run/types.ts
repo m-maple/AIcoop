@@ -17,6 +17,7 @@ import type { HostToolManager } from "../host-tools/manager.ts";
 import type { MemoryHistory } from "../memory/history.ts";
 import type { OrgService } from "../org/service.ts";
 import type { AicoopPaths } from "../paths.ts";
+import type { HostLookup } from "../proxy/address.ts";
 import type { GhCli } from "../secrets/gh-cli.ts";
 
 /** 箱の種類ごとのドライバー。無い種類の部署のタスクは、分かりやすい理由で failed にする */
@@ -35,6 +36,8 @@ export interface RunEnvironment {
   readonly logger: Logger;
   /** 外への HTTP（資格の発行など）。テストで差し替える */
   readonly fetch?: typeof fetch;
+  /** 保留にする前に宛先の名前を引く（D-226 の8）。なければホストの DNS。テストで差し替える */
+  readonly lookup?: HostLookup;
   /** 時刻の元。なければ `db.now` */
   readonly now?: () => Date;
   /**

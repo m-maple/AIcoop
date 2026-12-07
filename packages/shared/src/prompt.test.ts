@@ -252,6 +252,11 @@ describe("5.4.3 の2：ブラウザと web.send（5.19、D-225〜D-228）", () =
     expect(text).toContain("`host_not_limited`");
   });
 
+  it("D-226 の8：拒否の理由 blocked_address（宛先が内向きのアドレスに引ける）を説明する", () => {
+    const text = buildToolsAndRules({ catalog, effective: sender, tools: [] });
+    expect(text).toMatch(/`blocked_address`：.*届いてはならないアドレス/);
+  });
+
   it("D-225：ブラウザがある実行では、MCP サーバー browser と、通信が資格プロキシを通ることを書く", () => {
     const text = buildToolsAndRules({
       catalog,

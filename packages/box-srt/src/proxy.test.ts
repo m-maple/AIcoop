@@ -242,6 +242,40 @@ describe("D-54：srt の箱の資格プロキシ", () => {
     expect(upstream.seen[0]?.body).toBe("hello-body");
   });
 
+  it("5.2.4 の8・D-227 の5：Transfer-Encoding で本文を送った GET・OPTIONS は、判定に transfer-encoding が見える（POST として判定できる）", async () => {
+    const proxy = await start();
+    for (const method of ["GET", "OPTIONS"]) {
+      await viaProxy(proxy, {
+        host: OTHER,
+        method,
+        headers: { "transfer-encoding": "chunked" },
+        body: "q=1",
+      });
+    }
+    expect(decided.map((d) => [d.method, d.headers["transfer-encoding"]])).toEqual([
+      ["GET", "chunked"],
+      ["OPTIONS", "chunked"],
+    ]);
+  });
+
+  it("拒否：Transfer-Encoding で本文を送った GET・DELETE も、外へは本文の区切りを保って送る（本文が次のリクエストとして読まれない）", async () => {
+    const proxy = await start();
+    const smuggled = `GET /smuggled HTTP/1.1\r\nhost: ${OTHER}\r\n\r\n`;
+    for (const method of ["GET", "DELETE"]) {
+      const res = await viaProxy(proxy, {
+        host: OTHER,
+        method,
+        headers: { "transfer-encoding": "chunked" },
+        body: smuggled,
+      });
+      expect(res.status, method).toBe(200);
+    }
+    expect(upstream.seen.map((s) => [s.method, s.url, s.body])).toEqual([
+      ["GET", "/", smuggled],
+      ["DELETE", "/", smuggled],
+    ]);
+  });
+
   it("拒否：箱が本物の値を送っても、判定には仮の札しか見えず、hosts 以外の宛先には本物が出ない", async () => {
     const proxy = await start();
     const placeholder = proxy.placeholders.GITHUB_TOKEN ?? "";
