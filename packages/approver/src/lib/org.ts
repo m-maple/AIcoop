@@ -276,12 +276,48 @@ export function draftOf(item: OrgPermissionItem): PermissionDraft {
   return { op: item.op, mode: item.mode ?? "allow", params };
 }
 
+/** 送り先のホストの欄の名前（予約のパラメーター host。D-227） */
+export const HOST_PARAM = "host";
+
 /**
- * 許可の行を項目にする。知らない操作・パスにないパラメーター・E-005 は、問題として返す（拒否側）
+ * D-227 の3：送り先のホストを「名前で絞った」形か（`example.com`・`*.example.com`。IP アドレスの形は除く）。
+ * 公開の接尾辞（`*.co.uk`・`*.github.io` など）は、ここでは見ない（Public Suffix List を承認アプリに持たないため）。
+ * 最後の判定は制御サーバー（`@aicoop/shared` の isNamedHostGlob、E-013）
+ */
+export function isNamedHostGlob(glob: string): boolean {
+  if (
+    glob.length > 253 ||
+    !/^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(
+      glob,
+    )
+  ) {
+    return false;
+  }
+  // 最後のラベルが数字だけ・0x… なら、URL では IPv4 として読まれる
+  return !/^(?:\d+|0x[0-9a-f]*)$/.test(glob.slice(glob.lastIndexOf(".") + 1));
+}
+
+/** ほかの操作の宛先のホスト（host）の glob：ホスト名の文字と `*` だけ（制御サーバーの E-013 と同じ形） */
+export function isHostGlob(glob: string): boolean {
+  return /^[a-z0-9*](?:[a-z0-9.*-]{0,252})$/.test(glob);
+}
+
+/**
+ * 許可の行で書けるパラメーター（パスのパラメーターと、宛先のホスト host）。
+ * host はどの操作にも書ける（D-227 の2）。設定ファイルに書いた host を、フォームで落とさない（D-230 の2）
+ */
+export function draftParamNames(op: OrgOperationView): string[] {
+  return [...op.path_params, HOST_PARAM];
+}
+
+/**
+ * 許可の行を項目にする。知らない操作・パスにないパラメーター・E-005 は、問題として返す（拒否側）。
+ * 送り先のホストを名前で絞る操作（web.send）は、役職の allow では送り先のホストが要る（D-227）
  */
 export function permissionItems(
   drafts: readonly PermissionDraft[],
   operations: readonly OrgOperationView[],
+  where: "allow" | "ceiling" = "allow",
 ): { readonly items: OrgPermissionItem[]; readonly problems: string[] } {
   const items: OrgPermissionItem[] = [];
   const problems: string[] = [];
@@ -296,11 +332,36 @@ export function permissionItems(
       problems.push(`${d.op} は「承認が要る」にできません（E-005）`);
       continue;
     }
+    if (op.host_limited === true) {
+      const hosts = splitGlobs(d.params[HOST_PARAM] ?? "");
+      const bad = hosts.filter((h) => !isNamedHostGlob(h));
+      if (bad.length > 0) {
+        problems.push(
+          `${d.op} の送り先のホストは example.com か *.example.com の形で書いてください（${bad.join("、")}）`,
+        );
+        continue;
+      }
+      if (where === "allow" && hosts.length === 0) {
+        problems.push(
+          `${d.op} は、送ってよい送り先のホストを書いてください（例：forms.example.com）`,
+        );
+        continue;
+      }
+    } else {
+      const bad = splitGlobs(d.params[HOST_PARAM] ?? "").filter((h) => !isHostGlob(h));
+      if (bad.length > 0) {
+        problems.push(
+          `${d.op} の宛先のホストは、ホスト名で書いてください（例：docs.example.com、*.example.com。https:// やパス・ポートは書けません：${bad.join("、")}）`,
+        );
+        continue;
+      }
+    }
+    const allowed = draftParamNames(op);
     const params: Record<string, string[]> = {};
     let bad = false;
     for (const [k, text] of Object.entries(d.params)) {
       const globs = splitGlobs(text);
-      if (!op.path_params.includes(k)) {
+      if (!allowed.includes(k)) {
         if (globs.length > 0) {
           problems.push(`${d.op} にパラメーター「${k}」はありません`);
           bad = true;

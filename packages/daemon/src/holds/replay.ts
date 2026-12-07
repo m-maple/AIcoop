@@ -8,13 +8,21 @@
  *   送り直さない（`recoverReplays`）
  * - 資格は、そのとき発行し直す（実行のときのトークンは1時間で切れている）。範囲は、その操作とパラメーターだけ
  * - 送る直前に、いまの設定で、その社員がその操作をまだ使えるか（判定が allow か hold か）を確かめる。
- *   設定から外されていたら送らない（replay_failed）
+ *   設定から外されていたら送らない（replay_failed）。メソッドは判定と同じく `judgedMethod`（5.2.4 の8）
+ * - 送る直前に宛先の名前を引き直し、届いてはならないアドレスが1つでもあれば・引けなければ送らない
+ *   （replay_failed。前者は監査ログの hold.state に `reason: blocked_address`）。送るときは確かめたアドレスに
+ *   つなぐ（`pinnedDispatcher`。SNI と Host は元の名前。D-226 の8）
  * - 結果（ステータスと、本文の先頭 1 MiB）を `response_status`・`state/holds/<id>.response.bin` に残し、
  *   2xx・3xx なら `replayed`、ほかは `replay_failed`
  * - 結果が出たら、トリガー `on_hold_resolved` があれば、その社員のタスクを作る
  */
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { effectivePermissionsFor, evaluateRequest, resolveMember } from "@aicoop/shared";
+import {
+  effectivePermissionsFor,
+  evaluateRequest,
+  judgedMethod,
+  resolveMember,
+} from "@aicoop/shared";
 import { activeGrantsFor } from "../db/grants.ts";
 import {
   claimHoldReplay,
@@ -26,6 +34,7 @@ import {
   transitionHold,
 } from "../db/holds.ts";
 import { writeTransaction } from "../db/open.ts";
+import { checkDestination, pinnedDispatcher } from "../proxy/address.ts";
 import { PLACEHOLDER_MASK } from "../run/redact.ts";
 import { issueForOperation } from "./credentials.ts";
 import type { HoldDeps } from "./deps.ts";
@@ -70,9 +79,20 @@ export async function replayHold(
   if (!claimHoldReplay(deps.db, holdId, responseFile)) return getHold(deps.db, holdId);
   const log = deps.logger?.child({ hold: holdId });
 
-  const fail = (why: string, sent: { status: number | null; file: boolean }) => {
-    log?.warn({ why, status: sent.status }, "保留の再送に失敗しました");
-    return finish(deps, hold, "replay_failed", sent.status, sent.file ? responseFile : null);
+  const fail = (
+    why: string,
+    sent: { status: number | null; file: boolean },
+    reason?: "blocked_address",
+  ) => {
+    log?.warn({ why, status: sent.status, reason }, "保留の再送に失敗しました");
+    return finish(
+      deps,
+      hold,
+      "replay_failed",
+      sent.status,
+      sent.file ? responseFile : null,
+      reason,
+    );
   };
 
   // 1. 送るリクエストと、いまの設定での確かめ
@@ -85,6 +105,18 @@ export async function replayHold(
   const config = deps.config();
   const checked = checkStillAllowed(deps, hold, saved);
   if (checked !== null) return fail(checked, { status: null, file: false });
+
+  // D-226 の8：宛先の名前を引き直し、届いてはならないアドレスなら送らない（ホストの網から送るため）
+  const destination = await checkDestination(new URL(saved.url).hostname, deps.lookup);
+  if (!destination.ok) {
+    return destination.reason === "blocked_address"
+      ? fail(
+          "宛先が、届いてはならないアドレス（内向き・メタデータなど）に引けたので送りません",
+          { status: null, file: false },
+          "blocked_address",
+        )
+      : fail("宛先の名前が引けませんでした", { status: null, file: false });
+  }
 
   // 2. 資格をその場で発行する
   const issued = await issueForOperation({
@@ -113,45 +145,55 @@ export async function replayHold(
 
   // 3. 1回だけ送る
   const withBody = saved.method !== "GET" && saved.method !== "HEAD" && saved.body.byteLength > 0;
-  let res: Response;
-  try {
-    res = await deps.fetch(saved.url, {
-      method: saved.method,
-      headers,
-      ...(withBody && { body: saved.body }),
-      redirect: "manual",
-      signal: AbortSignal.timeout(opts.timeoutMs ?? REPLAY_TIMEOUT_MS),
-    });
-  } catch {
-    // 届いたかどうか分からない。自動ではやり直さない
-    return fail("外のサービスと通信できませんでした（届いたかは分かりません）", {
-      status: null,
-      file: false,
-    });
-  }
+  const send = async (dispatcher: ReturnType<typeof pinnedDispatcher>) => {
+    let res: Response;
+    try {
+      res = await deps.fetch(saved.url, {
+        method: saved.method,
+        headers,
+        ...(withBody && { body: saved.body }),
+        redirect: "manual",
+        signal: AbortSignal.timeout(opts.timeoutMs ?? REPLAY_TIMEOUT_MS),
+        dispatcher,
+      } as RequestInit);
+    } catch {
+      // 届いたかどうか分からない。自動ではやり直さない
+      return fail("外のサービスと通信できませんでした（届いたかは分かりません）", {
+        status: null,
+        file: false,
+      });
+    }
 
-  // 4. 結果を残す
-  let wrote = false;
+    // 4. 結果を残す
+    let wrote = false;
+    try {
+      const body = await readHead(res, MAX_RESPONSE_BYTES);
+      mkdirSync(deps.paths.holdsDir, { recursive: true });
+      writeFileSync(responseFile, body, { mode: 0o600 });
+      wrote = true;
+    } catch {
+      rmSync(responseFile, { force: true });
+    }
+    const ok = res.status >= 200 && res.status < 400;
+    log?.info(
+      { status: res.status },
+      ok ? "保留を再送しました" : "保留を再送しましたが、失敗の応答でした",
+    );
+    return finish(
+      deps,
+      hold,
+      ok ? "replayed" : "replay_failed",
+      res.status,
+      wrote ? responseFile : null,
+    );
+  };
+  // 確かめたアドレスにつなぐ（名前を引き直さない）。SNI と Host は URL の名前のまま
+  const dispatcher = pinnedDispatcher(destination.address);
   try {
-    const body = await readHead(res, MAX_RESPONSE_BYTES);
-    mkdirSync(deps.paths.holdsDir, { recursive: true });
-    writeFileSync(responseFile, body, { mode: 0o600 });
-    wrote = true;
-  } catch {
-    rmSync(responseFile, { force: true });
+    return await send(dispatcher);
+  } finally {
+    void dispatcher.close().catch(() => {});
   }
-  const ok = res.status >= 200 && res.status < 400;
-  log?.info(
-    { status: res.status },
-    ok ? "保留を再送しました" : "保留を再送しましたが、失敗の応答でした",
-  );
-  return finish(
-    deps,
-    hold,
-    ok ? "replayed" : "replay_failed",
-    res.status,
-    wrote ? responseFile : null,
-  );
 }
 
 /** 送る直前の確かめ。送ってはいけない理由（日本語）か、null */
@@ -176,7 +218,12 @@ function checkStillAllowed(deps: HoldDeps, hold: Hold, saved: SavedHoldRequest):
     now: deps.now(),
   });
   const result = evaluateRequest(config.catalog, effective, {
-    method: saved.method,
+    // 5.2.4 の8：保留にしたときと同じく、本文・メソッドの上書きを見て判定する
+    method: judgedMethod({
+      method: saved.method,
+      headers: saved.headers,
+      bodyBytes: saved.body.byteLength,
+    }),
     host: url.hostname.replace(/^\[|\]$/g, ""),
     path: `${url.pathname}${url.search}`,
   });
@@ -214,6 +261,7 @@ function finish(
   to: "replayed" | "replay_failed",
   responseStatus: number | null,
   responsePath: string | null,
+  reason?: "blocked_address",
 ): Hold | undefined {
   try {
     const after = writeTransaction(deps.db, () => {
@@ -224,6 +272,7 @@ function finish(
         actor: "system",
         responseStatus,
         responsePath,
+        ...(reason !== undefined && { reason }),
       });
       if (createOnHoldResolvedTask(deps, deps.config(), changed) !== null) deps.onTaskCreated?.();
       return changed;

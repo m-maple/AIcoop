@@ -12,6 +12,8 @@ import {
 import { join } from "node:path";
 import { newId } from "@aicoop/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { HostBrowser } from "../browser/host.ts";
+import { SRT_BROWSER_ENV, srtBrowserRun, vmBrowserRun } from "../browser/run.ts";
 import { type AicoopPaths, aicoopPaths } from "../paths.ts";
 import { type TempDir, tempDir } from "../testing/state-db.ts";
 import { managedSettings, mcpConfig } from "./managed-settings.ts";
@@ -139,6 +141,125 @@ describe("6.1・8.6：制御サーバーが落ちて残った runtime/<run_id>/ 
 
   it("runtime/ がなくてもよい", () => {
     expect(removeStaleRuntimeDirs(paths)).toEqual([]);
+  });
+});
+
+describe("5.19・D-225：ブラウザを使う実行の mcp.json・管理設定・browser.json", () => {
+  const host: HostBrowser = {
+    node: "/usr/local/bin/node",
+    launcher: "/home/owner/AIcoop/packages/daemon/src/browser/browser-mcp.cjs",
+    mcpCli: "/home/owner/AIcoop/node_modules/.pnpm/x/node_modules/@playwright/mcp/cli.js",
+    executablePath: "/home/owner/.cache/ms-playwright/chromium-1200/chrome-linux64/chrome",
+    readDirs: ["/home/owner/.cache/ms-playwright/chromium-1200/chrome-linux64"],
+  };
+
+  it("vm：mcp.json に stdio の browser を足し、管理設定の許可にそのコマンドと引数ちょうどを1つ足す", () => {
+    const runId = newId("run");
+    const browser = vmBrowserRun({ workDir: "/work", taskId: "t_01", etcDir: "/etc/aicoop" });
+    prepareRuntimeDir(paths, runId, [], { gatewayToken: "tok-123", browser });
+    const mcp = JSON.parse(readFileSync(join(paths.runEtc(runId), "mcp.json"), "utf8"));
+    expect(Object.keys(mcp.mcpServers)).toEqual(["aicoop", "browser"]);
+    expect(mcp.mcpServers.browser).toEqual({
+      type: "stdio",
+      command: "/usr/bin/node",
+      args: ["/opt/aicoop/browser/browser-mcp.cjs", "--config", "/etc/aicoop/browser.json"],
+    });
+    const managed = JSON.parse(
+      readFileSync(join(paths.runManaged(runId), "managed-settings.json"), "utf8"),
+    );
+    expect(managed.allowedMcpServers).toEqual([
+      { serverUrl: "http://aicoop.internal/*" },
+      {
+        serverCommand: [
+          "/usr/bin/node",
+          "/opt/aicoop/browser/browser-mcp.cjs",
+          "--config",
+          "/etc/aicoop/browser.json",
+        ],
+      },
+    ]);
+    expect(managed.allowManagedMcpServersOnly).toBe(true);
+    const config = JSON.parse(readFileSync(join(paths.runEtc(runId), "browser.json"), "utf8"));
+    expect(config).toMatchObject({
+      version: 1,
+      proxy: null,
+      ca_file: "/etc/gondolin/mitm/ca.crt",
+      playwright: {
+        outputDir: "/work/browser/t_01",
+        webmcp: false,
+        allowUnrestrictedFileAccess: false,
+        browser: { isolated: true, launchOptions: { headless: true, chromiumSandbox: false } },
+      },
+    });
+  });
+
+  it("D-225 の1：ブラウザのない実行では、mcp.json・管理設定に browser が入らず、browser.json も書かない", () => {
+    const runId = newId("run");
+    prepareRuntimeDir(paths, runId, [], { gatewayToken: "tok-123" });
+    const text = readFileSync(join(paths.runEtc(runId), "mcp.json"), "utf8");
+    expect(text).not.toContain("browser");
+    expect(
+      readFileSync(join(paths.runManaged(runId), "managed-settings.json"), "utf8"),
+    ).not.toContain("serverCommand");
+    expect(existsSync(join(paths.runEtc(runId), "browser.json"))).toBe(false);
+    const srtRun = newId("run");
+    prepareSrtRuntimeDir(paths, srtRun, [], {
+      gatewayPort: 45678,
+      gatewayToken: "tok_123",
+      homeDir: paths.memberHome("x"),
+    });
+    expect(readFileSync(join(paths.runEtc(srtRun), "mcp.json"), "utf8")).not.toContain("browser");
+    expect(readFileSync(join(paths.runEtc(srtRun), "settings.json"), "utf8")).not.toContain(
+      "serverCommand",
+    );
+  });
+
+  it("srt：ホストのパスのまま、プロキシと CA の場所を env で渡し、settings.json の許可にコマンドを足す", () => {
+    const runId = newId("run");
+    const work = paths.groupWork("design");
+    const browser = srtBrowserRun({
+      host,
+      workDir: work,
+      taskId: "t_02",
+      etcDir: paths.runEtc(runId),
+    });
+    const result = prepareSrtRuntimeDir(paths, runId, [], {
+      gatewayPort: 45678,
+      gatewayToken: "tok_123",
+      homeDir: paths.memberHome("design-image"),
+      browser,
+    });
+    const mcp = JSON.parse(readFileSync(result.mcpConfigPath, "utf8"));
+    const configPath = join(paths.runEtc(runId), "browser.json");
+    expect(mcp.mcpServers.browser).toEqual({
+      type: "stdio",
+      command: host.node,
+      args: [host.launcher, "--config", configPath],
+      env: SRT_BROWSER_ENV,
+    });
+    // Claude Code が展開する `${VAR:-}` の形（D-226 の1）
+    expect(SRT_BROWSER_ENV).toEqual({
+      AICOOP_BROWSER_PROXY: ["$", "{HTTPS_PROXY:-}"].join(""),
+      AICOOP_BROWSER_CA: ["$", "{NODE_EXTRA_CA_CERTS:-}"].join(""),
+    });
+    const settings = JSON.parse(readFileSync(result.settingsPath, "utf8"));
+    expect(settings.allowedMcpServers).toEqual([
+      { serverUrl: "http://127.0.0.1:45678/*" },
+      { serverCommand: [host.node, host.launcher, "--config", configPath] },
+    ]);
+    const config = JSON.parse(readFileSync(configPath, "utf8"));
+    expect(config).toMatchObject({
+      proxy: "env",
+      ca_file: null,
+      mcp_cli: host.mcpCli,
+      playwright: { browser: { launchOptions: { executablePath: host.executablePath } } },
+    });
+    expect(config.playwright.outputDir.replaceAll("\\", "/")).toBe(
+      `${work.replaceAll("\\", "/")}/browser/t_02`,
+    );
+    if (process.platform !== "win32") {
+      expect(statSync(configPath).mode & 0o777).toBe(0o600);
+    }
   });
 });
 

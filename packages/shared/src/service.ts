@@ -3,6 +3,7 @@
  *
  * ルールを「GitHubにpushしてよい」のような言葉で書けるように、HTTPの細かい形はここに閉じ込める。
  */
+import { getPublicSuffix } from "tldts";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { configErrorMap, zodIssuesToConfigIssues } from "./config/messages.ts";
@@ -70,7 +71,33 @@ const operationSchema = z.strictObject({
   tags: z.array(operationTagSchema).default([]),
   summary: summaryKindSchema.optional(),
   github_permissions: z.record(z.string().regex(/^[a-z_]+$/), z.enum(["read", "write"])).optional(),
+  /** 5.2.3 の7（D-227）：この操作の許可は、宛先のホストを名前で絞ったものだけが効く */
+  host_limited: z.boolean().default(false),
 });
+
+/**
+ * 予約のパラメーター `host`（5.2.3 の3、D-227）：値はリクエストの宛先のホスト。
+ * どの操作の許可にも `params.host` として書け、パスのパラメーターには使えない
+ */
+export const HOST_PARAM = "host";
+
+/**
+ * 5.2.3 の7（D-227 の3）：ホストを「名前で絞った」glob か。`example.com` か `*.example.com` の形
+ * （ラベルは英小文字・数字・ハイフン、点を1つ以上含む。`*` は先頭の `*.` だけ）。
+ * IP アドレスの形（最後のラベルが数字だけ・0x…。URL では IPv4 として読まれる）と、公開の接尾辞
+ * （Public Suffix List の co.uk・github.io など。だれでも下に名前を取れる）とその `*.` は、名前で絞ったことにならない
+ */
+const NAMED_HOST =
+  /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+const IPV4_LIKE_LABEL = /^(?:\d+|0x[0-9a-f]*)$/;
+
+export function isNamedHostGlob(glob: string): boolean {
+  if (glob.length > 253 || !NAMED_HOST.test(glob)) return false;
+  const base = glob.startsWith("*.") ? glob.slice(2) : glob;
+  if (IPV4_LIKE_LABEL.test(base.slice(base.lastIndexOf(".") + 1))) return false;
+  return getPublicSuffix(base, { allowPrivateDomains: true, extractHostname: false }) !== base;
+}
 
 const secretSchema = z.strictObject({
   env: z.string().regex(ENV_NAME, "環境変数の名前は英大文字・数字・_ で書いてください"),
@@ -95,6 +122,13 @@ export const serviceDefinitionSchema = z
     ),
   })
   .superRefine((service, ctx) => {
+    if (Object.hasOwn(service.params, HOST_PARAM)) {
+      ctx.addIssue({
+        code: "custom",
+        message: `パラメーター ${HOST_PARAM} は宛先のホストのための予約の名前なので、params に書けません（D-227）`,
+        path: ["params", HOST_PARAM],
+      });
+    }
     for (const [name, op] of Object.entries(service.operations)) {
       op.match.forEach((m, i) => {
         const at = ["operations", name, "match", i];
@@ -208,6 +242,8 @@ export interface CompiledOperation {
   readonly name: string;
   readonly tags: readonly OperationTag[];
   readonly summary: SummaryKind | undefined;
+  /** 5.2.3 の7（D-227）：ホストを名前で絞った許可だけが効く */
+  readonly hostLimited: boolean;
   readonly matchers: readonly CompiledMatcher[];
 }
 
@@ -239,6 +275,7 @@ export function createServiceCatalog(definitions: readonly ServiceDefinition[]):
       name,
       tags: op.tags,
       summary: op.summary,
+      hostLimited: op.host_limited,
       matchers: op.match.map((m) => ({
         methods: new Set(m.method),
         host: m.host,

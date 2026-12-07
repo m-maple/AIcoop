@@ -4,5 +4,11 @@ hosts: ["*"] # ほかのサービスの hosts に入っているホストは含�
 secret: null
 operations:
   read:
-    match: [{ method: [GET, HEAD], path: "/**" }]
+    # OPTIONS はブラウザが別のオリジンへ送る前の確かめ（CORS の preflight。D-227）
+    match: [{ method: [GET, HEAD, OPTIONS], path: "/**" }]
     tags: [reads_external, sends_external] # GETのURLにデータを載せて送れるので sends_external も付く
+  send:
+    # フォームの送信・書き込み（D-227）。既定では誰にも許さない
+    match: [{ method: [POST, PUT, PATCH, DELETE], path: "/**" }]
+    tags: [sends_external]
+    host_limited: true # 許可には params.host（example.com・*.example.com の形）が要る

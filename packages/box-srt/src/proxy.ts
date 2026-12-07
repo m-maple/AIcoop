@@ -162,6 +162,13 @@ export async function startSrtProxy(options: SrtProxyOptions): Promise<SrtProxy>
 
     const length = headers["content-length"];
     const bodyBytes = length !== undefined && /^\d+$/.test(length) ? Number(length) : null;
+    // 本文の区切り（Transfer-Encoding）は中継用のヘッダーなので外したが、本文があることは判定に見せる
+    // （本文のある GET を POST として判定するため。5.2.4 の8）。外へ送るときも区切りを保つ（下の send）
+    const rawTe = req.headers["transfer-encoding"];
+    const framing: Record<string, string> =
+      rawTe === undefined
+        ? {}
+        : { "transfer-encoding": Array.isArray(rawTe) ? rawTe.join(", ") : rawTe };
     let body: Promise<Buffer> | null = null;
     const readBody = () => {
       body ??= collect(req, MAX_READ_BODY_BYTES);
@@ -173,7 +180,7 @@ export async function startSrtProxy(options: SrtProxyOptions): Promise<SrtProxy>
       host: target.host,
       port: target.port,
       path,
-      headers: Object.freeze({ ...headers }),
+      headers: Object.freeze({ ...headers, ...framing }),
       bodyBytes,
       readBody: async () => new Uint8Array(await readBody()),
     });
@@ -218,7 +225,9 @@ export async function startSrtProxy(options: SrtProxyOptions): Promise<SrtProxy>
       port: target.port,
       method: proxied.method,
       path,
-      headers: headers as OutgoingHttpHeaders,
+      // 箱が Transfer-Encoding で送った本文は、外へも Transfer-Encoding で区切る。区切りがないと、
+      // GET・DELETE などの本文が、外のサービスに次のリクエストとして読まれる
+      headers: { ...headers, ...framing } as OutgoingHttpHeaders,
       agent: false,
       timeout: UPSTREAM_TIMEOUT_MS,
       ...(target.protocol === "https" && {
@@ -329,7 +338,9 @@ export async function startSrtProxy(options: SrtProxyOptions): Promise<SrtProxy>
     }
     let context: ReturnType<typeof createSecureContext>;
     try {
-      context = createSecureContext(ca.leafFor(target.host));
+      // D-226 の2：鎖に箱の CA を含める（箱の中のブラウザは、CA の公開鍵で固定して信じる）
+      const leaf = ca.leafFor(target.host);
+      context = createSecureContext({ key: leaf.key, cert: `${leaf.cert.trim()}\n${ca.certPem}` });
     } catch (error) {
       onError(error);
       refuseConnect(client, 400);

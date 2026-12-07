@@ -26,6 +26,7 @@ import {
 import { nextCronRun } from "../config/cron.ts";
 import type { TriggerConfig } from "../config/schema.ts";
 import { GITHUB_TEMPLATE_VARIABLES } from "../config/template.ts";
+import { BROWSER_TOOL } from "../config/validate.ts";
 import type { ConfigIssue } from "../config-issue.ts";
 import type { GrantInput, PermissionItem } from "../permission.ts";
 import { rolePromptPath } from "./render.ts";
@@ -130,6 +131,8 @@ export function orgCatalog(config: CompanyConfig, skills: readonly string[]): Or
         ),
       ],
       tags: [...o.tags] as OrgOperationTag[],
+      // D-227・D-230：送り先のホストを名前で絞る操作（web.send）
+      ...(o.hostLimited ? { host_limited: true as const } : {}),
     })),
   );
   return {
@@ -140,6 +143,11 @@ export function orgCatalog(config: CompanyConfig, skills: readonly string[]): Or
       .map(([id, p]) => ({ id, approved: p.sha256 !== null }))
       .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
     host_tools: Object.keys(config.hostTools ?? {}).sort(),
+    // D-230：役職の tools に書ける組み込みの道具（generate_image は ComfyUI があるときだけ）
+    role_tools: [
+      BROWSER_TOOL,
+      ...(config.hostTools?.comfyui !== undefined ? ["generate_image"] : []),
+    ],
     timezone: config.aicoop.timezone,
     relay_configured: config.aicoop.relay.url !== "",
     github_events: Object.entries(GITHUB_TEMPLATE_VARIABLES).map(([event, vars]) => ({

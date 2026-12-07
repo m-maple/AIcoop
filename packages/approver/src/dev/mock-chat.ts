@@ -452,11 +452,34 @@ export const MOCK_ORG_GROUPS: OrgResponse["groups"] = [
     intake_member: null,
     can_request: ["dev"],
     require_review: true,
-    ceiling: [{ op: "web.read" }],
+    // D-227：送り先を名前で絞る web.send は、上限ではホストを書かなくてよい
+    ceiling: [{ op: "web.read" }, { op: "web.send" }],
     manager: null,
     members: [],
     protected: false,
     rooms: 0,
+  },
+];
+
+/** 組織図の役職：ブラウザを使う調べもの担当の見本を足す（5.19、D-230） */
+export const MOCK_ORG_ROLES: OrgResponse["roles"] = [
+  ...ORG.roles,
+  {
+    id: "web-researcher",
+    name: "Web 調査",
+    model: "sonnet",
+    max_turns: 100,
+    prompt: "roles/web-researcher.md",
+    has_instructions: true,
+    allow: [
+      { op: "web.read" },
+      { op: "web.send", mode: "hold", params: { host: ["forms.example.com"] } },
+    ],
+    tools: ["browser"],
+    skills: [],
+    plugins: [],
+    protected: false,
+    members: [],
   },
 ];
 
@@ -468,6 +491,7 @@ export function mockOrgFetch(method: string, path: string, url: URL): Response |
     return json(200, {
       ...ORG,
       groups: MOCK_ORG_GROUPS,
+      roles: MOCK_ORG_ROLES,
       pending_proposals: store.proposals.filter((p) => p.status === "pending_owner").length,
     });
   }

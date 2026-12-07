@@ -205,6 +205,28 @@ describe("資格プロキシに渡す ProxiedRequest", () => {
     expect(seen[0]?.bodyBytes).toBe(5);
   });
 
+  it("5.2.4 の8・D-227 の5：本文のある OPTIONS の content-length と、メソッドを上書きするヘッダーは、判定にそのまま渡る（POST として判定できる）", async () => {
+    const { hooks, seen } = setup();
+    await send(
+      hooks,
+      new Request("https://api.github.com/x", {
+        method: "OPTIONS",
+        headers: { "Content-Length": "3" },
+        body: "q=1",
+      }),
+    );
+    await send(
+      hooks,
+      new Request("https://api.github.com/x", {
+        method: "GET",
+        headers: { "X-HTTP-Method-Override": "DELETE" },
+      }),
+    );
+    expect(seen[0]).toMatchObject({ method: "OPTIONS", bodyBytes: 3 });
+    expect(seen[0]?.headers["content-length"]).toBe("3");
+    expect(seen[1]?.headers["x-http-method-override"]).toBe("DELETE");
+  });
+
   it("本文を読んでも、そのまま外へ送れる（5.2.6 の保留で使う）", async () => {
     const { hooks } = setup(async (req) => {
       const body = new TextDecoder().decode(await req.readBody());

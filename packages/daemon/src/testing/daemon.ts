@@ -9,6 +9,7 @@ import { fakeClaudeLoginNear } from "./claude-login.ts";
 import { createTestCompany, type TestCompany } from "./company.ts";
 import { type FakeStartRun, fakeStartRun } from "./fake-start-run.ts";
 import { apiRequest, type TestRequest, type TestResponse } from "./http.ts";
+import { publicTestLookup } from "./lookup.ts";
 import { type TempDir, tempDir } from "./state-db.ts";
 
 /** 箱を起こさない vm のドライバー（偽の実行は使わない） */
@@ -49,6 +50,8 @@ export async function startTestDaemon(opts: TestDaemonOptions = {}): Promise<Tes
       startRun: opts.startRun ?? fake.startRun,
       drivers: { vm: unusedVmDriver },
       port: 0,
+      // 保留にする前・再送の直前に引く名前（D-226 の8）。本物の DNS は引かない
+      lookup: publicTestLookup,
       ...opts.daemon,
     });
   } catch (e) {

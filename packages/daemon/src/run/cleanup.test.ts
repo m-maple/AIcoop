@@ -14,7 +14,7 @@ import { listAuditLog, verifyAuditLog } from "../db/audit.ts";
 import type { StateDb } from "../db/open.ts";
 import { type AicoopPaths, aicoopPaths } from "../paths.ts";
 import { memoryDb, type TempDir, tempDir } from "../testing/state-db.ts";
-import { cleanMemberHome, cleanupBeforeRun, quarantineWorkFiles } from "./cleanup.ts";
+import { cleanMemberHome, cleanupBeforeRun, ensureOwnDir, quarantineWorkFiles } from "./cleanup.ts";
 
 let tmp: TempDir;
 let paths: AicoopPaths;
@@ -362,5 +362,42 @@ describe("5.4.4：実行の前の掃除の全体と、監査ログの quarantine
       }),
     ).toThrow(/リンク/);
     outsideIsIntact();
+  });
+});
+
+describe("D-228：ダウンロードの置き場所を、リンクを辿らずに作る（ensureOwnDir）", () => {
+  it("作業フォルダの下に browser/<task_id>/ を作り、そのパスを返す。もうあれば、そのまま使う", () => {
+    const made = ensureOwnDir(work, ["browser", "t_1"]);
+    expect(made).toBe(join(work, "browser", "t_1"));
+    expect(lstatSync(join(work, "browser", "t_1")).isDirectory()).toBe(true);
+    expect(ensureOwnDir(work, ["browser", "t_1"])).toBe(join(work, "browser", "t_1"));
+  });
+
+  it("拒否側：途中（browser）がリンクなら、作らずに null で、リンクの先にも何も作らない・リンクも消さない", (ctx) => {
+    link(ctx, outside, join(work, "browser"), "dir");
+    expect(ensureOwnDir(work, ["browser", "t_1"])).toBeNull();
+    expect(readdirSync(outside)).toEqual(["keep.txt"]);
+    expect(lstatSync(join(work, "browser")).isSymbolicLink()).toBe(true);
+    outsideIsIntact();
+  });
+
+  it("拒否側：最後（<task_id>）がリンクでも、ファイルでも null", (ctx) => {
+    mkdirSync(join(work, "browser"));
+    write(join(work, "browser", "t_2"));
+    expect(ensureOwnDir(work, ["browser", "t_2"])).toBeNull();
+    link(ctx, outside, join(work, "browser", "t_1"), "dir");
+    expect(ensureOwnDir(work, ["browser", "t_1"])).toBeNull();
+    expect(readdirSync(outside)).toEqual(["keep.txt"]);
+  });
+
+  it("拒否側：根（作業フォルダ）そのものがリンク・ない、名前に / や .. があれば null", (ctx) => {
+    expect(ensureOwnDir(join(tmp.path, "nothing"), ["browser"])).toBeNull();
+    for (const bad of ["..", ".", "", "a/b", "a\\b"]) {
+      expect(ensureOwnDir(work, ["browser", bad]), bad).toBeNull();
+    }
+    const linked = join(tmp.path, "linked-work");
+    link(ctx, outside, linked, "dir");
+    expect(ensureOwnDir(linked, ["browser", "t_1"])).toBeNull();
+    expect(readdirSync(outside)).toEqual(["keep.txt"]);
   });
 });

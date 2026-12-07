@@ -8,6 +8,7 @@ export {
 } from "./driver.ts";
 export {
   BASE_PACKAGES,
+  BROWSER_PACKAGES,
   type BuildImageOptions,
   type BuildImageResult,
   buildImage,
@@ -17,6 +18,7 @@ export {
   type DownloadClaudeCodeOptions,
   downloadClaudeCode,
   GIT_CONFIG,
+  IMAGE_BROWSER_DIR,
   IMAGE_ENV,
   IMAGE_METADATA_FILE,
   type ImageBuildConfigInput,

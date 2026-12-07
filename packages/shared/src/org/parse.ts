@@ -97,7 +97,7 @@ const toolSchema = z
   .string()
   .regex(
     TOOL_PATTERN,
-    "tools に書けるのは generate_image、<上流のID>.<道具名>、<上流のID>.* だけです",
+    "tools に書けるのは generate_image、browser、<上流のID>.<道具名>、<上流のID>.* だけです",
   );
 const permissionListSchema = z.array(permissionItemSchema).max(100, "許可項目は100個までです");
 

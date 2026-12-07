@@ -1,9 +1,11 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { listAuditLog } from "../db/audit.ts";
 import { claimHoldReplay, getHold, type Hold, transitionHold } from "../db/holds.ts";
 import { listTasks } from "../db/tasks.ts";
 import { P2_FILES } from "../testing/company-config.ts";
 import { createHoldTestEnv, type HoldTestEnv } from "../testing/holds.ts";
+import { PUBLIC_TEST_ADDRESS } from "../testing/lookup.ts";
 import { MAX_RESPONSE_BYTES, recoverReplays, replayHold } from "./replay.ts";
 
 const OWNER = "owner:d_01JD6V8X3S0Q5W7KQ9M2T4R6YB" as const;
@@ -190,6 +192,107 @@ describe("5.2.6 の2・3：再送", () => {
       expect((await replayHold(deps, hold.id))?.status).toBe("replay_failed");
       await replayHold(deps, hold.id);
       expect(n).toBe(2); // 資格の発行と、送信の1回だけ
+    });
+  });
+
+  describe("D-226 の8：再送の直前に宛先の名前を引き直し、確かめたアドレスにつなぐ", () => {
+    const stateAudits = () =>
+      listAuditLog(t.db)
+        .filter((r) => r.kind === "hold.state")
+        .map((r) => JSON.parse(r.data) as Record<string, unknown>);
+
+    it("拒否側：承認のあとで宛先が内向きのアドレス（10.x・169.254.169.254・ループバック）に引けるようになったら、送らずに replay_failed、監査ログの hold.state に reason: blocked_address", async () => {
+      for (const addresses of [["10.1.2.3"], ["169.254.169.254"], ["127.0.0.1"], ["fd00::1"]]) {
+        const hold = approved();
+        t.resolve = () => addresses;
+        const after = await replayHold(t.deps, hold.id);
+        expect(after, addresses.join(",")).toMatchObject({
+          status: "replay_failed",
+          responseStatus: null,
+          responsePath: null,
+        });
+        expect(stateAudits().at(-1)).toMatchObject({
+          from: "approved",
+          to: "replay_failed",
+          reason: "blocked_address",
+        });
+      }
+      expect(t.services.sent()).toHaveLength(0);
+      expect(t.lookups.every((h) => h === "gmail.googleapis.com")).toBe(true);
+    });
+
+    it("拒否側：引いたアドレスの1つでも内向きなら送らない", async () => {
+      t.resolve = () => [PUBLIC_TEST_ADDRESS, "192.168.0.10"];
+      expect((await replayHold(t.deps, approved().id))?.status).toBe("replay_failed");
+      expect(t.services.sent()).toHaveLength(0);
+    });
+
+    it("拒否側：名前が引けなければ送らない（replay_failed）", async () => {
+      t.resolve = () => {
+        throw new Error("getaddrinfo ENOTFOUND");
+      };
+      expect((await replayHold(t.deps, approved().id))?.status).toBe("replay_failed");
+      expect(t.services.sent()).toHaveLength(0);
+    });
+
+    it("送るときは、確かめたアドレスにつなぐ dispatcher を fetch に渡す（URL と Host は元の名前のまま）", async () => {
+      const real = t.services.fetch;
+      const seen: { url: string; dispatcher: unknown }[] = [];
+      const deps = {
+        ...t.deps,
+        fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+          const url = String(input);
+          if (url.endsWith("/messages/send")) {
+            seen.push({ url, dispatcher: (init as { dispatcher?: unknown }).dispatcher });
+          }
+          return real(input, init);
+        }) as typeof fetch,
+      };
+      expect((await replayHold(deps, approved().id))?.status).toBe("replayed");
+      expect(seen).toHaveLength(1);
+      expect(seen[0]?.url).toBe("https://gmail.googleapis.com/gmail/v1/users/me/messages/send");
+      expect(seen[0]?.dispatcher).toBeDefined();
+      expect(t.lookups).toEqual(["gmail.googleapis.com"]);
+    });
+  });
+
+  describe("5.2.4 の8・D-227 の5：再送の確かめも、本文のある GET を POST として判定する", () => {
+    it("web.send の保留（本文のある GET で作ったもの）は、いまの設定で web.send を使えれば送る", async () => {
+      const files = {
+        ...P2_FILES,
+        groups: {
+          ...P2_FILES.groups,
+          sales: {
+            ...P2_FILES.groups?.sales,
+            name: "営業部",
+            box: "vm" as const,
+            ceiling: [{ op: "web.send", mode: "hold" as const }],
+          },
+        },
+        roles: {
+          ...P2_FILES.roles,
+          "mail-writer": {
+            name: "メール作成担当",
+            allow: [{ op: "web.send", params: { host: ["forms.example.com"] } }],
+          },
+        },
+      };
+      t.reload(files);
+      const hold = approved({
+        service: "web",
+        operation: "send",
+        params: {},
+        request: {
+          method: "GET",
+          url: "https://forms.example.com/q",
+          headers: { "content-type": "text/plain" },
+          body: new TextEncoder().encode("abc"),
+          auth: null,
+        },
+      });
+      const after = await replayHold(t.deps, hold.id);
+      // 送り先は偽のサービスにないので 404 でもよい。確かめで止まらず、送ったことを見る
+      expect(after?.responseStatus).not.toBeNull();
     });
   });
 });

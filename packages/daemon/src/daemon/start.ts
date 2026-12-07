@@ -79,6 +79,7 @@ import { startDesktopNotifications } from "../notify/watch.ts";
 import { createOrgService, type OrgService } from "../org/service.ts";
 import { aicoopPaths } from "../paths.ts";
 import { type DistroTerminator, NO_DISTRO_TERMINATOR } from "../power/wsl-terminate.ts";
+import type { HostLookup } from "../proxy/address.ts";
 import { createRelayService, type RelayService } from "../relay/service.ts";
 import { removeStaleRuntimeDirs } from "../run/runtime-files.ts";
 import type { BoxDrivers, RunEnvironment, StartRun } from "../run/types.ts";
@@ -185,6 +186,8 @@ export interface StartDaemonOptions {
   readonly hostToolPollMs?: number;
   /** 実行が外へ HTTP を送るときの fetch（テスト用。RunEnvironment に渡す） */
   readonly fetch?: typeof fetch;
+  /** 保留にする前・再送の直前に宛先の名前を引く（テスト用。D-226 の8）。なければホストの DNS */
+  readonly lookup?: HostLookup;
   /** 会話の SSE のコメントの行の間隔（ミリ秒。テスト用。既定 15000。D-93） */
   readonly conversationPingMs?: number;
   /** SIGINT・SIGTERM を受けたら止める（`aicoop daemon` は true にする） */
@@ -872,6 +875,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         logger,
         now,
         ...(options.fetch !== undefined && { fetch: options.fetch }),
+        ...(options.lookup !== undefined && { lookup: options.lookup }),
         ...(options.ghCli !== undefined && { ghCli: options.ghCli }),
         // 実行の中で作ったタスク（部長のレビュー・on_hold_resolved）を、すぐ順番待ちに乗せる
         onTaskCreated: () => scheduler?.kick(),
@@ -899,6 +903,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         paths,
         config: cfg,
         fetch: options.fetch ?? globalThis.fetch,
+        ...(options.lookup !== undefined && { lookup: options.lookup }),
         now,
         logger,
         onTaskCreated: () => scheduler?.kick(),

@@ -439,3 +439,136 @@ describe("evaluateRequest（gh のトークンで動くサービス。5.2.4 の6
     }
   });
 });
+
+// 5.2.3 の3・7、5.2.4 の7、D-227：Web へ送る操作 web.send と、宛先のホストのパラメーター
+describe("evaluateRequest（web.send とホストの制限。5.2.4 の7、D-227）", () => {
+  const post = (host: string, path = "/submit"): RequestTarget => ({ method: "POST", host, path });
+  const get = (host: string, method = "GET"): RequestTarget => ({ method, host, path: "/" });
+
+  it("D-227：web.send を書いていない社員のフォームの送信（POST）は deny（not_allowed）", () => {
+    const opts = { allow: [{ op: "web.read" }], ceiling: [{ op: "web.read" }, { op: "web.send" }] };
+    expect(judge(post("forms.example.com"), opts)).toMatchObject({
+      decision: "deny",
+      reason: "not_allowed",
+      operation: { id: "web.send" },
+    });
+  });
+
+  it("D-227：PUT・PATCH・DELETE も web.send で、ホストを書いた宛先だけに通る", () => {
+    const opts = {
+      allow: [{ op: "web.send", mode: "hold" as const, params: { host: ["forms.example.com"] } }],
+      ceiling: [{ op: "web.send" }],
+    };
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+      expect(judge({ method, host: "forms.example.com", path: "/a/b" }, opts)).toMatchObject({
+        decision: "hold",
+        operation: { id: "web.send" },
+      });
+      // 拒否側：書いていないホスト
+      expect(judge({ method, host: "evil.example.net", path: "/a/b" }, opts)).toMatchObject({
+        decision: "deny",
+        reason: "not_allowed",
+      });
+    }
+  });
+
+  it("D-227：*.example.com はその下のホストに当たり、似た名前（example.com.evil.net）には当たらない", () => {
+    const opts = {
+      allow: [{ op: "web.send", params: { host: ["*.example.com"] } }],
+      ceiling: [{ op: "web.send" }],
+    };
+    expect(judge(post("a.example.com"), opts).decision).toBe("allow");
+    expect(judge(post("A.Example.COM."), opts).decision).toBe("allow");
+    expect(judge(post("example.com.evil.net"), opts)).toMatchObject({
+      decision: "deny",
+      reason: "not_allowed",
+    });
+    expect(judge(post("evilexample.com"), opts)).toMatchObject({ decision: "deny" });
+  });
+
+  it("D-227：ホストを名前で絞っていない web.send の許可は使わない（host_not_limited）", () => {
+    for (const host of [undefined, ["*"], ["*.com"], ["forms.*.com"], ["a.example.com", "*"]]) {
+      const opts = {
+        allow: [{ op: "web.send", ...(host === undefined ? {} : { params: { host } }) }],
+        ceiling: [{ op: "web.send" }],
+      };
+      expect(judge(post("forms.example.com"), opts), JSON.stringify(host)).toMatchObject({
+        decision: "deny",
+        reason: "host_not_limited",
+        operation: { id: "web.send" },
+      });
+    }
+  });
+
+  it("D-227：役職か上限か一時権限のどれかがホストを名前で絞っていれば使う（共通部分なので、その外には出ない）", () => {
+    const opts = {
+      allow: [{ op: "web.send" }],
+      ceiling: [{ op: "web.send", params: { host: ["forms.example.com"] } }],
+    };
+    expect(judge(post("forms.example.com"), opts).decision).toBe("allow");
+    expect(judge(post("other.example.com"), opts)).toMatchObject({
+      decision: "deny",
+      reason: "not_allowed",
+    });
+    const grants = [grant({ op: "web.send", params: { host: ["api.example.org"] } })];
+    const viaGrant = { allow: [], ceiling: [{ op: "web.send" }], grants };
+    expect(judge(post("api.example.org"), viaGrant).decision).toBe("allow");
+    expect(judge(post("forms.example.com"), viaGrant).decision).toBe("deny");
+  });
+
+  it("D-227：web.send でも、ほかのサービスの宛先（github.com・api.github.com）には送れない", () => {
+    const opts = {
+      allow: [{ op: "web.send", params: { host: ["*.github.com", "github.com"] } }],
+      ceiling: [{ op: "web.send" }],
+    };
+    expect(judge(post("github.com", "/session"), opts)).toMatchObject({
+      decision: "deny",
+      reason: "no_operation",
+    });
+    expect(judge(post("api.github.com", "/graphql"), opts)).toMatchObject({
+      decision: "deny",
+      reason: "no_operation",
+    });
+  });
+
+  it("D-227：web.read は GET・HEAD・OPTIONS だけで、POST は通さない", () => {
+    const opts = { allow: [{ op: "web.read" }], ceiling: [{ op: "web.read" }] };
+    for (const method of ["GET", "HEAD", "OPTIONS"]) {
+      expect(judge(get("news.example.com", method), opts).decision, method).toBe("allow");
+    }
+    expect(judge(post("news.example.com"), opts)).toMatchObject({
+      decision: "deny",
+      reason: "not_allowed",
+    });
+  });
+
+  it("5.2.3 の3：params.host はどの操作にも書け、web.read の宛先も絞れる", () => {
+    const opts = {
+      allow: [{ op: "web.read", params: { host: ["docs.example.com"] } }],
+      ceiling: [{ op: "web.read" }],
+    };
+    expect(judge(get("docs.example.com"), opts).decision).toBe("allow");
+    expect(judge(get("other.example.com"), opts)).toMatchObject({
+      decision: "deny",
+      reason: "not_allowed",
+    });
+  });
+
+  it("5.2.3 の3：host はパスのパラメーターと別で、判定の結果の params には入らない", () => {
+    const opts = {
+      allow: [{ op: "github.git.push", params: { repo: ["myorg/app"], host: ["github.com"] } }],
+      ceiling: [{ op: "github.git.push" }],
+    };
+    const result = judge(push("myorg/app"), opts);
+    expect(result).toMatchObject({ decision: "allow", params: { repo: "myorg/app" } });
+    expect(result.decision !== "deny" && Object.keys(result.params)).toEqual(["repo"]);
+    // 拒否側：host の制限に当たらない宛先
+    const other = {
+      allow: [{ op: "github.repo.read", params: { host: ["api.github.com"] } }],
+      ceiling: [{ op: "github.repo.read" }],
+    };
+    expect(
+      judge({ method: "GET", host: "github.com", path: "/myorg/app.git/info/refs" }, other),
+    ).toMatchObject({ decision: "deny", reason: "not_allowed" });
+  });
+});

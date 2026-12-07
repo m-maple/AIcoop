@@ -4,10 +4,17 @@ import { fileURLToPath } from "node:url";
 import { IMAGE_METADATA_FILE, imageDir } from "@aicoop/box-gondolin";
 import { DEFAULT_COMPANY_NAME } from "@aicoop/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { HostBrowserResult } from "../browser/host.ts";
 import { aicoopPaths } from "../paths.ts";
 import type { GhCli, GhStatus } from "../secrets/gh-cli.ts";
 import { setSecret } from "../secrets/store.ts";
-import { loadTestCompany, writeCompanyFiles } from "../testing/company-config.ts";
+import {
+  DEFAULT_GROUPS,
+  DEFAULT_MEMBERS,
+  DEFAULT_ROLES,
+  loadTestCompany,
+  writeCompanyFiles,
+} from "../testing/company-config.ts";
 import { type TempDir, tempDir } from "../testing/state-db.ts";
 import {
   checkHostReadiness,
@@ -495,5 +502,74 @@ describe("5.14 の3の3・D-81〜D-84：GitHub CLI（gh）のログイン", () =
     expect(item?.ok).toBe(false);
     expect(item?.message).toContain("on-pr");
     expect(item?.message).not.toContain("on-label");
+  });
+});
+
+describe("D-229 の3：ブラウザ（5.19）の用意", () => {
+  const withBrowser = (box: "srt" | "vm") =>
+    loadTestCompany(home, {
+      groups: {
+        ...DEFAULT_GROUPS,
+        research: { name: "調査部", box, ceiling: [{ op: "web.read" }] },
+      },
+      roles: {
+        ...DEFAULT_ROLES,
+        browsing: { name: "ブラウザ担当", allow: [{ op: "web.read" }], tools: ["browser"] },
+      },
+      members: {
+        ...DEFAULT_MEMBERS,
+        "research-browser": { name: "調べAI", group: "research", role: "browsing" },
+      },
+    });
+  const found = (): HostBrowserResult => ({
+    ok: true,
+    browser: {
+      node: "/usr/bin/node",
+      launcher: "/x/browser-mcp.cjs",
+      mcpCli: "/x/cli.js",
+      executablePath: "/srv/pw/chromium-1200/chrome-linux64/chrome",
+      readDirs: [],
+    },
+  });
+  const missing = (): HostBrowserResult => ({
+    ok: false,
+    reason: "この PC（制御サーバーが動く場所）に Chromium が見つからない",
+  });
+
+  it("browser の役職の社員がいなければ、ブラウザの項目を出さない", async () => {
+    const items = await checkHostReadiness(host({ browser: missing }), home, loadTestCompany(home));
+    expect(items.some((i) => i.id.startsWith("browser:"))).toBe(false);
+  });
+
+  it("srt：ホストの Chromium があれば済み、なければ入れ方を案内する（Playwright の版つき）", async () => {
+    const config = withBrowser("srt");
+    const ok = await checkHostReadiness(host({ browser: found }), home, config);
+    expect(byId(ok, "browser:chromium")?.ok).toBe(true);
+    expect(byId(ok, "browser:chromium")?.message).toContain("chromium-1200");
+    const ng = await checkHostReadiness(host({ browser: missing }), home, config);
+    const item = byId(ng, "browser:chromium");
+    expect(item?.ok).toBe(false);
+    expect(item?.message).toContain("research-browser");
+    expect(item?.hint).toMatch(/npx -y playwright@\S+ install --with-deps chromium-headless-shell/);
+    // vm の部署がなければ、イメージの項目は出さない
+    expect(byId(ng, "browser:image")).toBeUndefined();
+  });
+
+  it("vm：使うイメージにブラウザがなければ、作り直しを案内する", async () => {
+    const config = withBrowser("vm");
+    const base = imageDir(home);
+    mkdirSync(base, { recursive: true });
+    writeFileSync(join(base, IMAGE_METADATA_FILE), JSON.stringify({ claudeCodeVersion: "2.1.3" }));
+    const old = byId(await checkHostReadiness(host(), home, config), "browser:image");
+    expect(old?.ok).toBe(false);
+    expect(old?.hint).toContain("aicoop image build");
+    writeFileSync(
+      join(base, IMAGE_METADATA_FILE),
+      JSON.stringify({ claudeCodeVersion: "2.1.3", browser: true }),
+    );
+    expect(byId(await checkHostReadiness(host(), home, config), "browser:image")?.ok).toBe(true);
+    expect(
+      byId(await checkHostReadiness(host(), home, config), "browser:chromium"),
+    ).toBeUndefined();
   });
 });

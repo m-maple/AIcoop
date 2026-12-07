@@ -21,6 +21,7 @@ import { RiskText } from "../components/ui.tsx";
 import {
   draftOf,
   draftUnrestricted,
+  HOST_PARAM,
   holdAllowed,
   idProblem,
   instructionsProblem,
@@ -54,6 +55,13 @@ export interface OrgFormProps {
 /** 部長・CEO の部署と役職（雇う先・異動の先に選べないもの） */
 const SPECIAL_GROUPS = new Set(["ceo", "executives"]);
 const SPECIAL_ROLES = new Set(["ceo", "manager"]);
+
+/** 役職の tools に書ける組み込みの道具（D-225・D-230） */
+const BROWSER_TOOL = "browser";
+const TOOL_LABELS: Readonly<Record<string, string>> = {
+  [BROWSER_TOOL]: "ブラウザを使う",
+  generate_image: "画像を作る（ComfyUI）",
+};
 
 function Problems({ problems }: { readonly problems: readonly string[] }) {
   if (problems.length === 0) return null;
@@ -132,11 +140,14 @@ export function PermissionEditor({
   drafts,
   catalog,
   onChange,
+  hostRequired = true,
 }: {
   readonly label: string;
   readonly drafts: readonly PermissionDraft[];
   readonly catalog: OrgCatalogView;
   readonly onChange: (next: PermissionDraft[]) => void;
+  /** 送り先のホストを名前で絞る操作（web.send）の送り先が要るか（役職の allow は要る、部署の ceiling は任意。D-227） */
+  readonly hostRequired?: boolean;
 }) {
   const set = (i: number, d: PermissionDraft) => onChange(drafts.map((x, n) => (n === i ? d : x)));
   return (
@@ -152,7 +163,15 @@ export function PermissionEditor({
               操作
               <select
                 value={d.op}
-                onChange={(e) => set(i, { op: e.target.value, mode: "allow", params: {} })}
+                onChange={(e) => {
+                  // D-227・D-230：送り先のホストを名前で絞る操作（web.send）は、承認を要るにしておく
+                  const next = catalog.operations.find((o) => o.op === e.target.value);
+                  set(i, {
+                    op: e.target.value,
+                    mode: next?.host_limited === true ? "hold" : "allow",
+                    params: {},
+                  });
+                }}
               >
                 {catalog.operations.map((o) => (
                   <option key={o.op} value={o.op}>
@@ -186,6 +205,28 @@ export function PermissionEditor({
                 />
               </label>
             ))}
+            {op !== undefined && (
+              <label>
+                {op.host_limited === true ? (
+                  <>
+                    送り先のホスト（{hostRequired ? "必須" : "書けば絞る"}。example.com か
+                    *.example.com。改行かカンマで区切る）
+                  </>
+                ) : (
+                  // D-227 の2・D-230 の2：ほかの操作も宛先のホストで絞れる（設定ファイルに書いた host を落とさない）
+                  <>宛先のホスト（任意。書けば絞る。例：docs.example.com。改行かカンマで区切る）</>
+                )}
+                <textarea
+                  rows={1}
+                  value={d.params[HOST_PARAM] ?? ""}
+                  spellCheck={false}
+                  placeholder={op.host_limited === true ? "forms.example.com" : ""}
+                  onChange={(e) =>
+                    set(i, { ...d, params: { ...d.params, [HOST_PARAM]: e.target.value } })
+                  }
+                />
+              </label>
+            )}
             <p className="small">
               {op !== undefined && op.tags.length > 0 && (
                 <span className="muted">
@@ -502,7 +543,7 @@ export function GroupForm({
     }
     const np = nameProblem(name);
     if (np !== null) p.push(np);
-    const ceil = permissionItems(ceiling, org.catalog.operations);
+    const ceil = permissionItems(ceiling, org.catalog.operations, "ceiling");
     p.push(...ceil.problems);
     const pkgs = packages
       .split(/[\n,\s]+/)
@@ -681,6 +722,7 @@ export function GroupForm({
             drafts={ceiling}
             catalog={org.catalog}
             onChange={setCeiling}
+            hostRequired={false}
           />
         </>
       )}
@@ -754,11 +796,13 @@ export function RoleForm({
   // D-221：プラグイン（plugins.yaml）
   const [plugins, setPlugins] = useState<string[]>([...(r?.plugins ?? [])]);
   const [problems, setProblems] = useState<string[]>([]);
+  // D-230：組み込みの道具（ブラウザ・画像）と、上流MCP の道具
+  const builtinTools = [BROWSER_TOOL, "generate_image"];
   const toolChoices = [
-    "generate_image",
+    ...builtinTools,
     ...org.catalog.upstream.map((u) => `${u}.*`),
     ...tools.filter(
-      (t) => t !== "generate_image" && !org.catalog.upstream.some((u) => t === `${u}.*`),
+      (t) => !builtinTools.includes(t) && !org.catalog.upstream.some((u) => t === `${u}.*`),
     ),
   ];
   const toggle = (list: string[], v: string, on: boolean) =>
@@ -892,9 +936,17 @@ export function RoleForm({
                   checked={tools.includes(t)}
                   onChange={(e) => setTools(toggle(tools, t, e.target.checked))}
                 />
+                {TOOL_LABELS[t] !== undefined && <span>{TOOL_LABELS[t]}</span>}
                 <code>{t}</code>
               </label>
             ))}
+            {tools.includes(BROWSER_TOOL) && (
+              <p className="muted small">
+                ブラウザは箱の中で動き、通信は資格プロキシで判定されます。ページを読むには
+                web.read、フォームを送るには
+                web.send（送り先のホストを書く）も許可に要ります（5.19）。
+              </p>
+            )}
           </fieldset>
           <fieldset>
             <legend>スキル（skills/ のフォルダ）</legend>

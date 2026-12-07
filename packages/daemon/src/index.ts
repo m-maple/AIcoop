@@ -9,6 +9,9 @@ export { appOrigin, RP_ID } from "./approvals/webauthn.ts";
 export { createHostDriver, type HostDriverOptions } from "./box/host.ts";
 // srt の箱のドライバー（D-50・D-51）
 export { createDaemonSrtDriver } from "./box/srt.ts";
+// 箱の中のブラウザ（5.19、D-225〜D-229）：vm のイメージに入れる束・srt のホストの Chromium
+export { locateHostBrowser } from "./browser/host.ts";
+export { imageHasBrowser, stageBrowserBundle } from "./browser/image.ts";
 // Claude へのログイン（オーナーが公式の Claude Code で AI 社員専用の場所にログインする。5.4.1、D-77・D-89。
 // aicoop login・check が使う）
 export {

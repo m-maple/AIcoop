@@ -408,6 +408,89 @@ describe("5.15 の7・D-126〜D-134：部長とトリガーのフォーム", () 
     });
   });
 
+  test("D-230：役職の「ブラウザを使う」を付け、web.send は送り先のホストを書かせて承認を要るにしておく", async () => {
+    const api = base();
+    api.on("POST /org/changes", ok(CHANGE));
+    renderApp({ api, hash: "#/org" });
+    const table = await screen.findByRole("table");
+    const row = within(table).getByText("実装").closest("tr") as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: "変える…" }));
+    const form = screen.getByRole("region", { name: "役職「実装」を変える" });
+    const tools = within(form).getByRole("group", { name: "道具（tools）" });
+    fireEvent.click(within(tools).getByRole("checkbox", { name: /ブラウザを使う/ }));
+    expect(tools.textContent).toContain("web.send");
+    const editor = within(form).getByRole("group", { name: /許可（allow）/ });
+    fireEvent.click(within(editor).getByRole("button", { name: "許可を足す" }));
+    const ops = within(editor).getAllByLabelText("操作") as HTMLSelectElement[];
+    fireEvent.change(ops.at(-1) as HTMLSelectElement, { target: { value: "web.send" } });
+    const modes = within(editor).getAllByLabelText("承認") as HTMLSelectElement[];
+    expect((modes.at(-1) as HTMLSelectElement).value).toBe("hold");
+    // 拒否側：送り先のホストがなければ送らない
+    fireEvent.click(within(form).getByRole("button", { name: "変更を作る" }));
+    expect((await within(form).findByRole("alert")).textContent).toContain("送り先のホスト");
+    expect(api.count("POST /org/changes")).toBe(0);
+    fireEvent.change(within(editor).getByLabelText(/送り先のホスト/), {
+      target: { value: "forms.example.com" },
+    });
+    fireEvent.click(within(form).getByRole("button", { name: "変更を作る" }));
+    await waitFor(() => expect(api.count("POST /org/changes")).toBe(1));
+    const sent = api.calls.find((c) => c.path === "/org/changes")?.body as {
+      changes: Array<{ tools?: string[]; allow?: unknown[] }>;
+    };
+    expect(sent.changes[0]?.tools).toEqual(["browser"]);
+    expect(sent.changes[0]?.allow?.at(-1)).toEqual({
+      op: "web.send",
+      mode: "hold",
+      params: { host: ["forms.example.com"] },
+    });
+  });
+
+  test("D-227 の2・D-230 の2：ほかの操作の YAML の宛先のホスト（host）は、欄に出て、変更を作っても落ちない", async () => {
+    const api = createFakeApi({
+      "GET /holds": ok({ holds: [] }),
+      "GET /grants": ok({ grants: [] }),
+      "GET /tool-pins": ok({ tool_pins: [] }),
+      "GET /tasks": ok({ tasks: [] }),
+      "GET /status": ok(status()),
+      "GET /org": ok({
+        ...ORG,
+        roles: ORG.roles.map((r) =>
+          r.id === "reviewer"
+            ? {
+                ...r,
+                allow: [
+                  ...r.allow,
+                  { op: "web.read", params: { host: ["docs.example.com", "*.example.org"] } },
+                ],
+              }
+            : r,
+        ),
+      }),
+      "GET /org/proposals": ok({ proposals: [orgProposal()] }),
+    });
+    api.on("POST /org/changes", ok(CHANGE));
+    renderApp({ api, hash: "#/org" });
+    const table = await screen.findByRole("table");
+    const row = within(table).getByText("レビュー").closest("tr") as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: "変える…" }));
+    const form = screen.getByRole("region", { name: "役職「レビュー」を変える" });
+    const editor = within(form).getByRole("group", { name: /許可（allow）/ });
+    const hosts = within(editor).getAllByLabelText(/宛先のホスト/) as HTMLTextAreaElement[];
+    expect(hosts.map((h) => h.value)).toEqual(["", "docs.example.com\n*.example.org"]);
+    // ほかの行（リポジトリ）だけを変える
+    fireEvent.change(within(editor).getByLabelText(/^repo/), { target: { value: "acme/app" } });
+    fireEvent.click(within(form).getByRole("button", { name: "変更を作る" }));
+    await waitFor(() => expect(api.count("POST /org/changes")).toBe(1));
+    const sent = api.calls.find((c) => c.path === "/org/changes")?.body as {
+      changes: Array<{ allow?: unknown[] }>;
+    };
+    // 拒否側：触っていない行の宛先の絞りが外れて、許可が広がらない
+    expect(sent.changes[0]?.allow).toEqual([
+      { op: "github.repo.read", params: { repo: ["acme/app"] } },
+      { op: "web.read", params: { host: ["docs.example.com", "*.example.org"] } },
+    ]);
+  });
+
   test("D-221：役職のフォームのプラグインのチェックで付け外しする（承認していないものには、渡らないと添える）", async () => {
     const api = base();
     api.on("POST /org/changes", ok(CHANGE));

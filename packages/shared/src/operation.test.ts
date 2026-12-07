@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { identifyOperations } from "./operation.ts";
+import { identifyOperations, judgedMethod } from "./operation.ts";
 import { createServiceCatalog, parseServiceDefinition, type ServiceDefinition } from "./service.ts";
 
 function service(input: unknown): ServiceDefinition {
@@ -91,5 +91,61 @@ describe("identifyOperations", () => {
     expect(
       ids({ method: "GET", host: "api.github.com", path: "/repos/myorg/app/../../o/secret" }),
     ).toEqual([]);
+  });
+});
+
+// 5.2.4 の8（D-227 の5）：メソッドの名前だけで「読むだけ」とは言えない
+describe("judgedMethod（判定に使うメソッド。5.2.4 の8、D-227 の5）", () => {
+  it("5.2.4 の8：本文のない GET・HEAD・OPTIONS は、そのメソッドのまま", () => {
+    for (const method of ["GET", "HEAD", "OPTIONS"]) {
+      expect(judgedMethod({ method, headers: {} })).toBe(method);
+      expect(judgedMethod({ method, headers: { "content-length": "0" } })).toBe(method);
+    }
+  });
+
+  it("5.2.4 の8：Content-Length が 0 より大きい GET・HEAD・OPTIONS は POST", () => {
+    for (const method of ["GET", "HEAD", "OPTIONS"]) {
+      expect(judgedMethod({ method, headers: { "content-length": "12" } })).toBe("POST");
+    }
+  });
+
+  it("5.2.4 の8：Transfer-Encoding がある GET・OPTIONS は POST（本文の長さが分からなくても）", () => {
+    expect(judgedMethod({ method: "GET", headers: { "transfer-encoding": "chunked" } })).toBe(
+      "POST",
+    );
+    expect(
+      judgedMethod({ method: "OPTIONS", headers: { "transfer-encoding": "gzip, chunked" } }),
+    ).toBe("POST");
+  });
+
+  it("5.2.4 の8：本文の長さ（bodyBytes）が分かっていて 0 より大きければ POST", () => {
+    expect(judgedMethod({ method: "OPTIONS", headers: {}, bodyBytes: 5 })).toBe("POST");
+    expect(judgedMethod({ method: "GET", headers: {}, bodyBytes: 0 })).toBe("GET");
+  });
+
+  it("5.2.4 の8：読めない Content-Length は、本文があるものとして POST（拒否側）", () => {
+    expect(judgedMethod({ method: "GET", headers: { "content-length": "abc" } })).toBe("POST");
+    expect(judgedMethod({ method: "GET", headers: { "content-length": "" } })).toBe("POST");
+  });
+
+  it("5.2.4 の8：メソッドを上書きするヘッダー（3つ。名前の大文字・小文字を問わない）がある GET・HEAD・OPTIONS は POST", () => {
+    for (const name of ["x-http-method-override", "X-HTTP-Method", "x-method-override"]) {
+      for (const method of ["GET", "HEAD", "OPTIONS"]) {
+        expect(judgedMethod({ method, headers: { [name]: "DELETE" } })).toBe("POST");
+      }
+      // 値が空でも、付いていれば同じ（どう読むかはサーバーしだい）
+      expect(judgedMethod({ method: "GET", headers: { [name]: "" } })).toBe("POST");
+    }
+  });
+
+  it("5.2.4 の8：POST・PUT・PATCH・DELETE は、そのメソッドのまま（本文があっても）", () => {
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+      expect(judgedMethod({ method, headers: { "content-length": "3" } })).toBe(method);
+    }
+  });
+
+  it("5.2.4 の8：小文字のメソッドはそのまま（照合は大文字・小文字を区別する）。本文があれば POST", () => {
+    expect(judgedMethod({ method: "get", headers: {} })).toBe("get");
+    expect(judgedMethod({ method: "get", headers: { "content-length": "1" } })).toBe("POST");
   });
 });

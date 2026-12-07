@@ -835,11 +835,20 @@ export const ORG: OrgResponse = {
       { op: "github.git.push", service: "github", path_params: ["repo"], tags: ["sends_external"] },
       { op: "github.pr.merge", service: "github", path_params: ["repo"], tags: ["sends_external"] },
       { op: "web.read", service: "web", path_params: [], tags: ["reads_external"] },
+      // D-227：送り先のホストを名前で絞る操作
+      {
+        op: "web.send",
+        service: "web",
+        path_params: [],
+        tags: ["sends_external"],
+        host_limited: true,
+      },
     ],
     skills: ["review"],
     upstream: ["notion"],
     plugins: [{ id: "code-review", approved: true }],
     host_tools: ["comfyui"],
+    role_tools: ["browser", "generate_image"],
     timezone: "Asia/Tokyo",
     relay_configured: false,
     github_events: [

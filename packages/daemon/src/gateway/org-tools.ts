@@ -42,7 +42,7 @@ export function getOrgTool(ctx: CeoToolsContext): GatewayTool {
   return {
     name: "get_org",
     description:
-      "会社の今の形を読みます：部署（箱・受け手・上限）・役職（許可・道具・スキル・やり方の md の先頭）・社員（有効な許可）、使えるサービスの操作、スキル、上流MCP、ホストの道具、役職の雛形、承認を待つ組織の提案の数、部署ごとの背景（backgrounds：効いている背景・決めた者・あなたの割り当て）。組織の提案（propose_org_change）を考えるときに使います。",
+      "会社の今の形を読みます：部署（箱・受け手・上限）・役職（許可・道具・スキル・やり方の md の先頭）・社員（有効な許可）、使えるサービスの操作（host_limited は送り先のホストを params.host で絞る操作）、役職に付けられる組み込みの道具（role_tools。browser は箱の中のブラウザ）、スキル、上流MCP、ホストの道具、役職の雛形、承認を待つ組織の提案の数、部署ごとの背景（backgrounds：効いている背景・決めた者・あなたの割り当て）。組織の提案（propose_org_change）を考えるときに使います。",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     call(args) {
       if (!ctx.active()) return notActive;
@@ -134,7 +134,12 @@ export function proposeOrgChangeTool(ctx: CeoToolsContext): GatewayTool {
               model: { type: "string" },
               max_turns: { type: "integer" },
               allow: { type: "array", items: PERMISSION_ITEM },
-              tools: { type: "array", items: { type: "string" } },
+              tools: {
+                type: "array",
+                items: { type: "string" },
+                description:
+                  "役職に見せる道具（役職だけ）。browser（箱の中のブラウザ。D-225）、generate_image、<上流のID>.<道具名>、<上流のID>.*。ブラウザの通信も資格プロキシで判定されるので、読むには web.read、フォームを送るには web.send（params.host で送り先のホストを名前で絞る。mode: hold を勧める）も allow に要る",
+              },
               skills: { type: "array", items: { type: "string" } },
               plugins: {
                 type: "array",

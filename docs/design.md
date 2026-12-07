@@ -413,6 +413,7 @@ export interface BoxDriver {
 - `vm` の箱の中から、許可していないホストへの `curl` が失敗する。
 - `vm` の箱の中から、UDPでの送信が失敗する。
 - `srt` の箱の中から、許可していないホストへの `curl` が `403` になり、許可した操作は資格プロキシの判定を通って届く（仮の札が本物に置き換わる）。
+- 箱の中のブラウザ（5.19）の通信も、同じく資格プロキシの判定を通る。プロキシを通らない直接の接続は失敗する（D-226）。
 
 #### 5.1.5 同時に起動する箱の上限 `[P1]`
 
@@ -455,7 +456,7 @@ export interface BoxDriver {
 
 3. 箱の中の作業ディレクトリは、どの部署・どの社員でも必ず `/work` とする。ホームは必ず `/home/agent` とする。
    - **理由**：Claude Codeのセッションは、作業ディレクトリのパスにひもづいて保存される。パスがいつも同じなら、どの箱で再開しても同じセッションを読める。
-4. `srt` の箱では、上の表のホスト側のパスをそのまま使う。作業ディレクトリ（作業フォルダのホスト側のパス）とホーム（`HOME`）を指定し、srtの書き込み許可リストにはこの2つと、社員の記憶のフォルダ（D-86）と、箱の一時フォルダ（`runtime/` の中に実行ごとに作り、`TMPDIR` にする。箱を壊すときに消す）だけを入れる。読み取りは、ホストのすべてを既定で禁止し（`/` から。`daemon.home` とオーナーのホームディレクトリも重ねて禁止する）、OS と道具が動くのに要るもの（`/usr` など。一覧は D-56）、ホストの Claude Code・Node.js・srt の入っているフォルダ、この2つ・社員の記憶のフォルダ・`runtime/<run_id>/etc/`・箱の一時フォルダ・資格プロキシの CA のフォルダだけを許す（D-51・D-56）。`/mnt`（WSL2 の Windows のドライブ）・`/media`・ほかのユーザーのホーム・`/var`・`/opt`・ホストの `/tmp` などは読めない。スキルはマウントせず、実行の開始時にホームの `.claude/skills/` へ複製する。ホームの `.claude/.credentials.json`（AI 社員専用のログインのハードリンク。D-78・D-89）は、書き込み許可リストに重ねて入れる（`allowWrite`。srt はこのファイルを書き込めるマウントとして重ねるので、中身は書けるが、名前の付け替え・削除は `EBUSY` になる。D-90）。
+4. `srt` の箱では、上の表のホスト側のパスをそのまま使う。作業ディレクトリ（作業フォルダのホスト側のパス）とホーム（`HOME`）を指定し、srtの書き込み許可リストにはこの2つと、社員の記憶のフォルダ（D-86）と、箱の一時フォルダ（`runtime/` の中に実行ごとに作り、`TMPDIR` にする。箱を壊すときに消す）だけを入れる。読み取りは、ホストのすべてを既定で禁止し（`/` から。`daemon.home` とオーナーのホームディレクトリも重ねて禁止する）、OS と道具が動くのに要るもの（`/usr` など。一覧は D-56）、ホストの Claude Code・Node.js・srt の入っているフォルダ、この2つ・社員の記憶のフォルダ・`runtime/<run_id>/etc/`・箱の一時フォルダ・資格プロキシの CA のフォルダだけを許す（D-51・D-56）。ブラウザ（5.19）を使える実行のために、ホストの Chromium のフォルダと、Playwright MCP とその依存・起動の台のフォルダも読めるようにする（D-229）。`/mnt`（WSL2 の Windows のドライブ）・`/media`・ほかのユーザーのホーム・`/var`・`/opt`・ホストの `/tmp` などは読めない。スキルはマウントせず、実行の開始時にホームの `.claude/skills/` へ複製する。ホームの `.claude/.credentials.json`（AI 社員専用のログインのハードリンク。D-78・D-89）は、書き込み許可リストに重ねて入れる（`allowWrite`。srt はこのファイルを書き込めるマウントとして重ねるので、中身は書けるが、名前の付け替え・削除は `EBUSY` になる。D-90）。
 5. 部署の箱の種類を `vm` と `srt` のあいだで変えると、作業ディレクトリのパスが変わるので、その部署のセッションは引き継げない（新しいセッションから始まる。`/work/notes/` の知識と社員の記憶（D-86）は残る）。
 
 **受け入れ条件**
@@ -469,6 +470,8 @@ export interface BoxDriver {
 3. 箱の中のgitは、HTTPSの認証に `GITHUB_TOKEN`（仮の札）を使うよう、資格ヘルパーを設定しておく（ユーザー名 `x-access-token`、パスワード `$GITHUB_TOKEN`）。
 4. `srt` の箱は、ホストにインストールされたClaude Codeを使う。箱の中のツール（git・curl など）も、ホストに入っているものを使う。
 5. `srt` の箱の中のgitにも、3 と同じ資格ヘルパーを環境変数（`GIT_CONFIG_*`）で渡す（D-54）。
+6. `vm` のベースイメージには、ブラウザ（5.19）のために、いつも `chromium`・`font-noto`・`font-noto-cjk` と、Playwright MCP とその依存・起動の台（`/opt/aicoop/browser/`）を入れる。イメージの記録（`aicoop-image.json`）に `browser: true` を書く（D-229）。
+7. `srt` の箱のブラウザは、ホストに入っている Chromium を使う（探す順は D-229）。snap の Chromium は使えない。
 
 ---
 
@@ -533,12 +536,14 @@ operations:
    - `*`：パスの1区切り（`/` を含まない1つ以上の文字）
    - `**`：パスの0個以上の区切り（末尾にだけ書ける。`/**` で終わるパターンは、その手前までのパスそのものにも一致する）
    - `{name}`：パラメーター。`name` ごとに何区切りを取るかをサービス定義の `params` で決める（例：`repo` は2区切りで `owner/name`）
+   - パラメーター `host` は予約の名前で、パスには書けない。値はリクエストの宛先のホスト（小文字にし、末尾の `.` を除いたもの）で、どの操作の許可にも、一時権限の申請（5.7.3）にも `params.host` として書ける（D-227）
 4. クエリ文字列は照合に使わない。メソッドは完全一致（配列で複数書ける）。`match` の要素に `host` がなければ、サービスの `hosts` のどれでもよい。
 5. 操作の `tags` は次の3つから選ぶ。設定の検証（6.10 の W-002）で使う。
    - `reads_external`：外の人が書いた文章を読む
    - `reads_internal`：社内のデータを読む
    - `sends_external`：データを外へ送れる
 6. 組み込みのサービス定義は、`github`、`gmail`、`web` の3つとする（6.7）。
+7. 操作に `host_limited: true` を書くと、その操作の許可は、宛先のホストを名前で絞ったもの（`params.host` が `example.com` か `*.example.com` の形だけ）しか効かない。役職の `allow` に `params.host` がなければ E-013（D-227。組み込みでは `web.send`）。IP アドレスの形（`1.2.3.4`・`*.2.3.4`）と、公開サフィックス（`co.uk`・`github.io` など）そのもの・`*.<公開サフィックス>` は、名前で絞ったことにならない（E-013）。
 
 #### 5.2.4 ルールの判定 `[P1]`
 
@@ -562,6 +567,8 @@ operations:
    - どれもなければ `deny`（`reason: not_allowed`）
 5. 判定の結果（`allow`・`hold`・`deny`、操作、理由）は、必ず監査ログに書く（5.10）。
 6. **gh のトークンで動くサービス**（その実行で、資格を gh のログインから取ったもの。5.2.8 の4、D-82）：3 の照合では、`repo` を owner の名前つきで制限している許可（`owner/name`・`owner/*`。owner に `*` がないもの）だけを使う。`repo` の制限がない許可、owner に `*` がある許可、パスに `{repo}` がない操作は使わない。そのために一致する許可がなくなったら `deny`（`reason: repo_not_limited`）。
+7. **ホストを名前で絞る操作**（`host_limited`。5.2.3 の7、D-227）：3 の照合では、役職・上限・一時権限の制限のどれかが、`host` を名前で絞っている（すべての glob が `example.com`・`*.example.com` の形）許可だけを使う。そのために一致する許可がなくなったら `deny`（`reason: host_not_limited`）。
+8. **判定に使うメソッド**（D-227 の5）：`GET`・`HEAD`・`OPTIONS` のリクエストでも、本文がある（`Content-Length` が 0 より大きい・`Transfer-Encoding` がある）か、メソッドを上書きするヘッダー（`X-HTTP-Method-Override`・`X-HTTP-Method`・`X-Method-Override`）があれば、1 の操作の特定では `POST` として扱う。
 
 **受け入れ条件**
 - 役職で許可していても部署の上限にない操作は `deny` になる。
@@ -589,8 +596,8 @@ operations:
 - 重い操作は、承認が出てから実行したい。承認には時間がかかるので、通信をつないだまま待つことはしない。
 
 **仕様**
-1. `hold` と判定したリクエストは、送らずに保存する。保存するのは、メソッド、URL、ヘッダー（認証ヘッダーを除く）、本文である。本文の上限は10 MiBとし、超えたら `deny`（`reason: too_large_to_hold`）とする。保存先は `~/.aicoop/state/holds/<hold_id>.bin` とする。
-2. 承認の流れ（5.7.1）が終わって承認されたら、資格プロキシが本物の資格の認証ヘッダーを付けて1回だけ送る。自動の再試行はしない。
+1. `hold` と判定したリクエストは、送らずに保存する。保存するのは、メソッド、URL、ヘッダー（認証ヘッダーを除く）、本文である。本文の上限は10 MiBとし、超えたら `deny`（`reason: too_large_to_hold`）とする。保存先は `~/.aicoop/state/holds/<hold_id>.bin` とする。保存する前に宛先の名前を引き、届いてはならないアドレス（5.1.4）が1つでもあれば `deny`（`reason: blocked_address`）、引けなければ `deny`（`reason: hold_failed`）とする（D-226 の8）。
+2. 承認の流れ（5.7.1）が終わって承認されたら、資格プロキシが本物の資格の認証ヘッダーを付けて1回だけ送る。自動の再試行はしない。送る直前に名前を引き直し、届いてはならないアドレスが1つでもあれば送らず（`replay_failed`、監査ログに `reason: blocked_address`）、確かめたアドレスにつなぐ（TLS の SNI と `Host` は元の名前。D-226 の8）。
 3. 送った結果（ステータスと、本文の先頭1 MiB）を保留の記録に残す。
 4. 結果は、保留を出した社員の次の実行のプロンプトに「保留の結果」として入れる。トリガー `on_hold_resolved` が設定されていれば、すぐにその社員のタスクを作る。
 5. 保留は、作られてから `holds.ttl_hours`（既定 `72`）時間で期限切れとし、却下と同じ扱いにする。
@@ -646,7 +653,7 @@ operations:
 2. `vm` の箱からは `http://aicoop.internal/mcp` で届くようにする。Gondolinの `tcp.hosts` で、`aicoop.internal:80` を `127.0.0.1:<その実行のポート>` に対応づける（16章 V-2）。
 3. `srt` の箱からは `http://127.0.0.1:<その実行のポート>/mcp` で届くようにする（16章 V-5）。箱の中の `127.0.0.1` は箱自身なので、箱ごとの資格プロキシ（D-54）を通して届ける（5.1.4、D-52）。
 4. CEOは、CEO専用のポートで届く。
-5. 箱の中のClaude Codeには、`--mcp-config /etc/aicoop/mcp.json` でこのゲートウェイ1つだけを渡し、`--strict-mcp-config` を付けて、ほかのMCP設定を読ませない。
+5. 箱の中のClaude Codeには、`--mcp-config /etc/aicoop/mcp.json` でこのゲートウェイ1つだけを渡し、`--strict-mcp-config` を付けて、ほかのMCP設定を読ませない。役職の `tools` に `browser` がある社員の実行だけ、箱の中で動くブラウザの MCP サーバー `browser`（stdio）を同じ `mcp.json` に足す（5.19、D-225。道具ゲートを通らない、箱の中だけの道具）。
 6. ゲートウェイが出す道具は次の4種類だけとする。
    - 組み込み道具（5.3.3）
    - 許可された上流MCPの道具（5.3.4）
@@ -746,7 +753,7 @@ operations:
    - `srt` と `none`（CEO）はホストで動くので、ホストの管理設定を書き換えてはならない（オーナー自身が使うClaude Codeにも効いてしまうため）。同じ内容を、実行ごとに作る設定ファイルとして `--settings` で渡す。
 2. 管理設定で、次のことを固定する。キーの正確な名前は、実装時にClaude Codeの公式ドキュメントで確かめて決める（16章 V-8）。
    - プラグインとマーケットプレイスの追加を禁止する（`strictKnownMarketplaces: []`。オーナーが登録したプラグインは `--plugin-dir` で渡す。5.3.7）
-   - MCPサーバーは `--mcp-config` で渡したものだけを使う（プラグインの MCP サーバーも動かない）
+   - MCPサーバーは `--mcp-config` で渡したものだけを使う（プラグインの MCP サーバーも動かない。ブラウザ（5.19）を使う実行では、`allowedMcpServers` に、そのブラウザのコマンドと引数ちょうどの `serverCommand` を1つ足し、`permissions.deny` に `mcp__browser__browser_run_code_unsafe` を足す。D-225）
    - フックを無効にする（`disableAllHooks`。vm の管理設定には、プラグインのフックも止める `allowManagedHooksOnly` も書く（管理設定だけのキーなので、srt・CEO の `--settings` には書かない）。プラグインのフックは渡すものから外してある。D-219）
    - 不要な通信（テレメトリなど）を止める
 
@@ -1111,6 +1118,7 @@ stateDiagram-v2
 1. 社員が `request_access` を呼んだら、制御サーバーが次を確かめる。
    - `service.operation` が、その社員の部署の `ceiling` にない → 自動で却下（`outside_ceiling`）
    - `duration_hours` が `grants.max_hours`（既定 `168`）を超える → 自動で却下（`too_long`）
+   - `params` には、操作のパスのパラメーターと、宛先のホスト `host`（5.2.3 の3、D-227 の2）を書ける。`host_limited` の操作（`web.send`）の `host` は名前の形（`example.com`・`*.example.com`）だけ（それ以外は `invalid_input`）
 2. 通れば、部長のレビュー → オーナーの承認、の順に進める（5.7.1 の2〜5と同じ。要約は「誰が・何の操作を・どのパラメーターで・何時間・理由」）。
 3. 承認されたら `active` にし、`starts_at` を承認の時刻、`expires_at` を `starts_at + duration_hours` にする。期限が来たら `expired` にする。
 4. 一時権限の `mode` は、申請では決められない。部署の `ceiling` の同じ操作の `mode` をそのまま使う（`ceiling` が `hold` なら、一時権限も `hold`）。
@@ -1298,7 +1306,7 @@ stateDiagram-v2
 | `proxy.passthrough` | 社員、ホスト、接続の開始と終了の時刻（記録できる場合だけ。5.2.7） |
 | `gateway.call` | 社員、道具名、引数の正規化JSONのSHA-256、成否 |
 | `task.state` | タスク、変化前と変化後の状態 |
-| `hold.state` / `grant.state` / `ticket.state` | 対象、変化前と変化後の状態、決めた者 |
+| `hold.state` / `grant.state` / `ticket.state` | 対象、変化前と変化後の状態、決めた者（保留の再送で宛先のアドレスを断ったときは、理由 `blocked_address`。D-226 の8） |
 | `org.proposal` | 組織の提案、変化前と変化後の状態（作ったときは変化前なし）、決めた者、変更の数（変更の中身は `org_proposals` に置き、ここには書かない） |
 | `approval` | 対象、決定、端末ID |
 | `config.load` | 読み込んだ設定ファイルごとのSHA-256 |
@@ -1462,7 +1470,7 @@ claude -p "<タスク本文>" \
    2. Claude へのログイン：オーナーがホスト（Windows では WSL2 の Ubuntu の中）のターミナルで、AI 社員専用の場所に公式の Claude Code でログインする手順（`aicoop login`。D-89）を出し、「ログインしたので確かめる」で準備の確認をやり直す（5.4.1 の1）。ログイン用の URL・コード・トークンは、準備の画面に出さず、受け取らない（D-77）。前の版で登録した資格 `anthropic` が残っていれば、消すように知らせる。
       - 「ログインの窓を開く」（D-105）：WSL2 では、Windows の側にターミナルの窓を開き、その中で `aicoop login` を動かす（`POST /setup/claude/login-terminal`）。窓の中では公式の Claude Code がログインし、制御サーバーは窓の画面も入力も受け取らない。開いたあとは、画面が数秒ごとに確かめ直し、ログインできたら「これで CEO と話せます」と社長室へ案内する（D-107・D-104）。WSL2 でなければ、窓を開かず「ターミナルで aicoop login を実行してください」と出す。
    3. GitHub：まず、GitHub CLI のログインを使う道を出す（D-81）。gh があるか・`github.com` にログインしているか・アカウント名・スコープ（広すぎるものの警告。D-83）を出し、まだなら「Ubuntu（制御サーバーが動く場所）で `sudo apt install gh` のあと `gh auth login` を実行し、『確かめ直す』を押す」と案内する。ほかの方法として、資格（`static_token` か `github_app`）を貼り付けて登録することもできる。gh のログインも、Claude と同じく「ログインの窓を開く」（`POST /setup/github/login-terminal`。窓の中で `aicoop login --github`）でできる。gh がなければ窓を開かず、入れ方を出す（D-106）。GitHub は、使うときにあとからつないでもよい。そのうえで、AI が触ってよいリポジトリ（`owner/repo` か `owner/*`）を入れる。リポジトリは、`groups.yaml` の `your-org/*` の書き換え（設定の変更）として保存する。
-   4. 箱のイメージ：ボタンで `aicoop image build` と同じことをし、進み具合を出す。同時に作れるのは1つだけとする。この段には、この OS で箱が動くか（srt の前提の bubblewrap・socat・ripgrep と、Ubuntu の AppArmor の制限。D-55・D-109）も出し、直し方を示す。
+   4. 箱のイメージ：ボタンで `aicoop image build` と同じことをし、進み具合を出す。同時に作れるのは1つだけとする。この段には、この OS で箱が動くか（srt の前提の bubblewrap・socat・ripgrep と、Ubuntu の AppArmor の制限。D-55・D-109）も出し、直し方を示す。役職の `tools` に `browser` を書いた社員がいれば、ブラウザ（Chromium）の用意（srt はホストに入っているか `browser:chromium`、vm は使うイメージに入っているか `browser:image`）も出す（D-229）。
 4. **設定の画面**
    1. 設定のファイル（6.1 の yaml、`services/*.yaml`、`prompts/` の md、`skills/<skill>/` の中のテキストのファイル、`host_tools/comfyui/presets/*.json`）を一覧し、中身を見て、書き換え・新しく作る・消すことができる（D-72）。これ以外のファイル（`secrets.json`・`state.db`・`state/`・`data/`・`runtime/`・`logs/` など）は、一覧にも出さず、読み書きもできない。
       - スキルの中で扱うのは、拡張子が `.md`・`.txt`・`.json`・`.yaml`・`.py`・`.sh`・`.js`・`.ts` の、UTF-8 として読めるふつうのファイル（スキルのフォルダから3段まで）だけとする。プリセットは JSON として読めるものだけを保存する。形の細部は D-151。
@@ -1530,13 +1538,13 @@ claude -p "<タスク本文>" \
    - フォームの形（D-118・D-134）：1回の送信で1つの変更。送ると組織の要約とファイルの差分を出し、その場で承認する。社員・部長・部署・役職・トリガーのフォームを置く。消せない部署・役職（7 の5）は、変えられる項目だけのフォームにする。
 7. **部署・役職・トリガーのフォーム（オーナーだけ）**（D-73）：組織の画面に、部署・役職・トリガーを作る・変える・消すフォームを置く。PCのブラウザのオーナーだけが使え、CEO の提案（5.11 の7）では作れない。変更は `POST /org/changes` で設定の変更（`config_change`）になり、要約（3）を見てその場で承認してから、4 と同じく書く（D-28）。
    1. **部署**（`groups.yaml`。6.3）：作る・変える・消す。変えられるのは、名前、箱（`srt` か `vm`。`none` は選べない）、`vm` の `memory_mib`・`cpus`・`packages`、`intake_member`（その部署の社員から選ぶ）、`can_request`（自分・`executives`・`ceo` は選べない。D-46）、`require_review`（「必ず部長を通す」。5.6 の2の3。オフ＝ほかの部署から社員・セッションを指定した依頼を直接受ける、オン＝指定があっても部長が先に見る、と説明を添え、担当の部長がいない部署ではオンにしても効かないことを出す。D-182）、`ceiling`（許可の欄。4）。`vm` の `packages` を変えたら、イメージの作り直しを案内し、準備の画面のその部署のイメージ（5.16 の7）へつなぐ。
-   2. **役職**（`roles.yaml`。6.4）：作る・変える・消す。変えられるのは、名前、`model`、`max_turns`（1〜500）、やり方の md（新しい役職なら `prompts/roles/<role>.md` を作る。`prompt` を書いている役職は、そのファイルを直す）、`allow`（許可の欄。4）、`tools`（`generate_image` と、`mcp_servers.yaml` の上流・手元の MCP サーバーの道具）、`skills`（`skills/` のフォルダ名から選ぶ）、`plugins`（`plugins.yaml` のプラグインから選ぶ。D-221）。`can_request_humans` は P6 まで出さない。
+   2. **役職**（`roles.yaml`。6.4）：作る・変える・消す。変えられるのは、名前、`model`、`max_turns`（1〜500）、やり方の md（新しい役職なら `prompts/roles/<role>.md` を作る。`prompt` を書いている役職は、そのファイルを直す）、`allow`（許可の欄。4）、`tools`（`generate_image`、ブラウザを使う `browser`（5.19、D-230）と、`mcp_servers.yaml` の上流・手元の MCP サーバーの道具）、`skills`（`skills/` のフォルダ名から選ぶ）、`plugins`（`plugins.yaml` のプラグインから選ぶ。D-221）。`can_request_humans` は P6 まで出さない。
    3. **トリガー**（`triggers.yaml`。6.6）：作る・変える・有効と無効の切り替え・消す。
       - `cron`：よく使う形（毎日・平日・毎週・毎時など）から選べ、5項目の式でも書ける。`timezone`（6.2）で、次に動く時刻を3つ出す。読めない式は作れない（E-007）。
       - `github`：6.6 の表のイベント・`filter`・そのイベントで使えるテンプレート変数を出す。`*` の変数（外の人が書いた文章）は、背景（`task.context`）にだけ入れられる（E-013）。`relay.url` が空なら、このトリガーは動かないと知らせる（D-40）。
       - `on_hold_resolved`：社員だけを選ぶ（目的は決まった文。6.6）。
       - どれも、`id`・`member`（AI の社員から選ぶ）・`thread`・タスクの目的・背景・完了の条件・`reply_as`・`timeout_minutes`・`enabled` を入れられる。
-   4. **許可の欄**（`ceiling`・`allow` 共通）：サービス定義（組み込みと `services/*.yaml`。6.7）の操作から選び、その操作のパスのパラメーターごとに glob を入れ、`mode`（`allow`・`hold`）を選ぶ。パラメーターの制限がなければ「⚠ 制限なし（この操作のすべてに効く）」と出す。E-005（`github.git.push` の `hold`）は選べない。操作のタグ（`sends_external`・`reads_internal`）も出す。
+   4. **許可の欄**（`ceiling`・`allow` 共通）：サービス定義（組み込みと `services/*.yaml`。6.7）の操作から選び、その操作のパスのパラメーターごとに glob を入れ、`mode`（`allow`・`hold`）を選ぶ。パラメーターの制限がなければ「⚠ 制限なし（この操作のすべてに効く）」と出す。E-005（`github.git.push` の `hold`）は選べない。操作のタグ（`sends_external`・`reads_internal`）も出す。ホストを名前で絞る操作（`host_limited`。`web.send`）では、宛先のホスト（`params.host`）の欄を必ず書くようにし、`mode` を `hold` にしておく（D-227・D-230）。
    5. **消せないもの・変えられないもの**：部署 `ceo`・`executives` と役職 `ceo`・`manager` は消せない。その上限・許可は空のまま（E-014）とし、名前（と `executives` の `memory_mib`・`cpus`、役職のモデル・ターン数・md）だけを変えられる。社員・トリガー・ほかの部署の `can_request`・部長の `manages` から参照されている部署・役職は消せず、参照しているものを並べて出す（同じ組で解雇・付け替えたものは数えない）。部署の部屋の会話は止めずに、残って相手のいない会話になることを案内する（D-130・D-168）。
    6. **要約**：3 に加えて、変える項目の前後と、影響を受ける社員（その部署・その役職の社員）ごとの有効な許可の前後を出す。増える操作を先に目立つように出し、制限のない許可と、新しく出る W-002 に ⚠ を付ける。部署の「必ず部長を通す」は「必ず部長を通す：オフ → オン」の形で前後を出し（D-182）、やめる向き（オン → オフ）は ⚠ にする（D-184）。ファイルの差分も添える。
    7. **YAML の書き換え**：変える項目だけを書き換え、コメント・並び・ほかの項目は変えない。新しい部署・役職・トリガーは終わりに足し、消すときはその項目のまとまりだけを消す。
@@ -1725,6 +1733,33 @@ claude -p "<タスク本文>" \
 - 部署を消して読み直すと、その部署の割り当てが消え、同じ ID で作り直した部署は既定の背景になる。
 - オーナーの選択と CEO の割り当ては、監査ログ `background.set` に残る（actor は、オーナーなら端末か `owner:cli`、CEO なら `member:<ID>`）。
 - スマホ（中継）から、パスキーでログインしたセッションで背景を選べ、監査ログの actor はその端末になる。ログインしていなければ選べない。
+
+### 5.19 Web を操作する（ブラウザ） `[P5]`
+
+**目的**
+- AI社員に、Web のページを開き、読み、フォームを操作させたい。付け外しは役職の宣言だけでできるようにしたい（2026-12-07 のオーナーの要望。D-225）。
+- ブラウザの通信も、ほかの通信と同じく資格プロキシで判定したい。読むのと送るのを分け、送る宛先はオーナーが名前で決めたい（D-226・D-227）。
+
+**仕様**
+1. **宣言**（D-225）：役職の `tools` に `browser` を書いた社員の実行だけに、ブラウザの道具を渡す。書いていない役職の実行には何も足さない。箱のない実行（CEO）には渡さない。
+2. **しくみ**（D-225）：公式の Playwright MCP（`@playwright/mcp`）を、箱の中で stdio の MCP サーバー `browser` として動かす。道具は `mcp__browser__browser_navigate`・`browser_snapshot`・`browser_click`・`browser_fill_form` など（Playwright MCP の `core`）。その実行の `--mcp-config` に道具ゲートと並べて書き（5.3.1 の5）、管理設定・`--settings` の `allowedMcpServers` に、そのコマンドと引数ちょうどの `serverCommand` を足す（5.3.8）。
+3. **ブラウザの設定**（D-225・D-226）：AIcoop の起動の台（`browser-mcp.cjs`）が、その実行の `runtime/<run_id>/etc/browser.json` と箱の中の CA・プロキシから Playwright MCP の設定を作って起動する。ヘッドレス、実行ごとに空のプロファイル（`isolated`）、WebMCP を出さない、作業フォルダの外のファイルを開かせない、`browser_run_code_unsafe`（任意のコードを動かす道具）を出さない、Chromium の sandbox は切る。これらは固めで、境界は箱と箱の網（D-225 の3）。
+4. **通信**（D-226）：ブラウザのすべての通信は、箱の網で資格プロキシを通る（5.1.4）。srt では箱の中の `HTTPS_PROXY` をブラウザのプロキシにする。ブラウザは、その箱の資格プロキシの CA だけを公開鍵で信じる。QUIC と、プロキシを通らない WebRTC の UDP は切る。WebSocket は拒否する。
+5. **読むと送る**（D-227）：`GET`・`HEAD`・`OPTIONS` は `web.read`、`POST`・`PUT`・`PATCH`・`DELETE` は `web.send` で判定する（6.7）。本文のある `GET`・`HEAD`・`OPTIONS` と、メソッドを上書きするヘッダーのあるものは `POST` として判定する（5.2.4 の8）。`web.send` は既定では誰にも許さず、役職の `allow` で宛先のホスト（`params.host`）を書いた社員だけに効く。`mode: hold`（オーナーの承認待ち）を勧める。ほかのサービスの宛先（例：`github.com`）は `web` に入らないので、そのサービスの操作で判定する（6.7）。
+6. **断られたとき**（D-226）：断られた通信は、ブラウザには `403` のページか接続の失敗として見える。保留（`428`）になった送信は、承認のあとで資格プロキシが1回だけ送る（5.2.6。ブラウザの画面には戻らない）。「使える道具とルール」（5.4.3 の2）で、ブラウザでも回り道をしないことを伝える。
+7. **ダウンロードと出力**（D-228）：ダウンロード・スクリーンショットなどは、部署の作業フォルダの `browser/<task_id>/` に置く。作るとき、制御サーバーはリンクをたどらない（リンクかファイルがあれば、その実行ではブラウザを出さない）。
+8. **Chromium**（D-229）：vm はベースイメージに入れる（5.1.8 の6）。srt はホストの Chromium を使う（5.1.8 の7）。用意がないときは、その実行ではブラウザを出さず、プロンプトで使えないことを知らせる。準備の確認（5.14 の3）に `browser:chromium`（srt）・`browser:image`（vm）を出す。
+9. **サイトへのログイン**（D-230）：この段ではやらない。プロファイルは実行ごとに空で、資格（クッキー・パスワード）は箱に渡さない。方法は17章の案から、オーナーと決める（未決）。
+
+**受け入れ条件**
+- `tools` に `browser` のない役職の社員の実行では、MCP の設定と管理設定に `browser` が入らない。
+- `browser` の役職の社員の実行で、ブラウザが `web.read` で許したページを開け、ページの中身を読める。
+- `web.send` を許していないホストへのフォームの送信は、資格プロキシが `403`（`not_allowed`）で断り、外のサーバーに届かない。`web.send` を `params.host` なしで書いた役職は E-013 になる。
+- 資格プロキシを通らない直接の接続（srt のプロキシを使わない設定のブラウザ）は失敗する。
+- ダウンロードしたファイルが、作業フォルダの `browser/<task_id>/` にできる。
+- ブラウザの道具の一覧に `browser_run_code_unsafe` が出ず、呼んでも動かない。
+- 本文のある `GET`・`OPTIONS`、メソッドを上書きするヘッダーのある `GET` は、`web.read` だけの社員では `403` になる。
+- 保留にする送信の宛先が届いてはならないアドレス（`169.254.169.254` など）に引けるときは、保留にならず `403`（`blocked_address`）になり、承認のあとで引き先が変わっても、再送はそこへ送らない。
 
 ---
 
@@ -1967,7 +2002,7 @@ roles:
 | `max_turns` | 任意 | 1〜500 | 100 | Claude Codeの `--max-turns` |
 | `prompt` | 任意 | `prompts/` からの相対パス | `roles/<role>.md` | 役職のやり方のmd |
 | `allow` | 任意 | 許可項目の配列 | `[]` | 許可する操作（6.3 の許可項目） |
-| `tools` | 任意 | 文字列の配列 | `[]` | 見せる道具。`generate_image`、`<上流のID>.<道具名>`、`<上流のID>.*`（上流は `mcp_servers.yaml` のリモート・手元のどちらも） |
+| `tools` | 任意 | 文字列の配列 | `[]` | 見せる道具。`generate_image`、`browser`（箱の中のブラウザ。5.19、D-225。役職 `ceo` には書けない）、`<上流のID>.<道具名>`、`<上流のID>.*`（上流は `mcp_servers.yaml` のリモート・手元のどちらも） |
 | `skills` | 任意 | 文字列の配列 | `[]` | 見せるスキル（`~/.aicoop/skills/` のフォルダ名） |
 | `plugins` | 任意 | 文字列の配列 | `[]` | 渡すプラグイン（`plugins.yaml` の ID。5.3.7、D-218）。CEO には渡さない |
 | `can_request_humans` | 任意 | 真偽値 | `false` | `request_human` を使えるか（5.13） |
@@ -2154,9 +2189,15 @@ hosts: ["*"]                 # ほかのサービスの hosts に入っている
 secret: null
 operations:
   read:
-    match: [{ method: [GET, HEAD], path: "/**" }]
+    match: [{ method: [GET, HEAD, OPTIONS], path: "/**" }]   # OPTIONS はブラウザの CORS の事前の確かめ（D-227）
     tags: [reads_external, sends_external]   # GETのURLにデータを載せて送れるので sends_external も付く
+  send:                      # フォームの送信・書き込み（D-227）。既定では誰にも許さない
+    match: [{ method: [POST, PUT, PATCH, DELETE], path: "/**" }]
+    tags: [sends_external]
+    host_limited: true       # 許可には params.host（example.com・*.example.com の形）が要る
 ```
+
+- `web.send` の許可の例（役職の `allow`）：`{ op: "web.send", mode: hold, params: { host: ["forms.example.com"] } }`。部署の `ceiling` には `{ op: "web.send" }` か、`params.host` で絞ったものを書く。
 
 - パスの `/**` で終わるパターンは、その手前までのパスそのもの（例：`/repos/o/n`）にも一致する。
 - `web` の `*` は、ほかのサービスの `hosts` に入っているホスト（例：`api.github.com`）を含まない。
@@ -2922,6 +2963,9 @@ sequenceDiagram
 | パスキー | `@simplewebauthn/server`、`@simplewebauthn/browser` | WebAuthnの登録と署名の確認 |
 | 承認アプリ | Vite、React、vite-plugin-pwa | PWAを作る |
 | Markdown（承認アプリ） | react-markdown、remark-gfm、remark-breaks（どれも MIT） | 社員の返事の Markdown を構文の木にして、決めた要素だけを React の要素として出す（D-209） |
+| ブラウザ（箱の中） | `@playwright/mcp`（Apache-2.0。版を固定） | 公式の Playwright MCP を箱の中の stdio の MCP として動かす（D-225） |
+| 公開サフィックス | tldts（MIT。版を固定） | 送り先のホストの `*.<公開サフィックス>` を断る（D-227 の3） |
+| 保留の再送の接続 | undici（MIT。Node.js の fetch と同じもの） | 確かめたアドレスにつなぐ（`connect.lookup`）。SNI と `Host` は元の名前のまま（D-226 の8） |
 | 中継 | Cloudflare Workers、Durable Objects、wrangler | WebSocketを保ったまま運べる |
 | 暗号 | `@noble/curves`、`@noble/hashes`、`@noble/ciphers` | X25519、HKDF、XChaCha20-Poly1305 |
 | Web Push | `@block65/webcrypto-web-push`（MIT） | Web Cryptoだけで動くので、Cloudflare WorkersでもNode.jsでも同じコード（16章 V-11、D-36） |
@@ -3074,6 +3118,7 @@ P1 で、GitHub Actions の ubuntu-latest（x86_64、KVM を有効にしたも�
 | 公式の中継の提供 | 中継を有料で提供する（サブスクや従量課金）。中継はClaudeの資格を扱わない |
 | SNS投稿の組み込みサービス | X などの投稿操作を、組み込みのサービス定義に加える |
 | 承認アプリの多言語化 | 英語などに対応する |
+| ブラウザでのサイトへのログイン（未決。D-230） | 5.19 のブラウザで、ログインの要るサイトを使う。案：(1) オーナーが一度だけログインする窓（ホストで、AI の箱の外。できたクッキーを `secrets.json` に置き、資格プロキシがその宛先へのリクエストにだけ `Cookie` を足す。箱にはクッキーを入れない）、(2) 仮の札のクッキー（箱のブラウザには仮の値を入れ、資格プロキシが宛先のホストのときだけ本物に置き換える。5.2.1 と同じ考え）、(3) 部署ごとに残すプロファイル（簡単だが、クッキーが箱の中に残り、乗っ取られると持ち出される）。どれも、ログインした状態の送信（`web.send`）を hold にするかを合わせて決める |
 
 ---
 
@@ -3291,3 +3336,9 @@ P1 で、GitHub Actions の ubuntu-latest（x86_64、KVM を有効にしたも�
 | D-221 | CEO の組織の提案とオーナーのフォームで、役職の `plugins` を変えられる（5.11 の7、5.15 の7の2・8、D-96）。`role_create`・`role_update` に `plugins`（プラグインの ID の配列）を足す。`get_org` と `GET /org` の選べるものに、`plugins.yaml` のプラグインの ID を足す。要約には、役職の `plugins` の前後を出す。オーナーが承認するまで効かない。役職 `ceo`・`manager` の `plugins` は空のまま（E-014 と同じく変えられない） | 「CEO の組織の提案でも役職の tools・plugins を変えられる（オーナーの承認で効く）」 | CEO にはプラグインを触らせない |
 | D-222 | OAuth のリモートの上流 MCP（Notion・Linear など）は、この版では作らず未決とする（5.3.4 の9）。作るときの形：(1) `mcp_servers.yaml` の `url` の項目に `auth: oauth` を足す。(2) オーナーが承認アプリの「認可する」を押すと、daemon が MCP の認可（OAuth 2.1 の認可コードと PKCE、保護されたリソースのメタデータと認可サーバーのメタデータ、クライアントの登録）を始め、オーナーのブラウザで認可サーバーへ移る。戻り先は `http://127.0.0.1:<daemon.port>/api/v1/extensions/oauth/callback`（PC のブラウザだけ。`state` を daemon が確かめる）。(3) アクセストークンと更新のトークンは `secrets.json` に新しい種類 `mcp_oauth` で置き、道具ゲートだけが使って更新する（更新のたびに替わる更新のトークンも書き戻す）。箱・ログ・中継には出さない。(4) 更新できなくなったら、その上流の道具を出さず、承認アプリに「認可し直す」を出す。(5) TypeScript の MCP SDK の `OAuthClientProvider` を daemon の側で実装する。未決：`127.0.0.1` の戻り先を受けない認可サーバーの扱い、クライアント ID のメタデータの文書を置く場所、更新のトークンの寿命、スマホからの認可 | 認可の画面はオーナーのブラウザで開くので、資格を daemon にだけ置ける。仕様（クライアントの登録の方法）が動いており、実物の認可サーバーで確かめられないので、作るのは後にする | 箱の中の Claude Code に認可させる（トークンが箱に入る）、`static_token` を手で貼らせるだけにする |
 | D-223 | 実物で確かめる前提（16章 V-13）。本物の Claude Code（ログインあり）で：`-p` でも `--plugin-dir` のプラグインのコマンド・スキル・エージェントが使えること、読み取り専用のフォルダから読めること（Claude Code がプラグインのフォルダに書かないこと）、管理設定の `allowManagedHooksOnly`・`disableAllHooks` と `--settings`（srt）で、プラグインのフックが動かないこと。駄目だったときの決定：読み取り専用で動かなければ、実行ごとの複製を書ける場所（社員のホームの外の、その実行の一時フォルダ）に置く。フック・MCP は D-219 の (2) で渡すものから外してあるので、キーが効かなくても動かない | 公式ドキュメント（CLI・プラグイン・管理設定）で確かめたが、実物ではまだ | — |
+| D-225 | ブラウザを使う道具（5.19 の1〜3、5.3.1 の5、5.3.8、6.4。2026-12-07 のオーナーの要望「webを操作したり、pluginやMCPを使えるようにして欲しい。…一度登録しちゃえば設定で宣言することで自由につけたり外したりできるようになるってことだよね。webを操作する権限もプロキシで判断する必要あるかもね」のうち、Web を操作する部分）。(1) 役職の `tools` に組み込みの `browser` を書いた社員の実行だけに、箱の中で動くヘッドレスのブラウザ（Chromium）を操作する道具を渡す。書いていない役職の実行には、MCP の設定にも管理設定の許可にも入れない。箱のない実行（CEO）には渡さない（役職 `ceo` の `tools` に `browser` は書けない。E-013）。(2) 実装は、公式の Playwright MCP（`@playwright/mcp`、Apache-2.0。版は固定し、上げるときは結合テストを通す）を、箱の中で stdio の MCP サーバー `browser` として動かす（道具は `mcp__browser__browser_navigate` など）。その実行の `--mcp-config` に道具ゲートと並べて書き、管理設定（vm）・`--settings`（srt）の `allowedMcpServers` に、そのコマンドと引数ちょうどの `serverCommand` を1つ足す（ほかの stdio の MCP は今までどおり使えない）。(3) 起動は AIcoop の起動の台（`browser-mcp.cjs`）を通し、Playwright MCP の設定を固める：ヘッドレス、`isolated`（実行ごとに空のプロファイル。クッキーは実行をまたいで残らない）、WebMCP（ページが出す道具）を出さない、作業フォルダの外のファイルを開かせない（`allowUnrestrictedFileAccess: false`。`file://` も開かせない）、道具は Playwright MCP の `core` だけ（`vision`・`pdf`・`devtools` などは足さない）。ただし `core` のうち `browser_run_code_unsafe`（Playwright のコードを Playwright MCP のプロセスで動かす道具。任意のコードを動かせ、別の Chromium を好きな引数で起こせる）は、起動の台が道具の一覧から除き、呼ばれても動かさずに断る。管理設定（vm）・`--settings`（srt）の `permissions.deny` にも `mcp__browser__browser_run_code_unsafe` を入れる。これらの設定（プロキシ・CA の固定・`file://` を開かせないことを含む）は固めで、安全の境界ではない。境界は箱と箱の網（D-226 の1）で、ブラウザや Playwright MCP が乗っ取られても、届くのは箱の中（箱に見せたフォルダ）と、資格プロキシの判定を通る通信だけ。その実行の設定は `runtime/<run_id>/etc/browser.json`（読み取り専用。5.1.7） | 箱が安全の境界なので、ブラウザも箱の中で動かす。道具ゲートは箱の外（ホスト）で動くので、そこでブラウザを動かすと箱の外で外の文章を読むことになる。Playwright MCP は公式で、MCP の形のまま Claude Code に渡せる。役職の宣言だけで付け外しできる（オーナーの要望） | 道具ゲートの中（ホスト）でブラウザを動かす、ホストのブラウザに CDP でつなぐ、Claude in Chrome（オーナーのブラウザとログインを使ってしまう）、ブラウザのない Web の道具（WebFetch）だけにする（フォームを操作できない） |
+| D-226 | ブラウザの通信も資格プロキシで判定する（5.1.4、5.19 の4〜6）。(1) 安全の境界は箱の網とする（vm は Gondolin、srt はネットワーク名前空間と箱ごとの資格プロキシ。どちらも資格プロキシを通らない道では外へ出られない）。ブラウザのプロキシの設定は、通信を通すためのもので、境界ではない（AI がブラウザの設定を変えても、プロキシを通らない通信は箱の外へ出られない）。vm はそのまま（Gondolin が HTTP・HTTPS を受ける）。srt は、箱の中の `HTTPS_PROXY`（srt が入れる。Linux では `http://localhost:3128`）をブラウザのプロキシにし、なければブラウザを起動しない。(2) TLS：その箱の資格プロキシの CA（vm は Gondolin の `/etc/gondolin/mitm/ca.crt`、srt は `NODE_EXTRA_CA_CERTS` の箱ごとの CA）だけを、公開鍵（SPKI）の SHA-256 でブラウザに信じさせる（Chromium の `--ignore-certificate-errors-spki-list`）。すべての証明書を信じる設定（`--ignore-certificate-errors`・Playwright の `ignoreHTTPSErrors`）は使わない。CA が読めなければ HTTPS は失敗する（拒否側）。Chromium は、サーバーが送った鎖の中の証明書の公開鍵で照らすので、資格プロキシは箱へ見せる鎖に CA を含める（Gondolin はもともと含める。srt の資格プロキシにも足す）。外のサービスの証明書は、今までどおり資格プロキシが確かめる。(3) QUIC（HTTP/3）を切り（`--disable-quic`）、WebRTC にプロキシを通らない UDP を使わせない（`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`）。箱の網が UDP を通さないことに重ねる。(4) WebSocket は今までどおり拒否する（srt の資格プロキシは `Upgrade` を切り、vm は `allowWebSockets: false`。切り替えたあとの中身を判定できない）。(5) Chromium の sandbox は切る（`--no-sandbox`）。srt の箱は入れ子のユーザー名前空間を許さず（D-50）、vm の箱の中は root で、どちらも Chromium の sandbox が動かない。ブラウザが乗っ取られても届くのは同じ箱の中で、箱の中の Claude Code（`--dangerously-skip-permissions` で Bash を持つ）と同じ範囲。(6) 断られた通信は、ブラウザには `403` のページか接続の失敗として見える。「使える道具とルール」（5.4.3 の2）に、ブラウザでも回り道をしないことを足す。(7) 宛先のアドレス：判定が `forward` を返したあとで名前を引き、届いてはならないアドレス（`isBlockedAddress`。ループバック・プライベート・リンクローカル（`169.254.169.254` などのメタデータ）・CGNAT など）にはつながせない。srt の資格プロキシは、引いたアドレスに1つでも届いてはならないものがあれば `403`（`reason: blocked_address`）にし、確かめたアドレスにつなぐ（D-54）。vm は Gondolin（0.14）が、判定（`onRequest`）のあとで名前を引き、届いてよいアドレスがなければ断り、つなぐときも届いてよいアドレスだけを使う（判定が `deny`・`hold` なら名前は引かない。判定の監査ログは `allow` のまま、送れなかったことは箱へのエラーで分かる）。(8) 保留（5.2.6）：保留にする前と再送の直前に、制御サーバーが名前を引き、届いてはならないアドレスが1つでもあれば、保留にしない（`403`、`reason: blocked_address`）・送らない（`replay_failed`。監査ログ `hold.state` に `reason: blocked_address`）。名前が引けなければ、保留にしない（`hold_failed`）・送らない。再送は確かめたアドレスにつなぐ（TLS の SNI と `Host` は元の名前のまま。確かめたあとで名前の向き先を変える DNS の rebinding を防ぐ） | P-1・P-3。ブラウザの中の制限（Playwright の `allowedOrigins` など）は境界にならない（Playwright 自身がそう書いている）。CA を公開鍵で絞れば、資格プロキシ以外の証明書を信じることがない。保留の再送は箱の網ではなくホストの網から送るので、制御サーバーが自分で確かめないと、社内の名前（社内の DNS で `10.x` に引けるもの）やクラウドのメタデータに、オーナーの承認ひとつで届いてしまう（2026-12-07 のレビュー） | ブラウザの設定だけで宛先を絞る、すべての証明書を信じる、Chromium の sandbox を使うために箱の権限を広げる、再送で確かめずに名前のまま送る |
+| D-227 | Web へ送る操作 `web.send` と、宛先のホストのパラメーター（5.2.3 の3・7、5.2.4 の7、6.7）。(1) 組み込みの `web` に `send`（`POST`・`PUT`・`PATCH`・`DELETE`、パスは `/**`、タグ `sends_external`）を足す。フォームの送信と API への書き込み。(2) パラメーター `host`：どの操作の許可にも書ける予約の名前で、値はリクエストの宛先のホスト（小文字にし、末尾の `.` を除いたもの）。glob（`*` は任意の文字列）で照合する。サービス定義のパスのパラメーターに `host` は使えない（E-013）。一時権限の申請（`request_access`）の `params` にも書ける（5.7.3）。(3) 操作に `host_limited: true` を書けるようにし、`web.send` に付ける。その操作の許可は、ホストを名前で絞ったものだけが効く。役職の `allow` には `params.host` が要り（なければ E-013）、書けるのは `example.com` か `*.example.com` の形だけ（`*` だけ・`*.com` のように点のないもの・途中の `*` は E-013）。IP アドレスの形（最後のラベルが数字だけか `0x` で始まるもの。`1.2.3.4`・`*.2.3.4`。ブラウザは IPv4 として読む）と、公開サフィックス（Public Suffix List の ICANN の部と私的な部。例：`co.uk`・`github.io`）そのもの・`*.<公開サフィックス>` も E-013（持ち主の違う多くのサイトをまとめて許してしまう）。公開サフィックスは tldts（MIT。版を固定）で引く。承認アプリのフォームは形と IP だけを確かめ、公開サフィックスは制御サーバーが確かめる（E-013 が画面に出る）。部署の `ceiling` には書かなくてもよい（書けば同じ形で、共通部分になる）。一時権限の申請で `host_limited` の操作に `host` を書くときも、名前の形だけ（それ以外は `invalid_input`）。判定では、役職・上限・一時権限の制限のどれも、ホストを名前で絞っていなければ `deny`（`reason: host_not_limited`）。(4) 既定では誰にも許さない（雛形の役職・部署に書かない）。組織の画面の許可の欄で `web.send` を選ぶと、承認は「あなたの承認が要る（hold）」を既定にする（allow にも変えられる）。保留の要約は既定の形（メソッド・URL・本文の先頭2KB。5.7.1 の2）。(5) `web.read` に `OPTIONS` を足す（ブラウザが別のオリジンへ送る前の確かめ（CORS の preflight））。`web.read` は URL にしかデータを載せない読み取りとして扱うので、`GET`・`HEAD`・`OPTIONS` でも、本文がある（`Content-Length` が 0 より大きい・`Transfer-Encoding` がある）か、メソッドを上書きするヘッダー（`X-HTTP-Method-Override`・`X-HTTP-Method`・`X-Method-Override`）があれば、どのサービスでも `POST` として判定する（5.2.4 の8）。判定は制御サーバー（`createProxyHandler`）で行うので、srt・vm のどちらでも効き、保留の再送の確かめ（5.2.6 の2）も同じに判定する | オーナーの方針「webを操作する権限もプロキシで判断」。送るのは読むより危ない（持ち出し・取り消せない操作）ので、宛先を名前で絞った社員だけに許し、承認を勧める。ホストの制限をどの操作にも書けると、`web.read` の宛先も絞れる。`OPTIONS` は本文を運べ、`GET` にも本文を載せられ（curl など）、メソッドの上書きを読むサーバーもあるので、メソッドの名前だけで「読むだけ」とは言えない（2026-12-07 のレビュー） | 宛先ごとにサービス定義を書かせる（付け外しが重い）、POST をすべて hold で許す（書いていないことは禁止。P-3）、ブラウザの中で宛先を絞る（境界にならない）、本文つきの GET などを断る（`web.send` を許した宛先には送れてよい） |
+| D-228 | ブラウザのダウンロードと出力の置き場所（5.19 の7）。Playwright MCP の出力（ダウンロード・スクリーンショット・コンソールの記録）は、部署の作業フォルダの `browser/<task_id>/`（vm の箱の中では `/work/browser/<task_id>/`、srt ではホストのパス）に置く。実行の始めに、制御サーバーが作る。そのとき作業フォルダから1段ずつ（`browser`・`<task_id>`）リンクでないことを確かめ（`lstat`）、リンクかファイルがあれば作らずに、その実行ではブラウザを出さない（プロンプトで理由を知らせる）。Playwright MCP の設定でも、ファイルの読み書きを作業フォルダ（Claude Code の作業ディレクトリ）とこのフォルダの中に絞る（`allowUnrestrictedFileAccess: false`）が、これは固めで、境界は箱（箱に見せたもの以外には、どの道具からも届かない。D-225 の3）。ダウンロードの大きさは限らない（GET は資格プロキシの判定を通って流れるだけ） | 部署の社員が結果を共有でき、`report_result` の `files` に入れられる。作業フォルダの外（記憶・ホーム）に外のファイルを置かない。作業フォルダは箱の中の社員が書けるので、ホストの制御サーバーがそこのリンクをたどると、箱の外のフォルダを作れてしまう（run/cleanup.ts と同じ考え。2026-12-07 のレビュー） | ホームの下に置く（実行をまたいで見つけにくい）、ダウンロードを禁止する（調べものの結果を持ち帰れない）、リンクを消して作り直す（社員の置いたものを黙って消す） |
+| D-229 | Chromium の用意（5.1.8 の6・7、5.14 の3、5.1.7 の4）。(1) vm：ベースイメージにいつも、Alpine の `chromium` と字体（`font-noto`・`font-noto-cjk`）、Playwright MCP とその依存（`playwright`・`playwright-core`）と起動の台（`/opt/aicoop/browser/`）を入れる（役職の宣言だけで付け外しできるように）。イメージの記録（`aicoop-image.json`）に `browser: true` を書く。`browser` の役職の社員がいる vm の部署で、使うイメージに `browser` がなければ、準備の確認で作り直しを案内し、実行ではブラウザを出さない（プロンプトで使えないことを知らせる）。(2) srt：ホストの Chromium を使う。探す順は、Playwright の置き場（`PLAYWRIGHT_BROWSERS_PATH`、なければ `~/.cache/ms-playwright`）の `chromium_headless_shell-*`・`chromium-*`（番号の大きいもの）、`/usr/bin/chromium`・`/usr/lib/chromium/chromium`・`/opt/google/chrome/chrome`。snap の Chromium（`/snap/` の下・Ubuntu の `chromium-browser`）は箱の中で動かないので使わない。srt の箱から読めるようにするのは、その Chromium のフォルダと、Playwright MCP とその依存・起動の台のフォルダだけ（D-56 に足す）。見つからなければ、実行ではブラウザを出さず、プロンプトで使えないことを知らせる。(3) 準備の確認（`aicoop check`・準備の画面。5.14 の3）：`browser` の役職の社員がいるときだけ、srt の部署の社員がいれば `browser:chromium`、vm の部署の社員がいれば `browser:image`（使うイメージに `browser` があるか）を出す（準備の画面では箱のイメージの段）。srt で見つからなければ `npx -y playwright@<同梱の版> install --with-deps chromium-headless-shell` を案内する | オーナーの要望（宣言だけで付け外し）。srt はホストの道具を使う決まり（5.1.8 の4）。snap は bubblewrap の中で動かない | イメージに入れるかを部署ごとに決める（宣言のたびにイメージを作り直すことになる）、ブラウザを AIcoop が自分で取ってくる（取ってくるものを増やさない） |
+| D-230 | 画面と CEO、サイトのログイン（5.15 の7の4、5.11 の7、17章）。(1) 組織の画面の役職のフォームの「道具」に「ブラウザを使う（browser）」を出し、付け外しできる。CEO の組織の提案（`propose_org_change` の役職の `tools`）と `get_org` の道具の一覧にも `browser` を入れる（オーナーの承認で効く。今までどおり）。(2) 許可の欄で `host_limited` の操作（`web.send`）を選ぶと、宛先のホストの欄を必ず書くようにし（`example.com`・`*.example.com` の形）、承認を hold にしておく。ほかの操作の行にも宛先のホストの欄（任意。書けば絞る）を出し、設定ファイルに書いてある `host` を消さずに保てるようにする（D-227 の2）。(3) サイトへのログイン（クッキー・パスワード）は、この段ではやらない。案を17章に書き、オーナーと決める（未決） | 既存のフォームと承認の流れに合わせる。ログインは資格を箱に入れるかどうかの決めごとなので、別に決める | ログインも同時に作る |

@@ -6,6 +6,7 @@ import type { BuildConfig } from "@earendil-works/gondolin";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   BASE_PACKAGES,
+  BROWSER_PACKAGES,
   buildImage,
   CLAUDE_CODE_DOWNLOAD_BASE,
   claudeCodePlatform,
@@ -234,6 +235,46 @@ describe("5.1.8：aicoop image build から呼ぶ buildImage", () => {
     const meta = JSON.parse(readFileSync(join(outputDir, "aicoop-image.json"), "utf8"));
     expect(meta).toMatchObject({ claudeCodeVersion: "2.3.4", claudeCodeSha256: SHA });
     expect(meta.packages).toContain("jq");
+  });
+
+  it("5.1.8 の6・D-229 の1：ブラウザの束を渡すと、Chromium と字体を足して /opt/aicoop/browser に置き、記録に browser: true を書く", async () => {
+    const { fetchImpl } = fakeFetch();
+    const { calls, buildAssetsImpl } = fakeBuild();
+    const bundle = join(dir, "bundle");
+    mkdirSync(join(bundle, "node_modules"), { recursive: true });
+    writeFileSync(join(bundle, "browser-mcp.cjs"), "// 台");
+    const outputDir = join(dir, "images", "with-browser");
+    await buildImage({
+      outputDir,
+      arch: "x86_64",
+      browserBundleDir: bundle,
+      fetch: fetchImpl,
+      buildAssets: buildAssetsImpl,
+      verbose: false,
+    });
+    const config = calls[0]?.config;
+    for (const pkg of BROWSER_PACKAGES) expect(config?.alpine?.rootfsPackages).toContain(pkg);
+    expect(BROWSER_PACKAGES).toEqual(["chromium", "font-noto", "font-noto-cjk"]);
+    expect(config?.postBuild?.copy).toContainEqual({ src: bundle, dest: "/opt/aicoop/browser" });
+    const meta = JSON.parse(readFileSync(join(outputDir, "aicoop-image.json"), "utf8"));
+    expect(meta.browser).toBe(true);
+  });
+
+  it("D-229 の1：ブラウザの束を渡さなければ、Chromium を入れず、記録にも browser を書かない", async () => {
+    const { fetchImpl } = fakeFetch();
+    const { calls, buildAssetsImpl } = fakeBuild();
+    const outputDir = join(dir, "images", "no-browser");
+    await buildImage({
+      outputDir,
+      arch: "x86_64",
+      fetch: fetchImpl,
+      buildAssets: buildAssetsImpl,
+      verbose: false,
+    });
+    expect(calls[0]?.config.alpine?.rootfsPackages).not.toContain("chromium");
+    expect(JSON.stringify(calls[0]?.config.postBuild?.copy)).not.toContain("/opt/aicoop/browser");
+    const meta = JSON.parse(readFileSync(join(outputDir, "aicoop-image.json"), "utf8"));
+    expect(meta.browser).toBeUndefined();
   });
 
   it("作り直すときは、できあがってから前のイメージと入れ替える", async () => {

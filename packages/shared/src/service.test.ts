@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  isNamedHostGlob,
   overrideServices,
   parseServiceDefinition,
   parseServiceYaml,
@@ -165,5 +166,47 @@ describe("validateServiceCatalog", () => {
     const a = service(gmailLike);
     const b = service({ ...gmailLike, id: "gmail-public", secret: null });
     expect(validateServiceCatalog([a, b])).toEqual([]);
+  });
+});
+
+// 5.2.3 の7（D-227 の3）：ホストを「名前で絞った」glob の形
+describe("isNamedHostGlob（D-227 の3：送り先のホストを名前で絞ったか）", () => {
+  it("example.com・*.example.com・登録できる名前（example.co.uk・user.github.io）は名前で絞った形", () => {
+    for (const glob of [
+      "example.com",
+      "forms.example.com",
+      "*.example.com",
+      "example.co.uk",
+      "*.example.co.uk",
+      "user.github.io",
+      "forms.aicoop.test",
+    ]) {
+      expect(isNamedHostGlob(glob), glob).toBe(true);
+    }
+  });
+
+  it("拒否側：IPv4・IPv6 の形（1.2.3.4・*.2.3.4・0x7f.0.0.1・[::1]）は名前で絞った形ではない", () => {
+    for (const glob of ["1.2.3.4", "*.2.3.4", "0x7f.0.0.1", "*.0.1", "10.0.0.1", "[::1]", "::1"]) {
+      expect(isNamedHostGlob(glob), glob).toBe(false);
+    }
+  });
+
+  it("拒否側：公開の接尾辞（co.uk・github.io など、だれでも下に名前を取れるもの）と、その *. は名前で絞った形ではない", () => {
+    for (const glob of [
+      "*.co.uk",
+      "co.uk",
+      "*.github.io",
+      "github.io",
+      "*.com.au",
+      "*.s3.amazonaws.com",
+    ]) {
+      expect(isNamedHostGlob(glob), glob).toBe(false);
+    }
+  });
+
+  it("拒否側：今までどおり *・*.com・途中の *・ポート・大文字は名前で絞った形ではない", () => {
+    for (const glob of ["*", "*.com", "forms.*.com", "example.com:8443", "Example.com", ""]) {
+      expect(isNamedHostGlob(glob), glob).toBe(false);
+    }
   });
 });

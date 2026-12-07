@@ -6,8 +6,13 @@
  */
 import { z } from "zod";
 import { matchesGlob } from "./glob.ts";
-import { identifyOperations, type RequestTarget } from "./operation.ts";
-import type { CompiledOperation, ServiceCatalog } from "./service.ts";
+import { identifyOperations, normalizeHost, type RequestTarget } from "./operation.ts";
+import {
+  type CompiledOperation,
+  HOST_PARAM,
+  isNamedHostGlob,
+  type ServiceCatalog,
+} from "./service.ts";
 
 export const modeSchema = z.enum(["allow", "hold"]);
 /** `hold` は重い操作（5.7.1）。`allow` より厳しい */
@@ -139,6 +144,16 @@ export type RuleDecision =
       readonly operation: CompiledOperation;
       readonly params: Readonly<Record<string, string>>;
     }
+  | {
+      /**
+       * ホストを名前で絞る操作（`host_limited`。web.send）で、一致した許可がどれもホストを名前で
+       * 絞っていなかった（5.2.4 の7、D-227）
+       */
+      readonly decision: "deny";
+      readonly reason: "host_not_limited";
+      readonly operation: CompiledOperation;
+      readonly params: Readonly<Record<string, string>>;
+    }
   | { readonly decision: "deny"; readonly reason: "no_operation"; readonly operation: null };
 
 export interface EvaluateOptions {
@@ -162,7 +177,19 @@ export function isRepoOwnerBound(permission: EffectivePermission): boolean {
   return lists.some((globs) => globs.length > 0 && globs.every((g) => OWNER_BOUND_REPO.test(g)));
 }
 
-/** 5.2.4 の1・3・4・6：リクエストを判定する */
+/**
+ * 5.2.4 の7（D-227）：許可がホストを名前で絞っているか。制限の一覧（役職・上限・一時権限の共通部分）の
+ * どれか1つが、すべて `example.com`・`*.example.com` の形なら、宛先はその名前の中に限られる
+ */
+export function isHostNameBound(permission: EffectivePermission): boolean {
+  const lists = Object.hasOwn(permission.params, HOST_PARAM)
+    ? permission.params[HOST_PARAM]
+    : undefined;
+  if (lists === undefined) return false;
+  return lists.some((globs) => globs.length > 0 && globs.every((g) => isNamedHostGlob(g)));
+}
+
+/** 5.2.4 の1・3・4・6・7：リクエストを判定する */
 export function evaluateRequest(
   catalog: ServiceCatalog,
   effective: readonly EffectivePermission[],
@@ -174,21 +201,30 @@ export function evaluateRequest(
   if (first === undefined) {
     return { decision: "deny", reason: "no_operation", operation: null };
   }
+  // 5.2.3 の3（D-227）：予約のパラメーター host は宛先のホスト。照合にだけ使い、結果の params には入れない
+  const host = normalizeHost(request.host);
 
   const bound = options.repoBoundServices;
   let held: RuleDecision | undefined;
   let unbound:
     | { operation: CompiledOperation; params: Readonly<Record<string, string>> }
     | undefined;
+  let hostUnbound:
+    | { operation: CompiledOperation; params: Readonly<Record<string, string>> }
+    | undefined;
   for (const { operation, params } of matches) {
     for (const permission of effective) {
       if (permission.op !== operation.id) continue;
-      if (!paramsSatisfy(permission.params, params)) continue;
+      if (!paramsSatisfy(permission.params, { ...params, [HOST_PARAM]: host })) continue;
       if (
         bound?.has(operation.service) === true &&
         (!Object.hasOwn(params, "repo") || !isRepoOwnerBound(permission))
       ) {
         unbound ??= { operation, params };
+        continue;
+      }
+      if (operation.hostLimited && !isHostNameBound(permission)) {
+        hostUnbound ??= { operation, params };
         continue;
       }
       if (permission.mode === "allow") {
@@ -199,6 +235,7 @@ export function evaluateRequest(
   }
   if (held) return held;
   if (unbound) return { decision: "deny", reason: "repo_not_limited", ...unbound };
+  if (hostUnbound) return { decision: "deny", reason: "host_not_limited", ...hostUnbound };
 
   return {
     decision: "deny",

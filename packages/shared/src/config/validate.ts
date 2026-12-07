@@ -10,6 +10,8 @@ import type { ConfigIssue } from "../config-issue.ts";
 import { effectivePermissions, type PermissionItem } from "../permission.ts";
 import {
   createServiceCatalog,
+  HOST_PARAM,
+  isNamedHostGlob,
   overrideServices,
   parseServiceDefinition,
   type ServiceCatalog,
@@ -80,6 +82,10 @@ const CEO = "ceo";
 const MANAGER = "manager";
 /** 書いていないときの humans.intake_member（6.2） */
 const DEFAULT_HUMANS_INTAKE = "ceo";
+/** params.host の glob（5.2.3 の3、D-227）：ホスト名の文字と `*` だけ（スキーム・パス・ポートは書けない） */
+const HOST_GLOB = /^[a-z0-9*](?:[a-z0-9.*-]{0,252})$/;
+/** 箱の中のブラウザ（5.19、D-225）。役職の tools に書く */
+export const BROWSER_TOOL = "browser";
 
 const list = (items: Iterable<string>) => {
   const all = [...items];
@@ -422,13 +428,18 @@ class Checker {
       });
 
       g.ceiling.forEach((item, i) => {
-        this.checkPermissionItem(src, `${at}.ceiling.${i}`, item);
+        this.checkPermissionItem(src, `${at}.ceiling.${i}`, item, "ceiling");
       });
     }
   }
 
   /** 許可項目（ceiling・allow 共通）：op・params の参照（E-001）と、push の hold（E-005） */
-  private checkPermissionItem(src: string, at: string, item: PermissionItem): void {
+  private checkPermissionItem(
+    src: string,
+    at: string,
+    item: PermissionItem,
+    where: "ceiling" | "allow",
+  ): void {
     const [serviceId = "", ...rest] = item.op.split(".");
     const operation = rest.join(".");
     const service = this.services.byId.get(serviceId);
@@ -460,13 +471,35 @@ class Checker {
         [...m.path.matchAll(/\{([a-z][a-z0-9_]*)\}/g)].map((x) => x[1] ?? ""),
       ),
     );
+    // 5.2.3 の3・7（D-227）：予約のパラメーター host（宛先のホスト）は、どの操作にも書ける
+    const hosts = item.params?.[HOST_PARAM];
+    hosts?.forEach((glob, i) => {
+      const named = isNamedHostGlob(glob);
+      if (definition.host_limited ? named : named || HOST_GLOB.test(glob)) return;
+      this.error(
+        "E-013",
+        src,
+        `${at}.params.${HOST_PARAM}.${i}`,
+        definition.host_limited
+          ? `${item.op} の送り先のホストは、example.com か *.example.com の形で書いてください（${JSON.stringify(glob)} は書けません。* だけ・*.com・途中の *・ポート・大文字・IP アドレス・だれでも下に名前を取れる公開の接尾辞（co.uk・github.io など）とその *. は使えません）`
+          : `params.host には宛先のホスト名（例：docs.example.com、*.example.com）を書いてください（${JSON.stringify(glob)} は読めません。https:// やパス・ポートは書けません）`,
+      );
+    });
+    if (definition.host_limited && where === "allow" && hosts === undefined) {
+      this.error(
+        "E-013",
+        src,
+        `${at}.params.${HOST_PARAM}`,
+        `${item.op} は、送ってよい宛先のホストを params.host に書いた許可だけが効きます（例：params: { host: ["forms.example.com"] }。D-227）`,
+      );
+    }
     for (const name of Object.keys(item.params ?? {})) {
-      if (usable.has(name)) continue;
+      if (usable.has(name) || name === HOST_PARAM) continue;
       this.error(
         "E-001",
         src,
         `${at}.params.${name}`,
-        `パラメーター「${name}」は ${item.op} のパスにありません（${usable.size === 0 ? "この操作にはパラメーターがありません" : `使えるのは ${list(usable)}`}）。このままでは一致しないので、許可が効きません`,
+        `パラメーター「${name}」は ${item.op} のパスにありません（${usable.size === 0 ? "この操作のパスにはパラメーターがありません。宛先は host で絞れます" : `使えるのは ${list(usable)} と host`}）。このままでは一致しないので、許可が効きません`,
       );
     }
 
@@ -490,7 +523,7 @@ class Checker {
     for (const [id, role] of Object.entries(this.roles)) {
       const at = `roles.${id}`;
       role.allow.forEach((item, i) => {
-        this.checkPermissionItem(src, `${at}.allow.${i}`, item);
+        this.checkPermissionItem(src, `${at}.allow.${i}`, item, "allow");
       });
 
       role.tools.forEach((tool, i) => {
@@ -501,6 +534,18 @@ class Checker {
               src,
               `${at}.tools.${i}`,
               "generate_image は ComfyUI を使いますが、host_tools.yaml に comfyui が登録されていません。先に host_tools.yaml に comfyui を書いてください（5.12）",
+            );
+          }
+          return;
+        }
+        if (tool === BROWSER_TOOL) {
+          // D-225：ブラウザは箱の中で動かす。箱のない CEO には渡さない
+          if (id === CEO) {
+            this.error(
+              "E-013",
+              src,
+              `${at}.tools.${i}`,
+              "役職 ceo（箱のない CEO）には browser を付けられません。ブラウザは箱の中で動かすので、ほかの役職の社員に付けてください（5.19）",
             );
           }
           return;

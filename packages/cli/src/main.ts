@@ -8,11 +8,13 @@ import {
   constants,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readFileSync,
+  rmSync,
   statSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { run } from "./cli.ts";
@@ -102,7 +104,15 @@ export const realDeps: CliDeps = {
   },
   buildImage: async (options) => {
     const { buildImage } = await import("@aicoop/box-gondolin");
-    return buildImage(options);
+    // 5.1.8 の6（D-229 の1）：どのイメージにも、ブラウザの起動の台と Playwright MCP を入れる
+    const { stageBrowserBundle } = await import("@aicoop/daemon");
+    const bundle = mkdtempSync(join(tmpdir(), "aicoop-browser-bundle-"));
+    try {
+      stageBrowserBundle(bundle);
+      return await buildImage({ ...options, browserBundleDir: bundle });
+    } finally {
+      rmSync(bundle, { recursive: true, force: true });
+    }
   },
   runImageBuild: ({ home, group, claudeVersion, onLine, signal }) =>
     new Promise((resolve) => {

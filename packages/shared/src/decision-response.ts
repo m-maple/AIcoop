@@ -22,8 +22,11 @@ export const HOLD_MESSAGE = "承認待ちです。結果は後で届きます。
  *   保留にしなかった（5.7.1 の2。P2 で足した。設計書への記録待ち）
  * - `repo_not_limited`：gh のトークンで動くサービスで、`repo` を owner つきで制限した許可がない
  *   （5.2.4 の6、D-82）
+ * - `host_not_limited`：ホストを名前で絞る操作（web.send）で、ホストを名前で絞った許可がない
+ *   （5.2.4 の7、D-227）
  * - `hold_limit`：保留にできる数の上限（1つの実行あたり・1人の社員の直近24時間あたり）を超えたので、
  *   保留にしなかった（部長のレビューで利用枠を使い切らせない。P2 で足した。設計書への記録待ち）
+ * - `blocked_address`：保留にする送信の宛先が、届いてはならないアドレス（5.1.4）に引けた（D-226 の8）
  */
 export type DenyReason =
   | "no_operation"
@@ -31,7 +34,9 @@ export type DenyReason =
   | "too_large_to_hold"
   | "hold_failed"
   | "hold_limit"
-  | "repo_not_limited";
+  | "repo_not_limited"
+  | "host_not_limited"
+  | "blocked_address";
 
 const DENY_REASONS: ReadonlySet<string> = new Set<DenyReason>([
   "no_operation",
@@ -40,6 +45,8 @@ const DENY_REASONS: ReadonlySet<string> = new Set<DenyReason>([
   "hold_failed",
   "hold_limit",
   "repo_not_limited",
+  "host_not_limited",
+  "blocked_address",
 ]);
 
 /** `<service>.<operation>`（6.3 の許可項目の op と同じ形） */

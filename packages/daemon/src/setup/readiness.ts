@@ -22,6 +22,7 @@ import { join } from "node:path";
 import { IMAGE_METADATA_FILE, imageDir } from "@aicoop/box-gondolin";
 import { DARWIN_REQUIRED_COMMANDS, LINUX_REQUIRED_COMMANDS } from "@aicoop/box-srt";
 import {
+  BROWSER_TOOL,
   type CompanyConfig,
   DEFAULT_COMPANY_NAME,
   effectivePermissionsFor,
@@ -30,6 +31,8 @@ import {
   type ServiceSecretKind,
 } from "@aicoop/shared";
 import { PLACEHOLDER_GITHUB_OWNER, type SetupItem } from "@aicoop/shared/api";
+import { type HostBrowserResult, locateHostBrowser, playwrightVersion } from "../browser/host.ts";
+import { imageHasBrowser } from "../browser/image.ts";
 import { type WindowsHost, windowsHostProblems } from "../host-tools/windows.ts";
 import { aicoopPaths } from "../paths.ts";
 import { broadGhScopes, type GhCli, type GhStatus } from "../secrets/gh-cli.ts";
@@ -59,6 +62,8 @@ export interface ReadinessHost {
   readText?(path: string): string | null;
   /** GitHub CLI（D-81・D-83）。なければ gh のログインを確かめられないので、済んでいないとする */
   readonly gh?: Pick<GhCli, "status">;
+  /** srt の箱のブラウザのホストの Chromium（D-229）。なければ `locateHostBrowser` で探す */
+  browser?(): HostBrowserResult;
   /**
    * Claude へのログイン（5.4.1、D-77）：オーナーが公式の Claude Code に自分でログインしたか。
    * 項目の id は `claude:login`。トークン・メールアドレスは項目に入れない
@@ -599,6 +604,61 @@ function osItems(host: ReadinessHost, use: BoxUse): ReadinessItem[] {
   return items;
 }
 
+/**
+ * D-229 の3：ブラウザ（5.19）の用意。役職の tools に browser がある AI の社員がいるときだけ出す。
+ * srt の部署の社員にはホストの Chromium（`browser:chromium`）、vm の部署の社員には使うイメージの
+ * ブラウザ（`browser:image`）
+ */
+function browserItems(host: ReadinessHost, home: string, config: CompanyConfig): ReadinessItem[] {
+  const users = { srt: [] as string[], vm: new Map<string, string[]>() };
+  for (const [memberId, member] of Object.entries(config.members)) {
+    if (member.kind !== "ai") continue;
+    const role = config.roles[member.role];
+    const group = config.groups[member.group];
+    if (role === undefined || group === undefined || !role.tools.includes(BROWSER_TOOL)) continue;
+    if (group.box === "srt") users.srt.push(memberId);
+    if (group.box === "vm")
+      users.vm.set(member.group, [...(users.vm.get(member.group) ?? []), memberId]);
+  }
+  const items: ReadinessItem[] = [];
+  if (users.srt.length > 0) {
+    const found = (host.browser ?? locateHostBrowser)();
+    items.push(
+      found.ok
+        ? {
+            id: "browser:chromium",
+            ok: true,
+            message: `ブラウザ（Chromium）があります（${found.browser.executablePath}）`,
+          }
+        : {
+            id: "browser:chromium",
+            ok: false,
+            message: `${found.reason}ので、${users.srt.join("・")} はブラウザを使えません`,
+            hint: `Ubuntu（制御サーバーが動く場所）で npx -y playwright@${playwrightVersion()} install --with-deps chromium-headless-shell を実行してください（snap の Chromium は使えません）`,
+          },
+    );
+  }
+  if (users.vm.size > 0) {
+    const missing = [...users.vm].filter(([groupId]) => {
+      const group = config.groups[groupId];
+      const dir =
+        group !== undefined && group.packages.length > 0 ? imageDir(home, groupId) : imageDir(home);
+      return !imageHasBrowser(dir);
+    });
+    items.push(
+      missing.length === 0
+        ? { id: "browser:image", ok: true, message: "vm の箱のイメージにブラウザが入っています" }
+        : {
+            id: "browser:image",
+            ok: false,
+            message: `vm の箱のイメージにブラウザが入っていないので、${missing.flatMap(([, m]) => m).join("・")} はブラウザを使えません`,
+            hint: `aicoop image build${missing.some(([g]) => (config.groups[g]?.packages.length ?? 0) > 0) ? "（packages のある部署は --group <id> も）" : ""} で作り直してください`,
+          },
+    );
+  }
+  return items;
+}
+
 /** aicoop image build（5.1.8）がホストで使う道具。GitHub のランナーには最初から入っているが、入れたての Ubuntu には無い */
 const IMAGE_TOOLS = [
   { command: "mke2fs", aptPackage: "e2fsprogs" },
@@ -688,6 +748,7 @@ export async function checkHostReadiness(
 
   items.push(...imageItems(home, config));
   items.push(...osItems(host, boxUse(config)));
+  if (config !== undefined) items.push(...browserItems(host, home, config));
   if (config?.hostTools.comfyui?.runs_on === "windows") items.push(windowsComfyuiItem(host));
   return items;
 }

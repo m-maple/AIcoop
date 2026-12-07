@@ -427,6 +427,11 @@ export interface OrgOperationView {
   /** パスのパラメーター（`params` に glob を書ける名前） */
   readonly path_params: readonly string[];
   readonly tags: readonly OrgOperationTag[];
+  /**
+   * 送り先のホストを名前で絞る操作（`web.send`。5.2.3 の7、D-227）。`params.host`（`example.com`・
+   * `*.example.com` の形）が要る。そうでない操作には書かない
+   */
+  readonly host_limited?: true;
 }
 
 export interface OrgCatalogView {
@@ -439,6 +444,11 @@ export interface OrgCatalogView {
   readonly plugins: readonly OrgPluginChoice[];
   /** ホストの道具の ID */
   readonly host_tools: readonly string[];
+  /**
+   * 役職の `tools` に書ける組み込みの道具（`browser`（5.19、D-230）、ComfyUI があれば `generate_image`）。
+   * 前の版の制御サーバーは返さない
+   */
+  readonly role_tools?: readonly string[];
   /** aicoop.yaml の timezone（cron の時刻。D-132） */
   readonly timezone: string;
   /** relay.url があるか（なければ github のトリガーは動かない。D-40） */

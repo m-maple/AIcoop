@@ -55,6 +55,16 @@ describe("5.2.5：拒否の応答", () => {
     });
   });
 
+  it("D-226 の8：保留の宛先が届いてはならないアドレスに引けるときは blocked_address で拒否する", () => {
+    const r = denyResponse("web.send", "blocked_address");
+    expect(r.status).toBe(403);
+    expect(JSON.parse(r.body)).toEqual({
+      aicoop: "deny",
+      operation: "web.send",
+      reason: "blocked_address",
+    });
+  });
+
   it("ルールの判定（5.2.4）の deny から作れる", () => {
     const catalog = createServiceCatalog(loadBuiltinServices());
     const effective = effectivePermissions({

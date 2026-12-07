@@ -16,6 +16,7 @@ import {
   DEFAULT_ROLES,
   loadTestCompany,
 } from "../testing/company-config.ts";
+import { PUBLIC_TEST_ADDRESS } from "../testing/lookup.ts";
 import { type FakeClock, memoryDb, type TempDir, tempDir } from "../testing/state-db.ts";
 import { createProxyHandler, MAX_HOLD_BODY_BYTES, readHoldFile } from "./decide.ts";
 
@@ -45,6 +46,14 @@ function request(over: Partial<ProxiedRequest> = {}): ProxiedRequest {
   };
 }
 
+/** 名前を引いた回数（ホストごと）と、引いた結果（既定は外の公開アドレス） */
+let lookups: string[] = [];
+let resolveTo: (host: string) => readonly string[] = () => [PUBLIC_TEST_ADDRESS];
+beforeEach(() => {
+  lookups = [];
+  resolveTo = () => [PUBLIC_TEST_ADDRESS];
+});
+
 function handlerFor(config: CompanyConfig, memberId: string, active: () => boolean = () => true) {
   return createProxyHandler({
     db,
@@ -55,6 +64,10 @@ function handlerFor(config: CompanyConfig, memberId: string, active: () => boole
     memberId,
     thread: "task-x",
     active,
+    lookup: async (host) => {
+      lookups.push(host);
+      return resolveTo(host);
+    },
   });
 }
 
@@ -76,6 +89,225 @@ const push = (repo: string) =>
     path: `/${repo}.git/git-receive-pack`,
     bodyBytes: 100,
   });
+
+describe("5.19・D-227：ブラウザのフォームの送信（web.send）を資格プロキシで判定する", () => {
+  const files: CompanyFiles = {
+    groups: {
+      ...DEFAULT_GROUPS,
+      research: { name: "調査部", box: "srt", ceiling: [{ op: "web.read" }, { op: "web.send" }] },
+    },
+    roles: {
+      ...DEFAULT_ROLES,
+      browsing: {
+        name: "ブラウザ担当",
+        allow: [{ op: "web.read" }, { op: "web.send", params: { host: ["forms.example.com"] } }],
+        tools: ["browser"],
+      },
+    },
+    members: {
+      ...DEFAULT_MEMBERS,
+      "research-browser": { name: "ブラウザAI", group: "research", role: "browsing" },
+    },
+  };
+  const post = (host: string) =>
+    request({ method: "POST", host, path: "/submit", bodyBytes: 7, headers: {} });
+
+  it("ページを読む GET は通り、許したホストへの POST だけが forward になる", async () => {
+    const onRequest = handlerFor(loadTestCompany(paths.home, files), "research-browser");
+    expect(await onRequest(request({ host: "news.example.com", path: "/a" }))).toEqual({
+      action: "forward",
+    });
+    expect(await onRequest(post("forms.example.com"))).toEqual({ action: "forward" });
+  });
+
+  it("拒否側：許していないホストへの POST は 403（not_allowed）で、監査ログに残る", async () => {
+    const onRequest = handlerFor(loadTestCompany(paths.home, files), "research-browser");
+    const denied = await onRequest(post("evil.example.net"));
+    expect(denied).toMatchObject({ status: 403, headers: { "X-Aicoop-Decision": "deny" } });
+    expect(bodyOf(denied)).toEqual({
+      aicoop: "deny",
+      operation: "web.send",
+      reason: "not_allowed",
+    });
+    expect(decisions().at(-1)).toMatchObject({
+      member: "research-browser",
+      operation: "web.send",
+      host: "evil.example.net",
+      decision: "deny",
+      reason: "not_allowed",
+    });
+  });
+
+  it("拒否側：web.send を持たない社員（web.read だけ）の POST は 403", async () => {
+    const config = loadTestCompany(paths.home, {
+      ...files,
+      members: { ...DEFAULT_MEMBERS, "research-browser": files.members?.["research-browser"] },
+      roles: { ...DEFAULT_ROLES, browsing: { name: "読むだけ", allow: [{ op: "web.read" }] } },
+    } as CompanyFiles);
+    const denied = await handlerFor(config, "research-browser")(post("forms.example.com"));
+    expect(bodyOf(denied)).toEqual({
+      aicoop: "deny",
+      operation: "web.send",
+      reason: "not_allowed",
+    });
+  });
+
+  describe("5.2.4 の8・D-227 の5：本文・メソッドの上書きのある GET・HEAD・OPTIONS は POST として判定する", () => {
+    const readOnly = () =>
+      loadTestCompany(paths.home, {
+        ...files,
+        roles: { ...DEFAULT_ROLES, browsing: { name: "読むだけ", allow: [{ op: "web.read" }] } },
+      });
+
+    it("拒否側：web.read だけの社員の、本文のある GET・OPTIONS（Content-Length・Transfer-Encoding）は 403（web.send、not_allowed）", async () => {
+      const onRequest = handlerFor(readOnly(), "research-browser");
+      const cases: Partial<ProxiedRequest>[] = [
+        { method: "GET", headers: { "content-length": "9" }, bodyBytes: 9 },
+        { method: "OPTIONS", headers: { "content-length": "9" }, bodyBytes: 9 },
+        { method: "GET", headers: { "transfer-encoding": "chunked" }, bodyBytes: null },
+        { method: "HEAD", headers: { "transfer-encoding": "chunked" }, bodyBytes: null },
+      ];
+      for (const c of cases) {
+        const denied = await onRequest(request({ host: "news.example.com", path: "/q", ...c }));
+        expect(bodyOf(denied), JSON.stringify(c)).toEqual({
+          aicoop: "deny",
+          operation: "web.send",
+          reason: "not_allowed",
+        });
+      }
+    });
+
+    it("拒否側：web.read だけの社員の、メソッドを上書きするヘッダーのある GET は 403", async () => {
+      const onRequest = handlerFor(readOnly(), "research-browser");
+      for (const name of ["x-http-method-override", "x-http-method", "x-method-override"]) {
+        const denied = await onRequest(
+          request({ host: "news.example.com", headers: { [name]: "DELETE" } }),
+        );
+        expect(bodyOf(denied), name).toMatchObject({
+          operation: "web.send",
+          reason: "not_allowed",
+        });
+      }
+    });
+
+    it("本文のない GET・OPTIONS（Content-Length: 0 も）は、今までどおり web.read で通る", async () => {
+      const onRequest = handlerFor(readOnly(), "research-browser");
+      for (const method of ["GET", "OPTIONS"]) {
+        expect(
+          await onRequest(
+            request({ method, host: "news.example.com", headers: { "content-length": "0" } }),
+          ),
+        ).toEqual({ action: "forward" });
+      }
+    });
+
+    it("web.send を許したホストへの、本文のある GET は web.send として通る", async () => {
+      const onRequest = handlerFor(loadTestCompany(paths.home, files), "research-browser");
+      expect(
+        await onRequest(
+          request({
+            host: "forms.example.com",
+            headers: { "content-length": "3" },
+            bodyBytes: 3,
+          }),
+        ),
+      ).toEqual({ action: "forward" });
+      expect(decisions().at(-1)).toMatchObject({ operation: "web.send", decision: "allow" });
+    });
+  });
+
+  describe("D-226 の8：保留にする前に、宛先の名前を引いて、届いてはならないアドレスを断る", () => {
+    const holdFiles: CompanyFiles = {
+      ...files,
+      roles: {
+        ...DEFAULT_ROLES,
+        browsing: {
+          name: "ブラウザ担当",
+          allow: [
+            { op: "web.read" },
+            { op: "web.send", params: { host: ["*.corp.example"] }, mode: "hold" },
+          ],
+          tools: ["browser"],
+        },
+      },
+    };
+    const submit = (host: string) =>
+      request({
+        method: "POST",
+        host,
+        path: "/form",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        bodyBytes: 5,
+        readBody: async () => new TextEncoder().encode("q=abc"),
+      });
+    const holdFiles_ = () =>
+      existsSync(paths.holdsDir) ? readdirSync(paths.holdsDir) : ([] as string[]);
+
+    it("拒否側：社内の DNS で 10.x に引ける名前への送信は、保留にせず 403（blocked_address）で、監査ログに残り、保留もファイルもできない", async () => {
+      resolveTo = () => ["10.20.30.40"];
+      const onRequest = handlerFor(loadTestCompany(paths.home, holdFiles), "research-browser");
+      const denied = await onRequest(submit("intra.corp.example"));
+      expect(denied).toMatchObject({ status: 403, headers: { "X-Aicoop-Decision": "deny" } });
+      expect(bodyOf(denied)).toEqual({
+        aicoop: "deny",
+        operation: "web.send",
+        reason: "blocked_address",
+      });
+      expect(decisions().at(-1)).toMatchObject({
+        operation: "web.send",
+        host: "intra.corp.example",
+        decision: "deny",
+        reason: "blocked_address",
+      });
+      expect(lookups).toEqual(["intra.corp.example"]);
+      expect(holdFiles_()).toEqual([]);
+    });
+
+    it("拒否側：メタデータ（169.254.169.254）・ループバック・引いたアドレスの1つだけが内向きでも、保留にしない", async () => {
+      const onRequest = handlerFor(loadTestCompany(paths.home, holdFiles), "research-browser");
+      for (const addresses of [
+        ["169.254.169.254"],
+        ["127.0.0.1"],
+        ["::1"],
+        [PUBLIC_TEST_ADDRESS, "10.0.0.1"],
+      ]) {
+        resolveTo = () => addresses;
+        const denied = await onRequest(submit("meta.corp.example"));
+        expect(bodyOf(denied), addresses.join(",")).toMatchObject({ reason: "blocked_address" });
+      }
+      expect(holdFiles_()).toEqual([]);
+    });
+
+    it("拒否側：名前が引けなければ、保留にせず 403（hold_failed）", async () => {
+      resolveTo = () => {
+        throw Object.assign(new Error("getaddrinfo ENOTFOUND"), { code: "ENOTFOUND" });
+      };
+      const onRequest = handlerFor(loadTestCompany(paths.home, holdFiles), "research-browser");
+      expect(bodyOf(await onRequest(submit("gone.corp.example")))).toMatchObject({
+        reason: "hold_failed",
+      });
+      resolveTo = () => [];
+      expect(bodyOf(await onRequest(submit("empty.corp.example")))).toMatchObject({
+        reason: "hold_failed",
+      });
+      expect(holdFiles_()).toEqual([]);
+    });
+
+    it("外の公開アドレスに引ければ、今までどおり保留にする（428）", async () => {
+      const onRequest = handlerFor(loadTestCompany(paths.home, holdFiles), "research-browser");
+      const held = await onRequest(submit("forms.corp.example"));
+      expect(held).toMatchObject({ status: 428, headers: { "X-Aicoop-Decision": "hold" } });
+      expect(holdFiles_()).toHaveLength(1);
+    });
+
+    it("allow・deny の判定では、制御サーバーは名前を引かない（forward のアドレスは箱の網が確かめる。D-226 の7）", async () => {
+      const onRequest = handlerFor(loadTestCompany(paths.home, files), "research-browser");
+      await onRequest(request({ host: "news.example.com" }));
+      await onRequest(post("evil.example.net"));
+      expect(lookups).toEqual([]);
+    });
+  });
+});
 
 describe("D-217：手元の MCP サーバーの箱の通信（services のホストだけ・社員の許可で判定）", () => {
   function mcpHandler(config: CompanyConfig, hosts: readonly string[]) {

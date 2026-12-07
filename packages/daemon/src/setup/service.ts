@@ -84,7 +84,8 @@ function stepOf(id: string): SetupStepId | null {
   ) {
     return "github";
   }
-  if (id.startsWith("image:") || id.startsWith("os:")) return "image";
+  // D-229 の3：ブラウザの用意（browser:chromium・browser:image）も、箱のイメージと OS の段に出す
+  if (id.startsWith("image:") || id.startsWith("os:") || id.startsWith("browser:")) return "image";
   return null;
 }
 

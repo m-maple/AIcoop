@@ -72,6 +72,34 @@ function ensureMountRoot(path: string, what: string): void {
 }
 
 /**
+ * D-228：箱の中の者も書ける根（作業フォルダ）の下に、`segments` のディレクトリを、リンクを辿らずに作る。
+ * 1つずつ lstat で見て、根・途中・最後のどれかがリンクかファイルなら、作らずに null を返す（消しもしない）。
+ * 名前に区切り（`/`・`\`）や `.`・`..` があっても null。作った（もうあった）ディレクトリのパスを返す
+ */
+export function ensureOwnDir(root: string, segments: readonly string[]): string | null {
+  const isOwnDir = (path: string) => {
+    const st = lstatOrNull(path);
+    return st?.isDirectory() === true && !st.isSymbolicLink();
+  };
+  if (!isOwnDir(root)) return null;
+  let path = root;
+  for (const segment of segments) {
+    if (segment === "" || segment === "." || segment === ".." || /[\\/]/.test(segment)) return null;
+    path = join(path, segment);
+    if (lstatOrNull(path) === null) {
+      try {
+        mkdirSync(path);
+      } catch {
+        return null;
+      }
+    }
+    // 作った直後も確かめる（作るあいだに置かれたものは使わない）
+    if (!isOwnDir(path)) return null;
+  }
+  return path;
+}
+
+/**
  * 5.4.4 の1・3：ホームの中を、`.claude/projects/`（セッション）以外すべて消す。
  *
  * 設計書の5.4.4 は `.claude/`（projects/ 以外）と `.claude.json` だけを挙げているが、Claude Code の Bash の

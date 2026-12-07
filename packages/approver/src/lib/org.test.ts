@@ -3,11 +3,14 @@ import { describe, expect, test } from "vitest";
 import { orgProposal } from "../testing/fixtures.ts";
 import {
   changeTitle,
+  draftOf,
+  draftParamNames,
   effectiveParamsText,
   fieldLabel,
   fieldValueText,
   idProblem,
   instructionsProblem,
+  isNamedHostGlob,
   isRiskyPermission,
   nameProblem,
   permissionItems,
@@ -156,6 +159,109 @@ describe("5.15 の7の4・D-118 の2：許可の欄", () => {
     expect(problems).toHaveLength(3);
     expect(problems.join("\n")).toContain("E-005");
     expect(items).toEqual([]);
+  });
+});
+
+describe("D-227・D-230：送り先のホストを名前で絞る操作（web.send）の許可の欄", () => {
+  const SEND: OrgOperationView = {
+    op: "web.send",
+    service: "web",
+    path_params: [],
+    tags: ["sends_external"],
+    host_limited: true,
+  };
+  const ops = [...OPS, SEND];
+
+  test("役職の allow：送り先のホストを書けば params.host になる", () => {
+    const { items, problems } = permissionItems(
+      [
+        {
+          op: "web.send",
+          mode: "hold",
+          params: { host: "forms.example.com\n*.example.org" },
+        },
+      ],
+      ops,
+    );
+    expect(problems).toEqual([]);
+    expect(items).toEqual([
+      { op: "web.send", mode: "hold", params: { host: ["forms.example.com", "*.example.org"] } },
+    ]);
+  });
+
+  test("拒否側：役職の allow で送り先のホストがない・名前で絞っていないものは問題にする", () => {
+    for (const host of ["", "*", "*.com", "forms.*.com", "https://forms.example.com", "a b"]) {
+      const { items, problems } = permissionItems(
+        [{ op: "web.send", mode: "hold", params: { host } }],
+        ops,
+      );
+      expect(problems, host).toHaveLength(1);
+      expect(items).toEqual([]);
+    }
+  });
+
+  test("部署の ceiling：送り先のホストは書かなくてよい（書くなら名前で絞った形だけ）", () => {
+    expect(
+      permissionItems([{ op: "web.send", mode: "allow", params: {} }], ops, "ceiling"),
+    ).toEqual({ items: [{ op: "web.send" }], problems: [] });
+    expect(
+      permissionItems([{ op: "web.send", mode: "allow", params: { host: "*" } }], ops, "ceiling")
+        .problems,
+    ).toHaveLength(1);
+  });
+
+  test("拒否側：D-227 の3：送り先のホストに IP アドレスの形（1.2.3.4・*.2.3.4・0x7f.0.0.1）は書けない", () => {
+    for (const host of ["1.2.3.4", "*.2.3.4", "0x7f.0.0.1", "10.0.0.1"]) {
+      const { items, problems } = permissionItems(
+        [{ op: "web.send", mode: "hold", params: { host } }],
+        ops,
+      );
+      expect(problems, host).toHaveLength(1);
+      expect(items).toEqual([]);
+    }
+    expect(isNamedHostGlob("forms.example.co.uk")).toBe(true);
+  });
+
+  test("D-227 の2・D-230 の2：ほかの操作にも宛先のホスト（host）を書け、YAML の host を落とさない", () => {
+    const web = OPS.find((o) => o.op === "web.read") as OrgOperationView;
+    expect(draftParamNames(web)).toEqual(["host"]);
+    expect(draftParamNames(OPS[0] as OrgOperationView)).toEqual(["repo", "host"]);
+    const draft = draftOf({
+      op: "web.read",
+      params: { host: ["docs.example.com", "*.example.org"] },
+    });
+    expect(permissionItems([draft], OPS)).toEqual({
+      items: [{ op: "web.read", params: { host: ["docs.example.com", "*.example.org"] } }],
+      problems: [],
+    });
+    expect(
+      permissionItems(
+        [
+          {
+            op: "github.repo.read",
+            mode: "allow",
+            params: { repo: "acme/*", host: "api.github.com" },
+          },
+        ],
+        OPS,
+      ).items,
+    ).toEqual([{ op: "github.repo.read", params: { repo: ["acme/*"], host: ["api.github.com"] } }]);
+  });
+
+  test("拒否側：ほかの操作の host も、ホスト名として読めない値（https://・パス・ポート・空白）は問題にする", () => {
+    for (const host of [
+      "https://docs.example.com/",
+      "docs.example.com/x",
+      "docs.example.com:8443",
+      "a b",
+    ]) {
+      const { items, problems } = permissionItems(
+        [{ op: "web.read", mode: "allow", params: { host } }],
+        OPS,
+      );
+      expect(problems, host).toHaveLength(1);
+      expect(items).toEqual([]);
+    }
   });
 });
 

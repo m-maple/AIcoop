@@ -249,14 +249,14 @@ const modelSchema = z
     "モデルの名前を書いてください（例：sonnet、opus、claude-sonnet-4-5）",
   );
 
-/** `generate_image`、`<上流のID>.<道具名>`、`<上流のID>.*`（6.4） */
+/** `generate_image`、`browser`（5.19、D-225）、`<上流のID>.<道具名>`、`<上流のID>.*`（6.4） */
 export const TOOL_PATTERN =
-  /^(?:generate_image|[a-z0-9][a-z0-9-]{0,39}\.(?:\*|[A-Za-z0-9_.-]{1,128}))$/;
+  /^(?:generate_image|browser|[a-z0-9][a-z0-9-]{0,39}\.(?:\*|[A-Za-z0-9_.-]{1,128}))$/;
 const toolSchema = z
   .string()
   .regex(
     TOOL_PATTERN,
-    "tools に書けるのは generate_image、<上流のID>.<道具名>、<上流のID>.* だけです（report_result などの組み込み道具は自動で付きます）",
+    "tools に書けるのは generate_image、browser、<上流のID>.<道具名>、<上流のID>.* だけです（report_result などの組み込み道具は自動で付きます）",
   );
 
 /** スキルのフォルダ名（`~/.aicoop/skills/<name>/`） */

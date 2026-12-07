@@ -19,7 +19,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { isId } from "@aicoop/shared";
+import { BROWSER_SERVER_NAME, isId } from "@aicoop/shared";
+import { BROWSER_CONFIG_FILE, type BrowserRun, browserMcpServer } from "../browser/run.ts";
 import type { AicoopPaths } from "../paths.ts";
 import { ceoMcpConfig, ceoSettings } from "./ceo-command.ts";
 import { managedSettings, mcpConfig } from "./managed-settings.ts";
@@ -49,6 +50,16 @@ const SRT_TMP_DIR = /^srt-[A-Za-z0-9]{6}$/;
 export interface RuntimeDirOptions {
   /** その実行の道具ゲートのトークン（mcp.json の Authorization ヘッダーに書く） */
   readonly gatewayToken: string;
+  /** ブラウザ（5.19、D-225）を使う実行だけ。mcp.json・管理設定・`etc/browser.json` に足す */
+  readonly browser?: BrowserRun;
+}
+
+/** `etc/browser.json`（起動の台の設定。D-225 の3）。オーナーだけが読める */
+function writeBrowserConfig(etc: string, browser: BrowserRun | undefined): void {
+  if (browser === undefined) return;
+  writeFileSync(join(etc, BROWSER_CONFIG_FILE), `${JSON.stringify(browser.config, null, 2)}\n`, {
+    mode: 0o600,
+  });
 }
 
 /** `runtime/<run_id>/` を作り、MCP の設定・管理設定・スキルを置く */
@@ -63,14 +74,23 @@ export function prepareRuntimeDir(
   const skillsDir = paths.runSkills(runId);
   for (const dir of [etc, managed, skillsDir]) mkdirSync(dir, { recursive: true });
 
+  const browser = options.browser;
   writeFileSync(
     join(etc, "mcp.json"),
-    `${JSON.stringify(mcpConfig(options.gatewayToken), null, 2)}\n`,
+    `${JSON.stringify(
+      mcpConfig(
+        options.gatewayToken,
+        browser === undefined ? undefined : browserMcpServer(browser),
+      ),
+      null,
+      2,
+    )}\n`,
   );
   writeFileSync(
     join(managed, "managed-settings.json"),
-    `${JSON.stringify(managedSettings(), null, 2)}\n`,
+    `${JSON.stringify(managedSettings(browser?.command), null, 2)}\n`,
   );
+  writeBrowserConfig(etc, browser);
 
   return copySkills(paths, skills, skillsDir);
 }
@@ -106,22 +126,26 @@ export function prepareSrtRuntimeDir(
     readonly gatewayPort: number;
     readonly gatewayToken: string;
     readonly homeDir: string;
+    /** ブラウザ（5.19、D-225）を使う実行だけ */
+    readonly browser?: BrowserRun;
   },
 ): RuntimeDirResult & { readonly mcpConfigPath: string; readonly settingsPath: string } {
   const etc = paths.runEtc(runId);
   mkdirSync(etc, { recursive: true, mode: 0o700 });
   const mcpConfigPath = join(etc, "mcp.json");
   const settingsPath = join(etc, "settings.json");
-  writeFileSync(
-    mcpConfigPath,
-    `${JSON.stringify(ceoMcpConfig(options.gatewayPort, options.gatewayToken), null, 2)}\n`,
-    { mode: 0o600 },
-  );
+  const browser = options.browser;
+  const mcp = ceoMcpConfig(options.gatewayPort, options.gatewayToken) as {
+    mcpServers: Record<string, unknown>;
+  };
+  if (browser !== undefined) mcp.mcpServers[BROWSER_SERVER_NAME] = browserMcpServer(browser);
+  writeFileSync(mcpConfigPath, `${JSON.stringify(mcp, null, 2)}\n`, { mode: 0o600 });
   writeFileSync(
     settingsPath,
-    `${JSON.stringify(srtClaudeSettings(options.gatewayPort), null, 2)}\n`,
+    `${JSON.stringify(srtClaudeSettings(options.gatewayPort, browser?.command), null, 2)}\n`,
     { mode: 0o600 },
   );
+  writeBrowserConfig(etc, browser);
   const skillsDir = join(options.homeDir, ".claude", "skills");
   mkdirSync(skillsDir, { recursive: true });
   return { ...copySkills(paths, skills, skillsDir), mcpConfigPath, settingsPath };

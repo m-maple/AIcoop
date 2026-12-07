@@ -25,6 +25,7 @@ import { FakeBoxDriver, type FakeClaude, fakeEvents } from "../testing/fake-box.
 import { base64url, fakeServices, rfc2822 } from "../testing/fake-services.ts";
 import { issuePayload, WEBHOOK_SECRET, webhook } from "../testing/github-webhooks.ts";
 import { apiRequest, type TestRequest } from "../testing/http.ts";
+import { publicTestLookup } from "../testing/lookup.ts";
 import { type Phone, phone, readPairUrl } from "../testing/phone.ts";
 import { type TempDir, tempDir } from "../testing/state-db.ts";
 import { type DaemonHandle, startDaemon } from "./start.ts";
@@ -218,6 +219,8 @@ beforeAll(async () => {
         ? globalThis.fetch(input, init)
         : services.fetch(input, init),
     now: () => new Date(Date.now() + offset),
+    // 保留にする前・再送の直前に引く名前（D-226 の8）。本物の DNS は引かない
+    lookup: publicTestLookup,
     relayEndpoint: relay.url,
     loginTerminal: {
       open: (target) => {

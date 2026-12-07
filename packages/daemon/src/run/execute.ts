@@ -25,6 +25,8 @@ import {
   type Box,
   type BoxKind,
   type BoxSpec,
+  BROWSER_TOOL,
+  type BrowserPromptInfo,
   boxPassthroughHosts,
   buildCeoToolsAndRules,
   buildChatPrompt,
@@ -44,6 +46,9 @@ import {
   USAGE_RETRY_DELAY_MS,
 } from "@aicoop/shared";
 import type { Logger } from "pino";
+import { locateHostBrowser } from "../browser/host.ts";
+import { imageHasBrowser } from "../browser/image.ts";
+import { type BrowserRun, browserOutputDir, srtBrowserRun, vmBrowserRun } from "../browser/run.ts";
 import {
   type ClaudeLoginWatcher,
   checkClaudeLogin,
@@ -94,7 +99,7 @@ import { deliverStagedInbox } from "../tickets/inbox.ts";
 import { checkRunnableMember } from "../triggers/runnable.ts";
 import { ceoClaudeArgv, ceoExecEnv } from "./ceo-command.ts";
 import { BOX_ENV, claudeArgv, claudeExecEnv, isSafeSessionId } from "./claude-command.ts";
-import { cleanupBeforeRun } from "./cleanup.ts";
+import { cleanupBeforeRun, ensureOwnDir } from "./cleanup.ts";
 import { GUEST_PATHS, srtMounts, vmMounts } from "./mounts.ts";
 import { createRedactor, type Redactor } from "./redact.ts";
 import {
@@ -368,6 +373,7 @@ class RunExecution {
       paths: this.#env.paths,
       config: () => this.#config,
       fetch: this.#env.fetch ?? globalThis.fetch,
+      ...(this.#env.lookup !== undefined && { lookup: this.#env.lookup }),
       now: this.#now,
       logger: this.#log,
       ...(this.#env.onTaskCreated !== undefined && { onTaskCreated: this.#env.onTaskCreated }),
@@ -571,6 +577,8 @@ class RunExecution {
               now: this.#now,
               active: () => this.#claudeActive,
               fetch: holdDeps.fetch,
+              // D-226 の8：保留にする前に宛先のアドレスを確かめる（社員の箱と同じ）
+              ...(holdDeps.lookup !== undefined && { lookup: holdDeps.lookup }),
               ...(this.#env.onTaskCreated !== undefined && {
                 onTaskCreated: this.#env.onTaskCreated,
               }),
@@ -591,6 +599,8 @@ class RunExecution {
     // 5.4.3・5.1.7：ファイルを書く
     const hostWork = this.#env.paths.groupWork(this.#groupId);
     const hostHome = this.#env.paths.memberHome(member.id);
+    // 5.19（D-225・D-229）：役職の tools に browser がある社員だけ、箱の中のブラウザを渡す
+    const browser = this.#browser(kind, member, image, hostWork, run.id);
     const toolsAndRules =
       kind === "none"
         ? buildCeoToolsAndRules({
@@ -613,6 +623,7 @@ class RunExecution {
             workDir: kind === "srt" ? hostWork : GUEST_PATHS.work,
             memoryDir: kind === "srt" ? memoryDir : GUEST_PATHS.memory,
             chat: this.#isChat(),
+            ...(browser !== undefined && { browser: browser.prompt }),
           }) + missingSecretsNote(prepared.missing);
     writeHomeClaudeFiles(
       hostHome,
@@ -646,12 +657,14 @@ class RunExecution {
           gatewayPort: this.#gateway.port,
           gatewayToken: this.#gateway.token,
           homeDir: hostHome,
+          ...(browser?.run !== undefined && { browser: browser.run }),
         });
         srtFiles = files;
         skills = files;
       } else {
         skills = prepareRuntimeDir(this.#env.paths, run.id, member.role.skills, {
           gatewayToken: this.#gateway.token,
+          ...(browser?.run !== undefined && { browser: browser.run }),
         });
       }
       for (const skill of skills.missing) {
@@ -686,6 +699,7 @@ class RunExecution {
         now: this.#now,
         active: () => this.#claudeActive,
         fetch: holdDeps.fetch,
+        ...(holdDeps.lookup !== undefined && { lookup: holdDeps.lookup }),
         ...(this.#env.onTaskCreated !== undefined && {
           onTaskCreated: this.#env.onTaskCreated,
         }),
@@ -725,11 +739,19 @@ class RunExecution {
               memberId: member.id,
               runId: run.id,
               kind: "srt",
-              mounts: srtMounts(this.#env.paths, {
-                runId: run.id,
-                groupId: this.#groupId,
-                memberId: member.id,
-              }),
+              mounts: [
+                ...srtMounts(this.#env.paths, {
+                  runId: run.id,
+                  groupId: this.#groupId,
+                  memberId: member.id,
+                }),
+                // D-229 の2：ブラウザを使う実行だけ、Chromium・Playwright MCP・起動の台を読めるようにする
+                ...(browser?.run?.readDirs ?? []).map((dir) => ({
+                  hostPath: dir,
+                  guestPath: dir,
+                  readOnly: true,
+                })),
+              ],
               // D-90：ログインのハードリンクは、中身は書けるが名前を付け替えられなくする（その場で書かせる）
               pinnedFiles: [linked.path],
               env: {},
@@ -1211,6 +1233,57 @@ class RunExecution {
     }
     const base = imageDir(home);
     return built(base) ? base : undefined;
+  }
+
+  /**
+   * 5.19（D-225・D-228・D-229）：役職の tools に browser がある社員の実行のブラウザ。使えなければ、
+   * 使えない理由だけをプロンプトに書く（MCP の設定には何も足さない）。CEO（none）には渡さない
+   */
+  #browser(
+    kind: BoxKind,
+    member: ResolvedMember,
+    image: string | undefined,
+    hostWork: string,
+    runId: string,
+  ): { readonly run?: BrowserRun; readonly prompt: BrowserPromptInfo } | undefined {
+    if (kind === "none" || !member.role.tools.includes(BROWSER_TOOL)) return undefined;
+    const taskId = this.#task.id;
+    const unavailable = (reason: string) => {
+      this.#log.warn({ reason }, "ブラウザを用意できないので、この実行では渡しません");
+      return { prompt: { available: false as const, reason } };
+    };
+    let run: BrowserRun;
+    let outputDir: string;
+    if (kind === "vm") {
+      if (image === undefined) {
+        return unavailable("vm の箱のイメージ（aicoop image build で作るもの）がない");
+      }
+      if (!imageHasBrowser(image)) {
+        return unavailable(
+          "vm の箱のイメージにブラウザが入っていない（aicoop image build で作り直すと入る）",
+        );
+      }
+      run = vmBrowserRun({ workDir: GUEST_PATHS.work, taskId, etcDir: GUEST_PATHS.etc });
+      outputDir = browserOutputDir(GUEST_PATHS.work, taskId);
+    } else {
+      const host = (this.#env.browserHost ?? locateHostBrowser)();
+      if (!host.ok) return unavailable(host.reason);
+      run = srtBrowserRun({
+        host: host.browser,
+        workDir: hostWork,
+        taskId,
+        etcDir: this.#env.paths.runEtc(runId),
+      });
+      outputDir = browserOutputDir(hostWork, taskId);
+    }
+    // D-228：ダウンロードの置き場所（作業フォルダの browser/<task_id>/）を、箱を起こす前に作る。
+    // 作業フォルダは箱の中の者も書けるので、リンクを辿らない（リンク・ファイルがあれば、この実行では渡さない）
+    if (ensureOwnDir(hostWork, ["browser", taskId]) === null) {
+      return unavailable(
+        `作業フォルダの browser/${taskId} を作れない（リンクかファイルが置かれている。中身を確かめてから消すと、次の実行で使える）`,
+      );
+    }
+    return { run, prompt: { available: true, outputDir } };
   }
 
   #prompts(): { company: string; group: string | null; role: string; member: string | null } {
