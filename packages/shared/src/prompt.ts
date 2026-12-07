@@ -527,8 +527,8 @@ function orgProposalRules(chat: boolean, mode: CeoOrgChangesMode): string[] {
   return [
     "## 会社の形を変える（組織の提案）",
     "",
-    "- 社員を雇う・解雇する・異動する、部署や役職を作る・変えるときは、`mcp__aicoop__propose_org_change` で案を出します。部署の上限の中の案は、オーナーの承認なしですぐ効きます（社員の採用・解雇・異動・指示書、役職を作る・変える（`allow`・`tools`・`plugins`・やり方の md）、部署の名前・受け手）。",
-    "- 次のものを含む案は、案ごとオーナーの承認を待ちます：部署を作る、部署の `ceiling`・`box`・`memory_mib`・`cpus`・`packages`・`require_review`・`can_request` を変える、役職の `tools` にリモートの上流 MCP の道具を足す、役職で外へ送る操作を `mode: allow` で使えるようにする・その送り先（`params`）を変える、リモートの上流 MCP の道具か人への依頼を持つ役職に社員を就ける。承認なしで効かせたいものは、別の案に分けてください。",
+    "- 社員を雇う・解雇する・異動する、部署や役職を作る・変えるときは、`mcp__aicoop__propose_org_change` で案を出します。部署の上限の中の案は、オーナーの承認なしですぐ効きます（社員の採用・解雇・異動・指示書、役職を作る・変える（`allow`・`tools`・`plugins`・`claude_tools`・やり方の md）、部署の名前・受け手）。",
+    "- 次のものを含む案は、案ごとオーナーの承認を待ちます：部署を作る、部署の `ceiling`・`box`・`memory_mib`・`cpus`・`packages`・`require_review`・`can_request` を変える、役職の `tools` にリモートの上流 MCP の道具を足す、役職で外へ送る操作を `mode: allow` で使えるようにする・その送り先（`params`）を変える、リモートの上流 MCP の道具か人への依頼を持つ役職に社員を就ける、CEO・部長・役員室（`executives`）の社員が使う役職を変える。承認なしで効かせたいものは、別の案に分けてください。",
     ...common,
     "- 答えの `status` を見てください。`applied` ならもう効いています。`pending_owner` なら承認を待っています（理由は `approval_reasons`）。",
     "- 承認なしで効いた案も、オーナーが元に戻すことがあります。続きの仕事の前に `mcp__aicoop__get_org` で今の形を確かめてください。",

@@ -64,7 +64,7 @@ import {
 import { statusLabel, TASK_STATUS_LABELS } from "../lib/labels.ts";
 import { Markdown, PlainText } from "../lib/markdown.tsx";
 import { isLookingAtTab } from "../lib/notify.ts";
-import { PROPOSAL_STATUS_LABELS, proposalStatusAt } from "../lib/org.ts";
+import { proposalStatusAt, proposalStatusLabel } from "../lib/org.ts";
 import { usePending } from "../lib/pending.tsx";
 import { toFailure, useResource } from "../lib/resource.ts";
 import { hrefOf, navigate, type TalkTarget } from "../lib/router.ts";
@@ -740,11 +740,9 @@ function MessageItem({
               {proposal !== null && (
                 <>
                   {" "}
+                  {/* 承認なしで効いた案は「効いた（承認なし）」（カード・組織の画面とそろえる。D-240 の1・3） */}
                   <StatusText
-                    status={statusLabel(
-                      PROPOSAL_STATUS_LABELS,
-                      proposalStatusAt(proposal, app.now()),
-                    )}
+                    status={proposalStatusLabel(proposal, proposalStatusAt(proposal, app.now()))}
                   />
                 </>
               )}

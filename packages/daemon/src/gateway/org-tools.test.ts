@@ -92,6 +92,14 @@ describe("5.11 の7・D-237 の3：propose_org_change の答えで、効いた�
     );
     expect(tool.description).toContain("答えの status");
   });
+
+  it("D-240 の8・13：道具の説明に、守られた社員が使う役職を変える案は承認を待つことと、claude_tools は上限の中であることを書く", () => {
+    const tool = proposeOrgChangeTool({} as CeoToolsContext);
+    expect(tool.description).toContain("CEO・部長・役員室（executives）の社員が使う役職を変える");
+    expect(tool.description).toContain(
+      "役職の claude_tools（Claude Code の道具の付け外し）は、上限の中として承認なしで効きます",
+    );
+  });
 });
 
 describe("D-244：CEO の propose_org_change で、役職の claude_tools（Claude Code の道具の付け外し）を書ける", () => {

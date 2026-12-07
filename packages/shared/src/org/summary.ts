@@ -6,7 +6,7 @@
  * - 社員ごとの有効な許可（5.2.4 の E(m)。一時権限は含めない）の前後：増える・変わる・減る操作
  * - ⚠ の文（`alerts`）：増える操作（制限のないもの・外へ送るものは強く）、制限がなくなる操作、
  *   上限・許可に足す制限のない項目、新しく出る W-002、中継のない github のトリガー（D-127 の6）、
- *   「必ず部長を通す」（require_review）をやめる部署（D-184）
+ *   「必ず部長を通す」（require_review）をやめる部署（D-184）、外していた Web 検索を付け直す役職（D-251）
  * - トリガーの変更（D-127）は、変える項目の前後。部長の `manages` の前後（D-128 の6）
  * - `image_rebuild`：箱のイメージを作り直す部署（D-133。なければ書かない）
  */
@@ -224,6 +224,17 @@ export function summarizeOrgChanges(input: SummarizeOrgInput): OrgChangeSummary 
     const noManager = managerOf(after, c.group) === undefined;
     alerts.push(
       `⚠ 部署「${c.group}」の「必ず部長を通す」をやめます。ほかの部署から社員・スレッドを指定した依頼は、部長が見ずに、その社員へ直接届きます${noManager ? "（いまは担当の部長がいないので、もともと直接受けています）" : ""}`,
+    );
+  }
+  // D-251：外していた Web 検索を付け直す向き（資格プロキシを通らない道を開ける）も先に見せる。作る役職は出さない
+  for (const c of changes) {
+    if (c.type !== "role_update") continue;
+    const was = Object.hasOwn(before.roles, c.role) ? before.roles[c.role] : undefined;
+    const now = Object.hasOwn(after.roles, c.role) ? after.roles[c.role] : undefined;
+    if (was?.claude_tools.web_search !== false || now === undefined) continue;
+    if (now.claude_tools.web_search === false) continue;
+    alerts.push(
+      `⚠ 役職「${c.role}」で、外していた Web 検索を使えるようにします。検索の言葉は、資格プロキシの判定と監査ログを通らずに外へ出ます`,
     );
   }
   const had = new Set(input.beforeWarnings.map(issueKey));
