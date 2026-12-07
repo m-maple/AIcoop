@@ -83,7 +83,7 @@ describe("組み込みのサービス定義", () => {
       expect(ids({ method: "HEAD", host: "example.com", path: "/" })).toEqual(["web.read"]);
     });
 
-    it("D-211：OPTIONS（CORS の事前の確かめ）は web.read、POST・PUT・PATCH・DELETE は web.send で、web.read にならない", () => {
+    it("D-227：OPTIONS（CORS の事前の確かめ）は web.read、POST・PUT・PATCH・DELETE は web.send で、web.read にならない", () => {
       expect(ids({ method: "OPTIONS", host: "example.com", path: "/api" })).toEqual(["web.read"]);
       for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
         expect(ids({ method, host: "example.com", path: "/" }), method).toEqual(["web.send"]);
@@ -93,7 +93,7 @@ describe("組み込みのサービス定義", () => {
       expect(ids({ method: "TRACE", host: "example.com", path: "/" })).toEqual([]);
     });
 
-    it("D-211：web.send はホストを名前で絞る操作（host_limited）、web.read はそうでない", () => {
+    it("D-227：web.send はホストを名前で絞る操作（host_limited）、web.read はそうでない", () => {
       expect(catalog.getOperation("web.send")?.hostLimited).toBe(true);
       expect(catalog.getOperation("web.read")?.hostLimited).toBe(false);
       expect(catalog.getOperation("web.send")?.tags).toEqual(["sends_external"]);

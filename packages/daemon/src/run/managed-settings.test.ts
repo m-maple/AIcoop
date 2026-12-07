@@ -71,7 +71,7 @@ describe("5.3.1 の5：--mcp-config に渡す MCP の設定は、道具ゲート
   });
 });
 
-describe("5.3.8・D-209 の2：ブラウザの stdio の MCP サーバーの許可", () => {
+describe("5.3.8・D-225 の2：ブラウザの stdio の MCP サーバーの許可", () => {
   it("許可は、そのコマンドと引数ちょうどの serverCommand を1つ足すだけ（ほかの stdio のサーバーは許さない）", () => {
     const command = ["/usr/bin/node", "/opt/aicoop/browser/browser-mcp.cjs", "--config", "/x"];
     expect(managedSettings(command).allowedMcpServers).toEqual([

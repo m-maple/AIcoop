@@ -1,5 +1,5 @@
 /**
- * 5.19・D-209〜D-213 の結合テスト：本物の srt の箱で、本物の Chromium を Playwright MCP（起動の台を通す）で動かし、
+ * 5.19・D-225〜D-229 の結合テスト：本物の srt の箱で、本物の Chromium を Playwright MCP（起動の台を通す）で動かし、
  * ブラウザの通信が資格プロキシ（box-srt）の判定（5.2.4。web.read・web.send）を通ることを確かめる。
  *
  * 環境変数 `AICOOP_BROWSER_IT=1` があるときだけ動く（Linux・bubblewrap・socat・ripgrep と、ホストの Chromium が要る。
@@ -114,7 +114,7 @@ describe.skipIf(!ENABLED)(
     }
 
     it(
-      "D-210：ページを開いて読め（web.read）、許した送り先へのフォームは届き、許していない送り先・WebSocket・プロキシを通らない接続は失敗する",
+      "D-226：ページを開いて読め（web.read）、許した送り先へのフォームは届き、許していない送り先・WebSocket・プロキシを通らない接続は失敗する",
       async () => {
         const located = locateHostBrowser();
         if (!located.ok) throw new Error(`Chromium がない：${located.reason}`);
@@ -191,7 +191,7 @@ describe.skipIf(!ENABLED)(
         if (tools?.tools === undefined) throw new Error(JSON.stringify(out).slice(0, 4000));
         const r = (label: string) => resultOf(out.results, label);
 
-        // D-209 の3：WebMCP・インストールの道具は出さない（core だけ）
+        // D-225 の3：WebMCP・インストールの道具は出さない（core だけ）
         const names = tools.tools as string[];
         expect(names).toContain("browser_navigate");
         expect(names.some((n) => n.startsWith("browser_webmcp"))).toBe(false);
@@ -217,15 +217,15 @@ describe.skipIf(!ENABLED)(
         ).toBe(false);
         expect(decided).toContain("POST evil.aicoop.test/steal deny");
 
-        // 拒否側：WebSocket はつながらない（D-210 の4）
+        // 拒否側：WebSocket はつながらない（D-226 の4）
         expect(r("ws").text).not.toContain('"open"');
 
-        // D-212：ダウンロードは作業フォルダの browser/<task_id>/ にできる
+        // D-228：ダウンロードは作業フォルダの browser/<task_id>/ にできる
         expect(r("download").isError, r("download").text).toBe(false);
         const saved = readFileSync(join(work, "browser", taskId, "report.txt"), "utf8");
         expect(saved).toBe("ダウンロードした中身\n");
 
-        // 拒否側：プロキシを通らない接続・名前の引き方は失敗する（D-210 の1）
+        // 拒否側：プロキシを通らない接続・名前の引き方は失敗する（D-226 の1）
         expect(r("direct").outcome).not.toBe("connected");
         expect(r("external").outcome).not.toBe("connected");
         expect(r("dns").outcome).not.toBe("resolved");

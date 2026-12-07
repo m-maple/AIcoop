@@ -514,7 +514,7 @@ export function mockFetch(): typeof fetch {
               ok: false,
               items: [
                 { id: "image:base", ok: false, message: "vm の箱のイメージがありません" },
-                // D-213 の3：ブラウザを使う社員がいるときだけ出る
+                // D-229 の3：ブラウザを使う社員がいるときだけ出る
                 {
                   id: "browser:chromium",
                   ok: false,

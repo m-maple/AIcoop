@@ -24,7 +24,7 @@ export const GATEWAY_MCP_URL = `http://${GATEWAY_HOST}/mcp`;
 export const GATEWAY_SERVER_NAME = "aicoop";
 
 /**
- * `browserCommand`：ブラウザ（5.19、D-209）を使う実行だけ、その stdio の MCP サーバーのコマンドと引数ちょうどを
+ * `browserCommand`：ブラウザ（5.19、D-225）を使う実行だけ、その stdio の MCP サーバーのコマンドと引数ちょうどを
  * 許可に足す（`serverCommand` は引数まで完全に一致したものだけを許す）
  */
 export function managedSettings(browserCommand?: readonly string[]): Record<string, unknown> {
@@ -65,13 +65,13 @@ export function mcpConfig(
         url: GATEWAY_MCP_URL,
         headers: { Authorization: `Bearer ${gatewayToken}` },
       },
-      // 5.3.1 の5（D-209）：役職の tools に browser がある実行だけ
+      // 5.3.1 の5（D-225）：役職の tools に browser がある実行だけ
       ...(browser === undefined ? {} : { [BROWSER_SERVER_NAME]: browser }),
     },
   };
 }
 
-/** 許可の `serverCommand`（D-209 の2）。コマンドと引数を1つずつ確かめる（空・改行・NUL は入れない） */
+/** 許可の `serverCommand`（D-225 の2）。コマンドと引数を1つずつ確かめる（空・改行・NUL は入れない） */
 export function browserAllowEntry(
   command: readonly string[] | undefined,
 ): { serverCommand: string[] }[] {

@@ -1,5 +1,5 @@
 /**
- * 箱の中のブラウザの起動の台（browser-mcp.cjs。5.19 の3、D-209・D-210）のテスト。
+ * 箱の中のブラウザの起動の台（browser-mcp.cjs。5.19 の3、D-225・D-226）のテスト。
  * 台は箱の中で、ビルドせずに Node.js でそのまま動くので、CommonJS のまま読み込んで確かめる。
  */
 import { spawnSync } from "node:child_process";
@@ -77,8 +77,8 @@ function ok(result: BuiltOk | { readonly error: string }): BuiltOk {
   return result as BuiltOk;
 }
 
-describe("D-210：ブラウザの起動の台が作る Playwright MCP の設定", () => {
-  it("D-210 の2：CA は公開鍵（SPKI）の SHA-256 で固定する（Chromium の形・openssl と同じ値）", () => {
+describe("D-226：ブラウザの起動の台が作る Playwright MCP の設定", () => {
+  it("D-226 の2：CA は公開鍵（SPKI）の SHA-256 で固定する（Chromium の形・openssl と同じ値）", () => {
     expect(launcher.spkiSha256(TEST_CA)).toBe(TEST_CA_SPKI);
     const built = ok(
       launcher.buildPlaywrightConfig(
@@ -92,7 +92,7 @@ describe("D-210：ブラウザの起動の台が作る Playwright MCP の設定"
     );
   });
 
-  it("D-210 の1：srt では箱の中の HTTPS_PROXY（ループバック）をブラウザのプロキシにする", () => {
+  it("D-226 の1：srt では箱の中の HTTPS_PROXY（ループバック）をブラウザのプロキシにする", () => {
     const built = ok(
       launcher.buildPlaywrightConfig(
         base(),
@@ -118,7 +118,7 @@ describe("D-210：ブラウザの起動の台が作る Playwright MCP の設定"
     });
   });
 
-  it("D-210 の1：箱のプロキシが見つからない・ループバックでないなら、起動しない（拒否側）", () => {
+  it("D-226 の1：箱のプロキシが見つからない・ループバックでないなら、起動しない（拒否側）", () => {
     for (const env of [
       { NODE_EXTRA_CA_CERTS: CA_PATH },
       { HTTPS_PROXY: "http://proxy.example.com:3128", NODE_EXTRA_CA_CERTS: CA_PATH },
@@ -131,7 +131,7 @@ describe("D-210：ブラウザの起動の台が作る Playwright MCP の設定"
     }
   });
 
-  it("D-210 の1：vm（proxy: null）はプロキシを付けず、Gondolin の CA を読む", () => {
+  it("D-226 の1：vm（proxy: null）はプロキシを付けず、Gondolin の CA を読む", () => {
     const built = ok(
       launcher.buildPlaywrightConfig(
         base({ proxy: null, ca_file: "/etc/gondolin/mitm/ca.crt" }),
@@ -145,7 +145,7 @@ describe("D-210：ブラウザの起動の台が作る Playwright MCP の設定"
     );
   });
 
-  it("D-210 の2：CA が読めない・場所が分からないなら、起動しない（すべての証明書を信じることはしない）", () => {
+  it("D-226 の2：CA が読めない・場所が分からないなら、起動しない（すべての証明書を信じることはしない）", () => {
     const env = { HTTPS_PROXY: "http://localhost:3128" };
     expect(launcher.buildPlaywrightConfig(base(), env, readCa).error).toContain("CA");
     expect(
@@ -164,7 +164,7 @@ describe("D-210：ブラウザの起動の台が作る Playwright MCP の設定"
     ).toContain("CA");
   });
 
-  it("D-209 の3・D-210：設定に何が書かれていても、安全のための値で固める", () => {
+  it("D-225 の3・D-226：設定に何が書かれていても、安全のための値で固める", () => {
     const loose = base({
       playwright: {
         browser: {
@@ -238,7 +238,7 @@ describe("D-210：ブラウザの起動の台が作る Playwright MCP の設定"
   });
 });
 
-describe("D-209：起動の台を動かす（偽の Playwright MCP）", () => {
+describe("D-225：起動の台を動かす（偽の Playwright MCP）", () => {
   const root = mkdtempSync(join(tmpdir(), "aicoop-browser-mcp-"));
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
@@ -278,7 +278,7 @@ describe("D-209：起動の台を動かす（偽の Playwright MCP）", () => {
     return join(mcp, "cli.js");
   }
 
-  it("D-209：台は設定を固めて Playwright MCP を同じ Node.js で起こし、PLAYWRIGHT_MCP_* の環境変数を消す", () => {
+  it("D-225：台は設定を固めて Playwright MCP を同じ Node.js で起こし、PLAYWRIGHT_MCP_* の環境変数を消す", () => {
     const cli = fakeCli();
     const ca = join(root, "ca.pem");
     writeFileSync(ca, TEST_CA);
@@ -323,7 +323,7 @@ describe("D-209：起動の台を動かす（偽の Playwright MCP）", () => {
     expect(seen.context.options).toEqual({ ignoreHTTPSErrors: false });
   });
 
-  it("D-210 の1：プロキシがなければ、Playwright MCP を起こさずに失敗で終わる（拒否側）", () => {
+  it("D-226 の1：プロキシがなければ、Playwright MCP を起こさずに失敗で終わる（拒否側）", () => {
     const cli = fakeCli();
     const configPath = join(root, "browser-noproxy.json");
     writeFileSync(configPath, JSON.stringify(base({ mcp_cli: cli })));

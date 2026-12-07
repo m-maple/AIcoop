@@ -104,7 +104,7 @@ export const realDeps: CliDeps = {
   },
   buildImage: async (options) => {
     const { buildImage } = await import("@aicoop/box-gondolin");
-    // 5.1.8 の6（D-213 の1）：どのイメージにも、ブラウザの起動の台と Playwright MCP を入れる
+    // 5.1.8 の6（D-229 の1）：どのイメージにも、ブラウザの起動の台と Playwright MCP を入れる
     const { stageBrowserBundle } = await import("@aicoop/daemon");
     const bundle = mkdtempSync(join(tmpdir(), "aicoop-browser-bundle-"));
     try {

@@ -540,7 +540,7 @@ class RunExecution {
     // 5.4.3・5.1.7：ファイルを書く
     const hostWork = this.#env.paths.groupWork(this.#groupId);
     const hostHome = this.#env.paths.memberHome(member.id);
-    // 5.19（D-209・D-213）：役職の tools に browser がある社員だけ、箱の中のブラウザを渡す
+    // 5.19（D-225・D-229）：役職の tools に browser がある社員だけ、箱の中のブラウザを渡す
     const browser = this.#browser(kind, member, image, hostWork, run.id);
     const toolsAndRules =
       kind === "none"
@@ -681,7 +681,7 @@ class RunExecution {
                   groupId: this.#groupId,
                   memberId: member.id,
                 }),
-                // D-213 の2：ブラウザを使う実行だけ、Chromium・Playwright MCP・起動の台を読めるようにする
+                // D-229 の2：ブラウザを使う実行だけ、Chromium・Playwright MCP・起動の台を読めるようにする
                 ...(browser?.run?.readDirs ?? []).map((dir) => ({
                   hostPath: dir,
                   guestPath: dir,
@@ -1170,7 +1170,7 @@ class RunExecution {
   }
 
   /**
-   * 5.19（D-209・D-212・D-213）：役職の tools に browser がある社員の実行のブラウザ。使えなければ、
+   * 5.19（D-225・D-228・D-229）：役職の tools に browser がある社員の実行のブラウザ。使えなければ、
    * 使えない理由だけをプロンプトに書く（MCP の設定には何も足さない）。CEO（none）には渡さない
    */
   #browser(
@@ -1210,7 +1210,7 @@ class RunExecution {
       });
       outputDir = browserOutputDir(hostWork, taskId);
     }
-    // D-212：ダウンロードの置き場所（作業フォルダの browser/<task_id>/）を、箱を起こす前に作る
+    // D-228：ダウンロードの置き場所（作業フォルダの browser/<task_id>/）を、箱を起こす前に作る
     mkdirSync(join(hostWork, "browser", taskId), { recursive: true });
     return { run, prompt: { available: true, outputDir } };
   }

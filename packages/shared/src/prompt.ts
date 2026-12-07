@@ -222,8 +222,8 @@ export interface ToolsAndRulesInput {
   /** 会話のターン（トリガー chat）なら true。「仕事の終え方」を「会話の返し方」に替える（5.17 の3、D-92） */
   readonly chat?: boolean;
   /**
-   * 役職の tools に `browser` がある実行のブラウザ（5.19、D-209）。使えるならダウンロードの置き場所、
-   * 用意できなければその理由（D-213）。役職に `browser` がなければ書かない
+   * 役職の tools に `browser` がある実行のブラウザ（5.19、D-225）。使えるならダウンロードの置き場所、
+   * 用意できなければその理由（D-229）。役職に `browser` がなければ書かない
    */
   readonly browser?: BrowserPromptInfo;
 }
@@ -232,7 +232,7 @@ export type BrowserPromptInfo =
   | { readonly available: true; readonly outputDir: string }
   | { readonly available: false; readonly reason: string };
 
-/** 箱の中のブラウザの MCP サーバーの名前（5.19 の2、D-209）。道具は `mcp__browser__<道具名>` */
+/** 箱の中のブラウザの MCP サーバーの名前（5.19 の2、D-225）。道具は `mcp__browser__<道具名>` */
 export const BROWSER_SERVER_NAME = "browser";
 
 /** 組み込みのサービス定義の操作の説明 */
@@ -413,7 +413,7 @@ export function buildToolsAndRules(input: ToolsAndRulesInput): string {
   return `${lines.join("\n")}\n`;
 }
 
-/** 5.19（D-209〜D-213）：「ブラウザ」の節（役職の tools に browser がある実行） */
+/** 5.19（D-225〜D-229）：「ブラウザ」の節（役職の tools に browser がある実行） */
 function browserRules(browser: BrowserPromptInfo): string[] {
   if (!browser.available) {
     return [
@@ -652,7 +652,7 @@ function scopeOf(op: CompiledOperation, p: EffectivePermission): Scope | null {
     ...op.matchers.flatMap((m) =>
       [...m.pattern.source.matchAll(/\{([a-z][a-z0-9_]*)\}/g)].map((x) => x[1]),
     ),
-    // 5.2.3 の3（D-211）：予約のパラメーター host はどの操作にもある
+    // 5.2.3 の3（D-227）：予約のパラメーター host はどの操作にもある
     HOST_PARAM,
   ]);
   const parts: string[] = [];

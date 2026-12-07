@@ -50,11 +50,11 @@ const SRT_TMP_DIR = /^srt-[A-Za-z0-9]{6}$/;
 export interface RuntimeDirOptions {
   /** その実行の道具ゲートのトークン（mcp.json の Authorization ヘッダーに書く） */
   readonly gatewayToken: string;
-  /** ブラウザ（5.19、D-209）を使う実行だけ。mcp.json・管理設定・`etc/browser.json` に足す */
+  /** ブラウザ（5.19、D-225）を使う実行だけ。mcp.json・管理設定・`etc/browser.json` に足す */
   readonly browser?: BrowserRun;
 }
 
-/** `etc/browser.json`（起動の台の設定。D-209 の3）。オーナーだけが読める */
+/** `etc/browser.json`（起動の台の設定。D-225 の3）。オーナーだけが読める */
 function writeBrowserConfig(etc: string, browser: BrowserRun | undefined): void {
   if (browser === undefined) return;
   writeFileSync(join(etc, BROWSER_CONFIG_FILE), `${JSON.stringify(browser.config, null, 2)}\n`, {
@@ -126,7 +126,7 @@ export function prepareSrtRuntimeDir(
     readonly gatewayPort: number;
     readonly gatewayToken: string;
     readonly homeDir: string;
-    /** ブラウザ（5.19、D-209）を使う実行だけ */
+    /** ブラウザ（5.19、D-225）を使う実行だけ */
     readonly browser?: BrowserRun;
   },
 ): RuntimeDirResult & { readonly mcpConfigPath: string; readonly settingsPath: string } {

@@ -147,7 +147,7 @@ export type RuleDecision =
   | {
       /**
        * ホストを名前で絞る操作（`host_limited`。web.send）で、一致した許可がどれもホストを名前で
-       * 絞っていなかった（5.2.4 の7、D-211）
+       * 絞っていなかった（5.2.4 の7、D-227）
        */
       readonly decision: "deny";
       readonly reason: "host_not_limited";
@@ -178,7 +178,7 @@ export function isRepoOwnerBound(permission: EffectivePermission): boolean {
 }
 
 /**
- * 5.2.4 の7（D-211）：許可がホストを名前で絞っているか。制限の一覧（役職・上限・一時権限の共通部分）の
+ * 5.2.4 の7（D-227）：許可がホストを名前で絞っているか。制限の一覧（役職・上限・一時権限の共通部分）の
  * どれか1つが、すべて `example.com`・`*.example.com` の形なら、宛先はその名前の中に限られる
  */
 export function isHostNameBound(permission: EffectivePermission): boolean {
@@ -201,7 +201,7 @@ export function evaluateRequest(
   if (first === undefined) {
     return { decision: "deny", reason: "no_operation", operation: null };
   }
-  // 5.2.3 の3（D-211）：予約のパラメーター host は宛先のホスト。照合にだけ使い、結果の params には入れない
+  // 5.2.3 の3（D-227）：予約のパラメーター host は宛先のホスト。照合にだけ使い、結果の params には入れない
   const host = normalizeHost(request.host);
 
   const bound = options.repoBoundServices;

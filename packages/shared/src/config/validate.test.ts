@@ -769,7 +769,7 @@ describe("6.10 設定の検証", () => {
     });
   });
 
-  describe("E-013：web.send とホストのパラメーター（5.2.3 の3・7、D-211）", () => {
+  describe("E-013：web.send とホストのパラメーター（5.2.3 の3・7、D-227）", () => {
     const sendGroups = (ceiling: GroupInput["ceiling"] = [{ op: "web.send" }]) =>
       ({
         ...baseGroups,
@@ -855,7 +855,7 @@ describe("6.10 設定の検証", () => {
     });
   });
 
-  describe("E-013：役職の tools の browser（5.19、D-209）", () => {
+  describe("E-013：役職の tools の browser（5.19、D-225）", () => {
     it("ふつうの役職は tools に browser を書ける", () => {
       const roles = {
         ...baseRoles,

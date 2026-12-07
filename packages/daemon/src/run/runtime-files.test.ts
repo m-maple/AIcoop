@@ -144,7 +144,7 @@ describe("6.1・8.6：制御サーバーが落ちて残った runtime/<run_id>/ 
   });
 });
 
-describe("5.19・D-209：ブラウザを使う実行の mcp.json・管理設定・browser.json", () => {
+describe("5.19・D-225：ブラウザを使う実行の mcp.json・管理設定・browser.json", () => {
   const host: HostBrowser = {
     node: "/usr/local/bin/node",
     launcher: "/home/owner/AIcoop/packages/daemon/src/browser/browser-mcp.cjs",
@@ -193,7 +193,7 @@ describe("5.19・D-209：ブラウザを使う実行の mcp.json・管理設定�
     });
   });
 
-  it("D-209 の1：ブラウザのない実行では、mcp.json・管理設定に browser が入らず、browser.json も書かない", () => {
+  it("D-225 の1：ブラウザのない実行では、mcp.json・管理設定に browser が入らず、browser.json も書かない", () => {
     const runId = newId("run");
     prepareRuntimeDir(paths, runId, [], { gatewayToken: "tok-123" });
     const text = readFileSync(join(paths.runEtc(runId), "mcp.json"), "utf8");
@@ -237,7 +237,7 @@ describe("5.19・D-209：ブラウザを使う実行の mcp.json・管理設定�
       args: [host.launcher, "--config", configPath],
       env: SRT_BROWSER_ENV,
     });
-    // Claude Code が展開する `${VAR:-}` の形（D-210 の1）
+    // Claude Code が展開する `${VAR:-}` の形（D-226 の1）
     expect(SRT_BROWSER_ENV).toEqual({
       AICOOP_BROWSER_PROXY: ["$", "{HTTPS_PROXY:-}"].join(""),
       AICOOP_BROWSER_CA: ["$", "{NODE_EXTRA_CA_CERTS:-}"].join(""),

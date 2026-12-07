@@ -32,7 +32,7 @@ import {
 /** 5.1.8 の1 で足すパッケージ */
 export const BASE_PACKAGES = ["git", "ripgrep", "libgcc", "libstdc++", "ca-certificates"] as const;
 
-/** 5.1.8 の6（D-213 の1）：箱の中のブラウザ（5.19）のために足すパッケージ（Chromium と、日本語を含む字体） */
+/** 5.1.8 の6（D-229 の1）：箱の中のブラウザ（5.19）のために足すパッケージ（Chromium と、日本語を含む字体） */
 export const BROWSER_PACKAGES = ["chromium", "font-noto", "font-noto-cjk"] as const;
 
 /** 5.1.8 の6：ブラウザの起動の台と Playwright MCP を置くところ */
@@ -157,7 +157,7 @@ export interface ImageBuildConfigInput {
   /** ホストに置いた git の設定（`GIT_CONFIG`） */
   readonly gitConfigPath: string;
   /**
-   * 5.1.8 の6（D-213 の1）：ブラウザの起動の台と Playwright MCP を組み立てたホストのフォルダ。
+   * 5.1.8 の6（D-229 の1）：ブラウザの起動の台と Playwright MCP を組み立てたホストのフォルダ。
    * 渡せば `BROWSER_PACKAGES` を足し、`IMAGE_BROWSER_DIR` に置く
    */
   readonly browserBundleDir?: string;
@@ -266,7 +266,7 @@ export async function buildImage(options: BuildImageOptions): Promise<BuildImage
           claudeCodeSha256: claude.sha256,
           arch,
           packages,
-          // D-213 の1：ブラウザ（5.19）が入っている
+          // D-229 の1：ブラウザ（5.19）が入っている
           ...(options.browserBundleDir === undefined ? {} : { browser: true }),
           builtAt: new Date().toISOString(),
         },

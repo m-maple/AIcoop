@@ -1,17 +1,17 @@
 /**
- * 箱の中のブラウザ（5.19、D-209〜D-213）を、その実行に渡す形にする。
+ * 箱の中のブラウザ（5.19、D-225〜D-229）を、その実行に渡す形にする。
  *
  * - `runtime/<run_id>/etc/browser.json`：起動の台（browser-mcp.cjs）が読む設定（読み取り専用。5.1.7）
  * - MCP の設定（`mcp.json`）の `browser` と、管理設定・`--settings` の `allowedMcpServers` の `serverCommand`
- *   （コマンドと引数ちょうど。5.3.8、D-209 の2）
- * - srt：箱から読めるようにするフォルダ（Chromium・Playwright MCP・起動の台。D-213 の2）
+ *   （コマンドと引数ちょうど。5.3.8、D-225 の2）
+ * - srt：箱から読めるようにするフォルダ（Chromium・Playwright MCP・起動の台。D-229 の2）
  *
- * 安全の境界は箱の網で、ここで書くブラウザの設定は通信を通すためと重ねての対策（D-210 の1）。
+ * 安全の境界は箱の網で、ここで書くブラウザの設定は通信を通すためと重ねての対策（D-226 の1）。
  */
 import { join, posix } from "node:path";
 import type { HostBrowser } from "./host.ts";
 
-/** vm のイメージの中のブラウザの置き場所（5.1.8 の6、D-213 の1） */
+/** vm のイメージの中のブラウザの置き場所（5.1.8 の6、D-229 の1） */
 export const VM_BROWSER_DIR = "/opt/aicoop/browser";
 export const VM_BROWSER_LAUNCHER = `${VM_BROWSER_DIR}/browser-mcp.cjs`;
 export const VM_MCP_CLI = `${VM_BROWSER_DIR}/node_modules/@playwright/mcp/cli.js`;
@@ -19,11 +19,11 @@ export const VM_MCP_CLI = `${VM_BROWSER_DIR}/node_modules/@playwright/mcp/cli.js
 export const VM_CHROMIUM = "/usr/lib/chromium/chrome";
 /** Alpine の Node.js（Gondolin の既定のイメージに入っている） */
 export const VM_NODE = "/usr/bin/node";
-/** Gondolin の資格プロキシ（MITM）の CA。箱の中で読める（D-210 の2） */
+/** Gondolin の資格プロキシ（MITM）の CA。箱の中で読める（D-226 の2） */
 export const VM_GONDOLIN_CA = "/etc/gondolin/mitm/ca.crt";
 
 /**
- * srt の MCP サーバー `browser` の環境変数（D-210 の1）：Claude Code が MCP の設定で展開する `${VAR:-}` の形で、
+ * srt の MCP サーバー `browser` の環境変数（D-226 の1）：Claude Code が MCP の設定で展開する `${VAR:-}` の形で、
  * 箱の中のプロキシと CA の場所を渡す（展開されなければ、起動の台はその値を捨てて自分の環境変数を見る）
  */
 export const SRT_BROWSER_ENV: Readonly<Record<string, string>> = Object.freeze({
@@ -53,7 +53,7 @@ export interface BrowserRun {
   readonly config: BrowserBaseConfig;
   /** MCP サーバー `browser` のコマンドと引数（`allowedMcpServers` の `serverCommand` と同じもの） */
   readonly command: readonly string[];
-  /** MCP サーバーに渡す環境変数（srt：箱の中のプロキシと CA の場所。D-210 の1） */
+  /** MCP サーバーに渡す環境変数（srt：箱の中のプロキシと CA の場所。D-226 の1） */
   readonly env: Readonly<Record<string, string>>;
   /** srt：箱から読めるようにするフォルダ（読み取り専用のマウント）。vm は空 */
   readonly readDirs: readonly string[];
@@ -67,7 +67,7 @@ function playwrightConfig(executablePath: string, outputDir: string): Record<str
       launchOptions: { executablePath, headless: true, chromiumSandbox: false },
       contextOptions: {},
     },
-    // D-212：ダウンロード・スクリーンショットは部署の作業フォルダの browser/<task_id>/
+    // D-228：ダウンロード・スクリーンショットは部署の作業フォルダの browser/<task_id>/
     outputDir,
     webmcp: false,
     allowUnrestrictedFileAccess: false,
@@ -77,7 +77,7 @@ function playwrightConfig(executablePath: string, outputDir: string): Record<str
   };
 }
 
-/** D-212：その実行のブラウザの出力の置き場所（作業フォルダの中。vm は箱の中のパス、srt はホストのパス） */
+/** D-228：その実行のブラウザの出力の置き場所（作業フォルダの中。vm は箱の中のパス、srt はホストのパス） */
 export function browserOutputDir(workDir: string, taskId: string): string {
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(taskId)) throw new TypeError("タスクの ID の形が不正です");
   return posix.join(workDir, "browser", taskId);

@@ -329,7 +329,7 @@ export async function startSrtProxy(options: SrtProxyOptions): Promise<SrtProxy>
     }
     let context: ReturnType<typeof createSecureContext>;
     try {
-      // D-210 の2：鎖に箱の CA を含める（箱の中のブラウザは、CA の公開鍵で固定して信じる）
+      // D-226 の2：鎖に箱の CA を含める（箱の中のブラウザは、CA の公開鍵で固定して信じる）
       const leaf = ca.leafFor(target.host);
       context = createSecureContext({ key: leaf.key, cert: `${leaf.cert.trim()}\n${ca.certPem}` });
     } catch (error) {

@@ -460,10 +460,10 @@ describe("5.15 の1：組織図", () => {
     expect(view.catalog.operations.find((o) => o.op === "github.repo.read")?.path_params).toEqual([
       "repo",
     ]);
-    // D-211・D-214：送り先のホストを名前で絞る操作は、フォームで宛先の欄を出すための印を持つ
+    // D-227・D-230：送り先のホストを名前で絞る操作は、フォームで宛先の欄を出すための印を持つ
     expect(view.catalog.operations.find((o) => o.op === "web.send")?.host_limited).toBe(true);
     expect(view.catalog.operations.find((o) => o.op === "web.read")?.host_limited).toBeUndefined();
-    // D-214：役職に付けられる組み込みの道具（ComfyUI がなければ generate_image は出さない）
+    // D-230：役職に付けられる組み込みの道具（ComfyUI がなければ generate_image は出さない）
     expect(view.catalog.role_tools).toEqual(["browser"]);
     expect(view.catalog.skills).toEqual(["git-workflow"]);
     expect(view.pending_proposals).toBe(2);

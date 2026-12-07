@@ -35,7 +35,7 @@ function probe(
 
 const CACHE = "/home/owner/.cache/ms-playwright";
 
-describe("5.1.8 の7・D-213 の2：srt の箱のブラウザが使うホストの Chromium", () => {
+describe("5.1.8 の7・D-229 の2：srt の箱のブラウザが使うホストの Chromium", () => {
   it("Playwright の置き場の headless shell を、番号の大きいものから選ぶ", () => {
     const found = findHostChromium(
       probe([
@@ -92,7 +92,7 @@ describe("5.1.8 の7・D-213 の2：srt の箱のブラウザが使うホスト�
   });
 });
 
-describe("D-213 の2：Playwright MCP とその依存の置き場所（srt の箱から読めるようにするもの）", () => {
+describe("D-229 の2：Playwright MCP とその依存の置き場所（srt の箱から読めるようにするもの）", () => {
   it("@playwright/mcp と playwright・playwright-core の実体のフォルダと、それを含む node_modules を返す", () => {
     const { cli, dirs } = playwrightMcpDirs();
     expect(existsSync(cli)).toBe(true);
@@ -102,7 +102,7 @@ describe("D-213 の2：Playwright MCP とその依存の置き場所（srt の�
       expect(pkg, name).toBeDefined();
     }
     for (const d of dirs) expect(existsSync(d), d).toBe(true);
-    // 版は固定（D-209 の2）
+    // 版は固定（D-225 の2）
     const mcpPkg = JSON.parse(readFileSync(join(cli, "..", "package.json"), "utf8")) as {
       version: string;
     };

@@ -234,7 +234,7 @@ describe("5.4.3 の1：CLAUDE.md の組み立て", () => {
   });
 });
 
-describe("5.4.3 の2：ブラウザと web.send（5.19、D-209〜D-212）", () => {
+describe("5.4.3 の2：ブラウザと web.send（5.19、D-225〜D-228）", () => {
   const sender = effectivePermissions({
     allow: [
       { op: "web.read" },
@@ -244,7 +244,7 @@ describe("5.4.3 の2：ブラウザと web.send（5.19、D-209〜D-212）", () =
     now: NOW,
   });
 
-  it("D-211：web.send は送り先のホストつきで、承認が要る操作に出る", () => {
+  it("D-227：web.send は送り先のホストつきで、承認が要る操作に出る", () => {
     const text = buildToolsAndRules({ catalog, effective: sender, tools: [] });
     const hold = sectionOf(text, "### 承認が要る操作");
     expect(hold).toContain("`web.send`：Web のフォームを送る");
@@ -252,7 +252,7 @@ describe("5.4.3 の2：ブラウザと web.send（5.19、D-209〜D-212）", () =
     expect(text).toContain("`host_not_limited`");
   });
 
-  it("D-209：ブラウザがある実行では、MCP サーバー browser と、通信が資格プロキシを通ることを書く", () => {
+  it("D-225：ブラウザがある実行では、MCP サーバー browser と、通信が資格プロキシを通ることを書く", () => {
     const text = buildToolsAndRules({
       catalog,
       effective: sender,
@@ -271,7 +271,7 @@ describe("5.4.3 の2：ブラウザと web.send（5.19、D-209〜D-212）", () =
     expect(text).toContain("MCP サーバー `aicoop` と、ブラウザの `browser`");
   });
 
-  it("D-213：ブラウザを用意できない実行では、使えないことと理由を書き、道具の名前は出さない", () => {
+  it("D-229：ブラウザを用意できない実行では、使えないことと理由を書き、道具の名前は出さない", () => {
     const text = buildToolsAndRules({
       catalog,
       effective: sender,
@@ -287,7 +287,7 @@ describe("5.4.3 の2：ブラウザと web.send（5.19、D-209〜D-212）", () =
     );
   });
 
-  it("D-209：ブラウザのない役職には、ブラウザの節を出さない", () => {
+  it("D-225：ブラウザのない役職には、ブラウザの節を出さない", () => {
     const text = buildToolsAndRules({ catalog, effective: sender, tools: [] });
     expect(text).not.toContain("## ブラウザ");
     expect(text).not.toContain("mcp__browser__");

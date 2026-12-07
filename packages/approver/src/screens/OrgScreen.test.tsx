@@ -408,7 +408,7 @@ describe("5.15 の7・D-126〜D-134：部長とトリガーのフォーム", () 
     });
   });
 
-  test("D-214：役職の「ブラウザを使う」を付け、web.send は送り先のホストを書かせて承認を要るにしておく", async () => {
+  test("D-230：役職の「ブラウザを使う」を付け、web.send は送り先のホストを書かせて承認を要るにしておく", async () => {
     const api = base();
     api.on("POST /org/changes", ok(CHANGE));
     renderApp({ api, hash: "#/org" });

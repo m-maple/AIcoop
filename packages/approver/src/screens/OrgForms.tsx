@@ -56,7 +56,7 @@ export interface OrgFormProps {
 const SPECIAL_GROUPS = new Set(["ceo", "executives"]);
 const SPECIAL_ROLES = new Set(["ceo", "manager"]);
 
-/** 役職の tools に書ける組み込みの道具（D-209・D-214） */
+/** 役職の tools に書ける組み込みの道具（D-225・D-230） */
 const BROWSER_TOOL = "browser";
 const TOOL_LABELS: Readonly<Record<string, string>> = {
   [BROWSER_TOOL]: "ブラウザを使う",
@@ -146,7 +146,7 @@ export function PermissionEditor({
   readonly drafts: readonly PermissionDraft[];
   readonly catalog: OrgCatalogView;
   readonly onChange: (next: PermissionDraft[]) => void;
-  /** 送り先のホストを名前で絞る操作（web.send）の送り先が要るか（役職の allow は要る、部署の ceiling は任意。D-211） */
+  /** 送り先のホストを名前で絞る操作（web.send）の送り先が要るか（役職の allow は要る、部署の ceiling は任意。D-227） */
   readonly hostRequired?: boolean;
 }) {
   const set = (i: number, d: PermissionDraft) => onChange(drafts.map((x, n) => (n === i ? d : x)));
@@ -164,7 +164,7 @@ export function PermissionEditor({
               <select
                 value={d.op}
                 onChange={(e) => {
-                  // D-211・D-214：送り先のホストを名前で絞る操作（web.send）は、承認を要るにしておく
+                  // D-227・D-230：送り先のホストを名前で絞る操作（web.send）は、承認を要るにしておく
                   const next = catalog.operations.find((o) => o.op === e.target.value);
                   set(i, {
                     op: e.target.value,
@@ -787,7 +787,7 @@ export function RoleForm({
   const [tools, setTools] = useState<string[]>([...(r?.tools ?? [])]);
   const [skills, setSkills] = useState<string[]>([...(r?.skills ?? [])]);
   const [problems, setProblems] = useState<string[]>([]);
-  // D-214：組み込みの道具（ブラウザ・画像）と、上流MCP の道具
+  // D-230：組み込みの道具（ブラウザ・画像）と、上流MCP の道具
   const builtinTools = [BROWSER_TOOL, "generate_image"];
   const toolChoices = [
     ...builtinTools,

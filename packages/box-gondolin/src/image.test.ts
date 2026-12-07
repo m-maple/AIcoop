@@ -237,7 +237,7 @@ describe("5.1.8：aicoop image build から呼ぶ buildImage", () => {
     expect(meta.packages).toContain("jq");
   });
 
-  it("5.1.8 の6・D-213 の1：ブラウザの束を渡すと、Chromium と字体を足して /opt/aicoop/browser に置き、記録に browser: true を書く", async () => {
+  it("5.1.8 の6・D-229 の1：ブラウザの束を渡すと、Chromium と字体を足して /opt/aicoop/browser に置き、記録に browser: true を書く", async () => {
     const { fetchImpl } = fakeFetch();
     const { calls, buildAssetsImpl } = fakeBuild();
     const bundle = join(dir, "bundle");
@@ -260,7 +260,7 @@ describe("5.1.8：aicoop image build から呼ぶ buildImage", () => {
     expect(meta.browser).toBe(true);
   });
 
-  it("D-213 の1：ブラウザの束を渡さなければ、Chromium を入れず、記録にも browser を書かない", async () => {
+  it("D-229 の1：ブラウザの束を渡さなければ、Chromium を入れず、記録にも browser を書かない", async () => {
     const { fetchImpl } = fakeFetch();
     const { calls, buildAssetsImpl } = fakeBuild();
     const outputDir = join(dir, "images", "no-browser");

@@ -400,7 +400,7 @@ describe("D-54：srt の箱の資格プロキシ", () => {
     expect(upstream.seen).toHaveLength(0);
   });
 
-  it("D-210 の2：箱へ見せる証明書の鎖に、箱の CA を含める（ブラウザが CA の公開鍵で固定して信じられるように）", async () => {
+  it("D-226 の2：箱へ見せる証明書の鎖に、箱の CA を含める（ブラウザが CA の公開鍵で固定して信じられるように）", async () => {
     const proxy = await start();
     const socket = await connectTunnel(proxy.port, `${SERVICE}:${upstream.port}`);
     const tls = await new Promise<TLSSocket>((resolve, reject) => {

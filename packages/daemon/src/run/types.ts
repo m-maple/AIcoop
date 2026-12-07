@@ -80,7 +80,7 @@ export interface RunEnvironment {
    */
   readonly onTaskAssigned?: (sourceTaskId: string, task: Task) => void;
   /**
-   * srt の箱のブラウザが使うホストのもの（5.1.8 の7、D-213 の2）。なければ実行のたびに探す
+   * srt の箱のブラウザが使うホストのもの（5.1.8 の7、D-229 の2）。なければ実行のたびに探す
    * （`locateHostBrowser`）。テストで差し替える
    */
   readonly browserHost?: () => HostBrowserResult;

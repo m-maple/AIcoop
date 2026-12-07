@@ -1,5 +1,5 @@
 /**
- * srt の箱のブラウザが使う、ホストのもの（5.1.8 の7、D-213 の2）。
+ * srt の箱のブラウザが使う、ホストのもの（5.1.8 の7、D-229 の2）。
  *
  * - Chromium：Playwright の置き場（`PLAYWRIGHT_BROWSERS_PATH`、なければ `~/.cache/ms-playwright`。macOS は
  *   `~/Library/Caches/ms-playwright`）の `chromium_headless_shell-*`・`chromium-*`（番号の大きいもの）、
@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 /** 起動の台（このモジュールの隣） */
 export const BROWSER_LAUNCHER_PATH = fileURLToPath(new URL("./browser-mcp.cjs", import.meta.url));
 
-/** Playwright MCP のパッケージ名（版は package.json で固定する。D-209 の2） */
+/** Playwright MCP のパッケージ名（版は package.json で固定する。D-225 の2） */
 export const PLAYWRIGHT_MCP_PACKAGE = "@playwright/mcp";
 
 export interface HostBrowser {
@@ -119,7 +119,7 @@ function playwrightRoot(probe: ChromiumProbe): string {
     : posix.join(probe.home, ".cache", "ms-playwright");
 }
 
-/** 5.1.8 の7（D-213 の2）：ホストの Chromium の実体のパス。なければ null */
+/** 5.1.8 の7（D-229 の2）：ホストの Chromium の実体のパス。なければ null */
 export function findHostChromium(probe: ChromiumProbe = defaultChromiumProbe()): string | null {
   const usable = (path: string): string | null => {
     if (!probe.isFile(path)) return null;
@@ -161,7 +161,7 @@ function packageDirs(pkgDir: string): { readonly real: string; readonly nodeModu
 }
 
 /**
- * Playwright MCP が使う Playwright の版（Chromium の入れ方の案内に書く。D-213 の3）。読めなければ `latest`
+ * Playwright MCP が使う Playwright の版（Chromium の入れ方の案内に書く。D-229 の3）。読めなければ `latest`
  */
 export function playwrightVersion(): string {
   try {
@@ -208,7 +208,7 @@ export function playwrightMcpDirs(): { readonly cli: string; readonly dirs: read
 }
 
 /**
- * 5.1.8 の7・D-213 の2：srt の箱のブラウザに要るホストのもの。Chromium がなければ使えない理由を返す
+ * 5.1.8 の7・D-229 の2：srt の箱のブラウザに要るホストのもの。Chromium がなければ使えない理由を返す
  * （実行ではブラウザを出さず、プロンプトで知らせる）
  */
 export function locateHostBrowser(

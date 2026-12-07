@@ -77,7 +77,7 @@ const push = (repo: string) =>
     bodyBytes: 100,
   });
 
-describe("5.19・D-211：ブラウザのフォームの送信（web.send）を資格プロキシで判定する", () => {
+describe("5.19・D-227：ブラウザのフォームの送信（web.send）を資格プロキシで判定する", () => {
   const files: CompanyFiles = {
     groups: {
       ...DEFAULT_GROUPS,

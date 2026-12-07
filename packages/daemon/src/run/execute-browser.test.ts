@@ -1,5 +1,5 @@
 /**
- * 5.19（D-209・D-212・D-213）：役職の tools に browser がある社員の実行だけに、箱の中のブラウザを渡す。
+ * 5.19（D-225・D-228・D-229）：役職の tools に browser がある社員の実行だけに、箱の中のブラウザを渡す。
  * 偽の箱で、MCP の設定・管理設定（許可）・マウント・プロンプト・ダウンロードの置き場所を確かめる。
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -105,7 +105,7 @@ async function run(
   return { seen, task, runId: outcome.runId as string };
 }
 
-describe("5.19・D-209：srt の箱のブラウザ", () => {
+describe("5.19・D-225：srt の箱のブラウザ", () => {
   it("browser の役職の社員は、mcp.json に browser（stdio）があり、許可はそのコマンドちょうど", async () => {
     setup();
     const { seen, task, runId } = await run(srt, "research-browser");
@@ -117,12 +117,12 @@ describe("5.19・D-209：srt の箱のブラウザ", () => {
       args: command.slice(1),
     });
     expect(seen.settings?.allowedMcpServers).toContainEqual({ serverCommand: command });
-    // D-213 の2：Chromium・Playwright MCP のフォルダは、読めるだけのマウント
+    // D-229 の2：Chromium・Playwright MCP のフォルダは、読めるだけのマウント
     const spec = srt.lastBox.spec;
     for (const dir of HOST.readDirs) {
       expect(spec.mounts).toContainEqual({ hostPath: dir, guestPath: dir, readOnly: true });
     }
-    // D-212：ダウンロードの置き場所（作業フォルダの browser/<task_id>/）を作る
+    // D-228：ダウンロードの置き場所（作業フォルダの browser/<task_id>/）を作る
     const out = join(t.paths.groupWork("research"), "browser", task.id);
     expect(existsSync(out)).toBe(true);
     expect(seen.claudeMd).toContain("## ブラウザ");
@@ -144,7 +144,7 @@ describe("5.19・D-209：srt の箱のブラウザ", () => {
     expect(seen.claudeMd).not.toContain("mcp__browser__");
   });
 
-  it("D-213 の2：ホストに Chromium がなければ、ブラウザを渡さずに、使えない理由をプロンプトに書く", async () => {
+  it("D-229 の2：ホストに Chromium がなければ、ブラウザを渡さずに、使えない理由をプロンプトに書く", async () => {
     setup(() => ({
       ok: false,
       reason: "この PC（制御サーバーが動く場所）に Chromium が見つからない",
@@ -158,7 +158,7 @@ describe("5.19・D-209：srt の箱のブラウザ", () => {
   });
 });
 
-describe("5.19・D-213 の1：vm の箱のブラウザ", () => {
+describe("5.19・D-229 の1：vm の箱のブラウザ", () => {
   function writeImage(browser: boolean) {
     const dir = imageDir(t.paths.home);
     mkdirSync(dir, { recursive: true });
@@ -191,7 +191,7 @@ describe("5.19・D-213 の1：vm の箱のブラウザ", () => {
     expect(existsSync(join(t.paths.groupWork("lab"), "browser", task.id))).toBe(true);
   });
 
-  it("D-213 の1：前の版のイメージ（browser のないもの）では、ブラウザを渡さず、作り直しを知らせる", async () => {
+  it("D-229 の1：前の版のイメージ（browser のないもの）では、ブラウザを渡さず、作り直しを知らせる", async () => {
     setup();
     writeImage(false);
     const { seen } = await run(t.driver, "lab-browser");

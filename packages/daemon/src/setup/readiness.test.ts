@@ -505,7 +505,7 @@ describe("5.14 の3の3・D-81〜D-84：GitHub CLI（gh）のログイン", () =
   });
 });
 
-describe("D-213 の3：ブラウザ（5.19）の用意", () => {
+describe("D-229 の3：ブラウザ（5.19）の用意", () => {
   const withBrowser = (box: "srt" | "vm") =>
     loadTestCompany(home, {
       groups: {

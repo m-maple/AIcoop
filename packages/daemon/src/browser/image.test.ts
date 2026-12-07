@@ -9,7 +9,7 @@ import { imageHasBrowser, stageBrowserBundle } from "./image.ts";
 const root = mkdtempSync(join(tmpdir(), "aicoop-browser-image-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-describe("5.1.8 の6・D-213 の1：vm のイメージに入れるブラウザの束", () => {
+describe("5.1.8 の6・D-229 の1：vm のイメージに入れるブラウザの束", () => {
   it("起動の台と、@playwright/mcp・playwright・playwright-core を平らな node_modules に置く", () => {
     const dest = join(root, "bundle");
     const copied = stageBrowserBundle(dest);
@@ -32,7 +32,7 @@ describe("5.1.8 の6・D-213 の1：vm のイメージに入れるブラウザ�
   });
 });
 
-describe("D-213 の1：イメージの記録の browser", () => {
+describe("D-229 の1：イメージの記録の browser", () => {
   const write = (name: string, content: string) => {
     const dir = join(root, name);
     mkdirSync(dir, { recursive: true });

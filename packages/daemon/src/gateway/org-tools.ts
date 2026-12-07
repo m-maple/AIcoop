@@ -138,7 +138,7 @@ export function proposeOrgChangeTool(ctx: CeoToolsContext): GatewayTool {
                 type: "array",
                 items: { type: "string" },
                 description:
-                  "役職に見せる道具（役職だけ）。browser（箱の中のブラウザ。D-209）、generate_image、<上流のID>.<道具名>、<上流のID>.*。ブラウザの通信も資格プロキシで判定されるので、読むには web.read、フォームを送るには web.send（params.host で送り先のホストを名前で絞る。mode: hold を勧める）も allow に要る",
+                  "役職に見せる道具（役職だけ）。browser（箱の中のブラウザ。D-225）、generate_image、<上流のID>.<道具名>、<上流のID>.*。ブラウザの通信も資格プロキシで判定されるので、読むには web.read、フォームを送るには web.send（params.host で送り先のホストを名前で絞る。mode: hold を勧める）も allow に要る",
               },
               skills: { type: "array", items: { type: "string" } },
             },

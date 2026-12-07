@@ -159,7 +159,7 @@ describe("5.15 の7の4・D-118 の2：許可の欄", () => {
   });
 });
 
-describe("D-211・D-214：送り先のホストを名前で絞る操作（web.send）の許可の欄", () => {
+describe("D-227・D-230：送り先のホストを名前で絞る操作（web.send）の許可の欄", () => {
   const SEND: OrgOperationView = {
     op: "web.send",
     service: "web",

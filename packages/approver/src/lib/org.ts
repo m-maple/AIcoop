@@ -275,11 +275,11 @@ export function draftOf(item: OrgPermissionItem): PermissionDraft {
   return { op: item.op, mode: item.mode ?? "allow", params };
 }
 
-/** 送り先のホストの欄の名前（予約のパラメーター host。D-211） */
+/** 送り先のホストの欄の名前（予約のパラメーター host。D-227） */
 export const HOST_PARAM = "host";
 
 /**
- * D-211：送り先のホストを「名前で絞った」形か（`example.com`・`*.example.com`）。
+ * D-227：送り先のホストを「名前で絞った」形か（`example.com`・`*.example.com`）。
  * 制御サーバーの判定（`@aicoop/shared` の isNamedHostGlob）と同じ形。最後の判定は制御サーバー（E-013）
  */
 export function isNamedHostGlob(glob: string): boolean {
@@ -298,7 +298,7 @@ export function draftParamNames(op: OrgOperationView): string[] {
 
 /**
  * 許可の行を項目にする。知らない操作・パスにないパラメーター・E-005 は、問題として返す（拒否側）。
- * 送り先のホストを名前で絞る操作（web.send）は、役職の allow では送り先のホストが要る（D-211）
+ * 送り先のホストを名前で絞る操作（web.send）は、役職の allow では送り先のホストが要る（D-227）
  */
 export function permissionItems(
   drafts: readonly PermissionDraft[],

@@ -442,7 +442,7 @@ export const MOCK_ORG_GROUPS: OrgResponse["groups"] = [
     intake_member: null,
     can_request: ["dev"],
     require_review: true,
-    // D-211：送り先を名前で絞る web.send は、上限ではホストを書かなくてよい
+    // D-227：送り先を名前で絞る web.send は、上限ではホストを書かなくてよい
     ceiling: [{ op: "web.read" }, { op: "web.send" }],
     manager: null,
     members: [],
@@ -451,7 +451,7 @@ export const MOCK_ORG_GROUPS: OrgResponse["groups"] = [
   },
 ];
 
-/** 組織図の役職：ブラウザを使う調べもの担当の見本を足す（5.19、D-214） */
+/** 組織図の役職：ブラウザを使う調べもの担当の見本を足す（5.19、D-230） */
 export const MOCK_ORG_ROLES: OrgResponse["roles"] = [
   ...ORG.roles,
   {

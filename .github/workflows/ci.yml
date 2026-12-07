@@ -154,7 +154,7 @@ jobs:
           AICOOP_SRT_IT: "1"
         run: pnpm vitest run packages/box-srt packages/daemon/src/run/execute-srt.integration.test.ts --reporter=verbose
 
-  # 箱の中のブラウザ（5.19、D-209〜D-213）を、本物の srt の箱と本物の Chromium で動かす結合テスト。
+  # 箱の中のブラウザ（5.19、D-225〜D-229）を、本物の srt の箱と本物の Chromium で動かす結合テスト。
   # Chromium はオーナーへの案内（aicoop check の browser:chromium）と同じ入れ方で入れる
   srt-browser:
     name: srt browser (5.19, Chromium)

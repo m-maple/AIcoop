@@ -1,5 +1,5 @@
 /**
- * 5.19・D-209〜D-213 の結合テスト：ブラウザを入れた vm のイメージ（5.1.8 の6）を組み立て、本物の Gondolin の箱で
+ * 5.19・D-225〜D-229 の結合テスト：ブラウザを入れた vm のイメージ（5.1.8 の6）を組み立て、本物の Gondolin の箱で
  * Chromium を Playwright MCP（起動の台を通す）で動かし、ブラウザの通信が資格プロキシの判定（web.read・web.send）を
  * 通ることを確かめる。
  *
@@ -201,7 +201,7 @@ describe.skipIf(!ENABLED)(
     );
 
     it(
-      "D-210：ページを読め、許した送り先へのフォームは届き、許していない送り先・WebSocket は失敗する",
+      "D-226：ページを読め、許した送り先へのフォームは届き、許していない送り先・WebSocket は失敗する",
       async () => {
         const taskId = "t_browser_vm";
         const browserRun = vmBrowserRun({ workDir: "/work", taskId, etcDir: "/etc/aicoop" });
@@ -259,7 +259,7 @@ describe.skipIf(!ENABLED)(
         expect(readFileSync(join(work, "browser", taskId, "report.txt"), "utf8")).toBe(
           "ダウンロードした中身\n",
         );
-        // 拒否側：プロキシを通らない TCP は、ホストのサーバーに届かない（D-210 の1）
+        // 拒否側：プロキシを通らない TCP は、ホストのサーバーに届かない（D-226 の1）
         expect(tcpHits).toBe(0);
         // 箱の外へ出た宛先は、資格プロキシの判定を通ったものだけ
         expect(seen.every((s) => decided.some((d) => d.startsWith(`${s.method} ${s.host}`)))).toBe(

@@ -81,9 +81,9 @@ const CEO = "ceo";
 const MANAGER = "manager";
 /** 書いていないときの humans.intake_member（6.2） */
 const DEFAULT_HUMANS_INTAKE = "ceo";
-/** params.host の glob（5.2.3 の3、D-211）：ホスト名の文字と `*` だけ（スキーム・パス・ポートは書けない） */
+/** params.host の glob（5.2.3 の3、D-227）：ホスト名の文字と `*` だけ（スキーム・パス・ポートは書けない） */
 const HOST_GLOB = /^[a-z0-9*](?:[a-z0-9.*-]{0,252})$/;
-/** 箱の中のブラウザ（5.19、D-209）。役職の tools に書く */
+/** 箱の中のブラウザ（5.19、D-225）。役職の tools に書く */
 export const BROWSER_TOOL = "browser";
 
 const list = (items: Iterable<string>) => {
@@ -468,7 +468,7 @@ class Checker {
         [...m.path.matchAll(/\{([a-z][a-z0-9_]*)\}/g)].map((x) => x[1] ?? ""),
       ),
     );
-    // 5.2.3 の3・7（D-211）：予約のパラメーター host（宛先のホスト）は、どの操作にも書ける
+    // 5.2.3 の3・7（D-227）：予約のパラメーター host（宛先のホスト）は、どの操作にも書ける
     const hosts = item.params?.[HOST_PARAM];
     hosts?.forEach((glob, i) => {
       const named = isNamedHostGlob(glob);
@@ -487,7 +487,7 @@ class Checker {
         "E-013",
         src,
         `${at}.params.${HOST_PARAM}`,
-        `${item.op} は、送ってよい宛先のホストを params.host に書いた許可だけが効きます（例：params: { host: ["forms.example.com"] }。D-211）`,
+        `${item.op} は、送ってよい宛先のホストを params.host に書いた許可だけが効きます（例：params: { host: ["forms.example.com"] }。D-227）`,
       );
     }
     for (const name of Object.keys(item.params ?? {})) {
@@ -536,7 +536,7 @@ class Checker {
           return;
         }
         if (tool === BROWSER_TOOL) {
-          // D-209：ブラウザは箱の中で動かす。箱のない CEO には渡さない
+          // D-225：ブラウザは箱の中で動かす。箱のない CEO には渡さない
           if (id === CEO) {
             this.error(
               "E-013",

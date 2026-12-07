@@ -53,7 +53,7 @@ export function srtClaudeSettings(
     strictKnownMarketplaces: [],
     allowedMcpServers: [
       { serverUrl: `http://127.0.0.1:${gatewayPort}/*` },
-      // D-209：ブラウザを使う実行だけ、そのコマンドと引数ちょうど
+      // D-225：ブラウザを使う実行だけ、そのコマンドと引数ちょうど
       ...browserAllowEntry(browserCommand),
     ],
     allowManagedMcpServersOnly: true,

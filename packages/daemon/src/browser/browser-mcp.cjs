@@ -1,19 +1,19 @@
 "use strict";
 /**
- * 箱の中のブラウザの起動の台（設計書 5.19 の2・3、D-209・D-210）。
+ * 箱の中のブラウザの起動の台（設計書 5.19 の2・3、D-225・D-226）。
  *
  * 箱の中の Claude Code が、MCP の設定（`mcp.json` の `browser`）のとおりに
  * `node browser-mcp.cjs --config <その実行の browser.json>` で起こす。この台は箱の中で動き、
  * 制御サーバーが書いた設定（読み取り専用）と、箱の中のプロキシ・CA から、公式の Playwright MCP の設定を作って起動する。
  *
  * - 安全の境界は箱の網（資格プロキシを通らない通信は箱の外へ出られない）。ここで作るブラウザの設定は、
- *   通信を通すためと、重ねての対策のためで、境界ではない（D-210 の1）
+ *   通信を通すためと、重ねての対策のためで、境界ではない（D-226 の1）
  * - プロキシ：設定が `"env"` なら、箱の中の `HTTPS_PROXY` など（srt が入れる、ループバックのもの）を使う。
  *   見つからなければ起動しない（拒否側）
  * - CA：その箱の資格プロキシの CA だけを、公開鍵（SPKI）の SHA-256 で信じさせる
  *   （`--ignore-certificate-errors-spki-list`）。読めなければ起動しない。すべての証明書を信じる設定は使わない
- * - QUIC を切り、WebRTC にプロキシを通らない UDP を使わせない（D-210 の3）。Chromium の sandbox は切る（D-210 の5）
- * - 実行ごとに空のプロファイル（isolated）、WebMCP を出さない、作業フォルダの外のファイルに触れない（D-209 の3）。
+ * - QUIC を切り、WebRTC にプロキシを通らない UDP を使わせない（D-226 の3）。Chromium の sandbox は切る（D-226 の5）
+ * - 実行ごとに空のプロファイル（isolated）、WebMCP を出さない、作業フォルダの外のファイルに触れない（D-225 の3）。
  *   箱の中の環境変数 `PLAYWRIGHT_MCP_*` は設定を上書きできるので、起動の前に消す
  *
  * この台はリポジトリの Node.js（srt）か、イメージの Node.js（vm）で、そのまま動く（ビルドしない）。
@@ -41,7 +41,7 @@ const PROXY_ENV = [
 /** CA の証明書のパスを探す環境変数（AICOOP_BROWSER_CA は MCP の設定の env で渡す） */
 const CA_ENV = ["AICOOP_BROWSER_CA", "NODE_EXTRA_CA_CERTS"];
 
-/** いつも付ける Chromium の引数（D-210 の3。/dev/shm の大きさに頼らない） */
+/** いつも付ける Chromium の引数（D-226 の3。/dev/shm の大きさに頼らない） */
 const FIXED_ARGS = Object.freeze([
   "--disable-quic",
   "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
@@ -127,7 +127,7 @@ function buildPlaywrightConfig(base, env, readText) {
   const context = isPlainObject(browser.contextOptions) ? browser.contextOptions : {};
   const args = Array.isArray(launch.args) ? launch.args.filter((a) => typeof a === "string") : [];
 
-  // 重ねての対策（D-209・D-210）：設定に何が書かれていても、ここで固める
+  // 重ねての対策（D-225・D-226）：設定に何が書かれていても、ここで固める
   launch.args = [
     ...args.filter(
       (a) =>

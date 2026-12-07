@@ -62,7 +62,7 @@ export interface ReadinessHost {
   readText?(path: string): string | null;
   /** GitHub CLI（D-81・D-83）。なければ gh のログインを確かめられないので、済んでいないとする */
   readonly gh?: Pick<GhCli, "status">;
-  /** srt の箱のブラウザのホストの Chromium（D-213）。なければ `locateHostBrowser` で探す */
+  /** srt の箱のブラウザのホストの Chromium（D-229）。なければ `locateHostBrowser` で探す */
   browser?(): HostBrowserResult;
   /**
    * Claude へのログイン（5.4.1、D-77）：オーナーが公式の Claude Code に自分でログインしたか。
@@ -605,7 +605,7 @@ function osItems(host: ReadinessHost, use: BoxUse): ReadinessItem[] {
 }
 
 /**
- * D-213 の3：ブラウザ（5.19）の用意。役職の tools に browser がある AI の社員がいるときだけ出す。
+ * D-229 の3：ブラウザ（5.19）の用意。役職の tools に browser がある AI の社員がいるときだけ出す。
  * srt の部署の社員にはホストの Chromium（`browser:chromium`）、vm の部署の社員には使うイメージの
  * ブラウザ（`browser:image`）
  */

@@ -440,12 +440,12 @@ describe("evaluateRequest（gh のトークンで動くサービス。5.2.4 の6
   });
 });
 
-// 5.2.3 の3・7、5.2.4 の7、D-211：Web へ送る操作 web.send と、宛先のホストのパラメーター
-describe("evaluateRequest（web.send とホストの制限。5.2.4 の7、D-211）", () => {
+// 5.2.3 の3・7、5.2.4 の7、D-227：Web へ送る操作 web.send と、宛先のホストのパラメーター
+describe("evaluateRequest（web.send とホストの制限。5.2.4 の7、D-227）", () => {
   const post = (host: string, path = "/submit"): RequestTarget => ({ method: "POST", host, path });
   const get = (host: string, method = "GET"): RequestTarget => ({ method, host, path: "/" });
 
-  it("D-211：web.send を書いていない社員のフォームの送信（POST）は deny（not_allowed）", () => {
+  it("D-227：web.send を書いていない社員のフォームの送信（POST）は deny（not_allowed）", () => {
     const opts = { allow: [{ op: "web.read" }], ceiling: [{ op: "web.read" }, { op: "web.send" }] };
     expect(judge(post("forms.example.com"), opts)).toMatchObject({
       decision: "deny",
@@ -454,7 +454,7 @@ describe("evaluateRequest（web.send とホストの制限。5.2.4 の7、D-211�
     });
   });
 
-  it("D-211：PUT・PATCH・DELETE も web.send で、ホストを書いた宛先だけに通る", () => {
+  it("D-227：PUT・PATCH・DELETE も web.send で、ホストを書いた宛先だけに通る", () => {
     const opts = {
       allow: [{ op: "web.send", mode: "hold" as const, params: { host: ["forms.example.com"] } }],
       ceiling: [{ op: "web.send" }],
@@ -472,7 +472,7 @@ describe("evaluateRequest（web.send とホストの制限。5.2.4 の7、D-211�
     }
   });
 
-  it("D-211：*.example.com はその下のホストに当たり、似た名前（example.com.evil.net）には当たらない", () => {
+  it("D-227：*.example.com はその下のホストに当たり、似た名前（example.com.evil.net）には当たらない", () => {
     const opts = {
       allow: [{ op: "web.send", params: { host: ["*.example.com"] } }],
       ceiling: [{ op: "web.send" }],
@@ -486,7 +486,7 @@ describe("evaluateRequest（web.send とホストの制限。5.2.4 の7、D-211�
     expect(judge(post("evilexample.com"), opts)).toMatchObject({ decision: "deny" });
   });
 
-  it("D-211：ホストを名前で絞っていない web.send の許可は使わない（host_not_limited）", () => {
+  it("D-227：ホストを名前で絞っていない web.send の許可は使わない（host_not_limited）", () => {
     for (const host of [undefined, ["*"], ["*.com"], ["forms.*.com"], ["a.example.com", "*"]]) {
       const opts = {
         allow: [{ op: "web.send", ...(host === undefined ? {} : { params: { host } }) }],
@@ -500,7 +500,7 @@ describe("evaluateRequest（web.send とホストの制限。5.2.4 の7、D-211�
     }
   });
 
-  it("D-211：役職か上限か一時権限のどれかがホストを名前で絞っていれば使う（共通部分なので、その外には出ない）", () => {
+  it("D-227：役職か上限か一時権限のどれかがホストを名前で絞っていれば使う（共通部分なので、その外には出ない）", () => {
     const opts = {
       allow: [{ op: "web.send" }],
       ceiling: [{ op: "web.send", params: { host: ["forms.example.com"] } }],
@@ -516,7 +516,7 @@ describe("evaluateRequest（web.send とホストの制限。5.2.4 の7、D-211�
     expect(judge(post("forms.example.com"), viaGrant).decision).toBe("deny");
   });
 
-  it("D-211：web.send でも、ほかのサービスの宛先（github.com・api.github.com）には送れない", () => {
+  it("D-227：web.send でも、ほかのサービスの宛先（github.com・api.github.com）には送れない", () => {
     const opts = {
       allow: [{ op: "web.send", params: { host: ["*.github.com", "github.com"] } }],
       ceiling: [{ op: "web.send" }],
@@ -531,7 +531,7 @@ describe("evaluateRequest（web.send とホストの制限。5.2.4 の7、D-211�
     });
   });
 
-  it("D-211：web.read は GET・HEAD・OPTIONS だけで、POST は通さない", () => {
+  it("D-227：web.read は GET・HEAD・OPTIONS だけで、POST は通さない", () => {
     const opts = { allow: [{ op: "web.read" }], ceiling: [{ op: "web.read" }] };
     for (const method of ["GET", "HEAD", "OPTIONS"]) {
       expect(judge(get("news.example.com", method), opts).decision, method).toBe("allow");

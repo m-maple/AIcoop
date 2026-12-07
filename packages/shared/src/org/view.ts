@@ -131,7 +131,7 @@ export function orgCatalog(config: CompanyConfig, skills: readonly string[]): Or
         ),
       ],
       tags: [...o.tags] as OrgOperationTag[],
-      // D-211・D-214：送り先のホストを名前で絞る操作（web.send）
+      // D-227・D-230：送り先のホストを名前で絞る操作（web.send）
       ...(o.hostLimited ? { host_limited: true as const } : {}),
     })),
   );
@@ -140,7 +140,7 @@ export function orgCatalog(config: CompanyConfig, skills: readonly string[]): Or
     skills: [...skills].sort(),
     upstream: Object.keys(config.mcpServers).sort(),
     host_tools: Object.keys(config.hostTools ?? {}).sort(),
-    // D-214：役職の tools に書ける組み込みの道具（generate_image は ComfyUI があるときだけ）
+    // D-230：役職の tools に書ける組み込みの道具（generate_image は ComfyUI があるときだけ）
     role_tools: [
       BROWSER_TOOL,
       ...(config.hostTools?.comfyui !== undefined ? ["generate_image"] : []),

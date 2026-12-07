@@ -831,7 +831,7 @@ export const ORG: OrgResponse = {
       { op: "github.git.push", service: "github", path_params: ["repo"], tags: ["sends_external"] },
       { op: "github.pr.merge", service: "github", path_params: ["repo"], tags: ["sends_external"] },
       { op: "web.read", service: "web", path_params: [], tags: ["reads_external"] },
-      // D-211：送り先のホストを名前で絞る操作
+      // D-227：送り先のホストを名前で絞る操作
       {
         op: "web.send",
         service: "web",
