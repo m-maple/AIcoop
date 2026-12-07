@@ -234,6 +234,66 @@ describe("5.4.3 の1：CLAUDE.md の組み立て", () => {
   });
 });
 
+describe("5.4.3 の2：ブラウザと web.send（5.19、D-209〜D-212）", () => {
+  const sender = effectivePermissions({
+    allow: [
+      { op: "web.read" },
+      { op: "web.send", mode: "hold", params: { host: ["forms.example.com"] } },
+    ],
+    ceiling: [{ op: "web.read" }, { op: "web.send" }],
+    now: NOW,
+  });
+
+  it("D-211：web.send は送り先のホストつきで、承認が要る操作に出る", () => {
+    const text = buildToolsAndRules({ catalog, effective: sender, tools: [] });
+    const hold = sectionOf(text, "### 承認が要る操作");
+    expect(hold).toContain("`web.send`：Web のフォームを送る");
+    expect(hold).toContain("`host`（送り先のホスト）が `forms.example.com`");
+    expect(text).toContain("`host_not_limited`");
+  });
+
+  it("D-209：ブラウザがある実行では、MCP サーバー browser と、通信が資格プロキシを通ることを書く", () => {
+    const text = buildToolsAndRules({
+      catalog,
+      effective: sender,
+      tools: [],
+      workDir: "/work",
+      browser: { available: true, outputDir: "/work/browser/t_01" },
+    });
+    const section = sectionOf(text, "## ブラウザ");
+    expect(section).toContain("`mcp__browser__browser_navigate`");
+    expect(section).toContain("資格プロキシ");
+    expect(section).toContain("`web.read`");
+    expect(section).toContain("`web.send`");
+    expect(section).toContain("`/work/browser/t_01/`");
+    expect(section).toContain("回り道");
+    expect(section).toContain("パスワード");
+    expect(text).toContain("MCP サーバー `aicoop` と、ブラウザの `browser`");
+  });
+
+  it("D-213：ブラウザを用意できない実行では、使えないことと理由を書き、道具の名前は出さない", () => {
+    const text = buildToolsAndRules({
+      catalog,
+      effective: sender,
+      tools: [],
+      browser: { available: false, reason: "この PC に Chromium が見つからない" },
+    });
+    const section = sectionOf(text, "## ブラウザ");
+    expect(section).toContain("この PC に Chromium が見つからない");
+    expect(section).toContain("使えません");
+    expect(text).not.toContain("mcp__browser__");
+    expect(text).toContain(
+      "道具は MCP サーバー `aicoop` から出ています。ほかの MCP サーバーは使えません。",
+    );
+  });
+
+  it("D-209：ブラウザのない役職には、ブラウザの節を出さない", () => {
+    const text = buildToolsAndRules({ catalog, effective: sender, tools: [] });
+    expect(text).not.toContain("## ブラウザ");
+    expect(text).not.toContain("mcp__browser__");
+  });
+});
+
 describe("5.4.3 の2：使える道具とルール", () => {
   const salesMailer = effectivePermissions({
     allow: [

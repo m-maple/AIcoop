@@ -423,6 +423,11 @@ export interface OrgOperationView {
   /** パスのパラメーター（`params` に glob を書ける名前） */
   readonly path_params: readonly string[];
   readonly tags: readonly OrgOperationTag[];
+  /**
+   * 送り先のホストを名前で絞る操作（`web.send`。5.2.3 の7、D-211）。`params.host`（`example.com`・
+   * `*.example.com` の形）が要る。そうでない操作には書かない
+   */
+  readonly host_limited?: true;
 }
 
 export interface OrgCatalogView {

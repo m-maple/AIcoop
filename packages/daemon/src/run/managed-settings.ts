@@ -15,6 +15,7 @@
  * 箱の `/etc/claude-code/managed-settings.json` に読み取り専用でマウントする。
  */
 import { GATEWAY_HOST } from "@aicoop/box-gondolin";
+import { BROWSER_SERVER_NAME } from "@aicoop/shared";
 
 /** 箱の中から見た道具ゲートの URL（5.3.1 の2） */
 export const GATEWAY_MCP_URL = `http://${GATEWAY_HOST}/mcp`;
@@ -22,10 +23,17 @@ export const GATEWAY_MCP_URL = `http://${GATEWAY_HOST}/mcp`;
 /** MCP サーバーの名前（5.3.2：道具は `mcp__aicoop__<道具名>` で見える） */
 export const GATEWAY_SERVER_NAME = "aicoop";
 
-export function managedSettings(): Record<string, unknown> {
+/**
+ * `browserCommand`：ブラウザ（5.19、D-209）を使う実行だけ、その stdio の MCP サーバーのコマンドと引数ちょうどを
+ * 許可に足す（`serverCommand` は引数まで完全に一致したものだけを許す）
+ */
+export function managedSettings(browserCommand?: readonly string[]): Record<string, unknown> {
   return {
     strictKnownMarketplaces: [],
-    allowedMcpServers: [{ serverUrl: `http://${GATEWAY_HOST}/*` }],
+    allowedMcpServers: [
+      { serverUrl: `http://${GATEWAY_HOST}/*` },
+      ...browserAllowEntry(browserCommand),
+    ],
     allowManagedMcpServersOnly: true,
     enableAllProjectMcpServers: false,
     disableAllHooks: true,
@@ -43,7 +51,10 @@ export function managedSettings(): Record<string, unknown> {
  * `Authorization` ヘッダーで渡す（Claude Code の MCP の設定の `headers`）。
  * トークンは `${VAR}` の展開を使わずに書く（展開できない値を空にされないように）。
  */
-export function mcpConfig(gatewayToken: string): Record<string, unknown> {
+export function mcpConfig(
+  gatewayToken: string,
+  browser?: Record<string, unknown>,
+): Record<string, unknown> {
   if (!/^[A-Za-z0-9_-]+$/.test(gatewayToken)) {
     throw new TypeError("道具ゲートのトークンの形が不正です");
   }
@@ -54,6 +65,20 @@ export function mcpConfig(gatewayToken: string): Record<string, unknown> {
         url: GATEWAY_MCP_URL,
         headers: { Authorization: `Bearer ${gatewayToken}` },
       },
+      // 5.3.1 の5（D-209）：役職の tools に browser がある実行だけ
+      ...(browser === undefined ? {} : { [BROWSER_SERVER_NAME]: browser }),
     },
   };
+}
+
+/** 許可の `serverCommand`（D-209 の2）。コマンドと引数を1つずつ確かめる（空・改行・NUL は入れない） */
+export function browserAllowEntry(
+  command: readonly string[] | undefined,
+): { serverCommand: string[] }[] {
+  if (command === undefined) return [];
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: 改行と NUL を拒否するため
+  if (command.length < 2 || command.some((c) => c === "" || /[\r\n\u0000]/.test(c))) {
+    throw new TypeError("ブラウザの MCP サーバーのコマンドが不正です");
+  }
+  return [{ serverCommand: [...command] }];
 }

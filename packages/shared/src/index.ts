@@ -90,6 +90,7 @@ export {
   evaluateRequest,
   type GrantInput,
   type GrantStatus,
+  isHostNameBound,
   isRepoOwnerBound,
   type Mode,
   modeSchema,
@@ -99,6 +100,8 @@ export {
   type RuleDecision,
 } from "./permission.ts";
 export {
+  BROWSER_SERVER_NAME,
+  type BrowserPromptInfo,
   buildCeoToolsAndRules,
   buildChatPrompt,
   buildClaudeMd,
@@ -132,8 +135,10 @@ export {
   type CompiledOperation,
   type CompiledService,
   createServiceCatalog,
+  HOST_PARAM,
   type HttpMethod,
   httpMethodSchema,
+  isNamedHostGlob,
   type OperationDefinition,
   type OperationTag,
   operationTagSchema,

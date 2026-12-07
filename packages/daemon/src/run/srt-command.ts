@@ -16,6 +16,7 @@
 
 import { ceoExecEnv } from "./ceo-command.ts";
 import { type ClaudeCommandInput, claudeArgv } from "./claude-command.ts";
+import { browserAllowEntry } from "./managed-settings.ts";
 import { GUEST_PATHS } from "./mounts.ts";
 
 export interface SrtCommandInput extends ClaudeCommandInput {
@@ -41,13 +42,20 @@ export function srtClaudeArgv(input: SrtCommandInput): string[] {
  * `settings.json`（`--settings`）。vm の箱の管理設定（managed-settings.ts）と同じことを、
  * MCP サーバーの宛先だけ `127.0.0.1:<その実行のポート>` にして書く
  */
-export function srtClaudeSettings(gatewayPort: number): Record<string, unknown> {
+export function srtClaudeSettings(
+  gatewayPort: number,
+  browserCommand?: readonly string[],
+): Record<string, unknown> {
   if (!Number.isInteger(gatewayPort) || gatewayPort < 1 || gatewayPort > 65535) {
     throw new RangeError("道具ゲートのポートが不正です");
   }
   return {
     strictKnownMarketplaces: [],
-    allowedMcpServers: [{ serverUrl: `http://127.0.0.1:${gatewayPort}/*` }],
+    allowedMcpServers: [
+      { serverUrl: `http://127.0.0.1:${gatewayPort}/*` },
+      // D-209：ブラウザを使う実行だけ、そのコマンドと引数ちょうど
+      ...browserAllowEntry(browserCommand),
+    ],
     allowManagedMcpServersOnly: true,
     enableAllProjectMcpServers: false,
     disableAllHooks: true,

@@ -50,6 +50,9 @@ function expectWarning(result: ConfigResult, code: string): ConfigIssue[] {
   return found;
 }
 
+/** 役職の allow の1項目（テストで書く形） */
+type PermissionItemLike = NonNullable<RoleInput["allow"]>[number];
+
 function without<T>(record: Record<string, T>, ...keys: string[]): Record<string, T> {
   return Object.fromEntries(Object.entries(record).filter(([k]) => !keys.includes(k)));
 }
@@ -225,7 +228,7 @@ describe("6.10 設定の検証", () => {
       const [issue] = expectError(check({ roles }), "E-001");
       expect(issue?.path).toBe("roles.researcher.allow.0.op");
       expect(issue?.message).toContain(
-        "サービス web に操作「write」はありません（ある操作：web.read）",
+        "サービス web に操作「write」はありません（ある操作：web.read、web.send）",
       );
     });
 
@@ -249,7 +252,7 @@ describe("6.10 設定の検証", () => {
         sales: {
           name: "営業部",
           box: "vm",
-          ceiling: [{ op: "web.read", params: { host: ["example.com"] } }],
+          ceiling: [{ op: "web.read", params: { repo: ["myorg/app"] } }],
         },
       } as Record<string, GroupInput>;
       expectError(check({ groups }), "E-001");
@@ -763,6 +766,109 @@ describe("6.10 設定の検証", () => {
       >;
       const [issue] = expectError(check({ groups }), "E-012");
       expect(issue?.path).toBe("groups.executives.box");
+    });
+  });
+
+  describe("E-013：web.send とホストのパラメーター（5.2.3 の3・7、D-211）", () => {
+    const sendGroups = (ceiling: GroupInput["ceiling"] = [{ op: "web.send" }]) =>
+      ({
+        ...baseGroups,
+        sales: { ...baseGroups.sales, ceiling: [{ op: "web.read" }, ...(ceiling ?? [])] },
+      }) as Record<string, GroupInput>;
+    const sendRoles = (item: PermissionItemLike) =>
+      ({
+        ...baseRoles,
+        researcher: { name: "調査担当", allow: [{ op: "web.read" }, item] },
+      }) as Record<string, RoleInput>;
+
+    it("役職の web.send にホストを名前で書けば通る（example.com・*.example.com）", () => {
+      const roles = sendRoles({
+        op: "web.send",
+        mode: "hold",
+        params: { host: ["forms.example.com", "*.example.org"] },
+      });
+      expect(check({ groups: sendGroups(), roles }).ok).toBe(true);
+    });
+
+    it("役職の web.send に params.host がなければ E-013", () => {
+      const [issue] = expectError(
+        check({ groups: sendGroups(), roles: sendRoles({ op: "web.send" }) }),
+        "E-013",
+      );
+      expect(issue?.path).toBe("roles.researcher.allow.1.params.host");
+      expect(issue?.message).toContain("host");
+    });
+
+    it("web.send のホストに *・*.com・途中の *・ポート・大文字は書けない（E-013）", () => {
+      for (const host of ["*", "*.com", "forms.*.com", "example.com:8443", "Example.com", ""]) {
+        const roles = sendRoles({ op: "web.send", params: { host: [host] } });
+        const [issue] = expectError(check({ groups: sendGroups(), roles }), "E-013");
+        expect(issue?.path, host).toBe("roles.researcher.allow.1.params.host.0");
+      }
+    });
+
+    it("部署の ceiling の web.send はホストを書かなくてよい。書くなら名前で絞った形だけ", () => {
+      const roles = sendRoles({ op: "web.send", params: { host: ["forms.example.com"] } });
+      expect(check({ groups: sendGroups([{ op: "web.send" }]), roles }).ok).toBe(true);
+      expect(
+        check({
+          groups: sendGroups([{ op: "web.send", params: { host: ["*.example.com"] } }]),
+          roles,
+        }).ok,
+      ).toBe(true);
+      const [issue] = expectError(
+        check({ groups: sendGroups([{ op: "web.send", params: { host: ["*"] } }]), roles }),
+        "E-013",
+      );
+      expect(issue?.path).toBe("groups.sales.ceiling.1.params.host.0");
+    });
+
+    it("host はどの操作の許可にも書ける（E-001 にならない）。ホスト名として読めない値は E-013", () => {
+      const roles = {
+        ...baseRoles,
+        researcher: { name: "調査担当", allow: [{ op: "web.read", params: { host: ["*"] } }] },
+      } as Record<string, RoleInput>;
+      expectClean(check({ roles }));
+      const bad = {
+        ...baseRoles,
+        researcher: {
+          name: "調査担当",
+          allow: [{ op: "web.read", params: { host: ["https://x.example.com/"] } }],
+        },
+      } as Record<string, RoleInput>;
+      const [issue] = expectError(check({ roles: bad }), "E-013");
+      expect(issue?.path).toBe("roles.researcher.allow.0.params.host.0");
+    });
+
+    it("オーナーのサービス定義で、パスのパラメーターに host を使うと E-013", () => {
+      const result = check({
+        ownerServices: {
+          "services/x.yaml": {
+            id: "x",
+            hosts: ["x.example.com"],
+            params: { host: 1 },
+            operations: { read: { match: [{ method: "GET", path: "/{host}" }] } },
+          },
+        },
+      });
+      expectError(result, "E-013");
+    });
+  });
+
+  describe("E-013：役職の tools の browser（5.19、D-209）", () => {
+    it("ふつうの役職は tools に browser を書ける", () => {
+      const roles = {
+        ...baseRoles,
+        researcher: { name: "調査担当", allow: [{ op: "web.read" }], tools: ["browser"] },
+      };
+      expectClean(check({ roles }));
+    });
+
+    it("役職 ceo（箱のない CEO）の tools に browser は書けない", () => {
+      const parts = withCeo();
+      const roles = { ...parts.roles, ceo: { name: "CEO", model: "opus", tools: ["browser"] } };
+      const [issue] = expectError(check({ ...parts, roles }), "E-013");
+      expect(issue?.path).toBe("roles.ceo.tools.0");
     });
   });
 

@@ -62,6 +62,7 @@ export {
   templateVariablesFor,
 } from "./template.ts";
 export {
+  BROWSER_TOOL,
   type ConfigInput,
   type ConfigResult,
   type ServiceSource,

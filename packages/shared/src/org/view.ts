@@ -130,6 +130,8 @@ export function orgCatalog(config: CompanyConfig, skills: readonly string[]): Or
         ),
       ],
       tags: [...o.tags] as OrgOperationTag[],
+      // D-211・D-214：送り先のホストを名前で絞る操作（web.send）
+      ...(o.hostLimited ? { host_limited: true as const } : {}),
     })),
   );
   return {

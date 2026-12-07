@@ -9,6 +9,7 @@
 import type { BoxDriver, BoxKind, CompanyConfig, TaskStatus } from "@aicoop/shared";
 import type { Logger } from "pino";
 import type { BackgroundService } from "../backgrounds/service.ts";
+import type { HostBrowserResult } from "../browser/host.ts";
 import type { ClaudeLoginHost } from "../claude/login.ts";
 import type { StateDb } from "../db/open.ts";
 import type { Task } from "../db/tasks.ts";
@@ -78,6 +79,11 @@ export interface RunEnvironment {
    * その会話に「頼みました」を出す
    */
   readonly onTaskAssigned?: (sourceTaskId: string, task: Task) => void;
+  /**
+   * srt の箱のブラウザが使うホストのもの（5.1.8 の7、D-213 の2）。なければ実行のたびに探す
+   * （`locateHostBrowser`）。テストで差し替える
+   */
+  readonly browserHost?: () => HostBrowserResult;
 }
 
 /** 会話のターンの実行の出来事（5.17 の3・4、D-92・D-93） */
