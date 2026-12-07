@@ -6,9 +6,13 @@
  * シェルを通さずに動かす。
  * - インストールのスクリプト（preinstall・postinstall など）は動かさない（`--ignore-scripts` と環境変数の両方）
  * - オーナーの HOME・`.npmrc`・資格の環境変数は使わない（一時の HOME と、空の設定ファイル・キャッシュ）
+ * - git・URL・ファイルの依存は取らない（`allow-git` などを `none`、npm の git のコマンドを動かないものに）。
+ *   それでも git が動いたときのために、ssh を使わず（`GIT_SSH_COMMAND=false`）、https だけ、ホストの git の設定・
+ *   SSH エージェントを渡さない（D-216 の2）
  * - 3分で止める
- * - 入れたら、bin のファイルが決まること・フォルダの中身が決まり（tree.ts）に合うことを確かめてから、
- *   ハッシュの名前のフォルダに移す。どこかで失敗したら、一時フォルダを消して何も残さない
+ * - 入れたら、隠しロックファイルの依存がどれもレジストリから取ったものであること、bin のファイルが決まること、
+ *   フォルダの中身が決まり（tree.ts）に合うことを確かめてから、ハッシュの名前のフォルダに移す。
+ *   どこかで失敗したら、一時フォルダを消して何も残さない
  */
 import { randomBytes } from "node:crypto";
 import {
@@ -24,11 +28,19 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, normalize, relative, sep } from "node:path";
 import { NPM_BIN_PATTERN, NPM_SPEC_PATTERN } from "@aicoop/shared";
 import { type CommandRunner, runCommand } from "./command.ts";
-import { extensionDir, type InstalledMeta, limitsFor, saveInstalled } from "./store.ts";
+import {
+  extensionDir,
+  type InstalledExtension,
+  type InstalledMeta,
+  limitsFor,
+  saveInstalled,
+} from "./store.ts";
 import { ExtensionTreeError, hashExtensionTree } from "./tree.ts";
 
 /** npm install を待つ長さ（D-220 の3） */
 export const NPM_INSTALL_TIMEOUT_MS = 180_000;
+/** 依存を取ってよいレジストリ（D-216 の2） */
+export const NPM_REGISTRY = "https://registry.npmjs.org/";
 
 /** 入れられなかった（文は承認アプリに出す。資格は入らない） */
 export class NpmInstallError extends Error {
@@ -54,7 +66,7 @@ export interface InstallNpmOptions {
   readonly npmCommand?: string;
 }
 
-export async function installNpmServer(opts: InstallNpmOptions): Promise<InstalledMeta> {
+export async function installNpmServer(opts: InstallNpmOptions): Promise<InstalledExtension> {
   if (!NPM_SPEC_PATTERN.test(opts.spec)) {
     throw new NpmInstallError("npm の書き方が不正です（<パッケージ>@<決まった版>）");
   }
@@ -68,6 +80,8 @@ export async function installNpmServer(opts: InstallNpmOptions): Promise<Install
     mkdirSync(npmHome, { mode: 0o700 });
     const emptyRc = join(npmHome, "npmrc");
     writeFileSync(emptyRc, "");
+    const emptyGitConfig = join(npmHome, "gitconfig");
+    writeFileSync(emptyGitConfig, "");
     writeFileSync(
       join(staging, "package.json"),
       `${JSON.stringify({ name: `aicoop-mcp-${opts.id}`, private: true }, null, 2)}\n`,
@@ -95,6 +109,20 @@ export async function installNpmServer(opts: InstallNpmOptions): Promise<Install
           npm_config_cache: join(npmHome, "cache"),
           npm_config_ignore_scripts: "true",
           npm_config_update_notifier: "false",
+          npm_config_registry: NPM_REGISTRY,
+          // git・URL・ファイルの依存を取らない（新しい npm の設定。古い npm は知らない設定を無視するので、下も重ねる）
+          npm_config_allow_git: "none",
+          npm_config_allow_remote: "none",
+          npm_config_allow_file: "none",
+          npm_config_allow_directory: "none",
+          // npm が git の依存を取ろうとしても、動くのは何もしないで失敗するコマンド
+          npm_config_git: "false",
+          // それでも git が動いたとき：ssh を使わない（オーナーの鍵で取らせない）、https だけ、ホストの設定を読まない
+          GIT_SSH_COMMAND: "false",
+          GIT_ALLOW_PROTOCOL: "https",
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_CONFIG_GLOBAL: emptyGitConfig,
+          GIT_TERMINAL_PROMPT: "0",
         },
         timeoutMs: NPM_INSTALL_TIMEOUT_MS,
       },
@@ -109,12 +137,13 @@ export async function installNpmServer(opts: InstallNpmOptions): Promise<Install
           : `npm install が失敗しました（終了コード ${result.code}）。${lastLine(result.stderr)}`,
       );
     }
+    assertRegistryOnly(staging);
     const bins = npmBins(staging, opts.spec);
     resolveNpmBin(staging, opts.spec, opts.bin);
     const source = { kind: "mcp", npm: opts.spec } as const;
-    let tree: ReturnType<typeof hashExtensionTree>;
+    let tree: Awaited<ReturnType<typeof hashExtensionTree>>;
     try {
-      tree = hashExtensionTree(staging, source, limitsFor("mcp"));
+      tree = await hashExtensionTree(staging, source, limitsFor("mcp"));
     } catch (error) {
       if (error instanceof ExtensionTreeError) throw new NpmInstallError(error.message);
       throw error;
@@ -128,12 +157,60 @@ export async function installNpmServer(opts: InstallNpmOptions): Promise<Install
       bins,
     };
     saveInstalled(opts.home, "mcp", opts.id, staging, meta);
-    return meta;
+    return { ...meta, fingerprint: tree.fingerprint };
   } finally {
     rmSync(staging, { recursive: true, force: true });
     rmSync(npmHome, { recursive: true, force: true });
     removeIfEmpty(idDir);
   }
+}
+
+/**
+ * D-216 の2：入れたあと、隠しロックファイル（`node_modules/.package-lock.json`）の依存が、どれもレジストリから
+ * https で取ったもの（`resolved` が NPM_REGISTRY で始まり、`integrity` がある）か、その中に同梱されたもの（`inBundle`）
+ * であることを確かめる。git・URL・ファイル・リンクの依存があれば入れない。ロックファイルが読めなければ入れない
+ */
+function assertRegistryOnly(dir: string): void {
+  let packages: unknown;
+  try {
+    const path = join(dir, "node_modules", ".package-lock.json");
+    if (!lstatSync(path).isFile()) throw new Error("not a file");
+    packages = (JSON.parse(readFileSync(path, "utf8")) as { packages?: unknown }).packages;
+  } catch {
+    throw new NpmInstallError(
+      "npm の隠しロックファイル（node_modules/.package-lock.json）を読めないので、依存の取り元を確かめられません",
+    );
+  }
+  if (typeof packages !== "object" || packages === null || Array.isArray(packages)) {
+    throw new NpmInstallError("npm の隠しロックファイルに、依存の一覧がありません");
+  }
+  for (const [key, value] of Object.entries(packages)) {
+    if (!key.startsWith("node_modules/")) {
+      if (key === "") continue;
+      throw new NpmInstallError(`node_modules の外の依存（${shortName(key)}）があるので入れません`);
+    }
+    const entry = (typeof value === "object" && value !== null ? value : {}) as Record<
+      string,
+      unknown
+    >;
+    if (entry.inBundle === true && entry.link !== true && entry.resolved === undefined) continue;
+    const fromRegistry =
+      entry.link !== true &&
+      typeof entry.resolved === "string" &&
+      entry.resolved.startsWith(NPM_REGISTRY) &&
+      typeof entry.integrity === "string" &&
+      entry.integrity !== "";
+    if (!fromRegistry) {
+      throw new NpmInstallError(
+        `レジストリ（${NPM_REGISTRY}）から取っていない依存（${shortName(key.slice("node_modules/".length))}）があるので入れません（git・URL・ファイルの依存は使えません。D-216 の2）`,
+      );
+    }
+  }
+}
+
+function shortName(text: string): string {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: 制御文字を消すため
+  return text.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 120);
 }
 
 /** 何も入らなかった ID のフォルダを残さない */

@@ -27,12 +27,12 @@ export function extensionsRoutes(options: ExtensionsRoutesOptions): Hono {
   app.use("/extensions", requireLocalSession);
   app.use("/extensions/*", requireLocalSession);
 
-  app.get("/extensions", (c) => c.json(extensions.view()));
+  app.get("/extensions", async (c) => c.json(await extensions.view()));
   app.post("/extensions/install", async (c) =>
     c.json(await extensions.install(await jsonBody(c), actorOf(c))),
   );
   app.post("/extensions/changes", async (c) =>
-    c.json(extensions.createChange(await jsonBody(c)), 201),
+    c.json(await extensions.createChange(await jsonBody(c)), 201),
   );
 
   return withErrors(app, options.logger);

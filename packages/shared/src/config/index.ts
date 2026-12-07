@@ -59,6 +59,7 @@ export {
   parseConfigFile,
   REQUIRED_CONFIG_FILES,
   RESERVED_MCP_ENV,
+  RESERVED_MCP_ENV_PREFIXES,
   type RemoteMcpServerConfig,
   type RoleConfig,
   type TriggerConfig,

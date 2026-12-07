@@ -4,8 +4,8 @@
  * - 設定の `sha256` のフォルダを、設定の取ってくる元と合わせてハッシュし直し、同じときだけ動かす（D-215 の6）
  * - 箱（`purpose: "mcp_server"`）：読めるのは入れたフォルダ（読み取り専用）と、その実行のサーバーのホーム
  *   （`runtime/<run_id>/mcp/<ID>/`。書ける）だけ。道具ゲート（`gatewayPort: null`）と Anthropic（素通しなし）には届かない
- * - 通信：`onRequest(via, hosts)` が作る資格プロキシ（呼んだ社員の有効な許可で判定し、`services` の hosts だけに
- *   届く）
+ * - 通信：`onRequest(via, allowHost)` が作る資格プロキシ（呼んだ社員の有効な許可で判定し、`services` の hosts だけに
+ *   届く。web の `*` は、ほかのサービスの hosts に名前で書いたホストを含まない。6.7）
  * - 資格：`env` の `{ secret_of }` は、その実行で用意した資格（`secrets`。サービスの ID → BoxSecret）を、書いた名前で
  *   渡す（ドライバーが仮の札にする）。用意されなかったものは渡さない
  * - 動かすのは `node <bin のファイル> <args>`（この daemon の node）
@@ -39,8 +39,8 @@ export interface StdioStarterDeps {
   readonly services: readonly ServiceDefinition[];
   /** その実行で用意した資格（サービスの ID → BoxSecret） */
   readonly secrets: ReadonlyMap<string, BoxSecret>;
-  /** 箱の通信の判定（`via` は監査ログの出どころ、`hosts` は届いてよいホスト） */
-  onRequest(via: string, hosts: ReadonlySet<string> | "any"): NetworkPolicy["onRequest"];
+  /** 箱の通信の判定（`via` は監査ログの出どころ、`allowHost` は届いてよいホストか。小文字のホストで呼ぶ） */
+  onRequest(via: string, allowHost: (host: string) => boolean): NetworkPolicy["onRequest"];
   readonly logger: Logger;
   /** 伏せ字（サーバーの標準エラーをログに書くとき） */
   readonly redact?: (text: string) => string;
@@ -64,6 +64,27 @@ export function preparedByService(
   return out;
 }
 
+/**
+ * D-217 の2：サーバーの箱が届いてよいホスト。`services` に書いたサービスの hosts だけ。
+ * web の `*` は、ほかのサービスの hosts に名前で書いたホストを含まない（6.7。そのサービスも書けば届く）
+ */
+export function serverHostRule(
+  definitions: readonly ServiceDefinition[],
+  serviceIds: readonly string[],
+): (host: string) => boolean {
+  const lower = (hosts: readonly string[]) =>
+    hosts.filter((h) => h !== "*").map((h) => h.toLowerCase());
+  const named = new Set(definitions.flatMap((s) => lower(s.hosts)));
+  const byId = new Map(definitions.map((s) => [s.id, s]));
+  const listed = serviceIds.flatMap((id) => byId.get(id)?.hosts ?? []);
+  const allowed = new Set(lower(listed));
+  const wildcard = listed.includes("*");
+  return (host) => {
+    const h = host.toLowerCase();
+    return allowed.has(h) || (wildcard && !named.has(h));
+  };
+}
+
 export function createStdioStarter(deps: StdioStarterDeps): StdioServerStarter {
   const { logger } = deps;
   return {
@@ -75,7 +96,7 @@ export function createStdioStarter(deps: StdioStarterDeps): StdioServerStarter {
         );
         return null;
       }
-      const verified = verifyExtension(
+      const verified = await verifyExtension(
         deps.home,
         "mcp",
         serverId,
@@ -107,12 +128,7 @@ export function createStdioStarter(deps: StdioStarterDeps): StdioServerStarter {
       const serverHome = join(deps.paths.runDir(deps.runId), "mcp", serverId);
       mkdirSync(serverHome, { recursive: true, mode: 0o700 });
 
-      // D-217 の2：services の hosts だけ（web の * を含めば、どこでも。判定は社員の許可）
-      const byId = new Map(deps.services.map((s) => [s.id, s]));
-      const hostList = server.services.flatMap((id) => byId.get(id)?.hosts ?? []);
-      const hosts: ReadonlySet<string> | "any" = hostList.includes("*")
-        ? "any"
-        : new Set(hostList.map((h) => h.toLowerCase()));
+      const allowHost = serverHostRule(deps.services, server.services);
 
       // D-217 の3：資格の仮の札を、書いた名前で
       const env: Record<string, string> = { HOME: serverHome };
@@ -150,7 +166,7 @@ export function createStdioStarter(deps: StdioStarterDeps): StdioServerStarter {
           network: {
             passthroughHosts: [],
             gatewayPort: null,
-            onRequest: deps.onRequest(`mcp:${serverId}`, hosts),
+            onRequest: deps.onRequest(`mcp:${serverId}`, allowHost),
           },
         });
       } catch (error) {

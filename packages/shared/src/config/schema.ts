@@ -412,38 +412,53 @@ export const NPM_SPEC_PATTERN =
 export const NPM_BIN_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 /** 中身のハッシュ（D-215 の3）：64桁の16進の小文字 */
 export const EXTENSION_SHA256_PATTERN = /^[0-9a-f]{64}$/;
-/** 手元の MCP サーバーの環境変数の名前 */
-const MCP_ENV_NAME = /^[A-Z_][A-Z0-9_]{0,63}$/;
+/** 手元の MCP サーバーの環境変数の名前（英大文字で始まる） */
+const MCP_ENV_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
 /**
- * 手元の MCP サーバーの箱が使う名前（D-217 の5）。書けない。プロキシ・CA は箱のドライバーが入れ、
- * PATH・HOME・TMPDIR はサーバーの箱の場所を決める
+ * D-217 の5：手元の MCP サーバーの `env` に書けない名前。箱・Node.js・npm・git・動的リンカー・TLS の動きを変えうるもの。
+ * 書けるのは、英大文字で始まり英大文字・数字・`_` が続き、ここに当たらないものだけ
  */
 export const RESERVED_MCP_ENV: readonly string[] = [
   "PATH",
   "HOME",
   "TMPDIR",
+  "TMP",
+  "TEMP",
   "LANG",
-  "NODE_OPTIONS",
-  "NODE_PATH",
-  "NODE_EXTRA_CA_CERTS",
-  "SSL_CERT_FILE",
-  "SSL_CERT_DIR",
+  "LANGUAGE",
+  "SHELL",
+  "ENV",
+  "BASH_ENV",
+  "IFS",
+  "PWD",
+  "OLDPWD",
+  "USER",
+  "LOGNAME",
   "CURL_CA_BUNDLE",
   "REQUESTS_CA_BUNDLE",
-  "GIT_SSL_CAINFO",
   "HTTP_PROXY",
   "HTTPS_PROXY",
   "ALL_PROXY",
   "NO_PROXY",
-  "CLAUDE_CODE_TMPDIR",
-  "LD_PRELOAD",
-  "LD_LIBRARY_PATH",
+];
+/** D-217 の5：書けない名前の始まり */
+export const RESERVED_MCP_ENV_PREFIXES: readonly string[] = [
+  "LD_",
+  "DYLD_",
+  "NODE_",
+  "NPM_",
+  "GIT_",
+  "SSH_",
+  "OPENSSL_",
+  "SSL_",
+  "XDG_",
+  "LC_",
+  "AICOOP_",
+  "CLAUDE_",
+  "SRT_",
 ];
 const isReservedMcpEnv = (name: string) =>
-  RESERVED_MCP_ENV.includes(name) ||
-  name.startsWith("AICOOP_") ||
-  name.startsWith("GIT_CONFIG_") ||
-  name.startsWith("DYLD_");
+  RESERVED_MCP_ENV.includes(name) || RESERVED_MCP_ENV_PREFIXES.some((p) => name.startsWith(p));
 // biome-ignore lint/suspicious/noControlCharactersInRegex: 改行・制御文字を拒否するため
 const CONTROL = /[\u0000-\u001f\u007f]/;
 
@@ -493,9 +508,10 @@ const mcpServerInputSchema = z
       .record(
         z
           .string()
-          .regex(MCP_ENV_NAME, "環境変数の名前は英大文字・数字・_ で書いてください")
+          .regex(MCP_ENV_NAME, "環境変数の名前は英大文字で始め、英大文字・数字・_ で書いてください")
           .refine((name) => !isReservedMcpEnv(name), {
-            error: (issue) => `環境変数 ${String(issue.input)} は箱が使うので書けません（D-217）`,
+            error: (issue) =>
+              `環境変数 ${String(issue.input)} は、箱・Node.js・npm・git などの動きを変えうるので書けません（D-217 の5）`,
           }),
         mcpEnvValueSchema,
       )

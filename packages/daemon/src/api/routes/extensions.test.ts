@@ -19,7 +19,7 @@ const ORIGIN = `http://localhost:${PORT}`;
 function setup() {
   const calls: string[] = [];
   const extensions: ExtensionsService = {
-    view: () => {
+    view: async () => {
       calls.push("view");
       return { mcp: [], plugins: [], services: [], installing: null };
     },
@@ -27,7 +27,7 @@ function setup() {
       calls.push(`install:${by}`);
       throw new Error("呼ばれないはず");
     },
-    createChange: () => {
+    createChange: async () => {
       calls.push("change");
       throw new Error("呼ばれないはず");
     },

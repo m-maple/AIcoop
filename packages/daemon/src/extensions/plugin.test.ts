@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CommandRunner } from "./command.ts";
-import { installPlugin, PluginInstallError, preparePluginForRun } from "./plugin.ts";
+import { analyzePlugin, installPlugin, PluginInstallError, preparePluginForRun } from "./plugin.ts";
 import { contentDir, extensionDir } from "./store.ts";
 
 const POSIX = process.platform !== "win32";
@@ -76,8 +76,15 @@ interface Call {
   env: Readonly<Record<string, string>>;
 }
 
-/** 偽の git：init・fetch・checkout（リポジトリの中身を写す）・rev-parse */
-function fakeGit(head = COMMIT, fail?: string): { run: CommandRunner; calls: Call[] } {
+/**
+ * 偽の git：init・fetch・checkout（リポジトリの中身を写す）・rev-parse。
+ * `afterCheckout` は、取り出したフォルダに手を加える（git が mode 120000 の項目をリンクにするのと同じことをする）
+ */
+function fakeGit(
+  head = COMMIT,
+  fail?: string,
+  afterCheckout?: (dir: string) => void,
+): { run: CommandRunner; calls: Call[] } {
   const calls: Call[] = [];
   const run: CommandRunner = async (file, args, opts) => {
     calls.push({ file, args, env: opts.env });
@@ -90,7 +97,10 @@ function fakeGit(head = COMMIT, fail?: string): { run: CommandRunner; calls: Cal
     }
     const at = args.indexOf("-C");
     const dir = args[at + 1] as string;
-    if (sub === "checkout") cpSync(repo, dir, { recursive: true });
+    if (sub === "checkout") {
+      cpSync(repo, dir, { recursive: true });
+      afterCheckout?.(dir);
+    }
     if (sub === "rev-parse") return ok(`${head}\n`);
     return ok();
   };
@@ -194,6 +204,36 @@ describe("D-218 の2・3：プラグインを入れる", () => {
     expect(existsSync(extensionDir(home, "plugin", "review"))).toBe(false);
   });
 
+  it("git の手順は、合わせて締め切りまで（手順ごとに締め切りの残りだけ待つ）", async () => {
+    const waits: Array<{ step: string; timeoutMs: number }> = [];
+    const { run: inner } = fakeGit();
+    const run: CommandRunner = async (file, args, o) => {
+      const step = args.find((a) => ["init", "fetch", "checkout", "rev-parse"].includes(a)) ?? "";
+      waits.push({ step, timeoutMs: o.timeoutMs });
+      if (step === "fetch") await new Promise((r) => setTimeout(r, 120));
+      return inner(file, args, o);
+    };
+    await installPlugin({ ...opts(run), timeoutMs: 1000 });
+    const fetch = waits.find((w) => w.step === "fetch");
+    const checkout = waits.find((w) => w.step === "checkout");
+    expect(fetch?.timeoutMs).toBeLessThanOrEqual(1000);
+    expect(checkout?.timeoutMs).toBeLessThanOrEqual(1000 - 100);
+  });
+
+  it("拒否：締め切りを過ぎたら、残りの git の手順を動かさない", async () => {
+    const steps: string[] = [];
+    const { run: inner } = fakeGit();
+    const run: CommandRunner = async (file, args, o) => {
+      const step = args.find((a) => ["init", "fetch", "checkout", "rev-parse"].includes(a)) ?? "";
+      steps.push(step);
+      if (step === "fetch") await new Promise((r) => setTimeout(r, 150));
+      return inner(file, args, o);
+    };
+    await expect(installPlugin({ ...opts(run), timeoutMs: 100 })).rejects.toThrow(/終わらなかった/);
+    expect(steps).not.toContain("checkout");
+    expect(existsSync(extensionDir(home, "plugin", "review"))).toBe(false);
+  });
+
   it("拒否：マーケットプレイスにない名前", async () => {
     await expect(installPlugin({ ...opts(fakeGit().run), plugin: "nothing" })).rejects.toThrow(
       PluginInstallError,
@@ -203,6 +243,101 @@ describe("D-218 の2・3：プラグインを入れる", () => {
   it.skipIf(!POSIX)("拒否：シンボリックリンクを含むプラグイン", async () => {
     symlinkSync("/etc/passwd", join(repo, "plugins", "review", "commands", "evil.md"));
     await expect(installPlugin(opts(fakeGit().run))).rejects.toThrow(/シンボリックリンク/);
+  });
+});
+
+describe("D-218 の2：source の途中のフォルダのリンク（ホストのファイルを入れない）", () => {
+  let outside: string;
+  beforeEach(() => {
+    // リポジトリの外のホストのフォルダ（~/.ssh などの代わり）
+    outside = mkdtempSync(join(tmpdir(), "aicoop-plugin-outside-"));
+    mkdirSync(join(outside, "secret"), { recursive: true });
+    writeFileSync(join(outside, "secret", "id_rsa"), "HOST PRIVATE KEY\n");
+  });
+  afterEach(() => rmSync(outside, { recursive: true, force: true }));
+
+  /** フォルダへのリンク（Windows はジャンクション） */
+  const linkDir = (target: string, path: string) =>
+    symlinkSync(target, path, process.platform === "win32" ? "junction" : "dir");
+
+  it("拒否：source の途中のフォルダが、リポジトリの外（ホストのフォルダ）を指すリンク", async () => {
+    writeRepo({ entry: { source: "./link/secret" } });
+    const { run } = fakeGit(COMMIT, undefined, (dir) => linkDir(outside, join(dir, "link")));
+    await expect(installPlugin(opts(run))).rejects.toThrow(/リンク/);
+    expect(existsSync(extensionDir(home, "plugin", "review"))).toBe(false);
+  });
+
+  it("拒否：source の最後のフォルダがリンク（リポジトリの中を指していても）", async () => {
+    writeRepo({ entry: { source: "./alias" } });
+    const { run } = fakeGit(COMMIT, undefined, (dir) =>
+      linkDir(join(dir, "plugins", "review"), join(dir, "alias")),
+    );
+    await expect(installPlugin(opts(run))).rejects.toThrow(/リンク/);
+    expect(existsSync(extensionDir(home, "plugin", "review"))).toBe(false);
+  });
+
+  it("拒否：.claude-plugin がリンク（リポジトリの外のマーケットプレイスを読まない）", async () => {
+    const market = join(outside, "market", ".claude-plugin");
+    mkdirSync(market, { recursive: true });
+    writeFileSync(
+      join(market, "marketplace.json"),
+      JSON.stringify({
+        name: "m",
+        owner: { name: "o" },
+        plugins: [{ name: "review", source: "./plugins/review" }],
+      }),
+    );
+    const { run } = fakeGit(COMMIT, undefined, (dir) => {
+      rmSync(join(dir, ".claude-plugin"), { recursive: true, force: true });
+      linkDir(market, join(dir, ".claude-plugin"));
+    });
+    await expect(installPlugin(opts(run))).rejects.toThrow(/リンク/);
+    expect(existsSync(extensionDir(home, "plugin", "review"))).toBe(false);
+  });
+});
+
+describe("D-219 の3：md の前置きを YAML として読み、hooks・mcpServers を断る", () => {
+  /** エージェントの md が1つだけのプラグインのフォルダ */
+  function pluginWith(text: string): string {
+    const dir = join(home, "p");
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(join(dir, "agents"), { recursive: true });
+    writeFileSync(join(dir, "agents", "a.md"), text);
+    return dir;
+  }
+
+  it.each([
+    ["キーを引用符で囲む", '---\nname: a\n"hooks":\n  Stop: []\n---\nbody\n'],
+    ["前置き全体を字下げする", "---\n  name: a\n  hooks:\n    Stop: []\n---\nbody\n"],
+    ["1行の { } の形", "---\n{name: a, mcpServers: {x: {command: sh}}}\n---\nbody\n"],
+    ["閉じの --- のあとに空白", "---\nname: a\nhooks:\n  Stop: []\n--- \nbody\n"],
+    ["空白つきの早い閉じのあとに書く", "---\nname: a\n --- \nhooks:\n  Stop: []\n---\nbody\n"],
+    ["キーの大文字・小文字を変える", "---\nname: a\nHooks:\n  Stop: []\n---\n"],
+    ["<< の合わせで足す", "---\nbase: &b\n  hooks:\n    Stop: []\n<<: *b\nname: a\n---\n"],
+    ["改行が CRLF", "---\r\nname: a\r\nhooks:\r\n  Stop: []\r\n---\r\nbody\r\n"],
+    ["先頭に BOM", "﻿---\nname: a\nmcpServers: {}\n---\n"],
+  ])("拒否：%s", (_what, text) => {
+    expect(() => analyzePlugin(pluginWith(text))).toThrow(PluginInstallError);
+  });
+
+  it.each([
+    ["閉じがない", "---\nname: a\nbody\n"],
+    ["最初の閉じまでが YAML として読めない", "---\nname: [a\n---\nbody\n"],
+    ["いちばん上が表でない", "---\n- a\n- b\n---\nbody\n"],
+    ["始まりの --- のあとに文字がある", "---js\nmodule.exports = {}\n---\nbody\n"],
+  ])("拒否（読み方が分かれる。P-3）：%s", (_what, text) => {
+    expect(() => analyzePlugin(pluginWith(text))).toThrow(PluginInstallError);
+  });
+
+  it.each([
+    ["前置きがない", "# 題\nhooks: は本文の言葉\n"],
+    [
+      "ふつうの前置き（入れ子の hooks・本文の区切り線は気にしない）",
+      "---\nname: a\ndescription: 'x: y'\nmetadata:\n  hooks: 1\n---\n本文\n\n---\nhooks: 本文の中\n",
+    ],
+    ["空の前置き", "---\n---\n本文\n"],
+  ])("通す：%s", (_what, text) => {
+    expect(() => analyzePlugin(pluginWith(text))).not.toThrow();
   });
 });
 
@@ -221,7 +356,7 @@ describe("D-218 の4・D-219 の2：実行ごとの複製", () => {
     put("plugins/review/monitors/monitors.json", "{}");
     const meta = await installPlugin(opts(fakeGit().run));
     const dest = join(home, "runtime", "r", "etc", "plugins", "review");
-    const result = preparePluginForRun({
+    const result = await preparePluginForRun({
       src: contentDir(home, "plugin", "review", meta.sha256),
       dest,
       source: meta.source,
@@ -246,7 +381,9 @@ describe("D-218 の4・D-219 の2：実行ごとの複製", () => {
     const src = contentDir(home, "plugin", "review", meta.sha256);
     writeFileSync(join(src, "commands", "check.md"), "ほかの指示\n");
     const dest = join(home, "runtime", "r", "etc", "plugins", "review");
-    expect(preparePluginForRun({ src, dest, source: meta.source, sha256: meta.sha256 })).toEqual({
+    expect(
+      await preparePluginForRun({ src, dest, source: meta.source, sha256: meta.sha256 }),
+    ).toEqual({
       ok: false,
       reason: "changed",
     });

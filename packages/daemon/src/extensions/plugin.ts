@@ -6,10 +6,12 @@
  *    `fetch --depth=1` で取って checkout する。オーナーの git の設定・資格ヘルパー・HOME は使わない（https だけ、
  *    サブモジュール・LFS は取らない、3分まで）。取ったコミットが書いたものと同じことを確かめる
  * 2. `.claude-plugin/marketplace.json` の、その名前の項目の `source` が `./` で始まる同じリポジトリの中の相対パスの
- *    ものだけを扱う。マーケットプレイスがなく、いちばん上の `.claude-plugin/plugin.json` の name が合えば、いちばん上
+ *    ものだけを扱う。マーケットプレイスがなく、いちばん上の `.claude-plugin/plugin.json` の name が合えば、いちばん上。
+ *    `source` の途中のフォルダ・`.claude-plugin` がリンク（ジャンクションを含む）のもの、実のパスがリポジトリの外の
+ *    ものは断る（ホストのファイルを入れない）
  * 3. プラグインのフォルダを、ふつうのファイルとフォルダだけ写す（シンボリックリンクなどがあれば入れない）
  * 4. 決まりを確かめる：plugin.json が JSON のオブジェクトとして読める、依存（dependencies）がない、md の前置きに
- *    hooks・mcpServers がない（D-219 の3）
+ *    hooks・mcpServers がない（D-219 の3。前置きは YAML として読み、読み方が分かれるものも断る）
  * 5. ハッシュ（tree.ts）を取り、ハッシュの名前のフォルダに移す
  *
  * 実行ごとの複製（preparePluginForRun）：承認したフォルダを写し、写したものをもう一度ハッシュして同じときだけ、
@@ -23,19 +25,27 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, posix } from "node:path";
+import { isAbsolute, join, posix, relative, sep } from "node:path";
 import { GIT_COMMIT_PATTERN, PLUGIN_NAME_PATTERN } from "@aicoop/shared";
 import type { DisabledPluginPart, PluginComponentsView } from "@aicoop/shared/api";
+import { parse as parseYaml } from "yaml";
 import { type CommandRunner, runCommand } from "./command.ts";
 import { removeIfEmpty } from "./npm.ts";
-import { extensionDir, type InstalledMeta, limitsFor, saveInstalled } from "./store.ts";
+import {
+  extensionDir,
+  type InstalledExtension,
+  type InstalledMeta,
+  limitsFor,
+  saveInstalled,
+} from "./store.ts";
 import { type ExtensionSource, ExtensionTreeError, hashExtensionTree } from "./tree.ts";
 
-/** git を待つ長さ（D-218 の2） */
+/** git の手順を合わせて待つ長さ（D-218 の2） */
 export const GIT_FETCH_TIMEOUT_MS = 180_000;
 /** marketplace.json・plugin.json の大きさの上限 */
 const MAX_JSON_BYTES = 1024 * 1024;
@@ -55,6 +65,8 @@ export interface InstallPluginOptions {
   readonly run?: CommandRunner;
   readonly now?: () => Date;
   readonly gitCommand?: string;
+  /** git の手順を合わせて待つ長さ（既定 GIT_FETCH_TIMEOUT_MS。テスト用） */
+  readonly timeoutMs?: number;
 }
 
 /** マーケットプレイスの項目に書いてあると、`--plugin-dir` では渡せない部品（D-218 の2） */
@@ -72,7 +84,7 @@ const ENTRY_COMPONENT_KEYS = [
   "dependencies",
 ];
 
-export async function installPlugin(opts: InstallPluginOptions): Promise<InstalledMeta> {
+export async function installPlugin(opts: InstallPluginOptions): Promise<InstalledExtension> {
   if (!GIT_COMMIT_PATTERN.test(opts.commit) || !PLUGIN_NAME_PATTERN.test(opts.plugin)) {
     throw new PluginInstallError("コミットかプラグインの名前の書き方が不正です");
   }
@@ -108,10 +120,17 @@ export async function installPlugin(opts: InstallPluginOptions): Promise<Install
       "-c",
       "advice.detachedHead=false",
     ];
+    // 手順ごとではなく、合わせて締め切りまで（D-218 の2）
+    const deadline = Date.now() + (opts.timeoutMs ?? GIT_FETCH_TIMEOUT_MS);
+    const timedOut = (what: string) =>
+      new PluginInstallError(
+        `git の${what}が、締め切り（合わせて3分）までに終わらなかったので止めました`,
+      );
     const step = async (args: string[], what: string) => {
-      const r = await run(git, args, { cwd: idDir, env, timeoutMs: GIT_FETCH_TIMEOUT_MS });
-      if (r.timedOut)
-        throw new PluginInstallError(`git の${what}が3分で終わらなかったので止めました`);
+      const left = deadline - Date.now();
+      if (left <= 0) throw timedOut(what);
+      const r = await run(git, args, { cwd: idDir, env, timeoutMs: left });
+      if (r.timedOut || Date.now() > deadline) throw timedOut(what);
       if (r.code !== 0) {
         throw new PluginInstallError(
           r.code === 127
@@ -158,9 +177,9 @@ export async function installPlugin(opts: InstallPluginOptions): Promise<Install
       commit: opts.commit,
       plugin: opts.plugin,
     };
-    let tree: ReturnType<typeof hashExtensionTree>;
+    let tree: Awaited<ReturnType<typeof hashExtensionTree>>;
     try {
-      tree = hashExtensionTree(staging, source, limitsFor("plugin"));
+      tree = await hashExtensionTree(staging, source, limitsFor("plugin"));
     } catch (error) {
       if (error instanceof ExtensionTreeError) throw new PluginInstallError(error.message);
       throw error;
@@ -174,7 +193,7 @@ export async function installPlugin(opts: InstallPluginOptions): Promise<Install
       components,
     };
     saveInstalled(opts.home, "plugin", opts.id, staging, meta);
-    return meta;
+    return { ...meta, fingerprint: tree.fingerprint };
   } finally {
     rmSync(work, { recursive: true, force: true });
     rmSync(staging, { recursive: true, force: true });
@@ -185,6 +204,13 @@ export async function installPlugin(opts: InstallPluginOptions): Promise<Install
 
 /** リポジトリの中のプラグインのフォルダ（相対パス。いちばん上なら ""） */
 function locatePlugin(repo: string, name: string): string {
+  // `.claude-plugin` がリンクなら、リポジトリの外のマーケットプレイス・plugin.json を読んでしまう
+  const meta = lstatOrNull(join(repo, ".claude-plugin"));
+  if (meta?.isSymbolicLink()) {
+    throw new PluginInstallError(
+      ".claude-plugin がシンボリックリンクなので入れられません（リポジトリの中のふつうのフォルダだけ。D-218 の2）",
+    );
+  }
   const marketplacePath = join(repo, ".claude-plugin", "marketplace.json");
   if (existsSync(marketplacePath)) {
     const market = readJsonObject(marketplacePath, "marketplace.json");
@@ -214,10 +240,7 @@ function locatePlugin(repo: string, name: string): string {
         "source が同じリポジトリの中の相対パス（./ で始まるもの）のプラグインだけを入れられます（リポジトリの外は指せません）",
       );
     }
-    const st = lstatOrNull(join(repo, ...rel.split("/")));
-    if (st === null || !st.isDirectory()) {
-      throw new PluginInstallError(`プラグインのフォルダ ${rel} がありません`);
-    }
+    assertRealDirInRepo(repo, rel);
     return rel;
   }
   const manifestPath = join(repo, ".claude-plugin", "plugin.json");
@@ -250,8 +273,46 @@ function lstatOrNull(path: string) {
   }
 }
 
+/**
+ * D-218 の2：リポジトリから `rel`（`/` 区切り）までの部分を1つずつ lstat し、どれもリンクでないふつうのフォルダで、
+ * 実のパスがリポジトリの中にあることを確かめる（途中のリンクから、ホストのフォルダを入れない）
+ */
+function assertRealDirInRepo(repo: string, rel: string): void {
+  let current = repo;
+  for (const part of rel.split("/")) {
+    current = join(current, part);
+    const st = lstatOrNull(current);
+    if (st?.isSymbolicLink()) {
+      throw new PluginInstallError(
+        `プラグインのフォルダ ${rel} の途中にシンボリックリンクがあるので入れられません（リポジトリの中のふつうのフォルダだけ。D-218 の2）`,
+      );
+    }
+    if (st === null || !st.isDirectory()) {
+      throw new PluginInstallError(`プラグインのフォルダ ${rel} がありません`);
+    }
+  }
+  let inside: string;
+  try {
+    inside = relative(realpathSync(repo), realpathSync(current));
+  } catch {
+    throw new PluginInstallError(`プラグインのフォルダ ${rel} がありません`);
+  }
+  if (inside === "" || inside.split(sep)[0] === ".." || isAbsolute(inside)) {
+    throw new PluginInstallError(
+      `プラグインのフォルダ ${rel} が、リポジトリの外を指しているので入れられません（D-218 の2）`,
+    );
+  }
+}
+
 /** ふつうのファイルとフォルダだけを写す（リンク・特殊なファイルがあれば断る）。`skipGit` ならいちばん上の .git を除く */
 function copyPluginTree(src: string, dest: string, skipGit: boolean): void {
+  // 写し始めのフォルダそのものがリンクなら、リンクの先（ホストのフォルダ）を写してしまう
+  const root = lstatOrNull(src);
+  if (root === null || root.isSymbolicLink() || !root.isDirectory()) {
+    throw new PluginInstallError(
+      "プラグインのフォルダが、シンボリックリンクか、ふつうのフォルダでないので入れられません",
+    );
+  }
   const walk = (from: string, to: string, top: boolean) => {
     mkdirSync(to, { recursive: true, mode: 0o700 });
     for (const name of readdirSync(from).sort()) {
@@ -283,14 +344,15 @@ export function analyzePlugin(dir: string): PluginComponentsView {
       "ほかのプラグインへの依存（dependencies）があるプラグインは、まだ扱えません（D-218 の3）",
     );
   }
-  const mdFiles = listFiles(dir).filter((f) => f.endsWith(".md"));
+  const mdFiles = listFiles(dir).filter((f) => f.toLowerCase().endsWith(".md"));
   for (const rel of mdFiles) {
-    const key = frontmatterForbiddenKey(readFileSync(join(dir, ...rel.split("/")), "utf8"));
-    if (key !== null) {
-      throw new PluginInstallError(
-        `${rel} の前置きに ${key} が書いてあるので、入れられません（エージェント・スキルからフック・MCP を足せるため。D-219 の3）`,
-      );
-    }
+    const found = checkFrontmatter(readFileSync(join(dir, ...rel.split("/")), "utf8"));
+    if (found === null) continue;
+    throw new PluginInstallError(
+      "forbidden" in found
+        ? `${rel} の前置きに ${found.forbidden} が書いてあるので、入れられません（エージェント・スキルからフック・MCP を足せるため。D-219 の3）`
+        : `${rel} の前置きは、${found.unclear}ので、読み方が分かれます。入れられません（D-219 の3）`,
+    );
   }
   const under = (prefix: string, pred: (f: string) => boolean) =>
     listFiles(dir).filter((f) => f.startsWith(prefix) && pred(f)).length;
@@ -324,12 +386,73 @@ export function analyzePlugin(dir: string): PluginComponentsView {
   };
 }
 
-/** md の前置き（`---` で囲んだ最初の部分）の、いちばん上の hooks・mcpServers のキー */
-function frontmatterForbiddenKey(text: string): string | null {
-  const m = /^﻿?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
-  if (m === null) return null;
-  const found = /^(hooks|mcpServers)\s*:/m.exec(m[1] as string);
-  return found === null ? null : (found[1] as string);
+/** 前置きに書けないキー（大文字・小文字と `-`・`_` を除いて比べる） */
+const FORBIDDEN_FRONTMATTER_KEYS = new Map([
+  ["hooks", "hooks"],
+  ["mcpservers", "mcpServers"],
+]);
+/** 前置きの始まりの行（前後の空白は許す。`---` のあとに文字があれば読み方が分かれる） */
+const FRONTMATTER_OPEN = /^[ \t]*---(.*)$/;
+/**
+ * 前置きの閉じとみなす行の決まり。読み手によって閉じの見つけ方が違うので、決まりごとに最初の閉じを探し、
+ * どの閉じまでを前置きとしても書けないキーがないことを確かめる。最初のものがいちばん緩い
+ */
+const FRONTMATTER_CLOSES = [
+  /^[ \t]*(?:---|\.\.\.)[ \t]*$/,
+  /^---$/,
+  /^---[ \t]*$/,
+  /^[ \t]*---[ \t]*$/,
+  /^\.\.\.$/,
+  /^\.\.\.[ \t]*$/,
+];
+/** 前置きとして読む大きさの上限 */
+const MAX_FRONTMATTER_CHARS = 256 * 1024;
+
+type FrontmatterCheck = { readonly forbidden: string } | { readonly unclear: string };
+
+/**
+ * D-219 の3：md の前置きを YAML として読み（`<<` の合わせも開く）、いちばん上のキーに hooks・mcpServers があるか。
+ * 読み方が分かれる前置き（始まりの `---` のあとに文字がある・閉じがない・YAML として読めない・いちばん上が表でない）も
+ * 断る（P-3）。前置きがなければ null
+ */
+export function checkFrontmatter(text: string): FrontmatterCheck | null {
+  const lines = text.replace(/^﻿/, "").split(/\r\n|\n|\r/);
+  let start = 0;
+  while (start < lines.length && (lines[start] as string).trim() === "") start += 1;
+  const open = FRONTMATTER_OPEN.exec(lines[start] ?? "");
+  if (open === null) return null;
+  if ((open[1] as string).trim() !== "") {
+    return { unclear: "始まりの --- のあとに文字がある" };
+  }
+  const ends: number[] = [];
+  for (const rule of FRONTMATTER_CLOSES) {
+    const at = lines.findIndex((line, i) => i > start && rule.test(line));
+    if (at !== -1 && !ends.includes(at)) ends.push(at);
+  }
+  if (ends.length === 0) return { unclear: "閉じの --- がない" };
+  for (const [n, end] of ends.entries()) {
+    const body = lines.slice(start + 1, end).join("\n");
+    let value: unknown;
+    try {
+      if (body.length > MAX_FRONTMATTER_CHARS) throw new Error("too large");
+      // logLevel は "error"（警告は出さず、誤りは投げる。"silent" だと誤りも捨てて読めたことにする）
+      value = parseYaml(body, { merge: true, maxAliasCount: 100, logLevel: "error" }) as unknown;
+    } catch {
+      // いちばん緩い閉じまでが読めないものは断る。ほかの閉じまでは本文を含むので、読めなくてよい
+      if (n === 0) return { unclear: "YAML として読めない" };
+      continue;
+    }
+    if (value === null || value === undefined) continue;
+    if (typeof value !== "object" || Array.isArray(value)) {
+      if (n === 0) return { unclear: "いちばん上が表（キーと値）でない" };
+      continue;
+    }
+    for (const key of Object.keys(value)) {
+      const name = FORBIDDEN_FRONTMATTER_KEYS.get(key.toLowerCase().replace(/[-_\s]/g, ""));
+      if (name !== undefined) return { forbidden: name };
+    }
+  }
+  return null;
 }
 
 /** フォルダの中のふつうのファイル（`/` 区切りの相対パス） */
@@ -367,16 +490,16 @@ const STRIP_MANIFEST_KEYS = ["hooks", "mcpServers", "lspServers", "experimental"
  * D-218 の4・D-219 の2：承認したプラグインを `dest` に写し、写したものをもう一度ハッシュして同じときだけ、
  * フック・MCP・LSP・モニターの定義を外す。違えば `dest` を消して `changed`
  */
-export function preparePluginForRun(input: {
+export async function preparePluginForRun(input: {
   readonly src: string;
   readonly dest: string;
   readonly source: ExtensionSource;
   readonly sha256: string;
-}): { readonly ok: true } | { readonly ok: false; readonly reason: "changed" } {
+}): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: "changed" }> {
   rmSync(input.dest, { recursive: true, force: true });
   try {
     copyPluginTree(input.src, input.dest, false);
-    const copied = hashExtensionTree(input.dest, input.source, limitsFor("plugin"));
+    const copied = await hashExtensionTree(input.dest, input.source, limitsFor("plugin"));
     if (copied.sha256 !== input.sha256) throw new ExtensionTreeError("changed");
   } catch (error) {
     rmSync(input.dest, { recursive: true, force: true });

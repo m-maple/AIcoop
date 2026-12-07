@@ -678,6 +678,58 @@ describe("6.8 mcp_servers.yaml", () => {
   ])("6.10 E-013・D-216・D-217：%s（%s）", (path, server, _what) => {
     expectE013("mcp_servers.yaml", { servers: { x: server } }, path);
   });
+
+  it.each([
+    "LD_AUDIT",
+    "LD_PRELOAD",
+    "DYLD_INSERT_LIBRARIES",
+    "NODE_TLS_REJECT_UNAUTHORIZED",
+    "NODE_REPL_EXTERNAL_MODULE",
+    "NPM_CONFIG_REGISTRY",
+    "GIT_SSH_COMMAND",
+    "GIT_DIR",
+    "SSH_AUTH_SOCK",
+    "OPENSSL_CONF",
+    "OPENSSL_MODULES",
+    "SSL_CERT_DIR",
+    "XDG_CONFIG_HOME",
+    "LC_ALL",
+    "CLAUDE_CONFIG_DIR",
+    "SRT_DEBUG",
+    "TMP",
+    "TEMP",
+    "LANGUAGE",
+    "SHELL",
+    "ENV",
+    "BASH_ENV",
+    "IFS",
+    "PWD",
+    "USER",
+    "LOGNAME",
+    "CURL_CA_BUNDLE",
+    "_UNDERSCORE",
+  ])(
+    "6.10 E-013・D-217 の5：箱・Node.js・npm・git・動的リンカー・TLS の動きを変えうる名前 %s は書けない",
+    (name) => {
+      expectE013(
+        "mcp_servers.yaml",
+        { servers: { x: { npm: "a@1.0.0", env: { [name]: "1" } } } },
+        `servers.x.env.${name}`,
+      );
+    },
+  );
+
+  it.each([
+    "GITHUB_PERSONAL_ACCESS_TOKEN",
+    "NOTION_TOKEN",
+    "LOG_LEVEL",
+    "API_BASE_URL",
+    "NODEJS_X",
+    "GITHUB_TOKEN",
+  ])("D-217 の5：サーバーの名前 %s は書ける", (name) => {
+    const c = ok("mcp_servers.yaml", { servers: { x: { npm: "a@1.0.0", env: { [name]: "1" } } } });
+    expect(c.servers.x).toMatchObject({ env: { [name]: "1" } });
+  });
 });
 
 // 6.11 plugins.yaml

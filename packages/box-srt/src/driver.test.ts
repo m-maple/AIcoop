@@ -253,6 +253,58 @@ describe.skipIf(!POSIX)("5.1.4・5.1.7 の4・D-51・D-52：srt の箱で claude
     }
   });
 
+  it("D-216 の7：BoxSpec.env と exec の環境変数は、箱の中のコマンドにだけ渡し、箱の外で動く srt のプロセスには渡さない", async () => {
+    const box = await create(
+      {},
+      spec({ env: { BOX_ENV: "from-spec", NODE_OPTIONS: "--no-warnings" } }),
+    );
+    const { exitCode, lines } = await run(box, ["claude"], {
+      HOME: home,
+      EXEC_ONLY: "from-exec",
+      AICOOP_FAKE_SRT_RECORD: record,
+    });
+    expect(exitCode).toBe(0);
+    const [rec] = records();
+    if (rec === undefined) throw new Error("srt が呼ばれていません");
+    // srt のプロセス（ホストで動く node）には渡らない
+    expect(rec.env.BOX_ENV).toBeUndefined();
+    expect(rec.env.NODE_OPTIONS).toBeUndefined();
+    expect(rec.env.EXEC_ONLY).toBeUndefined();
+    // srt が既定の書ける場所（~/.npm/_logs など）を決める HOME は、箱の HOME のまま
+    expect(rec.env.HOME).toBe(home);
+    // 箱の中のコマンドには、/usr/bin/env の引数で渡る
+    const sep = rec.argv.indexOf("--");
+    expect(rec.argv.slice(sep + 1)).toEqual(
+      expect.arrayContaining([
+        "BOX_ENV=from-spec",
+        "NODE_OPTIONS=--no-warnings",
+        "EXEC_ONLY=from-exec",
+      ]),
+    );
+    const echo = echoOf(lines);
+    expect(echo.env.BOX_ENV).toBe("from-spec");
+    expect(echo.env.EXEC_ONLY).toBe("from-exec");
+    expect(echo.env.HOME).toBe(home);
+  });
+
+  it("拒否：BoxSpec.env では、ドライバーが入れる名前（仮の札・CA・一時フォルダ）を上書きできない", async () => {
+    const box = await create(
+      {},
+      spec({
+        secrets: [{ env: "GITHUB_TOKEN", hosts: ["api.github.com"], value: "REAL_TOKEN_X" }],
+        env: {
+          GITHUB_TOKEN: "x",
+          NODE_EXTRA_CA_CERTS: "/tmp/evil.pem",
+          CLAUDE_CODE_TMPDIR: "/tmp",
+        },
+      }),
+    );
+    const echo = echoOf((await run(box, ["claude"])).lines);
+    expect(echo.env.GITHUB_TOKEN).toMatch(/^GONDOLIN_SECRET_[0-9a-f]{48}$/);
+    expect(echo.env.NODE_EXTRA_CA_CERTS).toMatch(/aicoop-box-ca\.pem$/);
+    expect(echo.env.CLAUDE_CODE_TMPDIR?.startsWith(join(tmpParent, "srt-"))).toBe(true);
+  });
+
   it("終了コードをそのまま返す", async () => {
     const box = await create();
     expect((await run(box, ["claude", "--exit", "3"])).exitCode).toBe(3);
@@ -547,6 +599,41 @@ describe("D-216：手元の MCP サーバーの箱（purpose: mcp_server）", ()
       await box.kill();
       expect(await handle.exitCode).not.toBe(0);
     },
+  );
+
+  it.skipIf(!POSIX)(
+    "D-216 の4：改行のない出力が 4 MiB を超えたら、ためるのをやめてサーバーを止める",
+    async () => {
+      const box = await create({}, mcpSpec());
+      const handle = box.spawnStdio?.([process.execPath, script, "--flood"], { cwd: serverHome });
+      if (handle === undefined) throw new Error("spawnStdio がありません");
+      const lines: ExecLine[] = [];
+      for await (const line of handle) lines.push(line);
+      expect(await handle.exitCode).not.toBe(0);
+      expect(lines.filter((l) => l.stream === "stdout")).toEqual([]);
+      expect(lines.some((l) => l.stream === "stderr" && /長すぎる/.test(l.line))).toBe(true);
+    },
+    20_000,
+  );
+
+  it.skipIf(!POSIX)(
+    "D-216 の4：読み手に渡す前にためた出力が 16 MiB を超えたら、サーバーを止める",
+    async () => {
+      const box = await create({}, mcpSpec());
+      const handle = box.spawnStdio?.([process.execPath, script, "--many"], { cwd: serverHome });
+      if (handle === undefined) throw new Error("spawnStdio がありません");
+      // 読まずに待つ（読み手が遅いサーバーでも、daemon のメモリを使い切らない）
+      expect(await handle.exitCode).not.toBe(0);
+      let chars = 0;
+      const lines: ExecLine[] = [];
+      for await (const line of handle) {
+        chars += line.line.length;
+        lines.push(line);
+      }
+      expect(chars).toBeLessThanOrEqual(16 * 1024 * 1024 + 64 * 1024);
+      expect(lines.some((l) => l.stream === "stderr" && /ため/.test(l.line))).toBe(true);
+    },
+    20_000,
   );
 
   it.skipIf(!POSIX)(

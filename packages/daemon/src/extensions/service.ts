@@ -2,7 +2,9 @@
  * 承認アプリの「MCP サーバーとプラグイン」（5.14 の4の6・5.3.10、9.2、D-215・D-220）。
  *
  * - `view`（`GET /extensions`）：`mcp_servers.yaml`・`plugins.yaml` の項目ごとの取ってくる元・状態・入れたもの・
- *   使っている役職。資格の中身は出さない（リモートの資格は ID だけ、環境変数の資格は `secret_of` のサービス名だけ）
+ *   使っている役職。資格の中身は出さない（リモートの資格は ID だけ、環境変数の資格は `secret_of` のサービス名だけ）。
+ *   状態は、前に確かめたとき（入れたとき・前の表示・承認）から大きさ・更新時刻などが変わっていなければ、中身を
+ *   読み直さない（store.ts の ViewVerifier。D-215 の6）。承認の前は、いつもハッシュし直す
  * - `install`（`POST /extensions/install`）：オーナーの「入れる」。同時に1つ。npm（npm.ts）か git（plugin.ts）で
  *   取ってきて、ハッシュの名前のフォルダに置く。監査ログ `extension.install`。承認はしない（D-215 の4）
  * - `createChange`（`POST /extensions/changes`）：登録・承認（`sha256` を書く）・消すを、設定の変更（`config_change`）
@@ -41,6 +43,8 @@ import type { CommandRunner } from "./command.ts";
 import { installNpmServer, NpmInstallError } from "./npm.ts";
 import { installPlugin, PluginInstallError } from "./plugin.ts";
 import {
+  createViewVerifier,
+  type InstalledExtension,
   type InstalledMeta,
   listInstalled,
   pruneInstalled,
@@ -66,9 +70,9 @@ export interface ExtensionsDeps {
 }
 
 export interface ExtensionsService {
-  view(): ExtensionsResponse;
+  view(): Promise<ExtensionsResponse>;
   install(body: unknown, by: `owner:${string}`): Promise<InstallExtensionResponse>;
-  createChange(body: unknown): CreateConfigChangeResponse;
+  createChange(body: unknown): Promise<CreateConfigChangeResponse>;
 }
 
 const FILE_OF = { mcp: "mcp_servers.yaml", plugin: "plugins.yaml" } as const;
@@ -130,15 +134,16 @@ function rolesUsingPlugin(config: CompanyConfig, id: string): string[] {
 export function createExtensionsService(deps: ExtensionsDeps): ExtensionsService {
   const { home, db, logger } = deps;
   let installing: { kind: ExtensionKind; id: string } | null = null;
+  const verifier = createViewVerifier(home);
 
-  const stateOf = (
+  const stateOf = async (
     kind: ExtensionKind,
     id: string,
     source: ExtensionSource,
     sha256: string | null,
     installed: readonly InstalledMeta[],
-  ): Exclude<ExtensionState, "remote"> => {
-    const verified = verifyExtension(home, kind, id, source, sha256);
+  ): Promise<Exclude<ExtensionState, "remote">> => {
+    const verified = await verifier.state(kind, id, source, sha256);
     if (verified.state === "unapproved") {
       return installed.length > 0 ? "unapproved" : "not_installed";
     }
@@ -231,7 +236,7 @@ export function createExtensionsService(deps: ExtensionsDeps): ExtensionsService
     return propose(kind, text, base);
   };
 
-  const approve = (kind: ExtensionKind, id: string, sha256: unknown) => {
+  const approve = async (kind: ExtensionKind, id: string, sha256: unknown) => {
     if (typeof sha256 !== "string" || !EXTENSION_SHA256_PATTERN.test(sha256)) {
       throw invalidInput("sha256 は64桁の16進の小文字です");
     }
@@ -252,8 +257,12 @@ export function createExtensionsService(deps: ExtensionsDeps): ExtensionsService
         "そのハッシュのものは入れていません（いまの設定の版で、先に「入れる」を押してください）",
       );
     }
-    // 承認する前に、入れたものがそのままかを確かめる
-    if (verifyExtension(home, kind, id, source, sha256).state !== "ready") {
+    // 承認する前に、入れたものがそのままかを確かめる（覚えを使わず、ハッシュし直す）
+    const verified = await verifyExtension(home, kind, id, source, sha256);
+    if (verified.fingerprint !== undefined && verified.state === "ready") {
+      verifier.remember(kind, id, source, sha256, verified.fingerprint);
+    }
+    if (verified.state !== "ready") {
       throw new ApprovalFailure(
         409,
         "invalid_state",
@@ -308,12 +317,13 @@ export function createExtensionsService(deps: ExtensionsDeps): ExtensionsService
   };
 
   return {
-    view() {
+    async view() {
       const config = deps.config();
-      const mcp: McpServerExtensionView[] = Object.entries(config.mcpServers).map(([id, s]) => {
+      const mcp: McpServerExtensionView[] = [];
+      for (const [id, s] of Object.entries(config.mcpServers)) {
         const used_by = rolesUsingServer(config, id);
         if (!isNpmMcpServer(s)) {
-          return {
+          mcp.push({
             id,
             transport: "http",
             url: s.url,
@@ -322,10 +332,11 @@ export function createExtensionsService(deps: ExtensionsDeps): ExtensionsService
             state: "remote",
             installed: [],
             used_by,
-          };
+          });
+          continue;
         }
         const installed = listInstalled(home, "mcp", id);
-        return {
+        mcp.push({
           id,
           transport: "stdio",
           npm: s.npm,
@@ -338,24 +349,25 @@ export function createExtensionsService(deps: ExtensionsDeps): ExtensionsService
           ),
           services: [...s.services],
           sha256: s.sha256,
-          state: stateOf("mcp", id, sourceOfMcp(s.npm), s.sha256, installed),
+          state: await stateOf("mcp", id, sourceOfMcp(s.npm), s.sha256, installed),
           installed: installed.map(installedView),
           used_by,
-        };
-      });
-      const plugins: PluginExtensionView[] = Object.entries(config.plugins).map(([id, p]) => {
+        });
+      }
+      const plugins: PluginExtensionView[] = [];
+      for (const [id, p] of Object.entries(config.plugins)) {
         const installed = listInstalled(home, "plugin", id);
-        return {
+        plugins.push({
           id,
           git: p.git,
           commit: p.commit,
           plugin: p.plugin ?? id,
           sha256: p.sha256,
-          state: stateOf("plugin", id, sourceOfPlugin(id, p), p.sha256, installed),
+          state: await stateOf("plugin", id, sourceOfPlugin(id, p), p.sha256, installed),
           installed: installed.map(installedView),
           used_by: rolesUsingPlugin(config, id),
-        };
-      });
+        });
+      }
       return {
         mcp,
         plugins,
@@ -390,7 +402,7 @@ export function createExtensionsService(deps: ExtensionsDeps): ExtensionsService
       }
       installing = { kind, id };
       try {
-        let meta: InstalledMeta;
+        let meta: InstalledExtension;
         try {
           if (source.kind === "mcp") {
             const s = config.mcpServers[id];
@@ -419,13 +431,9 @@ export function createExtensionsService(deps: ExtensionsDeps): ExtensionsService
           }
           throw error;
         }
-        const approvedSha =
-          kind === "mcp"
-            ? (() => {
-                const s = config.mcpServers[id];
-                return s !== undefined && isNpmMcpServer(s) ? s.sha256 : null;
-              })()
-            : (config.plugins[id]?.sha256 ?? null);
+        verifier.remember(kind, id, meta.source, meta.sha256, meta.fingerprint);
+        // 入れているあいだに承認が書かれることがあるので、入れ終えたときの設定を読み直す
+        const approvedSha = approvedShaOf(deps.config(), kind, id);
         // 承認したもの・入れたばかりのもののほかは消す
         pruneInstalled(home, kind, id, [approvedSha, meta.sha256]);
         appendAudit(db, {
@@ -456,7 +464,7 @@ export function createExtensionsService(deps: ExtensionsDeps): ExtensionsService
       }
     },
 
-    createChange(body) {
+    async createChange(body) {
       if (!isRecord(body)) throw invalidInput("本文は JSON のオブジェクトにしてください");
       const op = body.op;
       if (op === "register") {
@@ -474,6 +482,16 @@ export function createExtensionsService(deps: ExtensionsDeps): ExtensionsService
       throw invalidInput("op は register・approve・remove のどれかです");
     },
   };
+}
+
+/** 設定の項目の承認した中身（`sha256`）。ない・リモートなら null */
+function approvedShaOf(config: CompanyConfig, kind: ExtensionKind, id: string): string | null {
+  if (kind === "mcp") {
+    const s = Object.hasOwn(config.mcpServers, id) ? config.mcpServers[id] : undefined;
+    return s !== undefined && isNpmMcpServer(s) ? s.sha256 : null;
+  }
+  const p = Object.hasOwn(config.plugins, id) ? config.plugins[id] : undefined;
+  return p?.sha256 ?? null;
 }
 
 /** 設定の項目の取ってくる元。リモートの MCP サーバー・ない項目なら null */

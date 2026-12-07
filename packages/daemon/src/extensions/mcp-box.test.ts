@@ -10,6 +10,7 @@ import { connectStdioTools } from "../gateway/upstream.ts";
 import { aicoopPaths } from "../paths.ts";
 import { loadTestCompany } from "../testing/company-config.ts";
 import { FakeMcpBoxDriver } from "../testing/fake-mcp-box.ts";
+import { writeRegistryLock } from "../testing/npm-lock.ts";
 import { memoryDb } from "../testing/state-db.ts";
 import type { CommandRunner } from "./command.ts";
 import { createStdioStarter } from "./mcp-box.ts";
@@ -42,6 +43,7 @@ const fakeNpm: CommandRunner = async (_file, args) => {
   mkdirSync(pkg, { recursive: true });
   writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "mcp-gh", bin: "server.mjs" }));
   writeFileSync(join(pkg, "server.mjs"), `await import(${JSON.stringify(FAKE_SERVER)});\n`);
+  writeRegistryLock(prefix, ["mcp-gh"]);
   return { code: 0, stdout: "", stderr: "", timedOut: false };
 };
 
@@ -70,7 +72,7 @@ function server(over: Partial<NpmMcpServerConfig> = {}): NpmMcpServerConfig {
 
 function starter(driver: FakeMcpBoxDriver | undefined, prepared: ReadonlyMap<string, BoxSecret>) {
   const config = loadTestCompany(join(home, "company"));
-  const requests: Array<{ via: string; hosts: ReadonlySet<string> | "any" }> = [];
+  const requests: Array<{ via: string; allowHost: (host: string) => boolean }> = [];
   return {
     requests,
     starter: createStdioStarter({
@@ -82,8 +84,8 @@ function starter(driver: FakeMcpBoxDriver | undefined, prepared: ReadonlyMap<str
       driver,
       services: config.services,
       secrets: prepared,
-      onRequest: (via, hosts) => {
-        requests.push({ via, hosts });
+      onRequest: (via, allowHost) => {
+        requests.push({ via, allowHost });
         return async (): Promise<ProxyDecision> => ({ action: "forward" });
       },
       logger,
@@ -125,7 +127,11 @@ describe("5.3.9・D-216・D-217：手元の MCP サーバーを専用の箱で�
     expect(spec?.secrets).toEqual([
       { env: "SERVER_TOKEN", hosts: ["api.github.com", "github.com"], value: REAL },
     ]);
-    expect(requests).toEqual([{ via: "mcp:gh", hosts: new Set(["api.github.com", "github.com"]) }]);
+    expect(requests.map((r) => r.via)).toEqual(["mcp:gh"]);
+    const allow = requests[0]?.allowHost;
+    expect(allow?.("api.github.com")).toBe(true);
+    expect(allow?.("github.com")).toBe(true);
+    expect(allow?.("example.com")).toBe(false);
     const argv = driver.boxes[0]?.argv[0] ?? [];
     expect(argv[0]).toBe(process.execPath);
     expect(argv[1]).toBe(
@@ -203,12 +209,40 @@ describe("5.3.9・D-216・D-217：手元の MCP サーバーを専用の箱で�
     expect(driver.specs[0]?.env).not.toHaveProperty("SERVER_TOKEN");
   });
 
-  it("services に web（hosts が *）があれば、宛先はどこでも（判定は社員の許可で行う）", async () => {
+  it("D-217 の2：services に web（hosts が *）があれば、ほかのサービスの hosts に名前で書いたホストのほかはどこでも（判定は社員の許可で行う）", async () => {
     const sha = await installed();
     const driver = new FakeMcpBoxDriver();
     const { starter: s, requests } = starter(driver, new Map());
     const started = await s.start("gh", server({ sha256: sha, env: {}, services: ["web"] }));
     await started?.close();
-    expect(requests[0]?.hosts).toBe("any");
+    const allow = requests[0]?.allowHost;
+    expect(allow?.("example.com")).toBe(true);
+    expect(allow?.("docs.example.org")).toBe(true);
+  });
+
+  it("拒否：D-217 の2：services が web だけなら、ほかのサービスのホスト（api.github.com など）には届かない", async () => {
+    const sha = await installed();
+    const driver = new FakeMcpBoxDriver();
+    const { starter: s, requests } = starter(driver, new Map());
+    const started = await s.start("gh", server({ sha256: sha, env: {}, services: ["web"] }));
+    await started?.close();
+    const allow = requests[0]?.allowHost;
+    for (const host of ["api.github.com", "github.com", "API.GITHUB.COM"]) {
+      expect(allow?.(host), host).toBe(false);
+    }
+  });
+
+  it("D-217 の2：services に web と github があれば、github のホストにも届く", async () => {
+    const sha = await installed();
+    const driver = new FakeMcpBoxDriver();
+    const { starter: s, requests } = starter(driver, new Map());
+    const started = await s.start(
+      "gh",
+      server({ sha256: sha, env: {}, services: ["web", "github"] }),
+    );
+    await started?.close();
+    const allow = requests[0]?.allowHost;
+    expect(allow?.("api.github.com")).toBe(true);
+    expect(allow?.("example.com")).toBe(true);
   });
 });

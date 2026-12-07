@@ -17,11 +17,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { EXTENSION_SHA256_PATTERN, ID_PATTERN } from "@aicoop/shared";
+import { canonicalJson, EXTENSION_SHA256_PATTERN, ID_PATTERN } from "@aicoop/shared";
 import type { ExtensionKind, PluginComponentsView } from "@aicoop/shared/api";
 import {
   type ExtensionSource,
   ExtensionTreeError,
+  fingerprintExtensionTree,
   hashExtensionTree,
   NPM_TREE_LIMITS,
   PLUGIN_TREE_LIMITS,
@@ -40,6 +41,9 @@ export interface InstalledMeta {
   /** プラグイン：部品（D-219 の5） */
   readonly components?: PluginComponentsView;
 }
+
+/** 入れた結果：記録と、ハッシュしたときの覚え（覚えはファイルに書かない。表示の確かめに使う） */
+export type InstalledExtension = InstalledMeta & { readonly fingerprint: string };
 
 export type VerifyResult =
   | { readonly state: "ready"; readonly dir: string }
@@ -138,26 +142,98 @@ export function pruneInstalled(
   }
 }
 
-/** D-215 の6：設定の `sha256` のフォルダを、設定の取ってくる元と合わせてハッシュし直す */
-export function verifyExtension(
+/**
+ * D-215 の6：設定の `sha256` のフォルダを、設定の取ってくる元と合わせてハッシュし直す。
+ * 実行・承認の前はいつもこれ（覚えを使わない）
+ */
+export async function verifyExtension(
   home: string,
   kind: ExtensionKind,
   id: string,
   source: ExtensionSource,
   sha256: string | null,
-): VerifyResult {
+  hash: typeof hashExtensionTree = hashExtensionTree,
+): Promise<VerifyResult & { readonly fingerprint?: string }> {
   if (sha256 === null || !EXTENSION_SHA256_PATTERN.test(sha256) || !ID_PATTERN.test(id)) {
     return { state: "unapproved" };
   }
   const dir = contentDir(home, kind, id, sha256);
   if (!existsSync(dir)) return { state: "not_installed" };
   try {
-    const actual = hashExtensionTree(dir, source, limitsFor(kind));
-    return actual.sha256 === sha256 ? { state: "ready", dir } : { state: "changed" };
+    const actual = await hash(dir, source, limitsFor(kind));
+    return actual.sha256 === sha256
+      ? { state: "ready", dir, fingerprint: actual.fingerprint }
+      : { state: "changed", fingerprint: actual.fingerprint };
   } catch (error) {
     if (error instanceof ExtensionTreeError) return { state: "changed" };
     throw error;
   }
+}
+
+/**
+ * 表示（`GET /extensions`）の確かめ（D-215 の6）。前に確かめたとき（入れたとき・前の表示・承認）の覚え（大きさ・
+ * 更新時刻・変更時刻・ファイルの番号など。tree.ts）と同じなら、中身を読み直さずにそのときの結果を使う。違えば
+ * ハッシュし直して覚え直す。覚えは daemon のメモリの中だけ（ファイルに書かない）。実行・承認の前には使わない
+ */
+export interface ViewVerifier {
+  state(
+    kind: ExtensionKind,
+    id: string,
+    source: ExtensionSource,
+    sha256: string | null,
+  ): Promise<VerifyResult>;
+  /**
+   * ハッシュしたときの覚えを覚える（入れたとき：取ってきたフォルダの覚え。ファイルの番号が入るので、同じハッシュの
+   * フォルダがすでにあって取ってきたほうを捨てたときは、前からあるフォルダの覚えと合わず、読み直す）
+   */
+  remember(
+    kind: ExtensionKind,
+    id: string,
+    source: ExtensionSource,
+    sha256: string,
+    fingerprint: string,
+  ): void;
+}
+
+export function createViewVerifier(
+  home: string,
+  hash: typeof hashExtensionTree = hashExtensionTree,
+): ViewVerifier {
+  const known = new Map<string, { readonly fingerprint: string; readonly ready: boolean }>();
+  const keyOf = (kind: ExtensionKind, id: string, source: ExtensionSource, sha256: string) =>
+    canonicalJson({ kind, id, source, sha256 });
+  return {
+    async state(kind, id, source, sha256) {
+      if (sha256 === null || !EXTENSION_SHA256_PATTERN.test(sha256) || !ID_PATTERN.test(id)) {
+        return { state: "unapproved" };
+      }
+      const dir = contentDir(home, kind, id, sha256);
+      if (!existsSync(dir)) return { state: "not_installed" };
+      const key = keyOf(kind, id, source, sha256);
+      let now: string;
+      try {
+        now = await fingerprintExtensionTree(dir, limitsFor(kind));
+      } catch (error) {
+        known.delete(key);
+        if (error instanceof ExtensionTreeError) return { state: "changed" };
+        throw error;
+      }
+      const before = known.get(key);
+      if (before !== undefined && before.fingerprint === now) {
+        return before.ready ? { state: "ready", dir } : { state: "changed" };
+      }
+      const verified = await verifyExtension(home, kind, id, source, sha256, hash);
+      if (verified.fingerprint === undefined) known.delete(key);
+      else known.set(key, { fingerprint: verified.fingerprint, ready: verified.state === "ready" });
+      return verified.state === "ready"
+        ? { state: "ready", dir: verified.dir }
+        : { state: verified.state };
+    },
+    remember(kind, id, source, sha256, fingerprint) {
+      if (!EXTENSION_SHA256_PATTERN.test(sha256) || !ID_PATTERN.test(id)) return;
+      known.set(keyOf(kind, id, source, sha256), { fingerprint, ready: true });
+    },
+  };
 }
 
 /** 項目を消す設定の変更を書いたあと（D-215 の7） */

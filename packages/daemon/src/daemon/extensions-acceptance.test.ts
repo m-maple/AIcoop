@@ -15,6 +15,7 @@ import { writeCompanyFiles } from "../testing/company-config.ts";
 import { unusedVmDriver } from "../testing/daemon.ts";
 import { fakeStartRun } from "../testing/fake-start-run.ts";
 import { apiRequest, type TestRequest } from "../testing/http.ts";
+import { writeRegistryLock } from "../testing/npm-lock.ts";
 import { type TempDir, tempDir } from "../testing/state-db.ts";
 import { type DaemonHandle, startDaemon } from "./start.ts";
 
@@ -41,6 +42,7 @@ const runner: CommandRunner = async (file, args) => {
     mkdirSync(pkg, { recursive: true });
     writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "mcp-gh", bin: "server.js" }));
     writeFileSync(join(pkg, "server.js"), "// mcp\n");
+    writeRegistryLock(prefix, ["mcp-gh"]);
     return ok();
   }
   const at = args.indexOf("-C");

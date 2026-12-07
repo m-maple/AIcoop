@@ -16,6 +16,7 @@ import { contentDir } from "../extensions/store.ts";
 import { DEFAULT_ROLES } from "../testing/company-config.ts";
 import type { FakeClaude } from "../testing/fake-box.ts";
 import { FakeMcpBoxDriver } from "../testing/fake-mcp-box.ts";
+import { writeRegistryLock } from "../testing/npm-lock.ts";
 import { createTestRunEnv, type TestRunEnv } from "../testing/run-env.ts";
 import { createStartRun } from "./execute.ts";
 
@@ -48,6 +49,7 @@ const fakeNpm: CommandRunner = async (_file, args) => {
   mkdirSync(pkg, { recursive: true });
   writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "mcp-gh", bin: "server.mjs" }));
   writeFileSync(join(pkg, "server.mjs"), `await import(${JSON.stringify(FAKE_SERVER)});\n`);
+  writeRegistryLock(prefix, ["mcp-gh"]);
   return { code: 0, stdout: "", stderr: "", timedOut: false };
 };
 

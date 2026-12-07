@@ -558,7 +558,7 @@ class RunExecution {
           driver: this.#env.mcpDriver ?? this.#env.drivers.srt,
           services: this.#config.services,
           secrets: preparedByService(this.#config, prepared.secrets),
-          onRequest: (via, hosts) =>
+          onRequest: (via, allowHost) =>
             createProxyHandler({
               db,
               paths: this.#env.paths,
@@ -576,7 +576,7 @@ class RunExecution {
               }),
               repoBoundServices: new Set(prepared.ghServices),
               ...(this.#env.ghCli !== undefined && { ghCli: this.#env.ghCli }),
-              allowedHosts: hosts,
+              allowHost,
               via,
             }),
           logger: this.#log,
@@ -664,7 +664,7 @@ class RunExecution {
         );
       }
       // 5.3.7・D-218 の4：役職のプラグインを、確かめた複製から読み取り専用で渡す
-      pluginDirs = this.#preparePlugins(member.role.plugins, run.id, kind);
+      pluginDirs = await this.#preparePlugins(member.role.plugins, run.id, kind);
     }
 
     // 5.2：資格プロキシの判定（vm・srt の箱で同じ。D-54）
@@ -1240,13 +1240,23 @@ class RunExecution {
    * 5.3.7・D-218 の4・D-219 の2：役職のプラグインを `runtime/<run_id>/etc/plugins/<ID>/` に複製し、承認した
    * ハッシュと同じものだけを渡す（フック・MCP・LSP・モニターの定義は外す）。箱の中から見たパスを返す
    */
-  #preparePlugins(plugins: readonly string[], runId: string, kind: BoxKind): string[] {
+  async #preparePlugins(
+    plugins: readonly string[],
+    runId: string,
+    kind: BoxKind,
+  ): Promise<string[]> {
     const out: string[] = [];
     for (const id of new Set(plugins)) {
       const entry = Object.hasOwn(this.#config.plugins, id) ? this.#config.plugins[id] : undefined;
       if (entry === undefined) continue;
       const source = sourceOfPlugin(id, entry);
-      const verified = verifyExtension(this.#env.paths.home, "plugin", id, source, entry.sha256);
+      const verified = await verifyExtension(
+        this.#env.paths.home,
+        "plugin",
+        id,
+        source,
+        entry.sha256,
+      );
       if (verified.state !== "ready") {
         this.#log.warn(
           { plugin: id, state: verified.state },
@@ -1259,7 +1269,7 @@ class RunExecution {
         continue;
       }
       const dest = join(this.#env.paths.runEtc(runId), "plugins", id);
-      const copied = preparePluginForRun({
+      const copied = await preparePluginForRun({
         src: verified.dir,
         dest,
         source,
