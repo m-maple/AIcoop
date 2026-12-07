@@ -242,22 +242,40 @@ describe("D-209：起動の台を動かす（偽の Playwright MCP）", () => {
   const root = mkdtempSync(join(tmpdir(), "aicoop-browser-mcp-"));
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-  /** 偽の Playwright MCP の CLI：受け取った引数・設定・PLAYWRIGHT_MCP_ の環境変数を書き出す */
+  /**
+   * 偽の Playwright MCP（`createConnection`）と偽の playwright-core（`chromium.launch`・stdio の送り口）。
+   * 受け取った設定・Chromium の起動の設定・PLAYWRIGHT_MCP_ の環境変数を書き出す
+   */
   function fakeCli(): string {
-    const dir = join(root, "node_modules", "@playwright", "mcp");
-    mkdirSync(dir, { recursive: true });
-    const cli = join(dir, "cli.js");
+    const mcp = join(root, "node_modules", "@playwright", "mcp");
+    const core = join(root, "node_modules", "playwright-core");
+    mkdirSync(mcp, { recursive: true });
+    mkdirSync(join(core, "lib"), { recursive: true });
+    writeFileSync(join(mcp, "package.json"), '{"name":"@playwright/mcp","main":"index.js"}');
+    writeFileSync(join(mcp, "cli.js"), "throw new Error('CLI は使わない');");
     writeFileSync(
-      cli,
+      join(mcp, "index.js"),
       [
-        'const { readFileSync, writeFileSync } = require("node:fs");',
-        "const at = process.argv.indexOf('--config');",
-        "const config = JSON.parse(readFileSync(process.argv[at + 1], 'utf8'));",
-        "const leaked = Object.keys(process.env).filter((k) => k.startsWith('PLAYWRIGHT_MCP_'));",
-        "writeFileSync(process.env.AICOOP_TEST_OUT, JSON.stringify({ argv: process.argv.slice(1), config, leaked }));",
+        'const { writeFileSync } = require("node:fs");',
+        "exports.createConnection = async (config, getContext) => {",
+        "  const context = await getContext();",
+        "  const leaked = Object.keys(process.env).filter((k) => k.startsWith('PLAYWRIGHT_MCP_'));",
+        "  return { connect: async (transport) => {",
+        "    writeFileSync(process.env.AICOOP_TEST_OUT, JSON.stringify({ config, context, leaked, transport: transport.kind }));",
+        "  } };",
+        "};",
       ].join("\n"),
     );
-    return cli;
+    writeFileSync(join(core, "package.json"), '{"name":"playwright-core","main":"index.js"}');
+    writeFileSync(
+      join(core, "index.js"),
+      "exports.chromium = { launch: async (launched) => ({ newContext: async (options) => ({ launched, options }) }) };",
+    );
+    writeFileSync(
+      join(core, "lib", "utilsBundle.js"),
+      "exports.StdioServerTransport = class { constructor() { this.kind = 'stdio'; } };",
+    );
+    return join(mcp, "cli.js");
   }
 
   it("D-209：台は設定を固めて Playwright MCP を同じ Node.js で起こし、PLAYWRIGHT_MCP_* の環境変数を消す", () => {
@@ -283,18 +301,26 @@ describe("D-209：起動の台を動かす（偽の Playwright MCP）", () => {
     });
     expect(r.status, r.stderr).toBe(0);
     const seen = JSON.parse(readFileSync(out, "utf8")) as {
-      argv: string[];
       config: BuiltOk["config"];
+      context: {
+        launched: Record<string, unknown> & { args: string[] };
+        options: Record<string, unknown>;
+      };
       leaked: string[];
+      transport: string;
     };
-    expect(seen.argv[0]).toBe(cli);
-    expect(seen.argv[1]).toBe("--config");
+    expect(seen.transport).toBe("stdio");
     expect(seen.leaked).toEqual([]);
     expect(seen.config.allowUnrestrictedFileAccess).toBe(false);
-    expect(seen.config.browser.launchOptions.proxy).toEqual({ server: "http://localhost:3128" });
-    expect(seen.config.browser.launchOptions.args).toContain(
+    // Unix ソケットで公開する既定の起こし方を使わず、台が起こした Chromium の新しいコンテキストを渡す
+    expect(seen.config.browser.isolated).toBe(false);
+    expect(seen.context.launched.proxy).toEqual({ server: "http://localhost:3128" });
+    expect(seen.context.launched.chromiumSandbox).toBe(false);
+    expect(seen.context.launched.headless).toBe(true);
+    expect(seen.context.launched.args).toContain(
       `--ignore-certificate-errors-spki-list=${TEST_CA_SPKI}`,
     );
+    expect(seen.context.options).toEqual({ ignoreHTTPSErrors: false });
   });
 
   it("D-210 の1：プロキシがなければ、Playwright MCP を起こさずに失敗で終わる（拒否側）", () => {

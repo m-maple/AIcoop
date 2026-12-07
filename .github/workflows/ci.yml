@@ -179,6 +179,8 @@ jobs:
       - name: Chromium（headless shell）を入れる
         run: |
           PW=$(node -p "require('./packages/daemon/node_modules/@playwright/mcp/package.json').dependencies.playwright")
+          # リポジトリの中では npx が依存の playwright を見つけて bin を探しに行き、失敗するので、外で動かす
+          cd "$RUNNER_TEMP"
           npx -y "playwright@${PW}" install --with-deps chromium-headless-shell
       - name: 結合テスト
         env:

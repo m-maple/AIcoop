@@ -19,9 +19,9 @@
  * この台はリポジトリの Node.js（srt）か、イメージの Node.js（vm）で、そのまま動く（ビルドしない）。
  */
 const { createHash, X509Certificate } = require("node:crypto");
-const { mkdtempSync, readFileSync, writeFileSync } = require("node:fs");
-const { tmpdir } = require("node:os");
-const { isAbsolute, join } = require("node:path");
+const { readFileSync } = require("node:fs");
+const { createRequire } = require("node:module");
+const { dirname, isAbsolute, join } = require("node:path");
 
 /** 制御サーバーが書く設定の版 */
 const CONFIG_VERSION = 1;
@@ -169,6 +169,36 @@ function scrubEnv(env) {
   }
 }
 
+/**
+ * Playwright MCP のパッケージ（`mcp_cli` のあるフォルダ）から、MCP サーバーを作る関数・Chromium を起こす関数・
+ * stdio の送り口を読む（その パッケージの依存の playwright-core を使う）
+ */
+function loadPlaywright(mcpDir) {
+  const req = createRequire(join(mcpDir, "package.json"));
+  return {
+    createConnection: req(join(mcpDir, "index.js")).createConnection,
+    chromium: req("playwright-core").chromium,
+    StdioServerTransport: req("playwright-core/lib/utilsBundle").StdioServerTransport,
+  };
+}
+
+/**
+ * Playwright MCP を stdio の MCP サーバーとして起こす。ブラウザは、この台が Chromium を起こして作る
+ * 新しいコンテキストを渡す（Playwright MCP の既定の起こし方は、ブラウザを Unix ソケットで公開するが、
+ * srt の箱は Unix ソケットを作らせないので使わない。コンテキストは実行ごとに新しく、プロファイルは残らない）
+ */
+async function start(built, load = loadPlaywright) {
+  const { createConnection, chromium, StdioServerTransport } = load(dirname(built.mcpCli));
+  const { launchOptions, contextOptions } = built.config.browser;
+  const config = { ...built.config, browser: { ...built.config.browser, isolated: false } };
+  const server = await createConnection(config, async () => {
+    const browser = await chromium.launch(launchOptions);
+    return browser.newContext(contextOptions);
+  });
+  await server.connect(new StdioServerTransport());
+  return server;
+}
+
 function main() {
   const argv = process.argv.slice(2);
   if (argv.length !== 2 || argv[0] !== "--config" || !isAbsolute(argv[1] ?? "")) {
@@ -188,14 +218,14 @@ function main() {
     process.stderr.write(`${built.error}\n`);
     process.exit(1);
   }
-  const dir = mkdtempSync(join(tmpdir(), "aicoop-browser-"));
-  const file = join(dir, "playwright-mcp.json");
-  writeFileSync(file, `${JSON.stringify(built.config, null, 2)}\n`, { mode: 0o600 });
-  // Playwright MCP の CLI を、この Node.js のまま動かす（stdio の MCP サーバーになる）
-  process.argv = [process.argv[0] ?? "node", built.mcpCli, "--config", file];
-  require(built.mcpCli);
+  start(built).catch((error) => {
+    process.stderr.write(
+      `ブラウザの道具を起動できませんでした（${error instanceof Error ? error.message : String(error)}）\n`,
+    );
+    process.exit(1);
+  });
 }
 
-module.exports = { buildPlaywrightConfig, proxyFrom, scrubEnv, spkiSha256, FIXED_ARGS };
+module.exports = { buildPlaywrightConfig, proxyFrom, scrubEnv, spkiSha256, start, FIXED_ARGS };
 
 if (require.main === module) main();
