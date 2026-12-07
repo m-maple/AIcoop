@@ -268,6 +268,11 @@ class RunExecution {
   #forkRestore: RestoreResult | null = null;
   /** init の ID が元のセッションと同じだった（--fork-session が効いていない。止めて failed にする。D-248 の5） */
   #forkRefused = false;
+  /**
+   * init を記録しようとしたら、元のセッションが外されていた（動いているあいだに異動・役職の変更・解雇の後始末が
+   * 効いた。止めて failed にする。D-248 の2）
+   */
+  #forkReleased = false;
   /** Claude Code が --fork-session を知らない（古い版。D-248 の5） */
   #forkUnsupported = false;
   /** Claude Code が「セッションが見つからない」と言った（5.4.5 の5 の考え方でやり直す） */
@@ -901,7 +906,10 @@ class RunExecution {
     this.#execCwd = kind === "vm" ? GUEST_PATHS.work : hostWork;
     if (fork !== null) {
       // D-248 の5：--fork-session が効かずに元の記録に書き足されたら戻せるよう、起動する前の長さを覚える
-      this.#forkSnapshot = { home: hostHome, snapshot: snapshotSessionFile(hostHome, fork) };
+      const snapshot = snapshotSessionFile(hostHome, fork);
+      // ハードリンク（ほかの名前がある）の記録は、書き足されたら戻せない（ほかの名前のファイルを切り詰めうる）
+      if (snapshot.files.some((f) => f.nlink !== 1n)) throw new RunFailure(FORK_LINKED_TEXT);
+      this.#forkSnapshot = { home: hostHome, snapshot };
     }
     await this.#runClaude(this.#box, argv(resume ?? fork, fork !== null), execEnv);
     // 5.4.5 の5 の考え方：前のセッションのファイルが無い・読めないなら、新しいセッションで1回だけやり直す。
@@ -936,12 +944,18 @@ class RunExecution {
     return this.#decide();
   }
 
+  /** D-248 の2・5：分けるのに失敗したので止めた（やり直さない） */
+  #forkStopped(): boolean {
+    return this.#forkRefused || this.#forkReleased;
+  }
+
   /** D-90：報告せずに、ログインの失敗（期限切れ・取り消し・ログインなし）の文言で終わったか */
   #loginFailed(): boolean {
     return (
       !this.#reported &&
       this.#cancel === null &&
       !this.#timedOut &&
+      !this.#forkStopped() &&
       this.#exitCode !== 0 &&
       this.#hostToolMissing === null &&
       isClaudeLoginFailure(this.#lastResult?.text ?? null)
@@ -1012,14 +1026,20 @@ class RunExecution {
       // 終わった・止めると決めたら、もう通信と報告を受け付けない
       this.#claudeActive = false;
       if (first.kind === "stop") {
-        const reason = this.#cancel ?? (this.#forkRefused ? "fork_not_honored" : "timeout");
+        const reason =
+          this.#cancel ??
+          (this.#forkRefused
+            ? "fork_not_honored"
+            : this.#forkReleased
+              ? "fork_source_released"
+              : "timeout");
         this.#log.info({ reason }, "Claude Code を止めます");
         await box.kill().catch((error: unknown) => {
           this.#log.warn({ err: this.#safeError(error) }, "Claude Code を止められませんでした");
         });
         const late = await withTimeout(exited, this.#stopWaitMs());
         this.#exitCode = late?.kind === "exit" ? late.code : null;
-        this.#endReason = this.#cancel !== null || this.#forkRefused ? "killed" : "timeout";
+        this.#endReason = this.#cancel !== null || this.#forkStopped() ? "killed" : "timeout";
       } else if (first.kind === "exit") {
         this.#exitCode = first.code;
       } else {
@@ -1042,6 +1062,8 @@ class RunExecution {
     // D-248 の5：--fork-session が効かずに元のセッションを続けようとしたので止めた（元の記録を戻した結果は、
     // 箱を壊したあとで書き足す）
     if (this.#forkRefused) return { status: "failed", error: FORK_NOT_FORKED_TEXT };
+    // D-248 の2：動いているあいだに元が外されたので、会話に記録せずに止めた
+    if (this.#forkReleased) return { status: "failed", error: FORK_RELEASED_TEXT };
     // 5.12 の6：ホストの道具が止まっていたら、道具待ち（利用枠で止まったなら、利用枠を先に。HT-9）
     if (this.#hostToolMissing !== null) {
       return this.#usageLimit() ?? { status: "blocked_host_tool" };
@@ -1263,12 +1285,25 @@ class RunExecution {
     const db = this.#env.db;
     const runId = this.runId;
     const forked = this.#forkConversationId;
-    // D-248 の2：分けた会話なら、新しい ID の記録と分けた印を1つのトランザクションで書く（それからは分けない）
-    writeTransaction(db, () => {
+    const source = this.#forkFrom;
+    // D-248 の2：分けた会話なら、新しい ID の記録と分けた印を1つのトランザクションで書く（それからは分けない）。
+    // 印を付けられない（動いているあいだに異動などの後始末で元が外された）なら、会話のセッションを記録しない
+    // （前の部署・役職の文脈を会話に残さない）。実行には init の ID を書く（会話を消すときに記録のファイルも消す）
+    const saved = writeTransaction(db, () => {
       setRunSessionId(db, runId, sessionId);
+      if (forked !== null && source !== null && !markConversationForked(db, forked, source)) {
+        return false;
+      }
       saveSession(db, { memberId: this.#task.memberId, thread: this.#task.thread, sessionId });
-      if (forked !== null) markConversationForked(db, forked);
+      return true;
     });
+    if (!saved) {
+      this.#forkReleased = true;
+      this.#log.warn(
+        "動いているあいだに元の仕事のセッションが外されたので、会話に記録せずに止めます",
+      );
+      this.#onStop?.();
+    }
   }
 
   /** Claude Code が動いていて、止めると決めていないあいだだけ、道具の呼び出しを受け付ける */
@@ -1391,7 +1426,8 @@ class RunExecution {
    * 5.4.5 の7・D-248：仕事のセッションから分けた会話で、まだ一度も分けていない（`source_forked_at` が空）
    * ターンなら、確かめ直したうえで元のセッションID。その会話の相手（direct）がこの社員のときだけ。
    * 分けない会話・もう分けた会話なら null。確かめ直しに通らなければ RunFailure（分けず、新しいセッションでも
-   * 始めない。D-248 の7）
+   * 始めない。D-248 の7）。確かめるのは、元が外されていない・元のスレッドの行が同じ ID・元のタスクがこの社員の
+   * もの・元のタスクの部署と分けたときの部署がいまの部署と同じ・分けたときの役職がいまの役職と同じ
    */
   #forkSource(member: ResolvedMember): { sessionId: string; conversationId: string } | null {
     if (!this.#isChat()) return null;
@@ -1411,12 +1447,21 @@ class RunExecution {
     if (getSession(db, member.id, thread)?.sessionId !== source) {
       throw new RunFailure(FORK_REPLACED_TEXT);
     }
-    // D-65：元のタスクがこの社員のもので、その部署がいまの部署と同じ
+    // D-65：元のタスクがこの社員のもので、その部署と、分けたときの部署がいまの部署と同じ
     const task =
       conversation.sourceTaskId === null ? undefined : getTask(db, conversation.sourceTaskId);
     if (task === undefined || task.memberId !== member.id) throw new RunFailure(FORK_NO_TASK_TEXT);
-    if (task.groupId !== member.group.id) {
-      throw new RunFailure(forkMovedText(task.groupId, member.group.id));
+    for (const before of [task.groupId, conversation.sourceGroupId]) {
+      if (before !== member.group.id) {
+        throw new RunFailure(forkMovedText(before ?? "記録なし", member.group.id));
+      }
+    }
+    // L-c：役職だけを変えたとき（設定のファイルを直接直した・aicoop reload）は後始末が走らないので、
+    // 分けたときの役職といまの役職を比べる
+    if (conversation.sourceRoleId !== member.role.id) {
+      throw new RunFailure(
+        forkRoleChangedText(conversation.sourceRoleId ?? "記録なし", member.role.id),
+      );
     }
     return { sessionId: source, conversationId };
   }
@@ -1735,9 +1780,15 @@ const FORK_REPLACED_TEXT =
 /** D-248 の7：元のタスクが見つからない・この社員のものでない */
 const FORK_NO_TASK_TEXT =
   "元の仕事のタスクが見つからないので、元の仕事のセッションからは分けませんでした。新しいチャットで始めてください";
-/** D-65・D-248 の7：元のタスクの部署が、いまの部署と違う（異動した） */
+/** D-65・D-248 の7：元のタスクの部署・分けたときの部署が、いまの部署と違う（異動した） */
 const forkMovedText = (from: string, to: string) =>
   `この社員は、元の仕事をした部署（${from}）からいまの部署（${to}）に移ったので、前の部署の仕事のセッションからは分けませんでした（前の部署の会話を持ち込まない）。新しいチャットで始めてください`;
+/** L-c・D-248 の7：分けたときの役職が、いまの役職と違う */
+const forkRoleChangedText = (from: string, to: string) =>
+  `この社員の役職が、分けたとき（${from}）からいま（${to}）に変わったので、元の仕事のセッションからは分けませんでした（前の役職の会話を持ち込まない）。新しいチャットで始めてください`;
+/** L-b・D-248 の5：元の記録がハードリンク（ほかの名前がある）なので、起動しない */
+const FORK_LINKED_TEXT =
+  "元の仕事のセッションの記録が、ほかのファイルとつながっている（ハードリンク）ので、分けませんでした（--fork-session が効かずに書き足されたら、つながったファイルごと戻せないため）。新しいチャットで始めてください";
 
 /** 未登録の資格を「使える道具とルール」に書き足す */
 function missingSecretsNote(missing: readonly string[]): string {

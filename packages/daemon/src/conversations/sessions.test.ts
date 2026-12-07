@@ -234,6 +234,9 @@ describe("5.17 の14の4・D-248・D-249：仕事のセッションから分け�
       sourceThread: "issue-42",
       sourceTaskId: task.id,
       sourceSessionId: SID_ISSUE,
+      // L-c・D-248 の7：分けたときのその社員の部署と役職（最初のターンで、いまと比べる）
+      sourceGroupId: "dev",
+      sourceRoleId: "implementer",
     });
     // 元のスレッドのセッションの行は変えない
     expect(getSession(db, "dev-implementer", "issue-42")?.sessionId).toBe(SID_ISSUE);
@@ -546,6 +549,22 @@ describe("D-247 の3・D-248 の1・L1：最初の発言を付けて作るとき
     expect(getConversation(db, res.conversation.id)?.sourceSessionId).toBe(SID_ISSUE);
   });
 
+  it("拒否：部屋を作るときに、最初の発言が宛先の上限（5人）を超えたら 400。部屋も監査ログも残さない", () => {
+    const to = ["dev-implementer", "dev-reviewer", "a1", "a2", "a3", "a4"];
+    rejects(
+      () =>
+        svc.create(
+          { kind: "room", group: "dev", message: { text: "みんなへ", to } },
+          "owner:local",
+        ),
+      400,
+      "invalid_input",
+    );
+    expect(countConversations(db)).toBe(0);
+    expect(listTasks(db)).toEqual([]);
+    expect(createAudits()).toEqual([]);
+  });
+
   it("拒否：発言が断られたら（宛先の誤り 422）、会話もタスクも監査ログも残さない", () => {
     worked("dev-implementer", "issue-42", SID_ISSUE);
     const before = listTasks(db).length;
@@ -635,7 +654,7 @@ describe("D-248 の8：異動・役職の変更・解雇で、まだ分けてい
     const pending = forkView({ member: "dev-implementer", thread: "issue-42" });
     const other = forkView({ member: "dev-reviewer", thread: "review-1" });
     const plain = createView({ kind: "direct", member: "dev-implementer" });
-    expect(markConversationForked(db, done.id)).toBe(true);
+    expect(markConversationForked(db, done.id, SID_ISSUE)).toBe(true);
 
     expect(releasePendingForkSources(db, "dev-implementer")).toBe(1);
     expect(getConversation(db, pending.id)).toMatchObject({
@@ -654,10 +673,19 @@ describe("D-248 の8：異動・役職の変更・解雇で、まだ分けてい
   it("D-248 の2：分けた印は一度だけ付ける（二度目は付け直さない）", () => {
     worked("dev-implementer", "issue-42", SID_ISSUE);
     const view = forkView({ member: "dev-implementer", thread: "issue-42" });
-    expect(markConversationForked(db, view.id)).toBe(true);
+    expect(markConversationForked(db, view.id, SID_ISSUE)).toBe(true);
     const first = getConversation(db, view.id)?.sourceForkedAt;
     clock.advance(5000);
-    expect(markConversationForked(db, view.id)).toBe(false);
+    expect(markConversationForked(db, view.id, SID_ISSUE)).toBe(false);
     expect(getConversation(db, view.id)?.sourceForkedAt).toBe(first);
+  });
+
+  it("拒否・L-a・D-248 の2：元が外された（後始末が先に効いた）・違う元なら、分けた印を付けない", () => {
+    worked("dev-implementer", "issue-42", SID_ISSUE);
+    const released = forkView({ member: "dev-implementer", thread: "issue-42" });
+    expect(markConversationForked(db, released.id, SID_TICKET)).toBe(false);
+    releasePendingForkSources(db, "dev-implementer");
+    expect(markConversationForked(db, released.id, SID_ISSUE)).toBe(false);
+    expect(getConversation(db, released.id)?.sourceForkedAt).toBeNull();
   });
 });

@@ -1,6 +1,7 @@
 import {
   appendFileSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   readFileSync,
@@ -1396,9 +1397,13 @@ describe("5.4.5 の7・D-248：仕事のセッションから分けた会話の�
   const SOURCE = "sess-issue-42";
   /**
    * dev-implementer の仕事のセッション issue-42（元のタスクは `sourceGroup` の部署でした）と、そこから
-   * 分けた会話
+   * 分けた会話。分けたときの社員の部署・役職は、ふだんは dev・implementer（いまと同じ）
    */
-  function forked(memberId = "dev-implementer", sourceGroup = "dev") {
+  function forked(
+    memberId = "dev-implementer",
+    sourceGroup = "dev",
+    at: { groupId?: string; roleId?: string; taskId?: string | null } = {},
+  ) {
     const source = t.queueTask({
       memberId: "dev-implementer",
       groupId: sourceGroup,
@@ -1414,7 +1419,13 @@ describe("5.4.5 の7・D-248：仕事のセッションから分けた会話の�
       kind: "direct",
       memberId,
       title: "issue-42の続き",
-      source: { thread: "issue-42", taskId: source.id, sessionId: SOURCE },
+      source: {
+        thread: "issue-42",
+        taskId: at.taskId === undefined ? source.id : at.taskId,
+        sessionId: SOURCE,
+        groupId: at.groupId ?? sourceGroup,
+        roleId: at.roleId ?? "implementer",
+      },
     });
     return conversation;
   }
@@ -1530,6 +1541,92 @@ describe("5.4.5 の7・D-248：仕事のセッションから分けた会話の�
     expect((await start(second.id).done).status).toBe("failed");
     expect(getTask(t.db, second.id)?.error).toContain("新しいチャット");
     expect(execCalls()).toEqual([]);
+  });
+
+  it("拒否・L-c・D-248 の7：役職だけを変えた（設定の生の編集・aicoop reload では後始末が走らない）・分けたときの部署と違うなら、Claude Code を動かさずに failed", async () => {
+    // 分けたときは reviewer だった（いまは implementer）
+    const role = forked("dev-implementer", "dev", { roleId: "reviewer" });
+    const roleTurn = turn(role.id);
+    t.driver.claude = answers("sess-forked");
+    expect((await start(roleTurn.id).done).status).toBe("failed");
+    const roleError = getTask(t.db, roleTurn.id)?.error ?? "";
+    expect(roleError).toContain("役職");
+    expect(roleError).toContain("新しいチャット");
+    expect(getSession(t.db, "dev-implementer", `chat-${role.id}`)).toBeUndefined();
+    expect(getConversation(t.db, role.id)?.sourceForkedAt).toBeNull();
+
+    // 分けたときは sales にいた（元のタスクは dev のもの）
+    const group = forked("dev-implementer", "dev", { groupId: "sales" });
+    const groupTurn = turn(group.id);
+    expect((await start(groupTurn.id).done).status).toBe("failed");
+    expect(getTask(t.db, groupTurn.id)?.error).toContain("前の部署");
+    expect(execCalls()).toEqual([]);
+  });
+
+  it("拒否・D-248 の7：元のタスクがない（source_task_id が空・知らないタスク・ほかの社員のタスク）なら、Claude Code を動かさずに failed", async () => {
+    const others = t.queueTask({
+      memberId: "dev-reviewer",
+      triggerKind: "github",
+      thread: "review-1",
+      purpose: "見る",
+    });
+    for (const taskId of [null, `t_${"0".repeat(26)}`, others.id]) {
+      const c = forked("dev-implementer", "dev", { taskId });
+      const task = turn(c.id);
+      t.driver.claude = answers("sess-forked");
+      expect((await start(task.id).done).status, String(taskId)).toBe("failed");
+      expect(getTask(t.db, task.id)?.error).toContain("元の仕事のタスクが見つからない");
+      expect(getConversation(t.db, c.id)?.sourceForkedAt).toBeNull();
+    }
+    expect(execCalls()).toEqual([]);
+  });
+
+  it("拒否・L-a・D-248 の2：最初のターンが動いているあいだに異動・役職の変更の後始末で元が外されたら、init の ID を会話に記録せずに止めて failed", async () => {
+    const c = forked();
+    const task = turn(c.id);
+    t.driver.claude = async (claude) => {
+      // 5.15 の4：動いているあいだに組織の変更が効いた（sessions の行を消し、まだ分けていない会話の元を外す）
+      t.db.orm.delete(sessions).run();
+      releasePendingForkSources(t.db, "dev-implementer");
+      claude.emit(fakeEvents.init("sess-forked"));
+      await claude.sleep(30_000);
+      claude.emit(fakeEvents.result({ result: "前の部署の続きで答えました" }));
+      return 0;
+    };
+    const outcome = await start(task.id).done;
+    expect(outcome.status).toBe("failed");
+    expect(getTask(t.db, task.id)?.error).toContain("部署か役職が変わった");
+    expect(t.driver.lastBox.killed).toBeGreaterThan(0);
+    // 前の部署の文脈の続きを、会話のセッションとして残さない
+    expect(getSession(t.db, "dev-implementer", `chat-${c.id}`)).toBeUndefined();
+    expect(getConversation(t.db, c.id)?.sourceForkedAt).toBeNull();
+    // 会話を消すときにその記録のファイルも消せるよう、実行には init の ID を書く（元の ID は書かない）
+    expect(getRun(t.db, outcome.runId as string)?.sessionId).toBe("sess-forked");
+
+    // 次のターンも分けず、Claude Code を動かさない
+    const calls = execCalls().length;
+    const again = turn(c.id, "dev-implementer", "2回目");
+    expect((await start(again.id).done).status).toBe("failed");
+    expect(execCalls()).toHaveLength(calls);
+  });
+
+  it("拒否・L-b・D-248 の5：元の記録がハードリンク（ほかの名前がある）なら、Claude Code を動かさずに failed（書き足されたら戻せない）", async () => {
+    const c = forked();
+    const file = sourceFile();
+    mkdirSync(dirname(file), { recursive: true });
+    // 箱の中の者が、ある実行のあいだに .claude/.credentials.json（共有のログインのハードリンク）を指す
+    // 記録の名前を作った（その実行が終わると .credentials.json の名前は消えるが、共有のファイルとはつながったまま）
+    const other = join(t.paths.home, "shared-login-like.json");
+    writeFileSync(other, '{"token":"x"}\n');
+    linkSync(other, file);
+    const task = turn(c.id);
+    t.driver.claude = answers("sess-forked");
+    const outcome = await start(task.id).done;
+    expect(outcome.status).toBe("failed");
+    expect(execCalls().filter((call) => call.cmd.includes("--fork-session"))).toEqual([]);
+    expect(getTask(t.db, task.id)?.error).toContain("ハードリンク");
+    expect(readFileSync(other, "utf8")).toBe('{"token":"x"}\n');
+    expect(getConversation(t.db, c.id)?.sourceForkedAt).toBeNull();
   });
 
   it("D-90・D-248：ログインの失敗のやり直しでは、まだ新しいセッションが始まっていなければ、もう一度元から分ける", async () => {

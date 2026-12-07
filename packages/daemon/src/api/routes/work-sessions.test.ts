@@ -1,6 +1,7 @@
 /**
  * 9.2・5.17 の14・D-246・D-248：社員の仕事のセッションの一覧（`GET /conversations/work-sessions`）と、
- * 仕事のセッションから分けた会話（`POST /conversations/fork`）の道。
+ * 仕事のセッションから分けた会話（`POST /conversations/fork`）の道と、最初の発言を付けた `POST /conversations`
+ * （中継から。D-247 の3）。
  *
  * 道の前の確かめ（Host・認証）は本物の `createApiFrame` を通し、呼び手は CLI の Bearer・PC のブラウザの
  * クッキー（パスキーあり・なし）・中継（スマホ。`relayEnv` は relay/service.ts が使うものと同じ）で確かめる。
@@ -258,6 +259,35 @@ describe("5.17 の14の4・D-248：POST /conversations/fork", () => {
       const res = await call({ kind: "bearer" }, "POST", "/conversations/fork", body);
       expect(res.status, JSON.stringify(body)).toBe(status);
     }
+    expect(countConversations(db)).toBe(0);
+    expect(creates()).toEqual([]);
+  });
+});
+
+describe("D-247 の3・D-188：中継（スマホ）から message 付きの POST /conversations", () => {
+  it("中継からも、会話を作ることと最初の発言を1つでする（201 で posted。監査ログの actor はその端末）", async () => {
+    const res = await call({ kind: "phone", session: "phone-session" }, "POST", "/conversations", {
+      kind: "direct",
+      member: "dev-implementer",
+      message: { text: "スマホから頼みたいこと" },
+    });
+    expect(res.status, JSON.stringify(res.json)).toBe(201);
+    const posted = res.json.posted as { message: { body: string; to: string[] }; turns: unknown[] };
+    expect(posted.message).toMatchObject({
+      body: "スマホから頼みたいこと",
+      to: ["dev-implementer"],
+    });
+    expect(posted.turns).toHaveLength(1);
+    expect(creates().map((e) => e.actor)).toEqual(["owner:d_phone"]);
+  });
+
+  it("拒否：中継からでも、発言が断られたら（宛先の誤り 422）、会話も監査ログも残さない", async () => {
+    const res = await call({ kind: "phone", session: "phone-session" }, "POST", "/conversations", {
+      kind: "direct",
+      member: "dev-implementer",
+      message: { text: "頼みたいこと", to: ["dev-reviewer"] },
+    });
+    expect(res.status).toBe(422);
     expect(countConversations(db)).toBe(0);
     expect(creates()).toEqual([]);
   });

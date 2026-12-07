@@ -638,7 +638,13 @@ describe("5.15 の4・D-248 の8：異動・役職の変更で、まだ分けて
     try {
       const SID = "0b1c2d3e-0000-4000-8000-000000000042";
       saveSession(db, { memberId: "sales-mailer", thread: "mail-7", sessionId: SID });
-      const source = { thread: "mail-7", taskId: null, sessionId: SID };
+      const source = {
+        thread: "mail-7",
+        taskId: null,
+        sessionId: SID,
+        groupId: "sales",
+        roleId: "mail-writer",
+      };
       const pending = createConversation(db, {
         kind: "direct",
         memberId: "sales-mailer",
@@ -651,7 +657,7 @@ describe("5.15 の4・D-248 の8：異動・役職の変更で、まだ分けて
         title: "mail-7の続き",
         source,
       });
-      markConversationForked(db, done.id);
+      markConversationForked(db, done.id, SID);
 
       await ownerApply([{ type: "update", member: "sales-mailer", role: "researcher" }]);
       expect(parseYaml(read("members.yaml")).members["sales-mailer"].role).toBe("researcher");

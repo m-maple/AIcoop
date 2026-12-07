@@ -65,6 +65,10 @@ export interface ConversationSource {
   readonly thread: string;
   readonly taskId: string | null;
   readonly sessionId: string;
+  /** 分けたときの、その社員の部署（最初のターンで、いまの部署と比べる。D-248 の7） */
+  readonly groupId: string;
+  /** 分けたときの、その社員の役職（最初のターンで、いまの役職と比べる。D-248 の7） */
+  readonly roleId: string;
 }
 
 export type NewConversationInput =
@@ -92,6 +96,8 @@ export function createConversation(db: StateDb, input: NewConversationInput): Co
   if (source !== undefined) {
     assertThread(source.thread);
     assertSessionId(source.sessionId);
+    assertGroupId(source.groupId);
+    assertMemberId(source.roleId, "役職ID");
     if (source.taskId !== null && !isId(source.taskId, "task")) {
       throw new TypeError("元のタスクの ID の形が違います");
     }
@@ -111,6 +117,8 @@ export function createConversation(db: StateDb, input: NewConversationInput): Co
     sourceTaskId: source?.taskId ?? null,
     sourceSessionId: source?.sessionId ?? null,
     sourceForkedAt: null,
+    sourceGroupId: source?.groupId ?? null,
+    sourceRoleId: source?.roleId ?? null,
   };
   db.orm.insert(conversations).values(row).run();
   return row;
@@ -118,9 +126,11 @@ export function createConversation(db: StateDb, input: NewConversationInput): Co
 
 /**
  * 分けた会話の最初のターンで、init の新しいセッション ID を記録したときに、分けた時刻を入れる（D-248 の2）。
- * 入ったら二度と分けない。分けた会話でない・もう入っているときは何もしない（false）
+ * 入ったら二度と分けない。元のセッション ID（`sourceSessionId`）が分けた元のままのときだけ入れる
+ * （異動・役職の変更・解雇の後始末で外されていたら入れない）。分けた会話でない・もう入っている・元が外された・
+ * 替わったときは何もしない（false）
  */
-export function markConversationForked(db: StateDb, id: string): boolean {
+export function markConversationForked(db: StateDb, id: string, sourceSessionId: string): boolean {
   if (!isId(id, "conversation")) return false;
   return (
     db.orm
@@ -130,6 +140,7 @@ export function markConversationForked(db: StateDb, id: string): boolean {
         and(
           eq(conversations.id, id),
           isNotNull(conversations.sourceThread),
+          eq(conversations.sourceSessionId, sourceSessionId),
           isNull(conversations.sourceForkedAt),
         ),
       )

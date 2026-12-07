@@ -4,15 +4,20 @@
  *
  * リンクのテストは、Windows でリンク（ファイル）を作れない環境では飛ばす（フォルダは junction で作る）。
  * 読めないフォルダのテストは、Windows と root では権限で読めなくできないので飛ばす。
+ * ハードリンクは、Windows（NTFS）でも権限なしで作れる。
  */
 import {
   appendFileSync,
   chmodSync,
   existsSync,
+  linkSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -125,6 +130,83 @@ describe("D-248 の5：--fork-session が効かなかったときに、元の記
     expect(readFileSync(file, "utf8")).toBe("orig\nほかのファイル\n");
   });
 
+  it("拒否：短くなった・消えたなら、触らず failed", () => {
+    const file = join(project, `${SID}.jsonl`);
+    writeFileSync(file, "orig\nもっと前の仕事\n");
+    const snap = snapshotSessionFile(home, SID);
+    truncateSync(file, 2);
+    expect(restoreSessionFile(home, snap)).toBe("failed");
+    expect(readFileSync(file, "utf8")).toBe("or");
+    rmSync(file);
+    expect(restoreSessionFile(home, snap)).toBe("failed");
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it("拒否・L-b：記録がハードリンク（ほかの名前がある）なら、相手のファイルを切り詰めず failed", () => {
+    // 覚えたときからハードリンク（.claude/.credentials.json などを指しうる）
+    const secret = join(home, ".claude", "credentials-like.json");
+    writeFileSync(secret, '{"token":"x"}\n');
+    const file = join(project, `${SID}.jsonl`);
+    linkSync(secret, file);
+    expect(lstatSync(file).nlink).toBe(2);
+    const snap = snapshotSessionFile(home, SID);
+    appendFileSync(file, '{"type":"user"}\n');
+    expect(restoreSessionFile(home, snap)).toBe("failed");
+    expect(readFileSync(secret, "utf8")).toBe('{"token":"x"}\n{"type":"user"}\n');
+  });
+
+  it("拒否・L-b：覚えたあとにハードリンクを足されたら、切り詰めず failed", () => {
+    const file = join(project, `${SID}.jsonl`);
+    writeFileSync(file, "orig\n");
+    const snap = snapshotSessionFile(home, SID);
+    appendFileSync(file, "書き足し\n");
+    const other = join(dir.path, "other-name.json");
+    linkSync(file, other);
+    expect(restoreSessionFile(home, snap)).toBe("failed");
+    expect(readFileSync(other, "utf8")).toBe("orig\n書き足し\n");
+  });
+
+  it("拒否：覚えたあとに .claude がリンクに替わったら、リンクの先を切り詰めず failed", (ctx) => {
+    const file = join(project, `${SID}.jsonl`);
+    writeFileSync(file, "orig\n");
+    const snap = snapshotSessionFile(home, SID);
+    appendFileSync(file, "書き足し\n");
+    const moved = join(dir.path, "moved-claude");
+    renameSync(join(home, ".claude"), moved);
+    link(ctx, moved, join(home, ".claude"), "dir");
+    expect(restoreSessionFile(home, snap)).toBe("failed");
+    expect(readFileSync(join(moved, "projects", "-work", `${SID}.jsonl`), "utf8")).toBe(
+      "orig\n書き足し\n",
+    );
+  });
+
+  it("拒否：覚えたあとに projects の下のフォルダがリンクに替わったら、リンクの先を切り詰めず failed", (ctx) => {
+    const file = join(project, `${SID}.jsonl`);
+    writeFileSync(file, "orig\n");
+    const snap = snapshotSessionFile(home, SID);
+    appendFileSync(file, "書き足し\n");
+    const moved = join(dir.path, "moved-project");
+    renameSync(project, moved);
+    link(ctx, moved, project, "dir");
+    expect(restoreSessionFile(home, snap)).toBe("failed");
+    expect(readFileSync(join(moved, `${SID}.jsonl`), "utf8")).toBe("orig\n書き足し\n");
+  });
+
+  it.skipIf(cannotLock)(
+    "拒否：覚えたときに読めなかったなら、あとで読めても切り詰めず failed",
+    () => {
+      const file = join(project, `${SID}.jsonl`);
+      writeFileSync(file, "orig\n");
+      chmodSync(join(home, ".claude", "projects"), 0o000);
+      const snap = snapshotSessionFile(home, SID);
+      expect(snap.readable).toBe(false);
+      chmodSync(join(home, ".claude", "projects"), 0o755);
+      appendFileSync(file, "書き足し\n");
+      expect(restoreSessionFile(home, snap)).toBe("failed");
+      expect(readFileSync(file, "utf8")).toBe("orig\n書き足し\n");
+    },
+  );
+
   it("拒否：リンクに差し替えられていたら、リンクの先を切り詰めず failed", (ctx) => {
     const file = join(project, `${SID}.jsonl`);
     writeFileSync(file, "orig\n");
@@ -154,6 +236,26 @@ describe("5.17 の13の1・D-165：会話を消すときのセッションのフ
     link(ctx, elsewhere, join(home, ".claude", "projects", "-linked"), "dir");
     expect(removeSessionFiles(home, SID)).toBe(0);
     expect(existsSync(join(elsewhere, `${SID}.jsonl`))).toBe(true);
+  });
+
+  it("L-b：記録がハードリンクなら、その名前だけを消し、ほかの名前のファイルの中身は残す", () => {
+    const secret = join(home, ".claude", "credentials-like.json");
+    writeFileSync(secret, '{"token":"x"}\n');
+    linkSync(secret, join(project, `${SID}.jsonl`));
+    expect(removeSessionFiles(home, SID)).toBe(1);
+    expect(existsSync(join(project, `${SID}.jsonl`))).toBe(false);
+    expect(readFileSync(secret, "utf8")).toBe('{"token":"x"}\n');
+    expect(lstatSync(secret).nlink).toBe(1);
+  });
+
+  it("L-b：記録のフォルダの中のハードリンクも、名前だけを消し、ほかの名前のファイルは残す", () => {
+    const secret = join(home, ".claude", "credentials-like.json");
+    writeFileSync(secret, '{"token":"x"}\n');
+    mkdirSync(join(project, SID, "subagents"), { recursive: true });
+    linkSync(secret, join(project, SID, "subagents", "agent.jsonl"));
+    expect(removeSessionFiles(home, SID)).toBe(1);
+    expect(existsSync(join(project, SID))).toBe(false);
+    expect(readFileSync(secret, "utf8")).toBe('{"token":"x"}\n');
   });
 
   it("拒否：記録の名前のリンクは、リンクだけを消し、先のファイルは残す", (ctx) => {

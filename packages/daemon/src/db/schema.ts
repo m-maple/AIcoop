@@ -297,6 +297,10 @@ export const conversations = sqliteTable(
     sourceSessionId: text("source_session_id"),
     /** 分けた時刻（最初のターンの init の新しい ID を記録したとき。入ったら二度と分けない。D-248 の2） */
     sourceForkedAt: text("source_forked_at"),
+    /** 分けたときの、その社員の部署（最初のターンで、いまの部署と比べる。D-248 の7） */
+    sourceGroupId: text("source_group_id"),
+    /** 分けたときの、その社員の役職（最初のターンで、いまの役職と比べる。D-248 の7） */
+    sourceRoleId: text("source_role_id"),
   },
   (t) => [index("conversations_recent").on(t.lastMessageAt)],
 );

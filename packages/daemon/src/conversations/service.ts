@@ -1249,6 +1249,9 @@ export function createConversationService(
                 thread,
                 taskId: latestThreadTask(db, memberId, thread)?.id ?? null,
                 sessionId: session.sessionId,
+                // L-c・D-248 の7：分けたときの部署と役職（最初のターンで、いまの部署と役職と比べる）
+                groupId: check.member.group.id,
+                roleId: check.member.role.id,
               },
             },
             actor,

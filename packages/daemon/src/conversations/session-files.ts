@@ -8,6 +8,8 @@
  * - `.claude`・`projects`・プロジェクトのフォルダは、本物のディレクトリのときだけ中を見る（リンクは辿らない）
  * - 消す・切り詰める直前に、フォルダとファイルを確かめ直す（確かめてから使うまでのすきを狭める。D-248 の5）
  * - 消す対象がリンクなら、リンクそのものを消す（リンクの先は消さない）
+ * - ハードリンク（ほかにも名前があるファイル。`.claude/.credentials.json` などを指しうる）は切り詰めない
+ *   （SK-1 と同じ考え。D-248 の5）。消すのは、その名前だけなので（ほかの名前のファイルの中身は残る）、消してよい
  */
 import {
   type BigIntStats,
@@ -84,6 +86,7 @@ function sessionFiles(
  * 会話を消すときに、社員のホーム（`homeDir`）から、そのセッションのファイルを消す（D-165）。
  * 消したもの（ファイル・フォルダ・リンク）の数を返す。形の違う ID・ホームがないときは何もしない（0）。
  * 消す直前に、フォルダの並びと消す対象を確かめ直し、リンクはリンクそのものだけを消す（D-249）。
+ * ハードリンクは、その名前だけを消す（`unlink` は、ほかの名前のファイルの中身を変えない）。
  * フォルダの中を消すあいだに、箱の中の者がその下をリンクに差し替えるすきは残る（10.2）
  */
 export function removeSessionFiles(homeDir: string, sessionId: string): number {
@@ -139,11 +142,13 @@ export interface SessionFileSnapshot {
     readonly size: bigint;
     readonly dev: bigint;
     readonly ino: bigint;
+    /** 名前の数（1 でなければハードリンク。分けずに止める・切り詰めない。D-248 の5） */
+    readonly nlink: bigint;
   }>;
 }
 
 /**
- * 分けて起動する前に、元のセッションの記録の長さ・デバイス・inode を覚える（D-248 の5）。
+ * 分けて起動する前に、元のセッションの記録の長さ・デバイス・inode・名前の数を覚える（D-248 の5）。
  * `--fork-session` が効かずに元の記録に書き足されたとき、`restoreSessionFile` で戻すのに使う
  */
 export function snapshotSessionFile(homeDir: string, sessionId: string): SessionFileSnapshot {
@@ -156,6 +161,7 @@ export function snapshotSessionFile(homeDir: string, sessionId: string): Session
         size: st.size,
         dev: st.dev,
         ino: st.ino,
+        nlink: st.nlink,
       })),
     };
   } catch {
@@ -166,20 +172,30 @@ export function snapshotSessionFile(homeDir: string, sessionId: string): Session
 /** 戻した結果。unchanged：書き足されていない、restored：切り詰めた、failed：戻せなかった */
 export type RestoreResult = "unchanged" | "restored" | "failed";
 
-/** 1つのファイルを、覚えた長さに戻す。リンク・別のファイルに替わっていたら触らない */
+/**
+ * 1つのファイルを、覚えた長さに戻す。リンク・別のファイルに替わっていたら触らない。
+ * ハードリンク（名前が2つ以上）なら、ほかの名前のファイル（`.credentials.json` など）を切り詰めうるので触らない
+ */
 function restoreOne(homeDir: string, file: SessionFileSnapshot["files"][number]): RestoreResult {
   const project = join(file.path, "..");
   if (!realChain(homeDir) || !realDir(project)) return "failed";
   const st = lstatBigOrNull(file.path);
   if (st === null || !st.isFile() || st.isSymbolicLink()) return "failed";
-  if (st.dev !== file.dev || st.ino !== file.ino) return "failed";
+  if (st.dev !== file.dev || st.ino !== file.ino || st.nlink !== 1n) return "failed";
   if (st.size === file.size) return "unchanged";
   if (st.size < file.size) return "failed";
   // 開くときもリンクを辿らない（O_NOFOLLOW がない OS では、開いたものを fstat で確かめる）
   const fd = openSync(file.path, constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0));
   try {
     const opened = fstatSync(fd, { bigint: true });
-    if (!opened.isFile() || opened.dev !== file.dev || opened.ino !== file.ino) return "failed";
+    if (
+      !opened.isFile() ||
+      opened.dev !== file.dev ||
+      opened.ino !== file.ino ||
+      opened.nlink !== 1n
+    ) {
+      return "failed";
+    }
     ftruncateSync(fd, Number(file.size));
     return "restored";
   } finally {
