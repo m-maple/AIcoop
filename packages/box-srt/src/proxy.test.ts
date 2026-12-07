@@ -1,7 +1,7 @@
-import { createServer, type Server } from "node:http";
 import { X509Certificate } from "node:crypto";
+import { createServer, type Server } from "node:http";
 import { type AddressInfo, connect } from "node:net";
-import { connect as tlsConnect, type TLSSocket } from "node:tls";
+import { type TLSSocket, connect as tlsConnect } from "node:tls";
 import {
   type BoxSecret,
   isBlockedAddress,

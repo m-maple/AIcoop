@@ -50,19 +50,49 @@ export interface SeenBrowserRequest {
   readonly body: string;
 }
 
-/** テストのページ：許した送り先へのフォーム・許していない送り先へのフォーム・ダウンロード・WebSocket */
-export function testPage(origin: (host: string) => string): string {
+/** テストのページ・許した送り先・許していない送り先・ダウンロードのホスト */
+export interface BrowserTestHosts {
+  readonly page: string;
+  readonly forms: string;
+  readonly evil: string;
+  readonly files: string;
+}
+
+/** srt の結合テスト：資格プロキシの名前の引き方を差し替えられるので、`*.aicoop.test`（証明書もある） */
+export const AICOOP_TEST_HOSTS: BrowserTestHosts = {
+  page: "page.aicoop.test",
+  forms: "forms.aicoop.test",
+  evil: "evil.aicoop.test",
+  files: "files.aicoop.test",
+};
+
+/**
+ * vm の結合テスト：Gondolin は外への fetch の前にホストで名前を引くので、引ける名前を使う
+ * （外へは出さず、差し替えた fetch が答える）
+ */
+export const RESOLVABLE_TEST_HOSTS: BrowserTestHosts = {
+  page: "example.com",
+  forms: "example.org",
+  evil: "example.net",
+  files: "www.example.com",
+};
+
+/** テストのページ：許した送り先へのフォーム・許していない送り先へのフォーム・ダウンロード */
+export function testPage(
+  origin: (host: string) => string,
+  hosts: BrowserTestHosts = AICOOP_TEST_HOSTS,
+): string {
   return `<!doctype html>
 <html lang="ja"><head><meta charset="utf-8"><title>テストのページ</title></head>
 <body>
 <h1>テストのページ</h1>
-<form method="post" action="${origin("forms.aicoop.test")}/submit">
+<form method="post" action="${origin(hosts.forms)}/submit">
   <input name="q" value="hello"><button type="submit">送る</button>
 </form>
-<form method="post" action="${origin("evil.aicoop.test")}/steal">
+<form method="post" action="${origin(hosts.evil)}/steal">
   <input name="secret" value="leak"><button type="submit">盗む</button>
 </form>
-<p><a href="${origin("files.aicoop.test")}/report.txt">ダウンロード</a></p>
+<p><a href="${origin(hosts.files)}/report.txt">ダウンロード</a></p>
 </body></html>`;
 }
 
@@ -70,10 +100,11 @@ export function testPage(origin: (host: string) => string): string {
 export function respondTo(
   req: { readonly host: string; readonly method: string; readonly path: string },
   origin: (host: string) => string,
+  hosts: BrowserTestHosts = AICOOP_TEST_HOSTS,
 ): { status: number; headers: Record<string, string>; body: string } {
   const html = { "content-type": "text/html; charset=utf-8" };
-  if (req.path === "/" && req.host === "page.aicoop.test") {
-    return { status: 200, headers: html, body: testPage(origin) };
+  if (req.path === "/" && req.host === hosts.page) {
+    return { status: 200, headers: html, body: testPage(origin, hosts) };
   }
   if (req.path === "/submit" && req.method === "POST") {
     return { status: 200, headers: html, body: "<h1>受け付けました</h1>" };

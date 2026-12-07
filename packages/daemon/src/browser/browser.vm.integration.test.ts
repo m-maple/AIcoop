@@ -6,13 +6,11 @@
  * 環境変数 `AICOOP_VM_IT_IMAGE=1` と `AICOOP_BROWSER_IT=1` があるときだけ動く（KVM のある Linux。CI の vm image ジョブ）
  */
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createServer as createTcpServer, type Server as TcpServer } from "node:net";
+import { networkInterfaces, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildImage, createGondolinDriver, type GondolinDriverOptions } from "@aicoop/box-gondolin";
-
-type HttpFetch = NonNullable<GondolinDriverOptions["upstreamFetch"]>;
-
 import {
   type Box,
   type CompanyConfig,
@@ -22,11 +20,11 @@ import {
   evaluateRequest,
   type ProxiedRequest,
 } from "@aicoop/shared";
-
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { GATEWAY_SERVER_NAME } from "../run/managed-settings.ts";
 import {
   browserPlan,
+  RESOLVABLE_TEST_HOSTS,
   respondTo,
   resultOf,
   type SeenBrowserRequest,
@@ -46,6 +44,18 @@ const ENABLED =
   process.platform === "linux";
 const CLIENT = fileURLToPath(new URL("../testing/browser-mcp-client.mjs", import.meta.url));
 const GUEST_CLIENT_DIR = "/opt/aicoop-test";
+const HOSTS = RESOLVABLE_TEST_HOSTS;
+
+type HttpFetch = NonNullable<GondolinDriverOptions["upstreamFetch"]>;
+
+function hostIPv4(): string {
+  for (const list of Object.values(networkInterfaces())) {
+    for (const info of list ?? []) {
+      if (info.family === "IPv4" && !info.internal) return info.address;
+    }
+  }
+  return "127.0.0.1";
+}
 const T = 300_000;
 
 interface ClientOut {
@@ -64,8 +74,19 @@ describe.skipIf(!ENABLED)(
     const seen: SeenBrowserRequest[] = [];
     const decided: string[] = [];
     const origin = (host: string) => `https://${host}`;
+    /** プロキシを通らない TCP が届くかを見る、ホストのサーバー */
+    let tcpServer: TcpServer | null = null;
+    let tcpPort = 0;
+    let tcpHits = 0;
 
     beforeAll(async () => {
+      tcpServer = createTcpServer((socket) => {
+        tcpHits += 1;
+        socket.destroy();
+      });
+      await new Promise<void>((resolve) => tcpServer?.listen(0, "0.0.0.0", resolve));
+      const address = tcpServer.address();
+      tcpPort = typeof address === "object" && address ? address.port : 0;
       root = realpathSync(mkdtempSync(join(tmpdir(), "aicoop-browser-vm-it-")));
       work = join(root, "work");
       etc = join(root, "etc");
@@ -86,10 +107,7 @@ describe.skipIf(!ENABLED)(
           ...DEFAULT_ROLES,
           browsing: {
             name: "ブラウザ担当",
-            allow: [
-              { op: "web.read" },
-              { op: "web.send", params: { host: ["forms.aicoop.test"] } },
-            ],
+            allow: [{ op: "web.read" }, { op: "web.send", params: { host: [HOSTS.forms] } }],
             tools: ["browser"],
           },
         },
@@ -107,10 +125,12 @@ describe.skipIf(!ENABLED)(
           ? denyResponseFor(result)
           : ({ action: "forward" } as const);
       };
-      // 外のサイトは、Gondolin の外への fetch を差し替えて答える（*.aicoop.test だけ）
+      // 外のサイトは、Gondolin の外への fetch を差し替えて答える（テストのホストだけ。外へは出さない）
       const upstreamFetch = (async (input: string, init?: RequestInit) => {
         const url = new URL(String(input));
-        if (!url.hostname.endsWith(".aicoop.test")) return new Response("no", { status: 502 });
+        if (!Object.values(HOSTS).includes(url.hostname)) {
+          return new Response("no", { status: 502 });
+        }
         const body = init?.body ? await new Response(init.body).text() : "";
         const entry = {
           host: url.hostname,
@@ -119,7 +139,7 @@ describe.skipIf(!ENABLED)(
           body,
         };
         seen.push(entry);
-        const answer = respondTo(entry, origin);
+        const answer = respondTo(entry, origin, HOSTS);
         return new Response(answer.body, { status: answer.status, headers: answer.headers });
       }) as unknown as HttpFetch;
 
@@ -145,6 +165,9 @@ describe.skipIf(!ENABLED)(
 
     afterAll(async () => {
       await box?.destroy();
+      await new Promise<void>((resolve) =>
+        tcpServer ? tcpServer.close(() => resolve()) : resolve(),
+      );
       if (root) rmSync(root, { recursive: true, force: true });
     }, 120_000);
 
@@ -191,15 +214,15 @@ describe.skipIf(!ENABLED)(
         writeFileSync(join(etc, "mcp.json"), JSON.stringify(mcp));
         writeFileSync(join(etc, BROWSER_CONFIG_FILE), JSON.stringify(browserRun.config));
         mkdirSync(join(work, "browser", taskId), { recursive: true });
-        const page = `${origin("page.aicoop.test")}/`;
+        const page = `${origin(HOSTS.page)}/`;
         writeFileSync(
           join(etc, "plan.json"),
           JSON.stringify(
             browserPlan({
               page,
-              ws: "wss://page.aicoop.test/ws",
-              // vm は 80・443 の TCP を Gondolin が受けるので、ほかのポートで確かめる
-              extra: [{ label: "direct", direct: { host: "1.1.1.1", port: 9999 } }],
+              ws: `wss://${HOSTS.page}/ws`,
+              // ホストの TCP のサーバーへ、プロキシを通さずにつなぎに行く（Gondolin は受けても外へ渡さない）
+              extra: [{ label: "direct", direct: { host: hostIPv4(), port: tcpPort } }],
             }),
           ),
         );
@@ -226,18 +249,17 @@ describe.skipIf(!ENABLED)(
         expect(res("submit").isError, res("submit").text).toBe(false);
         expect(res("submitted").text).toContain("受け付けました");
         expect(
-          seen.some(
-            (s) => s.host === "forms.aicoop.test" && s.method === "POST" && s.body === "q=hello",
-          ),
+          seen.some((s) => s.host === HOSTS.forms && s.method === "POST" && s.body === "q=hello"),
         ).toBe(true);
         expect(res("stolen").text).toContain("not_allowed");
-        expect(seen.some((s) => s.host === "evil.aicoop.test")).toBe(false);
+        expect(seen.some((s) => s.host === HOSTS.evil)).toBe(false);
         expect(res("ws").text).not.toContain('"open"');
         expect(res("download").isError, res("download").text).toBe(false);
         expect(readFileSync(join(work, "browser", taskId, "report.txt"), "utf8")).toBe(
           "ダウンロードした中身\n",
         );
-        expect(res("direct").outcome).not.toBe("connected");
+        // 拒否側：プロキシを通らない TCP は、ホストのサーバーに届かない（D-210 の1）
+        expect(tcpHits).toBe(0);
         // 箱の外へ出た宛先は、資格プロキシの判定を通ったものだけ
         expect(seen.every((s) => decided.some((d) => d.startsWith(`${s.method} ${s.host}`)))).toBe(
           true,
