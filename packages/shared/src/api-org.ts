@@ -324,6 +324,11 @@ export interface OrgProposalView {
   readonly approval: OrgProposalApproval;
   /** 承認が要る理由（`none` なら空。D-236 の3） */
   readonly approval_reasons: readonly string[];
+  /**
+   * 承認なしで効いた案で書いたファイル（ホームからの相対パスだけ。中身は返さない）。元に戻すと、
+   * これらを書く前の中身に戻す（D-238）。ほかの案は空
+   */
+  readonly applied_paths: readonly string[];
   /** 元に戻した時刻と者（D-238） */
   readonly reverted_at: string | null;
   readonly reverted_by: string | null;

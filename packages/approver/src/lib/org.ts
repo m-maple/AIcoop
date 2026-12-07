@@ -25,7 +25,22 @@ export const PROPOSAL_STATUS_LABELS: Readonly<Record<OrgProposalStatus, StatusLa
   rejected: { label: "却下", tone: "muted" },
   stale: { label: "あいだに設定が変わったので使えません", tone: "wait" },
   expired: { label: "期限切れ", tone: "muted" },
+  reverted: { label: "元に戻した", tone: "muted" },
 };
+
+/** 承認なしで効いた案（D-237）の呼び名 */
+const AUTO_APPLIED_LABEL: StatusLabel = { label: "効いた（承認なし）", tone: "ok" };
+
+/** 案の状態の呼び名。承認なしで効いた案は「効いた（承認なし）」（D-240 の1・3） */
+export function proposalStatusLabel(p: OrgProposalView, status: OrgProposalStatus): StatusLabel {
+  if (status === "applied" && p.approval === "none") return AUTO_APPLIED_LABEL;
+  return PROPOSAL_STATUS_LABELS[status] ?? { label: status, tone: "muted" };
+}
+
+/** オーナーが元に戻せる案か（承認なしで効いた案だけ。D-238 の1。最後の判定は daemon） */
+export function canRevertProposal(p: OrgProposalView): boolean {
+  return p.approval === "none" && p.status === "applied";
+}
 
 /**
  * 画面で扱う状態（D-116 の4）：`pending_owner` でも期限を過ぎていれば期限切れ。

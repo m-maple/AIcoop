@@ -190,7 +190,7 @@ function reasonsOf(row: OrgProposalRow): string[] {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
 }
 
-/** 画面・道具に返す形。書く前の中身（applied_files）は返さない */
+/** 画面・道具に返す形。書く前の中身（applied_files）は返さず、パスだけ返す */
 export function toOrgProposalView(row: OrgProposalRow): OrgProposalView {
   return {
     id: row.id,
@@ -207,6 +207,7 @@ export function toOrgProposalView(row: OrgProposalRow): OrgProposalView {
     expires_at: row.expiresAt,
     decided_at: row.decidedAt,
     decided_by: row.decidedBy,
+    applied_paths: appliedFilesOf(row).map((f) => f.path),
     reverted_at: row.revertedAt,
     reverted_by: row.revertedBy,
   };

@@ -32,6 +32,7 @@ describe("5.11 の7・D-237 の3：propose_org_change の答えで、効いた�
     expires_at: "2026-12-11T00:00:00.000Z",
     decided_at: null,
     decided_by: null,
+    applied_paths: [],
     reverted_at: null,
     reverted_by: null,
   };

@@ -1,13 +1,14 @@
 /**
  * 5.8 の11の6・D-116：会話の中の組織の提案のカード、5.15 の6・D-117：提案の詳細、
- * D-119：判断待ちに数える（ホーム・サイドバー・承認待ち）。
+ * D-119：判断待ちに数える（ホーム・サイドバー・承認待ち）、D-240：承認なしで効いた案と元に戻す。
  */
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import { proposalApprovalSummary } from "../lib/org.ts";
 import { FakeEventSources } from "../testing/event-source.ts";
-import { createFakeApi, type FakeApi, type FakeHandler, ok } from "../testing/fake-api.ts";
+import { createFakeApi, type FakeApi, type FakeHandler, fail, ok } from "../testing/fake-api.ts";
 import {
+  autoOrgProposal,
   chatMessage,
   conversation,
   DIRECTORY,
@@ -288,5 +289,135 @@ describe("D-183・D-184：「必ず部長を通す」を変える CEO の提案�
     const after = within(row).getAllByRole("cell")[1];
     expect(after?.textContent).toBe("オフ");
     expect(after?.querySelector(".risk .icon-alert")).not.toBeNull();
+  });
+});
+
+describe("5.8 の11の6・5.15 の6・D-240：承認なしで効いた案のカード", () => {
+  const A = autoOrgProposal();
+  const withAuto = (extra: Record<string, FakeHandler> = {}, p = A) =>
+    base({
+      [`GET /conversations/${V}/messages`]: ok({
+        messages: [
+          chatMessage(1, { body: "調査を厚くして" }),
+          chatMessage(2, {
+            author: "system",
+            member_id: "ceo",
+            to: null,
+            body: `組織の提案 ${p.id} を出しました。部署の上限の中なので、オーナーの承認なしで効きました：調査を厚くするために`,
+            proposal_id: p.id,
+          }),
+        ],
+        turns: [],
+        proposals: [p],
+      }),
+      "GET /org/proposals": ok({ proposals: [p] }),
+      ...extra,
+    });
+  const autoCard = () => screen.findByRole("article", { name: `組織の提案 ${A.id}` });
+
+  test("「効いた（承認なし）」と差分（変更の要約）と「元に戻す」を出し、承認・却下は出さない", async () => {
+    renderApp({ api: withAuto(), hash: `#/chat/${V}` });
+    const c = await autoCard();
+    expect(within(c).getByText("効いた（承認なし）")).toBeTruthy();
+    expect(c.textContent).toContain("採用：社員 sales-researcher-2");
+    expect(c.textContent).toContain("部署の上限の中なので、あなたの承認なしで効きました");
+    expect(within(c).getByRole("button", { name: "元に戻す…" })).toBeTruthy();
+    expect(within(c).queryByRole("button", { name: /承認する/ })).toBeNull();
+    expect(within(c).queryByRole("button", { name: /却下する/ })).toBeNull();
+  });
+
+  test("元に戻す：確かめの窓（はじめのフォーカスは「やめる」）に、案の ID・戻すファイル・戻らないものを書き、確定で POST /org/proposals/{id}/revert を送る（署名なし）", async () => {
+    const api = withAuto();
+    api.on(
+      `POST /org/proposals/${A.id}/revert`,
+      ok({
+        proposal: { ...A, status: "reverted", reverted_at: iso(NOW), reverted_by: "owner:local" },
+      }),
+    );
+    renderApp({ api, hash: `#/chat/${V}` });
+    const c = await autoCard();
+    fireEvent.click(within(c).getByRole("button", { name: "元に戻す…" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(document.activeElement?.textContent).toBe("やめる");
+    const text = dialog.textContent ?? "";
+    expect(text).toContain(A.id);
+    expect(text).toContain("members.yaml");
+    expect(text).toContain("prompts/members/sales-researcher-2.md");
+    // ファイルで戻らないもの（D-238 の5）
+    expect(text).toContain("取り消したタスク");
+    expect(text).toContain("消したセッション");
+    fireEvent.click(within(dialog).getByRole("button", { name: "元に戻す" }));
+    expect(await within(c).findByText("元に戻した")).toBeTruthy();
+    expect(api.calls.find((r) => r.path === `/org/proposals/${A.id}/revert`)?.method).toBe("POST");
+    // 署名・承認の道は使わない
+    expect(api.calls.some((r) => r.path.startsWith("/approvals/"))).toBe(false);
+    expect(within(c).queryByRole("button", { name: "元に戻す…" })).toBeNull();
+  });
+
+  test("拒否：あいだに設定が変わっていたら（409）理由を出し、カードは効いたまま", async () => {
+    const api = withAuto();
+    api.on(
+      `POST /org/proposals/${A.id}/revert`,
+      fail(
+        409,
+        "conflict",
+        "あいだに設定が変わったので戻せません（変わったファイル：members.yaml）。何も書いていません",
+      ),
+    );
+    renderApp({ api, hash: `#/chat/${V}` });
+    const c = await autoCard();
+    fireEvent.click(within(c).getByRole("button", { name: "元に戻す…" }));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "元に戻す" }));
+    expect(await within(dialog).findByText(/あいだに設定が変わったので戻せません/)).toBeTruthy();
+    expect(within(c).getByText("効いた（承認なし）")).toBeTruthy();
+  });
+
+  test("元に戻した案は「元に戻した」と出し、もう戻すボタンは出さない", async () => {
+    const reverted = autoOrgProposal({
+      status: "reverted",
+      reverted_at: iso(NOW),
+      reverted_by: "owner:local",
+    });
+    renderApp({ api: withAuto({}, reverted), hash: `#/chat/${V}` });
+    const c = await autoCard();
+    expect(within(c).getByText("元に戻した")).toBeTruthy();
+    expect(within(c).queryByRole("button", { name: "元に戻す…" })).toBeNull();
+  });
+
+  test("承認を待つ案のカードに、承認が要る理由を出す（⚠ の「先に確かめてください」より後、CEO の理由より前。D-116）", async () => {
+    renderApp({ api: base(), hash: `#/chat/${V}` });
+    const c = await card();
+    const reasons = within(c).getByRole("note", { name: "承認が要る理由" });
+    expect(reasons.textContent).toContain("部署「growth」を作る");
+    const alerts = within(c).getByRole("note", { name: "注意すること" });
+    const ceoReason = within(c).getByText(/CEO の書いた理由/);
+    expect(alerts.compareDocumentPosition(reasons) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(
+      reasons.compareDocumentPosition(ceoReason) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  test("オーナーが承認した案（approval: owner）は、効いても元に戻すを出さない", async () => {
+    const approved = orgProposal({ status: "applied", decided_at: iso(NOW) });
+    const api = base({
+      [`GET /conversations/${V}/messages`]: ok({
+        messages: [chatMessage(2, { author: "system", member_id: "ceo", proposal_id: P.id })],
+        turns: [],
+        proposals: [approved],
+      }),
+    });
+    renderApp({ api, hash: `#/chat/${V}` });
+    const c = await card();
+    expect(within(c).getByText("効いた")).toBeTruthy();
+    expect(within(c).queryByRole("button", { name: "元に戻す…" })).toBeNull();
+  });
+
+  test("D-240 の2：承認なしで効いた案は、ホームの「あなたの判断待ち」に出さない", async () => {
+    renderApp({ api: withAuto(), hash: "#/home" });
+    const lane = await screen.findByRole("region", { name: /あなたの判断待ち/ });
+    // 読み終わるのを待ってから、ないことを確かめる
+    await new Promise((r) => setTimeout(r, 100));
+    expect(within(lane).queryByRole("link", { name: /CEO の組織の提案/ })).toBeNull();
   });
 });

@@ -190,6 +190,14 @@ describe("5.11 の7・D-236・D-237：部署の上限の中の案は、承認な
       decided_by: "member:ceo",
       reverted_at: null,
     });
+    // 戻すファイルはパスだけ出す（書く前の中身は返さない）
+    expect([...card.applied_paths].sort()).toEqual([
+      "members.yaml",
+      "prompts/members/sales-researcher-2.md",
+      "prompts/roles/reviewer.md",
+      "roles.yaml",
+    ]);
+    expect(card).not.toHaveProperty("applied_files");
     expect(
       card.summary.permissions.some(
         (p: { member_id: string }) => p.member_id === "sales-researcher-2",
