@@ -38,6 +38,7 @@ import { createMockModelEndpoints } from "./mock-model-endpoints.ts";
 import { createMockPairing } from "./mock-pairing.ts";
 import { createMockRepair } from "./mock-repair.ts";
 import { createMockServices } from "./mock-services.ts";
+import { createMockTicketLimits } from "./mock-ticket-limits.ts";
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -63,6 +64,8 @@ export function mockFetch(): typeof fetch {
   const modelEndpoints = createMockModelEndpoints(changes);
   // 5.2.3・D-268〜D-274：サービス（HTTP の API）
   const services = createMockServices(changes);
+  // 5.14 の4の9・D-280：依頼の上限
+  const ticketLimits = createMockTicketLimits(changes);
   /** 箱のイメージを作る進み具合（D-150） */
   let imageBuild: unknown = null;
   const holds = [
@@ -99,6 +102,8 @@ export function mockFetch(): typeof fetch {
     if (endpoint !== null) return endpoint;
     const service = services.handle(method, path, JSON.parse(String(init?.body ?? "{}")));
     if (service !== null) return service;
+    const limits = ticketLimits.handle(method, path, JSON.parse(String(init?.body ?? "{}")));
+    if (limits !== null) return limits;
     // 5.17・5.8 の10・11：会話
     const chat = mockChatFetch(method, path, url, JSON.parse(String(init?.body ?? "{}")));
     if (chat !== null && mode === "nologin") return withoutLogin(path, await chat);
@@ -177,6 +182,7 @@ export function mockFetch(): typeof fetch {
           extensions.settle(String(body.payload.id));
           modelEndpoints.settle(String(body.payload.id));
           services.settle(String(body.payload.id));
+          ticketLimits.settle(String(body.payload.id));
         }
         const orgStatus =
           body.payload?.type === "org_change"
@@ -312,7 +318,7 @@ export function mockFetch(): typeof fetch {
           tasks: wanted === undefined ? all : all.filter((t) => wanted.includes(t.status)),
         });
       }
-      // 5.6・D-177：部署間の依頼票（ふつうのレビュー・直接の依頼・指定つきでレビューに回ったもの）
+      // 5.6・D-177・D-280：依頼票（ふつうのレビュー・直接の依頼・指定つきでレビューに回ったもの・部署の中の依頼）
       case "GET /tickets":
         return json(200, { tickets: mockTickets() });
       case "GET /usage":
@@ -638,6 +644,21 @@ function mockTickets() {
     done_at: null,
   } as const;
   return [
+    // D-280：部署の中の依頼（同じ部署の仲間へ。部長のレビューなし）
+    {
+      ...base,
+      id: "k_01JQ0000000000000000000006",
+      to_group: "dev",
+      purpose: "リリースの手順書の抜けを見直す",
+      thread: "ticket-k_01JQ0000000000000000000006",
+      status: "accepted",
+      assigned_member: "dev-reviewer",
+      direct: true,
+      requested_member: "dev-reviewer",
+      requested_thread: null,
+      reply_as: "file",
+      created_at: "2026-12-01T04:30:00.000Z",
+    },
     {
       ...base,
       id: "k_01JQ0000000000000000000005",

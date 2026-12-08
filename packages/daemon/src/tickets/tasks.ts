@@ -6,18 +6,24 @@
  *   （HL-11 と同じ）
  * - 受け手のタスク：トリガー `ticket`、スレッドは依頼票の `thread`、背景は外から来た文章として囲む（5.6 の4）
  * - 依頼元への返しのタスク（`reply_as: task`）：依頼票を出した社員に、トリガー `ticket`、スレッドは依頼を
- *   出したときのスレッド。結果が届いたとき（5.6 の6）のほか、却下・うまくいかなかったときも作る（D-45）
+ *   出したときのスレッド。結果が届いたとき（5.6 の6）のほか、却下・うまくいかなかったときも作る（D-45）。
+ *   依頼を出したスレッドがオーナーとの会話のスレッドなら、新しいスレッド `reply-<ticket_id>`（D-276 の6）
+ * - 部署の中の依頼（5.6 の10）のタスクは、優先度を cron と同じにし（D-277 の5）、受け手のタスクの目的の頭に
+ *   依頼元の社員と役職を書く（D-275 の8）
  */
 import {
   type CompanyConfig,
   membersOfGroup,
   type ResolvedMember,
   resolveMember,
+  SAME_GROUP_TICKET_PRIORITY,
   timeoutMinutesFor,
 } from "@aicoop/shared";
+import type { StateDb } from "../db/open.ts";
 import { createTask, type Task } from "../db/tasks.ts";
-import type { Ticket } from "../db/tickets.ts";
+import { getTicket, type Ticket } from "../db/tickets.ts";
 import type { HoldDeps } from "../holds/deps.ts";
+import { hasChatTask, isChatThreadName } from "./threads.ts";
 
 /** 依頼の中身（レビューのタスク・CEO のタスクの背景。外から来た文章として囲む） */
 export function renderTicket(ticket: Ticket): string {
@@ -85,6 +91,34 @@ export function createTicketReviewTask(
   });
 }
 
+/** 部署の中の依頼（5.6 の10。依頼元と宛先の部署が同じ）か */
+export function isSameGroupTicket(ticket: Ticket): boolean {
+  return ticket.fromGroup === ticket.toGroup;
+}
+
+/** 部署の中の依頼のタスクの優先度（D-277 の5）。ほかの部署への依頼票はトリガーの値のまま */
+function priorityOf(ticket: Ticket): { priority?: number } {
+  return isSameGroupTicket(ticket) ? { priority: SAME_GROUP_TICKET_PRIORITY } : {};
+}
+
+/** 目的に書く役職の名前の長さ（スレッドの題と同じ） */
+const ROLE_NAME_MAX_CHARS = 40;
+
+/**
+ * D-275 の8：部署の中の依頼の受け手のタスクの目的の頭（「同じ部署の <社員 ID>（<役職の名前>）」）。
+ * 依頼元が設定にいなければ社員 ID だけ。役職の名前は1行にして40文字まで
+ */
+export function sameGroupRequesterLabel(config: CompanyConfig, ticket: Ticket): string {
+  const from = resolveMember(config, ticket.fromMember);
+  if (from === undefined) return `同じ部署の ${ticket.fromMember}`;
+  const chars = [...from.role.name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").trim()];
+  const role =
+    chars.length > ROLE_NAME_MAX_CHARS
+      ? `${chars.slice(0, ROLE_NAME_MAX_CHARS).join("")}…`
+      : chars.join("");
+  return `同じ部署の ${ticket.fromMember}（${role}）`;
+}
+
 /** 5.6 の4：受け手のタスク（トリガー ticket） */
 export function createTicketTask(
   deps: Pick<HoldDeps, "db">,
@@ -92,12 +126,15 @@ export function createTicketTask(
   ticket: Ticket,
   member: ResolvedMember,
 ): Task {
+  const from = isSameGroupTicket(ticket)
+    ? sameGroupRequesterLabel(config, ticket)
+    : `部署 ${groupLabel(config, ticket.fromGroup)} `;
   return createTask(deps.db, {
     memberId: member.id,
     groupId: member.group.id,
     triggerKind: "ticket",
     thread: ticket.thread,
-    purpose: `部署 ${groupLabel(config, ticket.fromGroup)} からの依頼票 ${ticket.id}：${ticket.purpose}`,
+    purpose: `${from}からの依頼票 ${ticket.id}：${ticket.purpose}`,
     context: ticket.context,
     // 5.6 の4：依頼票の context は外から来た文章として囲む
     contextUntrusted: true,
@@ -105,7 +142,24 @@ export function createTicketTask(
     replyAs: ticket.replyAs,
     ticketId: ticket.id,
     timeoutMinutes: timeoutMinutesFor(config),
+    ...priorityOf(ticket),
   });
+}
+
+/**
+ * D-275 の8：部署の中の依頼の受け手のタスクか（受け手の部署の、受け手の社員の、依頼票のスレッドのもの。
+ * D-277 の2 と同じ見分け方）。true なら、実行の指示に仲間が書いた文であることを書く
+ */
+export function isPeerRequestTask(db: StateDb, task: Task): boolean {
+  if (task.ticketId === null || task.triggerKind !== "ticket") return false;
+  const ticket = getTicket(db, task.ticketId);
+  return (
+    ticket !== undefined &&
+    isSameGroupTicket(ticket) &&
+    task.groupId === ticket.toGroup &&
+    task.memberId === ticket.assignedMember &&
+    task.thread === ticket.thread
+  );
 }
 
 export type TicketReplyKind = "done" | "rejected" | "failed";
@@ -134,6 +188,24 @@ export function ticketReplyPurpose(
 export const TICKET_REPLY_DONE_WHEN =
   "依頼の結果を確かめ、続きの作業をして、report_result で報告した";
 
+/** D-276 の6：依頼を出したスレッドが、オーナーとの会話のスレッド（D-174 の2 と同じ見分け方）か */
+function fromChatThread(db: StateDb, ticket: Ticket): boolean {
+  return (
+    isChatThreadName(ticket.fromThread) || hasChatTask(db, ticket.fromMember, ticket.fromThread)
+  );
+}
+
+/** D-276 の6：新しいスレッドの返しのタスクの背景の頭（前の文脈がないので、出した依頼を書く） */
+function requestRecap(ticket: Ticket): string {
+  return [
+    "## 出した依頼",
+    `依頼先: ${ticket.toGroup}`,
+    `目的: ${ticket.purpose}`,
+    `完了の条件: ${ticket.doneWhen}`,
+    "（オーナーとの会話のスレッドから出した依頼なので、会話の続きではなく、新しいスレッドで動いています）",
+  ].join("\n");
+}
+
 /**
  * 5.6 の6：`reply_as: task` の依頼元に、返しのタスクを作る。依頼元の社員が設定にいない・この daemon で
  * 動かせないときは作らない（null）
@@ -158,16 +230,22 @@ export function createTicketReplyTask(
     );
     return null;
   }
+  // D-276 の6：会話のスレッドから出した依頼の返しは、会話のセッションに混ぜず、新しいスレッドで動かす
+  const chat = fromChatThread(deps.db, ticket);
+  const body = chat
+    ? [requestRecap(ticket), context].filter((x) => x !== "").join("\n\n")
+    : context;
   return createTask(deps.db, {
     memberId: member.id,
     groupId: member.group.id,
     triggerKind: "ticket",
-    thread: ticket.fromThread,
+    thread: chat ? `reply-${ticket.id}` : ticket.fromThread,
     purpose: ticketReplyPurpose(ticket.id, kind, ticket.ceoRouted),
-    context,
-    contextUntrusted: context !== "",
+    context: body,
+    contextUntrusted: body !== "",
     doneWhen: TICKET_REPLY_DONE_WHEN,
     ticketId: ticket.id,
     timeoutMinutes: timeoutMinutesFor(config),
+    ...priorityOf(ticket),
   });
 }

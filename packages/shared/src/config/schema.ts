@@ -8,6 +8,7 @@
  */
 import { z } from "zod";
 import { CEO_ORG_CHANGES_MODES } from "../api-org.ts";
+import { TICKET_LIMITS, type TicketLimitKey } from "../api-tickets.ts";
 import type { BoxKind } from "../box.ts";
 import type { ClaudeToolGroup } from "../claude-tools.ts";
 import type { ParseResult } from "../config-issue.ts";
@@ -63,6 +64,10 @@ const displayNameSchema = z.string().trim().min(1);
 /** 範囲つきの整数。書いていなければ既定値 */
 const intIn = (min: number, max: number, fallback: number) =>
   z.number().int().min(min).max(max).default(fallback);
+
+/** `aicoop.yaml` の `tickets` の値（範囲と既定は api-tickets.ts。D-280） */
+const ticketLimit = (key: TicketLimitKey) =>
+  intIn(TICKET_LIMITS[key].min, TICKET_LIMITS[key].max, TICKET_LIMITS[key].default);
 
 /**
  * ID をキーにした表を、プロトタイプを持たないオブジェクトにする。
@@ -232,7 +237,13 @@ export const aicoopFileSchema = z.strictObject({
   holds: z.strictObject({ ttl_hours: intIn(1, 168, 72) }).prefault({}),
   grants: z.strictObject({ max_hours: intIn(1, 720, 168) }).prefault({}),
   tickets: z
-    .strictObject({ max_depth: intIn(1, 5, 2), daily_limit: intIn(0, 1000, 20) })
+    .strictObject({
+      max_depth: ticketLimit("max_depth"),
+      /** ほかの部署への依頼票の1日の数（5.6 の1） */
+      daily_limit: ticketLimit("daily_limit"),
+      /** 部署の中の依頼の1日の数（5.6 の10、D-277）。0 なら部署の中の依頼を使わない */
+      same_group_daily_limit: ticketLimit("same_group_daily_limit"),
+    })
     .prefault({}),
   sessions: z.strictObject({ max_idle_days: intIn(1, 365, 30) }).prefault({}),
   audit: z.strictObject({ retention_days: intIn(30, 3650, 365) }).prefault({}),

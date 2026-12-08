@@ -120,6 +120,8 @@ import { type EndpointKey, modelEndpointEnv, readEndpointKey } from "../model/en
 import { createProxyHandler } from "../proxy/decide.ts";
 import { CredentialError, prepareBoxSecrets } from "../secrets/issue.ts";
 import { deliverStagedInbox } from "../tickets/inbox.ts";
+import { contactsFor } from "../tickets/targets.ts";
+import { isPeerRequestTask } from "../tickets/tasks.ts";
 import { checkRunnableMember } from "../triggers/runnable.ts";
 import { ceoClaudeArgv, ceoExecEnv } from "./ceo-command.ts";
 import { BOX_ENV, claudeArgv, claudeExecEnv, isSafeSessionId } from "./claude-command.ts";
@@ -712,6 +714,9 @@ class RunExecution {
               contextTokens: endpoint.config.context_tokens,
             }),
           });
+    // D-279：連絡できる相手（依頼票の道具を見せる社員だけ。CEO には足さない）
+    const contacts =
+      kind === "none" ? undefined : contactsFor(this.#config, member.id, holdDeps.canRun);
     const toolsAndRules =
       kind === "none"
         ? buildCeoToolsAndRules({
@@ -741,6 +746,7 @@ class RunExecution {
             chat: this.#isChat(),
             ...(browser !== undefined && { browser: browser.prompt }),
             claudeTools,
+            ...(contacts !== undefined && { contacts }),
           }) + missingSecretsNote(prepared.missing);
     writeHomeClaudeFiles(
       hostHome,
@@ -965,6 +971,8 @@ class RunExecution {
           context: this.#task.context,
           contextUntrusted: this.#task.contextUntrusted,
           holdResults,
+          // D-275 の8：部署の中の依頼の受け手のタスクなら、目的と完了の条件は仲間が書いた文と添える
+          peerRequest: isPeerRequestTask(this.#env.db, this.#task),
         });
     const argv = (session: string | null, forkSession = false) =>
       ceoFiles !== null

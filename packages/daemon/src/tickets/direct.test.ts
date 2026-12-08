@@ -423,14 +423,18 @@ describe("5.6 の2の4・D-176：list_request_targets", () => {
     expect(result.value).toMatchObject({ departments: [{ id: "marketing", direct: false }] });
   });
 
-  it("拒否：can_request の外の部署は返さない・to に書けば not_allowed。can_request のない社員は not_allowed", () => {
-    for (const to of ["design", "sales", "dev", "executives", "nowhere"]) {
+  it("拒否：can_request の外の部署は返さない・to に書けば not_allowed。can_request のない社員にはほかの部署を返さない（D-278）", () => {
+    for (const to of ["design", "sales", "executives", "nowhere"]) {
       expect(listRequestTargets(t.deps, "dev-implementer", { to }), to).toMatchObject({
         ok: false,
         code: "not_allowed",
       });
     }
     expect(listRequestTargets(t.deps, "sales-researcher", {})).toMatchObject({
+      ok: true,
+      value: { departments: [] },
+    });
+    expect(listRequestTargets(t.deps, "sales-researcher", { to: "marketing" })).toMatchObject({
       ok: false,
       code: "not_allowed",
     });
