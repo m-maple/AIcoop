@@ -11,6 +11,7 @@ import { CEO_ORG_CHANGES_MODES } from "../api-org.ts";
 import type { BoxKind } from "../box.ts";
 import type { ClaudeToolGroup } from "../claude-tools.ts";
 import type { ParseResult } from "../config-issue.ts";
+import { localDestinationOf } from "../local-destination.ts";
 import { permissionItemSchema } from "../permission.ts";
 import { configErrorMap, zodIssuesToConfigIssues } from "./messages.ts";
 import { isWindowsAbsolutePath } from "./windows-path.ts";
@@ -138,6 +139,8 @@ export function isModelEndpointUrl(value: string): boolean {
   const url = parseUrl(value);
   if (url === undefined) return false;
   if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+  // D-267 の5：ホストは IP アドレスか、英小文字・数字・ハイフンのラベルだけ（`*`・`_` は書けない）
+  if (localDestinationOf(value) === null) return false;
   if (url.username !== "" || url.password !== "") return false;
   if (url.search !== "" || url.hash !== "" || value.includes("?") || value.includes("#")) {
     return false;
@@ -150,7 +153,7 @@ const modelEndpointUrlSchema = z
   .string()
   .refine(
     isModelEndpointUrl,
-    "http:// か https:// で始まる URL を書いてください（利用者名・パスワード・? ・# は書けません。鍵は secret に資格の ID で書きます）",
+    "http:// か https:// で始まる URL を書いてください（利用者名・パスワード・? ・# は書けません。ホストは IP アドレスか、英小文字・数字・ハイフンの名前です（* や _ は書けません）。鍵は secret に資格の ID で書きます）",
   );
 
 export const modelEndpointSchema = z.strictObject({

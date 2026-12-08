@@ -36,6 +36,7 @@ import {
   type NetworkPolicy,
   type ProxiedRequest,
   type ProxyDecision,
+  reserveLoopbackPort,
 } from "@aicoop/shared";
 import { type BoxCa, createBoxCa } from "./ca.ts";
 
@@ -382,6 +383,8 @@ export async function startSrtProxy(options: SrtProxyOptions): Promise<SrtProxy>
   });
   const address = outer.address();
   if (address === null || typeof address === "string") throw new Error("プロキシを開けなかった");
+  // D-267 の4：閉じるまで、このポートへは登録した宛先でも届かない（ほかの箱からも）
+  const releasePort = reserveLoopbackPort(address.port);
 
   return {
     port: address.port,
@@ -396,6 +399,7 @@ export async function startSrtProxy(options: SrtProxyOptions): Promise<SrtProxy>
       for (const socket of sockets) socket.destroy();
       outer.closeAllConnections();
       await closed;
+      releasePort();
     },
   };
 }

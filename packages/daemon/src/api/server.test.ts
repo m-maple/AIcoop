@@ -1,5 +1,5 @@
 import { networkInterfaces } from "node:os";
-import { TASK_STATUSES } from "@aicoop/shared";
+import { isReservedLoopbackPort, TASK_STATUSES } from "@aicoop/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { openStateDb } from "../db/open.ts";
 import { createTask } from "../db/tasks.ts";
@@ -103,6 +103,10 @@ describe("9.2・4.3 の2：DNS リバインディング対策と、待ち受け�
     const res = await t.api({ path: "/status", host: null });
     expect(res.status).toBeGreaterThanOrEqual(400);
     expect(res.status).toBeLessThan(500);
+  });
+
+  it("D-267 の4：待ち受けているあいだ、制御サーバーのポートを aicoop の待ち受けとして記録する（登録した宛先でも届かない）", () => {
+    expect(isReservedLoopbackPort(port())).toBe(true);
   });
 
   it("4.3 の2：127.0.0.1 だけで待ち受ける（::1・ほかのアドレスからはつながらない）", async () => {

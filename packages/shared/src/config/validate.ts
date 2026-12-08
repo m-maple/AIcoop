@@ -6,9 +6,11 @@
  * 3. ファイルどうしの参照と、6.10 のエラー・警告
  */
 import { isAbsolute } from "node:path";
+import { isLoopbackAddress } from "../address.ts";
 import { isClaudeModelName } from "../brain.ts";
 import { CEO_CLAUDE_TOOL_GROUPS, readWithoutEditConflict } from "../claude-tools.ts";
 import type { ConfigIssue } from "../config-issue.ts";
+import { localDestinationOf } from "../local-destination.ts";
 import { effectivePermissions, type PermissionItem } from "../permission.ts";
 import {
   createServiceCatalog,
@@ -317,6 +319,21 @@ class Checker {
       this.error("E-006", src, "task.timeout_minutes", timeoutMessage(a.task.timeout_minutes));
     }
 
+    // D-267 の4：同じ機械の制御サーバーのポートを、モデルの接続先にしない
+    for (const [id, endpoint] of Object.entries(a.model_endpoints)) {
+      const destination = localDestinationOf(endpoint.url);
+      if (destination === null || destination.port !== a.daemon.port) continue;
+      const host = destination.host;
+      if (isLoopbackAddress(host) || host === "localhost" || host.endsWith(".localhost")) {
+        this.error(
+          "E-013",
+          src,
+          `model_endpoints.${id}.url`,
+          `接続先「${id}」の url が、この PC の制御サーバーのポート（daemon.port：${a.daemon.port}）を指しています。モデルを動かしているサーバーのポートを書いてください（5.4.9、D-267）`,
+        );
+      }
+    }
+
     a.anthropic_passthrough_hosts.forEach((host, i) => {
       if (!this.services.catalog.explicitHosts.has(host)) return;
       const owner = this.services.definitions.find((d) => d.hosts.includes(host));
@@ -573,7 +590,16 @@ class Checker {
             "W-005",
             src,
             `${at}.model`,
-            `頭が接続先「${role.endpoint}」の役職の model が「${role.model}」（Claude の名前）のままです。接続先でのモデルの名前を書いてください（5.4.9、D-260）`,
+            `頭が接続先「${role.endpoint}」の役職の model が「${role.model}」（Claude の名前）のままです。接続先でのモデルの名前を書いてください。Claude の名前では、文脈の長さ（context_tokens）も効きません（5.4.9、D-260）`,
+          );
+        } else if (/\[[^\]]*\]$/.test(role.model)) {
+          // W-005：`[1m]` などは Claude Code が読み替えて外すので、接続先へ届く名前が役職の model と違い、
+          // 道具ゲートの中継が断る（D-262 の5）
+          this.warn(
+            "W-005",
+            src,
+            `${at}.model`,
+            `頭が接続先「${role.endpoint}」の役職の model「${role.model}」の終わりの [...] は、Claude Code が読み替えて外すので、接続先へは別の名前で届き、道具ゲートが断ります。[...] を付けずに書き、文脈の長さは aicoop.yaml の model_endpoints の context_tokens に書いてください（5.4.9、D-260・D-262）`,
           );
         }
       }

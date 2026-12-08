@@ -99,6 +99,21 @@ describe("5.14 の4・D-260・D-266：設定の画面の「モデルの接続先
     expect(api.calls.filter((c) => c.path === "/model-endpoints/strata/check")).toHaveLength(1);
   });
 
+  test("D-267 の4：aicoop 自身が使っているポートなら、そう言葉で出す", async () => {
+    setup({
+      "POST /model-endpoints/strata/check": ok({
+        id: "strata",
+        check: { state: "reserved_port" },
+        checked_at: iso(NOW),
+      }),
+    });
+    const s = await section();
+    fireEvent.click(within(rowOf(s, "Strata")).getByRole("button", { name: "確かめる" }));
+    expect(
+      await s.findByText("この PC の aicoop 自身が使っているポートなので、送りませんでした"),
+    ).toBeTruthy();
+  });
+
   test("拒否：頭にしている役職がある接続先は「消す」を押せない。ない接続先は remove の変更を作る", async () => {
     const api = setup();
     const s = await section();

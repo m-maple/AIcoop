@@ -1185,6 +1185,51 @@ describe("6.10 設定の検証", () => {
       const roles = { ...baseRoles, researcher: { name: "調査担当", model: "opus" } };
       expect(codes(check({ aicoop: endpoints, roles }))).not.toContain("W-005");
     });
+
+    it("W-005・D-262 の5：接続先の役職の model の終わりの [1m] などは、Claude Code が外すので警告する", () => {
+      for (const model of ["qwen3[1m]", "llama3.1:70b[128k]"]) {
+        const roles = {
+          ...baseRoles,
+          researcher: { name: "調査担当", endpoint: "strata", model },
+        };
+        const [issue] = expectWarning(check({ aicoop: endpoints, roles }), "W-005");
+        expect(issue?.path).toBe("roles.researcher.model");
+        expect(issue?.message).toContain("context_tokens");
+      }
+    });
+
+    it("E-013・D-267 の4：接続先の url が、この PC の制御サーバーのポート（daemon.port）を指している", () => {
+      for (const url of [
+        "http://127.0.0.1:7070",
+        "http://localhost:7070/v1",
+        "https://[::1]:7070",
+        "http://127.0.0.2:7070",
+        "http://app.localhost:7070",
+      ]) {
+        const [issue] = expectError(
+          check({ aicoop: { model_endpoints: { strata: { url } } } }),
+          "E-013",
+        );
+        expect(issue?.path, url).toBe("model_endpoints.strata.url");
+        expect(issue?.message).toContain("daemon.port");
+      }
+      // daemon.port を変えたなら、そのポートで見る
+      expectError(
+        check({
+          aicoop: {
+            daemon: { port: 7171 },
+            model_endpoints: { strata: { url: "http://127.0.0.1:7171" } },
+          },
+        }),
+        "E-013",
+      );
+    });
+
+    it("E-013・D-267 の4 の拒否側：ほかのポート・LAN の機械の同じポートは、エラーにしない", () => {
+      for (const url of ["http://127.0.0.1:11434", "http://192.168.1.20:7070"]) {
+        expectClean(check({ aicoop: { model_endpoints: { strata: { url } } } }));
+      }
+    });
   });
 
   describe("E-013：値の誤り（ファイルをまたぐもの）", () => {

@@ -529,6 +529,8 @@ class RunExecution {
         model: {
           endpointId: endpoint.id,
           url: endpoint.config.url,
+          // D-262 の5：本文の model がこれと違えば送らない
+          model: member.role.model,
           ...(endpoint.key !== undefined && { key: endpoint.key }),
           ...(this.#env.lookup !== undefined && { lookup: this.#env.lookup }),
         },

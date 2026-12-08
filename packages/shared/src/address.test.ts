@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isBlockedAddress, isLocalNetworkAddress } from "./address.ts";
+import { isBlockedAddress, isLocalNetworkAddress, isLoopbackAddress } from "./address.ts";
 
 describe("D-262 の3：モデルの接続先に送ってよいローカルの網のアドレス", () => {
   it.each([
@@ -43,6 +43,28 @@ describe("D-262 の3：モデルの接続先に送ってよいローカルの網
     "999.1.1.1",
   ])("%s には送らない（インターネット・リンクローカル・読めない値）", (ip) => {
     expect(isLocalNetworkAddress(ip)).toBe(false);
+  });
+});
+
+describe("D-267 の4：ループバックのアドレス（aicoop 自身の待ち受けへ届きうる）", () => {
+  it.each(["127.0.0.1", "127.255.0.9", "::1", "::ffff:127.0.0.1", "0:0:0:0:0:0:0:1"])(
+    "%s はループバック",
+    (ip) => {
+      expect(isLoopbackAddress(ip)).toBe(true);
+    },
+  );
+
+  it.each([
+    "10.0.0.1",
+    "192.168.1.20",
+    "::",
+    "0.0.0.0",
+    "::ffff:10.0.0.1",
+    "fe80::1%lo",
+    "localhost",
+    "",
+  ])("%s はループバックではない", (ip) => {
+    expect(isLoopbackAddress(ip)).toBe(false);
   });
 });
 

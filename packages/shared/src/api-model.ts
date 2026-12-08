@@ -82,6 +82,8 @@ export type ModelEndpointCheckView =
   | { readonly state: "no_key" }
   /** 名前がループバック・LAN でないアドレス（インターネット・リンクローカルなど）に引けた */
   | { readonly state: "not_local" }
+  /** ループバックの、aicoop 自身がいま待ち受けているポート（制御サーバー・道具ゲート・srt のプロキシ。D-267 の4） */
+  | { readonly state: "reserved_port" }
   /** 届かない・答えない・読めない答え */
   | { readonly state: "unreachable"; readonly status?: number };
 

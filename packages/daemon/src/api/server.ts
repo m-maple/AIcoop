@@ -22,6 +22,7 @@ import {
   isTaskStatus,
   isTerminalTaskStatus,
   type ResolvedMember,
+  reserveLoopbackPort,
   resolveMember,
   TASK_STATUSES,
   type TaskStatus,
@@ -1067,7 +1068,10 @@ export function createApiServer(app: Pick<Hono, "fetch">): Server {
   return createAdaptorServer({ fetch: app.fetch }) as Server;
 }
 
-/** 4.3 の2：`127.0.0.1` だけで待ち受ける。待ち受けたポートを返す（`port` が 0 なら空いているポート） */
+/**
+ * 4.3 の2：`127.0.0.1` だけで待ち受ける。待ち受けたポートを返す（`port` が 0 なら空いているポート）。
+ * D-267 の4：閉じるまで、そのポートを aicoop の待ち受けとして記録する（登録した宛先でも届かない）
+ */
 export function listenApi(server: Server, port: number): Promise<number> {
   return new Promise((resolve, reject) => {
     const onError = (error: unknown) => {
@@ -1077,7 +1081,9 @@ export function listenApi(server: Server, port: number): Promise<number> {
     const onListening = () => {
       server.off("error", onError);
       const address = server.address();
-      resolve(typeof address === "object" && address !== null ? address.port : port);
+      const listened = typeof address === "object" && address !== null ? address.port : port;
+      server.once("close", reserveLoopbackPort(listened));
+      resolve(listened);
     };
     server.once("error", onError);
     server.once("listening", onListening);

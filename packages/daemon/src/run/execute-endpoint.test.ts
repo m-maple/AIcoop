@@ -189,6 +189,20 @@ describe("5.4.9・D-261・D-262：頭が接続先の役職の実行（vm の箱�
     expect(cmd[cmd.indexOf("--model") + 1]).toBe("qwen3");
   });
 
+  it("D-262 の5：箱が役職の model（qwen3）のほかのモデルを指定しても、接続先へ送らない", async () => {
+    let reply: { status: number; text: string } | undefined;
+    const { outcome } = await run("dev-local", async (claude) => {
+      reply = await askModel(claude, { ...HELLO, model: "qwen3-coder:480b-cloud" });
+      return reporting()(claude);
+    });
+    expect(outcome.status).toBe("done");
+    expect(reply?.status).toBe(400);
+    expect(JSON.parse(reply?.text ?? "{}")).toMatchObject({
+      error: { type: "invalid_request_error" },
+    });
+    expect(fake.seen).toHaveLength(0);
+  });
+
   it("D-261 の2〜5：ログインのハードリンク（前の実行の残りも）・名前を付け替えさせないファイル・素通しの宛先がない。Web 検索を外し、管理設定に話す相手と skipWebFetchPreflight を書く", async () => {
     // 前の実行（頭が Claude だったころ）のログインの名前が残っていた
     const claudeDir = join(t.paths.memberHome("dev-local"), ".claude");

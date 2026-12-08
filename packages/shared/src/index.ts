@@ -1,4 +1,4 @@
-export { isBlockedAddress, isLocalNetworkAddress } from "./address.ts";
+export { isBlockedAddress, isLocalNetworkAddress, isLoopbackAddress } from "./address.ts";
 export {
   AUDIT_MIN_RETENTION_DAYS,
   type AuditActor,
@@ -102,10 +102,13 @@ export {
   blockedAddressCheck,
   type DestinationTarget,
   isBlockedAddressFor,
+  isDestinationHost,
   isLocalDestination,
+  isReservedLoopbackPort,
   type LocalDestination,
   localDestinationOf,
   normalizeDestinationHost,
+  reserveLoopbackPort,
 } from "./local-destination.ts";
 // 社員の記憶（D-86）
 export {

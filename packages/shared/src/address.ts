@@ -141,6 +141,25 @@ export function isLocalNetworkAddress(ip: string): boolean {
   return false;
 }
 
+/**
+ * ループバックのアドレスか（127/8・::1・IPv4 射影の 127/8）。同じ機械の aicoop の待ち受け（制御サーバー・
+ * 道具ゲート・srt のプロキシ）へ届きうるアドレス（D-267 の4）。読めない値は `false`
+ */
+export function isLoopbackAddress(ip: string): boolean {
+  if (ip.includes("%")) return false;
+  const family = isIP(ip);
+  if (family === 4) return parseIPv4(ip)?.[0] === 127;
+  if (family === 6) {
+    const v6 = parseIPv6(ip);
+    if (v6 === null) return false;
+    const [h0 = 0, h1 = 0, h2 = 0, h3 = 0, h4 = 0, h5 = 0, h6 = 0, h7 = 0] = v6;
+    const firstFiveZero = h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0;
+    if (firstFiveZero && h5 === 0 && h6 === 0 && h7 === 1) return true;
+    return firstFiveZero && h5 === 0xffff && h6 >> 8 === 127;
+  }
+  return false;
+}
+
 function isLocalIPv4([a, b]: IPv4): boolean {
   if (a === 127 || a === 10) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;

@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   blockedAddressCheck,
   isBlockedAddressFor,
+  isDestinationHost,
   isLocalDestination,
+  isReservedLoopbackPort,
   type LocalDestination,
   localDestinationOf,
+  reserveLoopbackPort,
 } from "./local-destination.ts";
 
 const COMFY: LocalDestination = { host: "127.0.0.1", port: 8188 };
@@ -67,10 +70,83 @@ describe("D-267：登録した内向きの宛先（host:port）の例外", () =>
     expect(isLocalDestination(LIST, { host: "[127.0.0.1]", port: 8188 })).toBe(true);
   });
 
+  it.each([
+    "http://*:8080",
+    "https://*.lan",
+    "http://*.*:8080",
+    "http://gpu_box.lan:8080",
+    "http://-gpu.lan:8080",
+    "http://gpu-.lan:8080",
+  ])("D-267 の5：localDestinationOf は、* や _ を含むホスト名を null にする：%s", (url) => {
+    expect(localDestinationOf(url)).toBeNull();
+  });
+
+  it("D-267 の5：isDestinationHost は、IP アドレスと決めた形のホスト名だけを通す", () => {
+    for (const host of ["127.0.0.1", "fd00::1", "strata.lan", "localhost", "xn--gpu-x63b.lan"]) {
+      expect(isDestinationHost(host), host).toBe(true);
+    }
+    for (const host of ["*", "*.lan", "a_b.lan", "", "a..b", "Strata.lan", "a b"]) {
+      expect(isDestinationHost(host), host).toBe(false);
+    }
+  });
+
   it.each(["ftp://strata.lan/", "file:///etc/passwd", "not a url", "http://:8080/"])(
     "localDestinationOf は http・https でない・読めない URL を null にする：%s",
     (url) => {
       expect(localDestinationOf(url)).toBeNull();
     },
   );
+});
+
+describe("D-267 の4：aicoop が自分で待ち受けているループバックのポート", () => {
+  it("記録したポートへは、登録した宛先でもループバックのアドレスでは届かない。外せば、また届く", () => {
+    const list = [
+      { host: "127.0.0.1", port: 47_001 },
+      { host: "localhost", port: 47_001 },
+    ];
+    const target = { host: "127.0.0.1", port: 47_001 };
+    expect(isBlockedAddressFor("127.0.0.1", target, list)).toBe(false);
+    const release = reserveLoopbackPort(47_001);
+    try {
+      expect(isReservedLoopbackPort(47_001)).toBe(true);
+      for (const ip of ["127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1"]) {
+        expect(isBlockedAddressFor(ip, target, list), ip).toBe(true);
+        expect(isBlockedAddressFor(ip, { host: "localhost", port: 47_001 }, list), ip).toBe(true);
+      }
+    } finally {
+      release();
+    }
+    expect(isReservedLoopbackPort(47_001)).toBe(false);
+    expect(isBlockedAddressFor("127.0.0.1", target, list)).toBe(false);
+  });
+
+  it("記録したポートでも、LAN のほかの機械（ループバックでない）は、登録どおり届く", () => {
+    const list = [{ host: "strata.lan", port: 47_002 }];
+    const release = reserveLoopbackPort(47_002);
+    try {
+      expect(isBlockedAddressFor("192.168.1.20", { host: "strata.lan", port: 47_002 }, list)).toBe(
+        false,
+      );
+      // 名前がループバックに引けたときは断る（DNS で 127.0.0.1 に向けても届かない）
+      expect(isBlockedAddressFor("127.0.0.1", { host: "strata.lan", port: 47_002 }, list)).toBe(
+        true,
+      );
+    } finally {
+      release();
+    }
+  });
+
+  it("外す関数は何度呼んでもよく、ほかが記録した分は残る", () => {
+    const first = reserveLoopbackPort(47_003);
+    const second = reserveLoopbackPort(47_003);
+    first();
+    first();
+    expect(isReservedLoopbackPort(47_003)).toBe(true);
+    second();
+    expect(isReservedLoopbackPort(47_003)).toBe(false);
+  });
+
+  it.each([0, -1, 65_536, 1.5, Number.NaN])("読めないポート %s は記録しない（例外）", (port) => {
+    expect(() => reserveLoopbackPort(port)).toThrow();
+  });
 });

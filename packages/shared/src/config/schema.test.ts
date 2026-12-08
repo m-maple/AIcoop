@@ -82,6 +82,11 @@ describe("6.2 aicoop.yaml", () => {
     ["model_endpoints.x.url", { url: "http://127.0.0.1:8080/?key=abc" }],
     ["model_endpoints.x.url", { url: "http://127.0.0.1:8080/#x" }],
     ["model_endpoints.x.url", { url: "127.0.0.1:8080" }],
+    // D-267 の5：Gondolin の allowedInternalHosts でパターンになる * や、_ を含む名前
+    ["model_endpoints.x.url", { url: "http://*:8080" }],
+    ["model_endpoints.x.url", { url: "https://*.lan" }],
+    ["model_endpoints.x.url", { url: "http://gpu_box.lan:8080" }],
+    ["model_endpoints.x.url", { url: "http://-gpu.lan:8080" }],
     ["model_endpoints.x.format", { url: "http://127.0.0.1:8080", format: "openai" }],
     ["model_endpoints.x.secret", { url: "http://127.0.0.1:8080", secret: "Key With Space" }],
     ["model_endpoints.x.context_tokens", { url: "http://127.0.0.1:8080", context_tokens: 10 }],

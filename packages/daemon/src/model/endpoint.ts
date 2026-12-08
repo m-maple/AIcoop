@@ -14,6 +14,8 @@ import { rootCertificates } from "node:tls";
 import {
   isBlockedAddressFor,
   isLocalNetworkAddress,
+  isLoopbackAddress,
+  isReservedLoopbackPort,
   type LocalDestination,
   localDestinationOf,
   type ModelEndpointConfig,
@@ -70,7 +72,11 @@ export type EndpointAddress =
       /** 確かめたアドレス（ここへつなぐ） */
       readonly address: string;
     }
-  | { readonly ok: false; readonly reason: "bad_url" | "blocked_address" | "lookup_failed" };
+  | {
+      readonly ok: false;
+      /** reserved_port：ループバックの、aicoop 自身がいま待ち受けているポート（D-267 の4） */
+      readonly reason: "bad_url" | "blocked_address" | "lookup_failed" | "reserved_port";
+    };
 
 /** 接続先の名前を引き、ループバック・LAN のアドレスだけかを確かめる（D-262 の3・D-267） */
 export async function resolveEndpointAddress(
@@ -79,12 +85,12 @@ export async function resolveEndpointAddress(
 ): Promise<EndpointAddress> {
   const target = localDestinationOf(url);
   if (target === null) return { ok: false, reason: "bad_url" };
-  const checked = await checkDestination(
-    target.host,
-    lookup,
-    (ip) => isBlockedAddressFor(ip, target, [target]) || !isLocalNetworkAddress(ip),
-  );
-  if (!checked.ok) return { ok: false, reason: checked.reason };
+  let reserved = false;
+  const checked = await checkDestination(target.host, lookup, (ip) => {
+    if (isLoopbackAddress(ip) && isReservedLoopbackPort(target.port)) reserved = true;
+    return isBlockedAddressFor(ip, target, [target]) || !isLocalNetworkAddress(ip);
+  });
+  if (!checked.ok) return { ok: false, reason: reserved ? "reserved_port" : checked.reason };
   return { ok: true, url: new URL(url), target, address: checked.address };
 }
 
@@ -188,9 +194,11 @@ export async function probeModelEndpoint(options: ProbeOptions): Promise<ModelEn
   if (!key.ok) return { state: "no_key" };
   const resolved = await resolveEndpointAddress(options.endpoint.url, options.lookup);
   if (!resolved.ok) {
-    return resolved.reason === "blocked_address"
-      ? { state: "not_local" }
-      : { state: "unreachable" };
+    return resolved.reason === "reserved_port"
+      ? { state: "reserved_port" }
+      : resolved.reason === "blocked_address"
+        ? { state: "not_local" }
+        : { state: "unreachable" };
   }
   const answer = await new Promise<{ status: number; body: string } | null>((resolve) => {
     const req = endpointRequest(resolved)(

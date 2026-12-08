@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { CompanyConfig } from "@aicoop/shared";
+import { type CompanyConfig, reserveLoopbackPort } from "@aicoop/shared";
 import type { CreateConfigChangeResponse } from "@aicoop/shared/api";
 import { pino } from "pino";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -177,6 +177,13 @@ describe("5.14 の4・D-260 の1：接続先を足す・変える・消す（aic
     ["secret の形が不正", { entry: { url: GOOD_URL, secret: "a b" } }],
     ["secret が null", { entry: { url: GOOD_URL, secret: null } }],
     ["context_tokens が範囲の外", { entry: { url: GOOD_URL, context_tokens: 10 } }],
+    // D-267 の5：Gondolin の allowedInternalHosts でパターンになるホスト
+    ["url のホストが *", { entry: { url: "http://*:8080" } }],
+    ["url のホストが *.lan", { entry: { url: "https://*.lan" } }],
+    ["url のホストに _", { entry: { url: "http://gpu_box.lan:8080" } }],
+    // D-267 の4：この PC の制御サーバーのポート（daemon.port の既定 7070）
+    ["url が制御サーバーのポート", { entry: { url: "http://127.0.0.1:7070" } }],
+    ["url が localhost の制御サーバーのポート", { entry: { url: "http://localhost:7070/v1" } }],
     ["name に改行", { entry: { url: GOOD_URL, name: "a\nb" } }],
   ])("拒否：%s なら 400 で、変更を作らない", (_label, over) => {
     const body = { op: "upsert", id: "strata", ...over };
@@ -187,6 +194,30 @@ describe("5.14 の4・D-260 の1：接続先を足す・変える・消す（aic
       expect((error as ApprovalFailure).status).toBe(400);
     }
     expect(proposed).toEqual([]);
+  });
+
+  it("D-267 の4 の拒否側：いま aicoop が待ち受けているループバックのポート（道具ゲート・srt のプロキシ）は登録しない", () => {
+    const release = reserveLoopbackPort(47_101);
+    try {
+      for (const url of [
+        "http://127.0.0.1:47101",
+        "http://[::1]:47101",
+        "http://localhost:47101",
+      ]) {
+        expect(() =>
+          service().createChange({ op: "upsert", id: "strata", entry: { url } }),
+        ).toThrow(/aicoop 自身/);
+      }
+      // LAN のほかの機械の同じポートは登録できる
+      service().createChange({
+        op: "upsert",
+        id: "strata",
+        entry: { url: "http://192.168.1.20:47101" },
+      });
+    } finally {
+      release();
+    }
+    expect(proposed).toHaveLength(1);
   });
 
   it("拒否：役職の頭にしている接続先は消せない（422）。ない接続先は 404", () => {

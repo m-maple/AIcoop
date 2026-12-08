@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { ModelEndpointConfig } from "@aicoop/shared";
+import { type ModelEndpointConfig, reserveLoopbackPort } from "@aicoop/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setSecret } from "../secrets/store.ts";
 import { TEST_UPSTREAM_CA } from "../testing/browser-upstream.ts";
@@ -152,6 +152,25 @@ describe("5.14・D-266：接続先が答えるかの確かめ（GET /v1/models �
       expect(result, address).toEqual({ state: "not_local" });
     }
     expect(fake.seen).toHaveLength(0);
+  });
+
+  it("D-267 の4 の拒否側：ループバックの、aicoop 自身がいま待ち受けているポートなら、送らずに reserved_port", async () => {
+    const release = reserveLoopbackPort(fake.port);
+    try {
+      for (const url of [fake.origin(), `http://strata.lan:${fake.port}`]) {
+        const result = await probeModelEndpoint({
+          secretsPath,
+          endpoint: endpoint({ url }),
+          lookup: async () => ["127.0.0.1"],
+        });
+        expect(result, url).toEqual({ state: "reserved_port" });
+      }
+    } finally {
+      release();
+    }
+    expect(fake.seen).toHaveLength(0);
+    // 外したあとは、同じ接続先に送れる
+    expect((await probeModelEndpoint({ secretsPath, endpoint: endpoint() })).state).toBe("ok");
   });
 
   it("届かない・読めない答え・2xx でない答えは「届かない・答えない」", async () => {

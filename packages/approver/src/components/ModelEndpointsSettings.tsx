@@ -69,6 +69,11 @@ export function checkLabel(check: ModelEndpointCheckView): StatusLabel {
         label: "名前がこの PC・LAN でないアドレスに引けたので、送りませんでした",
         tone: "bad",
       };
+    case "reserved_port":
+      return {
+        label: "この PC の aicoop 自身が使っているポートなので、送りませんでした",
+        tone: "bad",
+      };
     case "unreachable":
       return {
         label: `届かないか、答えません${check.status !== undefined ? `（${check.status}）` : ""}`,
@@ -152,6 +157,12 @@ export function ModelEndpointsSettings() {
         鍵は資格の画面で static_token として登録し、ここでは資格の ID
         を選びます（鍵は箱に入れず、道具ゲートが付けます）。 http
         の接続先への通信は暗号化されません。LAN の中でも、ほかの機器から読めることがあります。
+      </p>
+      <p className="muted small">
+        確かめるのは、最初に届く先（この URL
+        のアドレス）だけです。接続先が受けたものをさらにクラウドへ送る設定（LiteLLM の転送・Ollama
+        のクラウドのモデルなど）なら、会社のデータは外へ出ます。100.64.0.0/10（Tailscale
+        などの網）の相手は、クラウドの機械のこともあります。
       </p>
 
       {error !== null && <ErrorBox error={error.error} title={error.title} />}
@@ -400,7 +411,8 @@ function EndpointForm({
       </label>
       <p className="muted small">
         箱から届くのは、この URL のホストとポートの、この PC か LAN
-        のアドレスだけです（名前は引いたあとのアドレスで確かめます）。インターネットのアドレスに引ける接続先は使えません。
+        などの内向きのアドレスだけです（名前は引いたあとのアドレスで確かめます）。インターネットのアドレスに引ける接続先と、この
+        PC の aicoop 自身が使っているポートは使えません。
       </p>
     </FormShell>
   );

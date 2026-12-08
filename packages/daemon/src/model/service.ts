@@ -13,7 +13,10 @@ import {
   deleteYamlEntry,
   endpointLabel,
   ID_PATTERN,
+  isLoopbackAddress,
   isModelEndpointUrl,
+  isReservedLoopbackPort,
+  localDestinationOf,
   type ModelEndpointConfig,
   upsertYamlEntry,
   type YamlValue,
@@ -104,7 +107,7 @@ function upsertEntry(body: unknown): Record<string, YamlValue | typeof DELETE_KE
   const url = body.url;
   if (typeof url !== "string" || !isModelEndpointUrl(url)) {
     throw invalidInput(
-      "url は http:// か https:// で始まる URL にしてください（利用者名・パスワード・?・# は書けません。鍵は secret に資格の ID で書きます）",
+      "url は http:// か https:// で始まる URL にしてください（利用者名・パスワード・?・# は書けません。ホストは IP アドレスか、英小文字・数字・ハイフンの名前です（* や _ は書けません）。鍵は secret に資格の ID で書きます）",
     );
   }
   let name: string | null = null;
@@ -174,6 +177,23 @@ function addFirstEntry(
 }
 
 /** 書いたあとで読み直し、意図した値になったかを確かめる（ならなければ書かない） */
+/**
+ * D-267 の4：この PC の aicoop 自身の待ち受け（制御サーバーの daemon.port と、いま開いている道具ゲート・
+ * srt のプロキシのポート）を指す url は登録しない。名前で書いたもの（localhost のほか）は、送るたびに断る
+ */
+function refuseOwnPort(url: string, daemonPort: number): void {
+  const destination = localDestinationOf(url);
+  if (destination === null) return;
+  const host = destination.host;
+  const loopback = isLoopbackAddress(host) || host === "localhost" || host.endsWith(".localhost");
+  if (!loopback) return;
+  if (destination.port === daemonPort || isReservedLoopbackPort(destination.port)) {
+    throw invalidInput(
+      `url のポート ${destination.port} は、この PC の aicoop 自身が使っています（制御サーバー・道具ゲート・プロキシ）。モデルを動かしているサーバーのポートを書いてください`,
+    );
+  }
+}
+
 function verifyEntry(
   text: string,
   id: string,
@@ -250,6 +270,7 @@ export function createModelEndpointsService(deps: ModelEndpointsDeps): ModelEndp
       if (body.op === "upsert") {
         onlyKeys(body, ["op", "id", "entry"]);
         const entry = upsertEntry(body.entry);
+        refuseOwnPort(String(entry.url), config.aicoop.daemon.port);
         const parsed = parseYaml(content) as unknown;
         const top = isRecord(parsed) ? parsed[TOP] : undefined;
         const hasEntries = isRecord(top) && Object.keys(top).length > 0;
@@ -385,6 +406,13 @@ export function modelEndpointItem(
         ok: false,
         message: `${head}の url が、ループバック・LAN でないアドレスに引けます（送りません）`,
         hint: `aicoop.yaml の model_endpoints.${id}.url を、この PC か LAN の中の接続先にしてください`,
+      };
+    case "reserved_port":
+      return {
+        id: itemId,
+        ok: false,
+        message: `${head}の url が、この PC の aicoop 自身が使っているポート（制御サーバー・道具ゲート・プロキシ）を指しています（送りません）`,
+        hint: `aicoop.yaml の model_endpoints.${id}.url を、モデルを動かしているサーバーのポートにしてください`,
       };
     case "unreachable":
       return {

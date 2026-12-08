@@ -1,6 +1,6 @@
 import { request as httpRequest } from "node:http";
-import { newId } from "@aicoop/shared";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { isReservedLoopbackPort, newId, reserveLoopbackPort } from "@aicoop/shared";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StateDb } from "../db/open.ts";
 import { TEST_UPSTREAM_CA } from "../testing/browser-upstream.ts";
 import {
@@ -9,6 +9,7 @@ import {
   startFakeModelEndpoint,
 } from "../testing/fake-model-endpoint.ts";
 import { memoryDb, type TempDir, tempDir } from "../testing/state-db.ts";
+import { MODEL_RELAY_CONCURRENCY } from "./model-relay.ts";
 import { type Gateway, type GatewayOptions, openGateway } from "./server.ts";
 
 /** テストのためだけの鍵（本物ではない） */
@@ -36,7 +37,12 @@ afterEach(async () => {
 
 /** null は接続先のない役職の実行 */
 async function open(
-  model: GatewayOptions["model"] | null = { endpointId: "strata", url: fake.origin(), key: KEY },
+  model: GatewayOptions["model"] | null = {
+    model: "qwen3",
+    endpointId: "strata",
+    url: fake.origin(),
+    key: KEY,
+  },
 ) {
   const gateway = await openGateway({
     db,
@@ -145,7 +151,7 @@ describe("5.4.9 の4・D-262：道具ゲートが、接続先のモデルへ中�
   });
 
   it("count_tokens も届く。鍵のない接続先には、認証の見出しを付けない", async () => {
-    const gateway = await open({ endpointId: "ollama", url: fake.origin() });
+    const gateway = await open({ model: "qwen3", endpointId: "ollama", url: fake.origin() });
     const sent = await send(gateway, { path: "/model/v1/messages/count_tokens" });
     expect(sent.status).toBe(200);
     expect(JSON.parse(sent.body)).toEqual({ input_tokens: 12 });
@@ -155,7 +161,11 @@ describe("5.4.9 の4・D-262：道具ゲートが、接続先のモデルへ中�
   });
 
   it("接続先の url のパス（LiteLLM の /anthropic など）の下へ送る", async () => {
-    const gateway = await open({ endpointId: "litellm", url: `${fake.origin()}/anthropic/` });
+    const gateway = await open({
+      model: "qwen3",
+      endpointId: "litellm",
+      url: `${fake.origin()}/anthropic/`,
+    });
     await send(gateway);
     expect(fake.seen[0]?.url).toBe("/anthropic/v1/messages");
   });
@@ -174,7 +184,12 @@ describe("5.4.9 の4・D-262：道具ゲートが、接続先のモデルへ中�
         body: "{}",
       }),
     });
-    const gateway = await open({ endpointId: "strata", url: fake.origin(), key: KEY });
+    const gateway = await open({
+      model: "qwen3",
+      endpointId: "strata",
+      url: fake.origin(),
+      key: KEY,
+    });
     const sent = await send(gateway);
     expect(sent.status).toBe(200);
     expect(sent.headers["set-cookie"]).toBeUndefined();
@@ -186,6 +201,7 @@ describe("5.4.9 の4・D-262：道具ゲートが、接続先のモデルへ中�
     const tls = await startFakeModelEndpoint({ https: true });
     try {
       const gateway = await open({
+        model: "qwen3",
         endpointId: "gpu",
         url: tls.origin("model.aicoop.test"),
         key: KEY,
@@ -254,6 +270,7 @@ describe("5.4.9 の受け入れ条件・D-262：道具ゲートの /model/ が�
     "接続先の名前が %s に引けたら、送らずに 502（Anthropic の誤りの形）",
     async (_label, addresses) => {
       const gateway = await open({
+        model: "qwen3",
         endpointId: "strata",
         url: `http://strata.lan:${fake.port}`,
         key: KEY,
@@ -267,8 +284,47 @@ describe("5.4.9 の受け入れ条件・D-262：道具ゲートの /model/ が�
     },
   );
 
+  it("D-267 の4：道具ゲートは開いているあいだ、自分のポートを aicoop の待ち受けとして記録し、閉じたら外す", async () => {
+    const gateway = await open();
+    expect(isReservedLoopbackPort(gateway.port)).toBe(true);
+    await gateway.close();
+    expect(isReservedLoopbackPort(gateway.port)).toBe(false);
+  });
+
+  it("D-267 の4 の拒否側：接続先が、ほかの実行の道具ゲートのポート（ループバック）を指していたら、送らずに 502", async () => {
+    const other = await open(null);
+    const gateway = await open({
+      model: "qwen3",
+      endpointId: "strata",
+      url: `http://127.0.0.1:${other.port}`,
+      key: KEY,
+    });
+    const sent = await send(gateway);
+    expect(sent.status).toBe(502);
+    expect(errorOf(sent).error.type).toBe("api_error");
+    expect(sent.body).toContain("aicoop 自身");
+    expect(sent.body).not.toContain(KEY);
+  });
+
+  it("D-267 の4 の拒否側：名前で書いた接続先がループバックに引けて、そのポートが aicoop の待ち受けなら、送らずに 502", async () => {
+    const release = reserveLoopbackPort(fake.port);
+    try {
+      const gateway = await open({
+        model: "qwen3",
+        endpointId: "strata",
+        url: `http://strata.lan:${fake.port}`,
+        lookup: async () => ["127.0.0.1"],
+      });
+      expect((await send(gateway)).status).toBe(502);
+    } finally {
+      release();
+    }
+    expect(fake.seen).toHaveLength(0);
+  });
+
   it("名前が引けなければ 502", async () => {
     const gateway = await open({
+      model: "qwen3",
       endpointId: "strata",
       url: "http://gone.lan:8080",
       lookup: async () => {
@@ -283,7 +339,12 @@ describe("5.4.9 の受け入れ条件・D-262：道具ゲートの /model/ が�
   it("接続先に届かなければ 502（鍵は答えに出ない）", async () => {
     const port = fake.port;
     await fake.close();
-    const gateway = await open({ endpointId: "strata", url: `http://127.0.0.1:${port}`, key: KEY });
+    const gateway = await open({
+      model: "qwen3",
+      endpointId: "strata",
+      url: `http://127.0.0.1:${port}`,
+      key: KEY,
+    });
     const sent = await send(gateway);
     expect(sent.status).toBe(502);
     expect(sent.body).not.toContain(KEY);
@@ -295,7 +356,7 @@ describe("5.4.9 の受け入れ条件・D-262：道具ゲートの /model/ が�
     fake = await startFakeModelEndpoint({
       respond: () => ({ status: 307, headers: { location: "http://169.254.169.254/" } }),
     });
-    const gateway = await open({ endpointId: "strata", url: fake.origin() });
+    const gateway = await open({ model: "qwen3", endpointId: "strata", url: fake.origin() });
     const sent = await send(gateway);
     expect(sent.status).toBe(502);
     expect(sent.headers.location).toBeUndefined();
@@ -303,7 +364,12 @@ describe("5.4.9 の受け入れ条件・D-262：道具ゲートの /model/ が�
   });
 
   it("本文が上限を超えたら 413 で、接続先に届かない", async () => {
-    const gateway = await open({ endpointId: "strata", url: fake.origin(), maxBodyBytes: 1024 });
+    const gateway = await open({
+      model: "qwen3",
+      endpointId: "strata",
+      url: fake.origin(),
+      maxBodyBytes: 1024,
+    });
     const sent = await send(gateway, { body: "x".repeat(2048) });
     expect(sent.status).toBe(413);
     expect(errorOf(sent).error.type).toBe("request_too_large");
@@ -312,11 +378,91 @@ describe("5.4.9 の受け入れ条件・D-262：道具ゲートの /model/ が�
 
   it("鍵に見出しへ入れられない文字があれば、道具ゲートを開かない（鍵の中身は誤りに出さない）", async () => {
     const bad = "line1\nline2";
-    await expect(open({ endpointId: "strata", url: fake.origin(), key: bad })).rejects.toThrow(
+    await expect(
+      open({ model: "qwen3", endpointId: "strata", url: fake.origin(), key: bad }),
+    ).rejects.toThrow(/strata/);
+    await expect(
+      open({ model: "qwen3", endpointId: "strata", url: fake.origin(), key: bad }),
+    ).rejects.not.toThrow(/line1/);
+  });
+});
+
+describe("5.4.9 の受け入れ条件・D-262 の5：本文の model が役職の model と違えば、接続先へ送らない", () => {
+  it.each([
+    [
+      "別のモデル（クラウドで動く名前）",
+      JSON.stringify({ model: "qwen3-coder:480b-cloud", max_tokens: 16, messages: [] }),
+    ],
+    ["大文字だけ違うモデル", JSON.stringify({ model: "QWEN3", max_tokens: 16, messages: [] })],
+    ["model がない", JSON.stringify({ max_tokens: 16, messages: [] })],
+    ["model が文字でない", JSON.stringify({ model: ["qwen3"], max_tokens: 16, messages: [] })],
+    ["JSON でない本文", "model=qwen3"],
+    ["JSON の配列", JSON.stringify([{ model: "qwen3" }])],
+    ["空の本文", ""],
+  ])("%s は 400（invalid_request_error）で、接続先に届かない", async (_label, body) => {
+    const gateway = await open();
+    for (const path of ["/model/v1/messages", "/model/v1/messages/count_tokens"]) {
+      const sent = await send(gateway, { path, body });
+      expect(sent.status, path).toBe(400);
+      expect(errorOf(sent), path).toMatchObject({
+        type: "error",
+        error: { type: "invalid_request_error" },
+      });
+      // 箱から来たモデルの名前は、答えに書き戻さない
+      expect(sent.body).not.toContain("480b-cloud");
+    }
+    expect(fake.seen).toHaveLength(0);
+  });
+
+  it("役職の model とちょうど同じなら送る（count_tokens も）", async () => {
+    const gateway = await open({
+      model: "qwen3-coder:30b",
+      endpointId: "ollama",
+      url: fake.origin(),
+    });
+    const body = JSON.stringify({ model: "qwen3-coder:30b", max_tokens: 16, messages: [] });
+    expect((await send(gateway, { body })).status).toBe(200);
+    expect((await send(gateway, { path: "/model/v1/messages/count_tokens", body })).status).toBe(
+      200,
+    );
+    expect(fake.seen.map((r) => r.url)).toEqual(["/v1/messages", "/v1/messages/count_tokens"]);
+  });
+
+  it("役職の model が空なら、道具ゲートを開かない", async () => {
+    await expect(open({ model: "", endpointId: "strata", url: fake.origin() })).rejects.toThrow(
       /strata/,
     );
-    await expect(open({ endpointId: "strata", url: fake.origin(), key: bad })).rejects.not.toThrow(
-      /line1/,
-    );
+  });
+});
+
+describe("5.4.9 の受け入れ条件・D-262 の6：道具ゲートごとの、同時の中継の上限", () => {
+  it(`同時に ${MODEL_RELAY_CONCURRENCY} 本を超えた分は 429（rate_limit_error）で、接続先に届かない。終われば、また送れる`, async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await fake.close();
+    fake = await startFakeModelEndpoint({ waitBefore: () => held });
+    const gateway = await open({ model: "qwen3", endpointId: "strata", url: fake.origin() });
+    const running = Array.from({ length: MODEL_RELAY_CONCURRENCY }, () => send(gateway));
+    await vi.waitFor(() => expect(fake.seen).toHaveLength(MODEL_RELAY_CONCURRENCY));
+
+    const over = await send(gateway);
+    expect(over.status).toBe(429);
+    expect(errorOf(over).error.type).toBe("rate_limit_error");
+    expect(over.headers["retry-after"]).toBe("2");
+    expect(fake.seen).toHaveLength(MODEL_RELAY_CONCURRENCY);
+
+    release();
+    for (const sent of await Promise.all(running)) expect(sent.status).toBe(200);
+    await vi.waitFor(async () => expect((await send(gateway)).status).toBe(200));
+  });
+
+  it("断った（400・404 など）リクエストは数に残らない", async () => {
+    const gateway = await open();
+    for (let i = 0; i < MODEL_RELAY_CONCURRENCY * 2; i += 1) {
+      expect((await send(gateway, { body: "not json" })).status).toBe(400);
+    }
+    expect((await send(gateway)).status).toBe(200);
   });
 });

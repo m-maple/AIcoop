@@ -40,6 +40,8 @@ export interface FakeModelEndpointOptions {
   /** `GET /v1/models` で返すモデルの名前 */
   readonly models?: readonly string[];
   readonly respond?: (req: SeenModelRequest) => FakeModelAnswer | undefined;
+  /** 答える前に待つもの（同時の数を確かめるテスト用。記録はその前にする） */
+  readonly waitBefore?: () => Promise<void>;
 }
 
 /** 偽の答えの文（テストで、箱まで届いたかを見る） */
@@ -60,45 +62,48 @@ export async function startFakeModelEndpoint(
         body: Buffer.concat(chunks).toString("utf8"),
       };
       seen.push(entry);
-      const custom = options.respond?.(entry);
-      if (custom !== undefined) {
-        res.writeHead(custom.status, custom.headers ?? {});
-        res.end(custom.body ?? "");
-        return;
-      }
-      const path = entry.url.split("?")[0];
-      if (entry.method === "GET" && path === "/v1/models") {
-        const data = (options.models ?? ["qwen3"]).map((id) => ({ id, type: "model" }));
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ data, has_more: false }));
-        return;
-      }
-      if (entry.method === "POST" && path === "/v1/messages/count_tokens") {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ input_tokens: 12 }));
-        return;
-      }
-      if (entry.method === "POST" && path === "/v1/messages") {
-        let parsed: { stream?: unknown; model?: unknown } = {};
-        try {
-          parsed = JSON.parse(entry.body) as typeof parsed;
-        } catch {
-          // 読めない本文でも答える
-        }
-        const model = typeof parsed.model === "string" ? parsed.model : "unknown";
-        if (parsed.stream === true) {
-          res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-          for (const event of sseEvents(model)) res.write(event);
-          res.end();
-          return;
-        }
-        res.writeHead(200, { "content-type": "application/json", "request-id": "req_fake" });
-        res.end(JSON.stringify(message(model)));
-        return;
-      }
-      res.writeHead(404, { "content-type": "application/json" });
-      res.end(JSON.stringify({ type: "error", error: { type: "not_found_error", message: "no" } }));
+      void (options.waitBefore?.() ?? Promise.resolve()).then(() => answer(entry, res));
     });
+  };
+  const answer = (entry: SeenModelRequest, res: import("node:http").ServerResponse) => {
+    const custom = options.respond?.(entry);
+    if (custom !== undefined) {
+      res.writeHead(custom.status, custom.headers ?? {});
+      res.end(custom.body ?? "");
+      return;
+    }
+    const path = entry.url.split("?")[0];
+    if (entry.method === "GET" && path === "/v1/models") {
+      const data = (options.models ?? ["qwen3"]).map((id) => ({ id, type: "model" }));
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data, has_more: false }));
+      return;
+    }
+    if (entry.method === "POST" && path === "/v1/messages/count_tokens") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ input_tokens: 12 }));
+      return;
+    }
+    if (entry.method === "POST" && path === "/v1/messages") {
+      let parsed: { stream?: unknown; model?: unknown } = {};
+      try {
+        parsed = JSON.parse(entry.body) as typeof parsed;
+      } catch {
+        // 読めない本文でも答える
+      }
+      const model = typeof parsed.model === "string" ? parsed.model : "unknown";
+      if (parsed.stream === true) {
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+        for (const event of sseEvents(model)) res.write(event);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json", "request-id": "req_fake" });
+      res.end(JSON.stringify(message(model)));
+      return;
+    }
+    res.writeHead(404, { "content-type": "application/json" });
+    res.end(JSON.stringify({ type: "error", error: { type: "not_found_error", message: "no" } }));
   };
   const server: Server =
     options.https === true

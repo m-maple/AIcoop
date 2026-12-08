@@ -8,6 +8,10 @@
  * - 送る見出しは決めたものだけ。箱から来た `authorization`・`x-api-key` は捨て、接続先に鍵があれば
  *   `Authorization: Bearer <鍵>` と `x-api-key: <鍵>` を付ける（鍵は箱に入らない）
  * - 本文は 32 MiB まで。応答は流したまま返す（SSE）。返す見出しも決めたものだけ。転送（3xx）は辿らずに断る
+ * - 本文は JSON として読み、`model` が役職の `model` とちょうど同じときだけ送る（D-262 の5）。接続先が
+ *   モデルの名前でクラウドへ振り分ける（Ollama の `-cloud`・LiteLLM など）のと、別の大きなモデルを
+ *   読み込ませて資源を使い切らせるのを防ぐ
+ * - 道具ゲートごとに、同時に中継するのは `MODEL_RELAY_CONCURRENCY` 本まで。超えたら 429（D-262 の6。server.ts）
  * - 送るたびに接続先の名前を引き、登録した内向きの宛先の判定（D-267）で照らし、さらにすべてのアドレスが
  *   ローカルの網（ループバック・プライベート・CGNAT・IPv6 の ULA）のときだけ送る。確かめたアドレスにつなぐ
  *   （Host と TLS の SNI は元の名前。model/endpoint.ts）
@@ -33,6 +37,8 @@ export const MODEL_RELAY_PATHS: ReadonlyMap<string, string> = new Map([
 
 /** 本文の上限（D-262 の2） */
 export const MAX_MODEL_BODY_BYTES = 32 * 1024 * 1024;
+/** 道具ゲートごとに、同時に中継してよい数（D-262 の6。本文をメモリに溜めるので、上限を決める） */
+export const MODEL_RELAY_CONCURRENCY = 4;
 /** 接続先が何も返さないまま待つ上限（Claude Code の既定の待ち時間 10分にそろえる） */
 const IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 
@@ -63,6 +69,8 @@ export interface ModelRelayTarget {
   readonly endpointId: string;
   /** 接続先の URL（`model_endpoints.<ID>.url`） */
   readonly url: string;
+  /** 役職の `model`（接続先でのモデルの名前）。本文の `model` がこれと違えば送らない（D-262 の5） */
+  readonly model: string;
   /** 接続先の鍵（資格保管庫の `static_token`）。ログ・応答・エラーに出さない */
   readonly key?: string;
 }
@@ -87,6 +95,9 @@ export function assertModelRelayTarget(target: ModelRelayTarget): void {
   if (localDestinationOf(target.url) === null) {
     throw new TypeError(`接続先 ${target.endpointId} の url が読めません`);
   }
+  if (target.model === "") {
+    throw new TypeError(`接続先 ${target.endpointId} の役職の model が空です`);
+  }
   if (target.key !== undefined && !isHeaderSafeKey(target.key)) {
     throw new TypeError(
       `接続先 ${target.endpointId} の鍵の形が不正です（見出しに入れられない文字がある）`,
@@ -106,7 +117,7 @@ export async function relayModelRequest(
   const log = options.logger?.child({ endpoint: options.endpointId });
   const fail = (status: number, type: string, message: string, why: string) => {
     log?.warn({ why, status }, "接続先のモデルへの中継を断りました");
-    respondError(res, status, type, message);
+    respondModelError(res, status, type, message);
   };
 
   let body: Buffer;
@@ -121,17 +132,26 @@ export async function relayModelRequest(
     return;
   }
 
+  // D-262 の5：役職の model のほかのモデルには送らない（count_tokens も同じ）
+  const problem = modelProblem(body, options.model);
+  if (problem !== null) {
+    fail(400, "invalid_request_error", problem.message, problem.why);
+    return;
+  }
+
   // D-262 の3・D-267：登録した宛先の判定に、「すべてのアドレスがローカルの網」を重ねる
   const destination = await resolveEndpointAddress(options.url, options.lookup);
   if (!destination.ok) {
     fail(
       502,
       "api_error",
-      destination.reason === "blocked_address"
-        ? "接続先が、ループバック・LAN でないアドレス（インターネット・リンクローカルなど）に引けたので送りません"
-        : destination.reason === "bad_url"
-          ? "接続先の URL が読めません"
-          : "接続先の名前が引けませんでした",
+      destination.reason === "reserved_port"
+        ? "接続先が、この PC の aicoop 自身が使っているポート（制御サーバー・道具ゲート・プロキシ）を指しているので送りません"
+        : destination.reason === "blocked_address"
+          ? "接続先が、ループバック・LAN でないアドレス（インターネット・リンクローカルなど）に引けたので送りません"
+          : destination.reason === "bad_url"
+            ? "接続先の URL が読めません"
+            : "接続先の名前が引けませんでした",
       destination.reason,
     );
     return;
@@ -180,6 +200,36 @@ export async function relayModelRequest(
     if (!res.writableFinished) upstream.destroy();
   });
   upstream.end(body);
+}
+
+/**
+ * 本文の `model` が役職の `model` とちょうど同じかを見る（D-262 の5）。読めない本文・`model` のない本文も断る
+ * （拒否側に倒す）。箱から来た `model` の値は、答えにもログにも書かない
+ */
+function modelProblem(
+  body: Buffer,
+  expected: string,
+): { readonly message: string; readonly why: string } | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body.toString("utf8"));
+  } catch {
+    return { message: "本文が JSON として読めません", why: "not_json" };
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return { message: "本文が JSON のオブジェクトではありません", why: "not_object" };
+  }
+  const model = (parsed as { model?: unknown }).model;
+  if (typeof model !== "string") {
+    return { message: "本文に model がありません", why: "no_model" };
+  }
+  if (model !== expected) {
+    return {
+      message: `この社員が使えるモデルは「${expected}」だけです（役職の model）`,
+      why: "other_model",
+    };
+  }
+  return null;
 }
 
 class BodyTooLargeError extends Error {
@@ -240,13 +290,19 @@ function responseHeaders(raw: readonly string[]): Record<string, string> {
 }
 
 /** Anthropic の誤りの形（Claude Code がそのまま読んで出す） */
-function respondError(res: ServerResponse, status: number, type: string, message: string): void {
+export function respondModelError(
+  res: ServerResponse,
+  status: number,
+  type: string,
+  message: string,
+  headers: Readonly<Record<string, string>> = {},
+): void {
   if (res.headersSent) {
     res.destroy();
     return;
   }
   res
-    .writeHead(status, { "content-type": "application/json" })
+    .writeHead(status, { ...headers, "content-type": "application/json" })
     .end(JSON.stringify({ type: "error", error: { type, message } }));
 }
 

@@ -5,6 +5,7 @@ import { type TLSSocket, connect as tlsConnect } from "node:tls";
 import {
   type BoxSecret,
   isBlockedAddress,
+  isReservedLoopbackPort,
   type ProxiedRequest,
   type ProxyDecision,
 } from "@aicoop/shared";
@@ -406,6 +407,33 @@ describe("D-54：srt の箱の資格プロキシ", () => {
     } finally {
       await new Promise<void>((r) => comfyui.close(() => r()));
     }
+  });
+
+  it("D-267 の4：外側の待ち受けのポートを aicoop の待ち受けとして記録し、閉じたら外す。登録した宛先でも、ほかの箱のプロキシのポートへは届かない", async () => {
+    const other = await start();
+    expect(isReservedLoopbackPort(other.port)).toBe(true);
+    const proxy = await start({
+      isBlocked: undefined,
+      resolve: undefined,
+      network: {
+        passthroughHosts: [PASSTHROUGH],
+        gatewayPort,
+        onRequest: async (req) => {
+          decided.push(req);
+          return decide(req);
+        },
+        // オーナーがたまたま、ほかの箱のプロキシのポートを登録していた
+        localDestinations: [{ host: "127.0.0.1", port: other.port }],
+      },
+    });
+    const res = await httpViaProxy({
+      proxyPort: proxy.port,
+      url: `http://127.0.0.1:${other.port}/`,
+    });
+    expect(res.status).toBe(403);
+    expect(JSON.parse(res.body)).toMatchObject({ reason: "blocked_address" });
+    await other.close();
+    expect(isReservedLoopbackPort(other.port)).toBe(false);
   });
 
   it("5.2.7：素通しの宛先は中身を開かずにつなぐ（箱は本物のサービスの証明書を見る。判定しない）", async () => {
