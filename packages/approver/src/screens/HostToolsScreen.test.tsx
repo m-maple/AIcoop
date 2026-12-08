@@ -136,3 +136,15 @@ describe("5.8 の4 (7)・5.12 の2：ホストの道具の画面", () => {
     expect(await screen.findByText(/ホストの道具は登録されていません/)).toBeTruthy();
   });
 });
+
+describe("D-274：ホストの道具の画面に、ComfyUI の API のサービスとの違いを出す", () => {
+  test("generate_image はプリセットだけで、API のサービスは任意のワークフローを送れることを出す", async () => {
+    renderApp({
+      hash: "#/host-tools",
+      routes: { ...PENDING, "GET /status": ok(status({ host_tools: [comfy()] as never })) },
+    });
+    await screen.findByRole("list", { name: "ホストの道具の一覧" });
+    expect(screen.getByText(/決めたプリセットの置き換えだけ/)).toBeTruthy();
+    expect(screen.getByText(/任意のワークフローを送れ/)).toBeTruthy();
+  });
+});

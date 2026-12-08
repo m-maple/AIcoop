@@ -4,7 +4,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { listAuditLog } from "../db/audit.ts";
 import { listRunsForTask } from "../db/runs.ts";
 import { getTask, type Task } from "../db/tasks.ts";
-import { DEFAULT_GROUPS, DEFAULT_MEMBERS, DEFAULT_ROLES } from "../testing/company-config.ts";
+import {
+  DEFAULT_GROUPS,
+  DEFAULT_MEMBERS,
+  DEFAULT_ROLES,
+  LOCAL_API_FILES,
+} from "../testing/company-config.ts";
 import { FakeBoxDriver, type FakeClaude, fakeEvents } from "../testing/fake-box.ts";
 import { createTestRunEnv, TEST_ANTHROPIC_TOKEN, type TestRunEnv } from "../testing/run-env.ts";
 import { createStartRun } from "./execute.ts";
@@ -238,6 +243,96 @@ describe("5.1.2・R-6 を外す：srt の部署の社員を srt の箱で動か�
     expect(decisions[0]).toEqual({ action: "forward" });
     expect(decisions[1]).toMatchObject({ action: "respond", status: 403 });
     expect(t.driver.boxes).toHaveLength(0);
+  });
+
+  it("D-270：network: local のサービスの操作を持つ社員の箱の網と資格プロキシに、そのサービスの host:port を渡す", async () => {
+    const config = t.reloadConfig(LOCAL_API_FILES);
+    let held: unknown;
+    srt.claude = async (claude) => {
+      claude.emit(fakeEvents.init("srt-sess"));
+      // 資格プロキシの文脈にも渡っているので、ループバックの ComfyUI への送信を保留にできる（D-226 の8）
+      held = await claude.box.spec.network.onRequest({
+        method: "POST",
+        protocol: "http",
+        host: "127.0.0.1",
+        port: 8188,
+        path: "/prompt",
+        headers: { "content-type": "application/json" },
+        bodyBytes: 2,
+        readBody: async () => new TextEncoder().encode("{}"),
+      });
+      await claude.reportResult("送りました");
+      claude.emit(fakeEvents.result());
+      return 0;
+    };
+    const queued = t.queueTask({ memberId: "design-image", purpose: "絵を描く" });
+    const outcome = await startRun(t.env, { taskId: queued.id, config }).done;
+    expect(outcome.status).toBe("done");
+    expect(srt.lastBox.spec.network.localDestinations).toEqual([
+      { host: "127.0.0.1", port: 8188 },
+      { host: "llm.lan", port: 8080 },
+    ]);
+    expect(held).toMatchObject({ action: "respond", status: 428 });
+  });
+
+  it("D-272：network: local・scheme: http のサービスの資格は、allowHttp を付けて箱に渡す", async () => {
+    const config = t.reloadConfig(LOCAL_API_FILES);
+    t.setSecret("lanllm", "static_token", { token: "lan-REALKEY-0123456789" });
+    srt.claude = reporting;
+    const queued = t.queueTask({ memberId: "design-image", purpose: "モデルを調べる" });
+    expect((await startRun(t.env, { taskId: queued.id, config }).done).status).toBe("done");
+    expect(srt.lastBox.spec.secrets).toEqual([
+      { env: "LANLLM_KEY", hosts: ["llm.lan"], value: "lan-REALKEY-0123456789", allowHttp: true },
+    ]);
+  });
+
+  it("拒否側（D-270 の5）：vm の部署の社員の箱には、ループバックの名前の宛先（127.0.0.1）を網にも指示にも渡さない（LAN の名前は渡す）", async () => {
+    const design = LOCAL_API_FILES.groups?.design as Record<string, unknown>;
+    const config = t.reloadConfig({
+      ...LOCAL_API_FILES,
+      groups: { ...LOCAL_API_FILES.groups, design: { ...design, box: "vm" } },
+    });
+    let claudeMd = "";
+    let comfy: unknown;
+    t.driver.claude = async (claude) => {
+      claude.emit(fakeEvents.init("vm-sess"));
+      claudeMd = readFileSync(claude.hostPath("/home/agent/.claude/CLAUDE.md"), "utf8");
+      comfy = await claude.box.spec.network.onRequest({
+        method: "GET",
+        protocol: "http",
+        host: "127.0.0.1",
+        port: 8188,
+        path: "/history/abc",
+        headers: {},
+        bodyBytes: null,
+        readBody: async () => new Uint8Array(),
+      });
+      await claude.reportResult("調べました");
+      claude.emit(fakeEvents.result());
+      return 0;
+    };
+    const queued = t.queueTask({ memberId: "design-image", purpose: "モデルを調べる" });
+    expect((await startRun(t.env, { taskId: queued.id, config }).done).status).toBe("done");
+    const network = t.driver.lastBox.spec.network;
+    expect(network.localDestinations).toEqual([{ host: "llm.lan", port: 8080 }]);
+    // D-271 の3：設定に登録したすべてのローカルの網の宛先は、インターネットへ出さない
+    expect(network.localOnlyDestinations).toEqual([
+      { host: "127.0.0.1", port: 8188 },
+      { host: "llm.lan", port: 8080 },
+    ]);
+    expect(claudeMd).toContain("`GET http://llm.lan:8080/v1/models`");
+    expect(claudeMd).not.toContain("http://127.0.0.1:8188");
+    expect(claudeMd).toContain("この箱からは届きません");
+    expect(comfy).toMatchObject({ action: "respond", status: 403 });
+    expect(srt.boxes).toHaveLength(0);
+  });
+
+  it("拒否側（D-270）：network: local のサービスの操作を持たない社員の箱には、宛先を渡さない", async () => {
+    const config = t.reloadConfig(LOCAL_API_FILES);
+    t.driver.claude = reporting;
+    const queued = t.queueTask({ memberId: "sales-researcher", purpose: "調べる" });
+    expect((await startRun(t.env, { taskId: queued.id, config }).done).status).toBe("done");
+    expect(t.driver.lastBox.spec.network.localDestinations ?? []).toEqual([]);
   });
 
   it("srt の箱を起動できなければ、理由をつけて failed", async () => {

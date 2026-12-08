@@ -14,11 +14,17 @@ import {
   DEFAULT_GROUPS,
   DEFAULT_MEMBERS,
   DEFAULT_ROLES,
+  LOCAL_API_FILES,
   loadTestCompany,
 } from "../testing/company-config.ts";
 import { PUBLIC_TEST_ADDRESS } from "../testing/lookup.ts";
 import { type FakeClock, memoryDb, type TempDir, tempDir } from "../testing/state-db.ts";
-import { createProxyHandler, MAX_HOLD_BODY_BYTES, readHoldFile } from "./decide.ts";
+import {
+  createProxyHandler,
+  MAX_HOLD_BODY_BYTES,
+  type ProxyContext,
+  readHoldFile,
+} from "./decide.ts";
 
 let tmp: TempDir;
 let paths: AicoopPaths;
@@ -54,7 +60,12 @@ beforeEach(() => {
   resolveTo = () => [PUBLIC_TEST_ADDRESS];
 });
 
-function handlerFor(config: CompanyConfig, memberId: string, active: () => boolean = () => true) {
+function handlerFor(
+  config: CompanyConfig,
+  memberId: string,
+  active: () => boolean = () => true,
+  extra: Partial<ProxyContext> = {},
+) {
   return createProxyHandler({
     db,
     paths,
@@ -68,6 +79,7 @@ function handlerFor(config: CompanyConfig, memberId: string, active: () => boole
       lookups.push(host);
       return resolveTo(host);
     },
+    ...extra,
   });
 }
 
@@ -492,7 +504,7 @@ describe("P1 完了条件2：許可していないリポジトリへの push は
 });
 
 describe("5.2.4・5.10：判定と監査ログ proxy.decision", () => {
-  it("判定ごとに、社員・操作・ホスト・パス（クエリを除く）・判定・理由・本文のバイト数を書く。本文は書かない", async () => {
+  it("判定ごとに、社員・操作・ホスト・ポート・scheme・パス（クエリを除く）・判定・理由・本文のバイト数を書く。本文は書かない", async () => {
     const config = loadTestCompany(paths.home);
     const onRequest = handlerFor(config, "dev-implementer");
     await onRequest(
@@ -505,6 +517,8 @@ describe("5.2.4・5.10：判定と監査ログ proxy.decision", () => {
         member: "dev-implementer",
         operation: "github.repo.read",
         host: "api.github.com",
+        port: 443,
+        scheme: "https",
         path: "/repos/myorg/app/contents/README.md",
         decision: "allow",
         reason: null,
@@ -514,6 +528,8 @@ describe("5.2.4・5.10：判定と監査ログ proxy.decision", () => {
         member: "dev-implementer",
         operation: "github.git.push",
         host: "github.com",
+        port: 443,
+        scheme: "https",
         path: "/myorg/other.git/git-receive-pack",
         decision: "deny",
         reason: "not_allowed",
@@ -573,6 +589,202 @@ describe("5.2.4・5.10：判定と監査ログ proxy.decision", () => {
     expect(
       bodyOf(await sales(request({ protocol: "http", port: 8080, host: "example.com" }))),
     ).toMatchObject({ reason: "no_operation" });
+  });
+
+  describe("D-269・D-272：ローカルの網のサービス（port・scheme・network）", () => {
+    const queue = (over: Partial<ProxiedRequest> = {}) =>
+      request({
+        method: "POST",
+        protocol: "http",
+        host: "127.0.0.1",
+        port: 8188,
+        path: "/prompt",
+        bodyBytes: 2,
+        readBody: async () => new TextEncoder().encode("{}"),
+        ...over,
+      });
+    const history = (over: Partial<ProxiedRequest> = {}) =>
+      request({ protocol: "http", host: "127.0.0.1", port: 8188, path: "/history/abc", ...over });
+    const models = (over: Partial<ProxiedRequest> = {}) =>
+      request({ protocol: "http", host: "llm.lan", port: 8080, path: "/v1/models", ...over });
+    /** design-image の実行の始まりに渡す、登録した宛先（D-270） */
+    const DESTINATIONS = [
+      { host: "127.0.0.1", port: 8188 },
+      { host: "llm.lan", port: 8080 },
+    ];
+    const designer = (config: CompanyConfig, extra: Partial<ProxyContext> = {}) =>
+      handlerFor(config, "design-image", () => true, { localDestinations: DESTINATIONS, ...extra });
+
+    it("D-269 の2：登録したポートの http のリクエストを、そのサービスの操作として判定する", async () => {
+      const config = loadTestCompany(paths.home, LOCAL_API_FILES);
+      const onRequest = designer(config);
+      expect(await onRequest(history())).toEqual({ action: "forward" });
+      expect(decisions().at(-1)).toMatchObject({
+        operation: "comfyui.history.read",
+        decision: "allow",
+        host: "127.0.0.1",
+      });
+    });
+
+    it("D-269 の7：監査ログ proxy.decision に、宛先のポートと scheme を書く（同じホストのポート違いを見分ける）", async () => {
+      const config = loadTestCompany(paths.home, LOCAL_API_FILES);
+      const onRequest = designer(config);
+      await onRequest(history());
+      await onRequest(history({ port: 80 }));
+      expect(decisions().map((d) => [d.host, d.port, d.scheme, d.decision])).toEqual([
+        ["127.0.0.1", 8188, "http", "allow"],
+        ["127.0.0.1", 80, "http", "deny"],
+      ]);
+    });
+
+    it("拒否側（D-269 の2）：ポート・scheme が違えば、どの操作にも当てない（no_operation）", async () => {
+      const config = loadTestCompany(paths.home, LOCAL_API_FILES);
+      const onRequest = designer(config);
+      for (const over of [
+        { port: 8189 },
+        { port: 80 },
+        { protocol: "https" as const, port: 8188 },
+        { protocol: "https" as const, port: 443 },
+      ]) {
+        expect(bodyOf(await onRequest(history(over))), JSON.stringify(over)).toEqual({
+          aicoop: "deny",
+          operation: null,
+          reason: "no_operation",
+        });
+      }
+    });
+
+    it("拒否側：ComfyUI の操作を持たない社員は not_allowed（上限にない部署の社員）", async () => {
+      const config = loadTestCompany(paths.home, LOCAL_API_FILES);
+      expect(bodyOf(await handlerFor(config, "sales-researcher")(history()))).toEqual({
+        aicoop: "deny",
+        operation: "comfyui.history.read",
+        reason: "not_allowed",
+      });
+    });
+
+    it("D-272：資格のある network: local・scheme: http のサービスは、http で通す（仮の札の置き換えはドライバー）", async () => {
+      const config = loadTestCompany(paths.home, LOCAL_API_FILES);
+      const onRequest = designer(config);
+      expect(await onRequest(models())).toEqual({ action: "forward" });
+      expect(bodyOf(await onRequest(models({ protocol: "https" })))).toMatchObject({
+        reason: "no_operation",
+      });
+    });
+
+    it("拒否側（D-270 の3）：実行の途中で効いた一時権限の network: local の操作は、判定が通っても、渡した宛先になければ blocked_address で断る", async () => {
+      // デザイン部の、ComfyUI の操作を役職に持たない社員（上限にはあるので、一時権限で足せる）
+      const files: CompanyFiles = {
+        ...LOCAL_API_FILES,
+        roles: { ...LOCAL_API_FILES.roles, writer: { name: "文章担当", allow: [] } },
+        members: {
+          ...LOCAL_API_FILES.members,
+          "design-writer": { name: "文章AI", group: "design", role: "writer" },
+        },
+      };
+      const config = loadTestCompany(paths.home, files);
+      // 実行の始まりの E(m) には ComfyUI の操作がないので、登録した宛先は渡されていない
+      const onRequest = handlerFor(config, "design-writer", () => true, { localDestinations: [] });
+      db.orm
+        .insert(grants)
+        .values({
+          id: newId("grant"),
+          memberId: "design-writer",
+          service: "comfyui",
+          operation: "history.read",
+          params: JSON.stringify({}),
+          mode: "allow",
+          reason: "r",
+          durationHours: 24,
+          status: "active",
+          createdAt: "2026-11-27T00:00:00.000Z",
+          startsAt: "2026-11-27T00:00:00.000Z",
+          expiresAt: "2026-11-29T00:00:00.000Z",
+          decidedBy: null,
+        })
+        .run();
+      // 名前の書き換えで、公開のアドレスに引けるとしても（判定はアドレスを引かずに断る）
+      resolveTo = () => [PUBLIC_TEST_ADDRESS];
+      expect(bodyOf(await onRequest(history()))).toEqual({
+        aicoop: "deny",
+        operation: "comfyui.history.read",
+        reason: "blocked_address",
+      });
+      expect(decisions().at(-1)).toMatchObject({
+        member: "design-writer",
+        operation: "comfyui.history.read",
+        decision: "deny",
+        reason: "blocked_address",
+      });
+      // 次の実行（始まりの E(m) に一時権限が入り、宛先が渡される）では通る
+      const next = handlerFor(config, "design-writer", () => true, {
+        localDestinations: [{ host: "127.0.0.1", port: 8188 }],
+      });
+      expect(await next(history())).toEqual({ action: "forward" });
+    });
+
+    it("拒否側（D-270 の4）：手元の MCP サーバーの箱（宛先を渡さない）からは、社員の許可にある network: local の操作も blocked_address で断る", async () => {
+      const config = loadTestCompany(paths.home, LOCAL_API_FILES);
+      const fromMcp = handlerFor(config, "design-image", () => true, {
+        allowHost: () => true,
+        via: "mcp:lan",
+      });
+      for (const req of [history(), models()]) {
+        expect(bodyOf(await fromMcp(req)), req.host).toMatchObject({
+          aicoop: "deny",
+          reason: "blocked_address",
+        });
+      }
+      expect(decisions().map((d) => [d.operation, d.reason, d.via])).toEqual([
+        ["comfyui.history.read", "blocked_address", "mcp:lan"],
+        ["lanllm.models.read", "blocked_address", "mcp:lan"],
+      ]);
+    });
+
+    it("拒否側（D-270）：渡した宛先と同じ名前でも、ポートが違う登録した宛先へは送らない", async () => {
+      const config = loadTestCompany(paths.home, LOCAL_API_FILES);
+      const onRequest = handlerFor(config, "design-image", () => true, {
+        localDestinations: [{ host: "127.0.0.1", port: 8189 }],
+      });
+      expect(bodyOf(await onRequest(history()))).toMatchObject({ reason: "blocked_address" });
+    });
+
+    it("D-270：登録した宛先を渡された実行では、ローカルの網のサービスの保留を作り、保存する URL にポートを書く", async () => {
+      resolveTo = () => ["127.0.0.1"];
+      const config = loadTestCompany(paths.home, LOCAL_API_FILES);
+      const onRequest = createProxyHandler({
+        db,
+        paths,
+        config,
+        runId: newId("run"),
+        taskId: newId("task"),
+        memberId: "design-image",
+        thread: "task-x",
+        active: () => true,
+        lookup: async (host) => {
+          lookups.push(host);
+          return resolveTo(host);
+        },
+        localDestinations: DESTINATIONS,
+      });
+      const held = await onRequest(queue());
+      expect(held).toMatchObject({ status: 428, headers: { "X-Aicoop-Decision": "hold" } });
+      const files_ = readdirSync(paths.holdsDir);
+      expect(files_).toHaveLength(1);
+      const saved = readHoldFile(readFileSync(join(paths.holdsDir, files_[0] as string)));
+      expect(saved.url).toBe("http://127.0.0.1:8188/prompt");
+    });
+
+    it("拒否側（D-270）：登録した宛先を渡されていない実行では、ローカルの網のサービスの保留を作らない（blocked_address）", async () => {
+      resolveTo = () => ["127.0.0.1"];
+      const config = loadTestCompany(paths.home, LOCAL_API_FILES);
+      const denied = await handlerFor(config, "design-image")(queue());
+      expect(bodyOf(denied)).toEqual({
+        aicoop: "deny",
+        operation: "comfyui.prompt.queue",
+        reason: "blocked_address",
+      });
+    });
   });
 
   it("5.2.4 の受け入れ条件：一時権限（grants の active）は、部署の上限にある操作だけを足す", async () => {

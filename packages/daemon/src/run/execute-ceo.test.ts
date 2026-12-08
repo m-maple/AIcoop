@@ -128,6 +128,42 @@ describe("5.11 の2・D-243：CEO の Web 検索（役職 ceo の claude_tools �
 });
 
 describe("5.11 の2：CEO（box: none）をホストで動かす", () => {
+  it("拒否側（D-270 の4）：CEO（none）の実行には、登録した内向きの宛先を渡さず、ローカルの網のサービスへの通信も通さない", async () => {
+    t.reloadConfig({
+      ...CEO_FILES,
+      services: {
+        comfyui: {
+          id: "comfyui",
+          hosts: ["127.0.0.1"],
+          port: 8188,
+          scheme: "http",
+          network: "local",
+          operations: {
+            "history.read": { access: "read", match: [{ method: "GET", path: "/history/**" }] },
+          },
+        },
+      },
+    });
+    let decision: unknown;
+    const { outcome } = await runCeo(async (claude) => {
+      decision = await claude.box.spec.network.onRequest({
+        method: "GET",
+        protocol: "http",
+        host: "127.0.0.1",
+        port: 8188,
+        path: "/history/abc",
+        headers: {},
+        bodyBytes: null,
+        readBody: async () => new Uint8Array(),
+      });
+      await claude.reportResult("確かめました");
+      return 0;
+    });
+    expect(outcome.status).toBe("done");
+    expect(none.lastBox.spec.network.localDestinations ?? []).toEqual([]);
+    expect(decision).toMatchObject({ action: "respond", status: 403 });
+  });
+
   it("実行ごとの mcp.json・ceo-settings.json・--allowedTools で起動し、--dangerously-skip-permissions は付けない", async () => {
     let seen: { settings: unknown; mcp: unknown } | null = null;
     const { outcome, task } = await runCeo(async (claude) => {

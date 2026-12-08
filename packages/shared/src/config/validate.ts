@@ -22,7 +22,7 @@ import {
   type ServiceDefinition,
   validateServiceCatalog,
 } from "../service.ts";
-import type { AicoopConfig, CompanyConfig } from "./company.ts";
+import type { AicoopConfig, CompanyConfig, ServiceOrigin } from "./company.ts";
 import { checkCronSchedule } from "./cron.ts";
 import { makeIssue } from "./messages.ts";
 import { expandHome, isSamePath } from "./paths.ts";
@@ -156,6 +156,7 @@ export function validateConfig(input: ConfigInput): ConfigResult {
       plugins: files["plugins.yaml"].plugins,
       services: services.definitions,
       catalog: services.catalog,
+      serviceOrigins: services.origins,
       prompts: input.prompts,
       fileHashes: input.fileHashes ?? {},
     },
@@ -166,6 +167,9 @@ interface Services {
   readonly definitions: readonly ServiceDefinition[];
   readonly byId: ReadonlyMap<string, ServiceDefinition>;
   readonly catalog: ServiceCatalog;
+  /** 効いている定義を読んだファイル（サービスの ID → パス） */
+  readonly sourceOf: ReadonlyMap<string, string>;
+  readonly origins: Readonly<Record<string, ServiceOrigin>>;
 }
 
 /** サービス定義を読み、組み込みにオーナーのものを重ねる（5.2.3 の1）。E-010・E-011 もここで見る */
@@ -223,10 +227,20 @@ function readServicesInto(
   }
   if (issues.length > 0) return undefined;
 
+  const builtinIds = new Set(builtins.map((d) => d.id));
+  const origins: Record<string, ServiceOrigin> = {};
+  for (const d of definitions) {
+    origins[d.id] = {
+      builtin: builtinIds.has(d.id),
+      file: ownerSourceOf.get(d.id) ?? null,
+    };
+  }
   return {
     definitions,
     byId: new Map(definitions.map((d) => [d.id, d])),
     catalog: createServiceCatalog(definitions),
+    sourceOf,
+    origins,
   };
 }
 
@@ -332,6 +346,21 @@ class Checker {
           `接続先「${id}」の url が、この PC の制御サーバーのポート（daemon.port：${a.daemon.port}）を指しています。モデルを動かしているサーバーのポートを書いてください（5.4.9、D-267）`,
         );
       }
+    }
+
+    // D-269 の3（D-267 の6）：この PC の制御サーバーのポートを、ローカルの網のサービスの宛先にしない
+    for (const service of this.services.definitions) {
+      if (service.network !== "local" || service.port !== a.daemon.port) continue;
+      const loopback = service.hosts.filter(
+        (host) => isLoopbackAddress(host) || host === "localhost" || host.endsWith(".localhost"),
+      );
+      if (loopback.length === 0) continue;
+      this.error(
+        "E-013",
+        this.services.sourceOf.get(service.id),
+        "port",
+        `サービス「${service.id}」の宛先（${loopback.join("・")}:${service.port}）が、この PC の制御サーバーのポート（daemon.port：${a.daemon.port}）を指しています。API を動かしているサーバーのポートを書いてください（5.2.3 の9、D-269）`,
+      );
     }
 
     a.anthropic_passthrough_hosts.forEach((host, i) => {

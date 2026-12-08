@@ -190,6 +190,72 @@ describe("D-54：srt の箱の資格プロキシ", () => {
     }
   });
 
+  it("D-272：allowHttp の資格は、hosts 宛ての平文の HTTP でも、forward のあとに置き換わる", async () => {
+    const plain = createServer((req, res) => {
+      res.end(String(req.headers.authorization));
+    });
+    await new Promise<void>((r) => plain.listen(0, "127.0.0.1", r));
+    try {
+      const local: BoxSecret = { env: "LLM_KEY", hosts: ["llm.lan"], value: REAL, allowHttp: true };
+      const proxy = await start({ secrets: [github, local] });
+      const placeholder = proxy.placeholders.LLM_KEY ?? "";
+      const githubPlaceholder = proxy.placeholders.GITHUB_TOKEN ?? "";
+      const port = (plain.address() as AddressInfo).port;
+      const res = await httpViaProxy({
+        proxyPort: proxy.port,
+        url: `http://llm.lan:${port}/v1/models`,
+        headers: { authorization: `Bearer ${placeholder}` },
+      });
+      expect(res.body).toBe(`Bearer ${REAL}`);
+      expect(decided[0]?.headers.authorization).toBe(`Bearer ${placeholder}`);
+      // allowHttp のない資格は、同じ宛先の平文でも置き換わらない
+      const other = await httpViaProxy({
+        proxyPort: proxy.port,
+        url: `http://${SERVICE}:${port}/p`,
+        headers: { authorization: `Bearer ${githubPlaceholder}` },
+      });
+      expect(other.body).toBe(`Bearer ${githubPlaceholder}`);
+    } finally {
+      plain.closeAllConnections();
+      await new Promise<void>((r) => plain.close(() => r()));
+    }
+  });
+
+  it("D-272 の拒否：allowHttp の資格も、判定が respond なら置き換えず、hosts 以外の宛先では置き換えない", async () => {
+    const plain = createServer((req, res) => {
+      res.end(String(req.headers.authorization));
+    });
+    await new Promise<void>((r) => plain.listen(0, "127.0.0.1", r));
+    try {
+      const local: BoxSecret = { env: "LLM_KEY", hosts: ["llm.lan"], value: REAL, allowHttp: true };
+      const proxy = await start({ secrets: [local] });
+      const placeholder = proxy.placeholders.LLM_KEY ?? "";
+      const port = (plain.address() as AddressInfo).port;
+      const elsewhere = await httpViaProxy({
+        proxyPort: proxy.port,
+        url: `http://${OTHER}:${port}/p`,
+        headers: { authorization: `Bearer ${placeholder}` },
+      });
+      expect(elsewhere.body).toBe(`Bearer ${placeholder}`);
+      decide = async () => ({
+        action: "respond",
+        status: 403,
+        headers: { "content-type": "text/plain" },
+        body: "no",
+      });
+      const denied = await httpViaProxy({
+        proxyPort: proxy.port,
+        url: `http://llm.lan:${port}/p`,
+        headers: { authorization: `Bearer ${placeholder}` },
+      });
+      expect(denied.status).toBe(403);
+      expect(denied.body).not.toContain(REAL);
+    } finally {
+      plain.closeAllConnections();
+      await new Promise<void>((r) => plain.close(() => r()));
+    }
+  });
+
   it("5.2.5：判定が respond なら外へ送らず、その応答を箱へ返す", async () => {
     decide = async () => ({
       action: "respond",
@@ -407,6 +473,38 @@ describe("D-54：srt の箱の資格プロキシ", () => {
     } finally {
       await new Promise<void>((r) => comfyui.close(() => r()));
     }
+  });
+
+  it("拒否側（D-271・D-271 の3）：登録した名前が公開のアドレスに引けたら断る（この箱に渡した宛先でも、渡していない宛先でも）", async () => {
+    const onRequest = async (req: ProxiedRequest) => {
+      decided.push(req);
+      return decide(req);
+    };
+    // 名前の書き換え（DNS）で、登録した LAN の名前が公開のアドレスに引けた
+    const resolve = async (host: string) =>
+      host === "llm.lan" || host === "comfy.lan" ? ["93.184.216.34"] : ["127.0.0.1"];
+    const proxy = await start({
+      isBlocked: undefined,
+      resolve,
+      network: {
+        passthroughHosts: [PASSTHROUGH],
+        gatewayPort,
+        onRequest,
+        // この箱（社員）に渡した宛先
+        localDestinations: [{ host: "comfy.lan", port: 8188 }],
+        // 設定に登録したすべての network: local の宛先（llm.lan はこの箱に渡していない）
+        localOnlyDestinations: [
+          { host: "comfy.lan", port: 8188 },
+          { host: "llm.lan", port: 8080 },
+        ],
+      },
+    });
+    for (const url of ["http://comfy.lan:8188/prompt", "http://llm.lan:8080/v1/models"]) {
+      const res = await httpViaProxy({ proxyPort: proxy.port, url });
+      expect(res.status, url).toBe(403);
+      expect(JSON.parse(res.body), url).toMatchObject({ reason: "blocked_address" });
+    }
+    expect(upstream.seen).toHaveLength(0);
   });
 
   it("D-267 の4：外側の待ち受けのポートを aicoop の待ち受けとして記録し、閉じたら外す。登録した宛先でも、ほかの箱のプロキシのポートへは届かない", async () => {

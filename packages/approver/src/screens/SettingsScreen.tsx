@@ -24,6 +24,7 @@ import { ExtensionsSettings } from "../components/ExtensionsSettings.tsx";
 import { IssueList } from "../components/IssueList.tsx";
 import { Icon } from "../components/icons.tsx";
 import { ModelEndpointsSettings } from "../components/ModelEndpointsSettings.tsx";
+import { ServicesSettings } from "../components/ServicesSettings.tsx";
 import { ServerControlSection } from "../components/StopServer.tsx";
 import { SafeText } from "../components/text.tsx";
 import { LoadFailed, Loading, TimeText } from "../components/ui.tsx";
@@ -212,6 +213,8 @@ export function SettingsScreen({ file }: { readonly file?: string }) {
       {repair === null && <ExtensionsSettings />}
       {/* 5.4.9・D-260・D-266：モデルの接続先（PC のブラウザだけ） */}
       {repair === null && <ModelEndpointsSettings />}
+      {/* 5.2.3・D-268〜D-274：サービス（HTTP の API。PC のブラウザだけ） */}
+      {repair === null && <ServicesSettings />}
       <BackgroundSettings />
       {/* 5.16 の2・D-67：制御サーバー（PC のブラウザだけ。スマホは中継から 404） */}
       {app.relay === null && <ServerControlSection />}

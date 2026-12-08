@@ -3,8 +3,15 @@
  */
 import type { MemberConfigFile, MemberConfigFileKind } from "../api.ts";
 import type { BoxKind } from "../box.ts";
+import { matchesGlob } from "../glob.ts";
+import { isLoopbackHostName, type LocalDestination } from "../local-destination.ts";
 import { type EffectivePermission, effectivePermissions, type GrantInput } from "../permission.ts";
-import type { ServiceCatalog, ServiceDefinition } from "../service.ts";
+import {
+  HOST_PARAM,
+  type ServiceCatalog,
+  type ServiceDefinition,
+  type ServiceNetwork,
+} from "../service.ts";
 import type {
   AicoopFile,
   AiMemberConfig,
@@ -43,6 +50,8 @@ export interface CompanyConfig {
   /** 組み込みにオーナーの定義を重ねたもの（5.2.3 の1） */
   readonly services: readonly ServiceDefinition[];
   readonly catalog: ServiceCatalog;
+  /** サービスの定義がどこから来たか（サービスの ID → 出どころ。設定の画面の「サービス」が使う。D-268） */
+  readonly serviceOrigins: Readonly<Record<string, ServiceOrigin>>;
   /** `prompts/` の下の md（`prompts/` からの相対パス、`/` 区切り → 中身） */
   readonly prompts: ReadonlyMap<string, string>;
   /**
@@ -50,6 +59,14 @@ export interface CompanyConfig {
    * キーは home からの相対パス（`/` 区切り）。組み込みのサービス定義は `builtin:services/<file>`
    */
   readonly fileHashes: Readonly<Record<string, string>>;
+}
+
+/** サービスの定義の出どころ（5.2.3 の1、D-268 の3） */
+export interface ServiceOrigin {
+  /** 組み込みの定義があるか（オーナーが上書きしていても true） */
+  readonly builtin: boolean;
+  /** 効いているオーナーの定義のファイル（home からの相対パス、`/` 区切り）。組み込みのままなら null */
+  readonly file: string | null;
 }
 
 /** 社員と、その社員が動く部署・役職 */
@@ -100,6 +117,101 @@ export function effectivePermissionsFor(
     ...(opts.grants !== undefined && { grants: opts.grants }),
     now: opts.now,
   });
+}
+
+/** 宛先の並びの作り方（D-270 の5） */
+export interface LocalDestinationOptions {
+  /**
+   * ループバックの名前（127.0.0.1・`::1`・`localhost`）の宛先を入れない。vm の実行で使う
+   * （箱の中の 127.0.0.1 は箱そのもので、この PC には届かない）
+   */
+  readonly withoutLoopback?: boolean;
+}
+
+/** 許可の `params.host`（D-227）の絞りに、そのホストが合うか。絞っていなければ合う */
+function hostAllowedBy(permission: EffectivePermission, host: string): boolean {
+  const lists = Object.hasOwn(permission.params, HOST_PARAM)
+    ? permission.params[HOST_PARAM]
+    : undefined;
+  if (lists === undefined) return true;
+  return lists.every((globs) => globs.some((g) => matchesGlob(g, host)));
+}
+
+/**
+ * D-270：有効な許可 E(m) に操作のある `network: local` のサービスの宛先（`hosts` のそれぞれと `port` の組）。
+ * 設定の順、重なりなし。E(m) にないサービスの宛先は入れない（使わない社員の箱から LAN に届かせない）。
+ * 許可が `params.host` でホストを絞っていれば、その絞りに合う host だけを入れる（D-270 の2）
+ */
+export function localDestinationsOf(
+  config: CompanyConfig,
+  effective: readonly EffectivePermission[],
+  options: LocalDestinationOptions = {},
+): LocalDestination[] {
+  // サービスの ID → そのサービスの操作の許可
+  const used = new Map<string, EffectivePermission[]>();
+  for (const p of effective) {
+    const op = config.catalog.getOperation(p.op);
+    if (op === undefined) continue;
+    const list = used.get(op.service) ?? [];
+    list.push(p);
+    used.set(op.service, list);
+  }
+  const result: LocalDestination[] = [];
+  const seen = new Set<string>();
+  for (const service of config.catalog.services) {
+    const permissions = used.get(service.id);
+    if (permissions === undefined || service.network !== "local" || service.port === undefined)
+      continue;
+    for (const host of service.hosts) {
+      if (options.withoutLoopback === true && isLoopbackHostName(host)) continue;
+      if (!permissions.some((p) => hostAllowedBy(p, host))) continue;
+      const key = `${host}:${service.port}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push({ host, port: service.port });
+    }
+  }
+  return result;
+}
+
+/**
+ * D-270 の2：社員の実行に渡す、登録した内向きの宛先。役職の allow・部署の ceiling と、その時点で
+ * 効いている一時権限から求める（`effectivePermissionsFor` と同じく、設定にいない社員は例外）
+ */
+export function localDestinationsFor(
+  config: CompanyConfig,
+  memberId: string,
+  opts: { readonly grants?: readonly GrantInput[]; readonly now: Date } & LocalDestinationOptions,
+): LocalDestination[] {
+  return localDestinationsOf(config, effectivePermissionsFor(config, memberId, opts), opts);
+}
+
+/**
+ * D-271 の3：ローカルの網にしか出さない宛先。設定に登録したすべての `network: local` のサービスの
+ * host:port（社員によらない。設定の順、重なりなし）。箱の網・保留の前の確かめ・再送は、これを
+ * `isBlockedAddressFor` の `localOnly` に渡し、その箱・社員に渡していない宛先でも、インターネットの
+ * アドレスへは出さない
+ */
+export function localOnlyDestinationsOf(
+  services: readonly {
+    readonly hosts: Iterable<string>;
+    readonly port?: number | undefined;
+    readonly network: ServiceNetwork;
+  }[],
+): LocalDestination[] {
+  const result: LocalDestination[] = [];
+  const seen = new Set<string>();
+  for (const service of services) {
+    if (service.network !== "local" || service.port === undefined) continue;
+    for (const host of service.hosts) {
+      if (host === "*") continue;
+      const key = `${host}:${service.port}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push({ host, port: service.port });
+    }
+  }
+  return result;
 }
 
 /** 部署に所属する AI の社員（members.yaml の順） */

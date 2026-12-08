@@ -5,19 +5,21 @@
  * - 箱（`purpose: "mcp_server"`）：読めるのは入れたフォルダ（読み取り専用）と、その実行のサーバーのホーム
  *   （`runtime/<run_id>/mcp/<ID>/`。書ける）だけ。道具ゲート（`gatewayPort: null`）と Anthropic（素通しなし）には届かない
  * - 通信：`onRequest(via, allowHost)` が作る資格プロキシ（呼んだ社員の有効な許可で判定し、`services` の hosts だけに
- *   届く。web の `*` は、ほかのサービスの hosts に名前で書いたホストを含まない。6.7）
+ *   届く。web の `*` は、ほかのサービスの hosts に名前で書いたホストを含まない。6.7）。この PC・LAN の宛先
+ *   （`network: local` のサービス）には届かない（D-270 の4。宛先を渡さず、判定も blocked_address で断る）
  * - 資格：`env` の `{ secret_of }` は、その実行で用意した資格（`secrets`。サービスの ID → BoxSecret）を、書いた名前で
  *   渡す（ドライバーが仮の札にする）。用意されなかったものは渡さない
  * - 動かすのは `node <bin のファイル> <args>`（この daemon の node）
  */
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type {
-  BoxDriver,
-  BoxSecret,
-  NetworkPolicy,
-  NpmMcpServerConfig,
-  ServiceDefinition,
+import {
+  type BoxDriver,
+  type BoxSecret,
+  localOnlyDestinationsOf,
+  type NetworkPolicy,
+  type NpmMcpServerConfig,
+  type ServiceDefinition,
 } from "@aicoop/shared";
 import type { Logger } from "pino";
 import type { StdioServerStarter } from "../gateway/upstream.ts";
@@ -167,6 +169,9 @@ export function createStdioStarter(deps: StdioStarterDeps): StdioServerStarter {
             passthroughHosts: [],
             gatewayPort: null,
             onRequest: deps.onRequest(`mcp:${serverId}`, allowHost),
+            // D-270 の4：登録した内向きの宛先（localDestinations）は渡さない。D-271 の3：登録した
+            // ローカルの網の宛先は、名前がインターネットのアドレスに引けても、そちらへ出さない
+            localOnlyDestinations: localOnlyDestinationsOf(deps.services),
           },
         });
       } catch (error) {

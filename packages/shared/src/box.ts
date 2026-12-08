@@ -64,6 +64,11 @@ export interface BoxSecret {
   readonly hosts: readonly string[];
   /** 本物の値。ログ・エラーメッセージに出してはならない（5.2.8、11.5） */
   readonly value: string;
+  /**
+   * 平文の HTTP のヘッダーでも置き換えてよいか（D-272）。`network: local` で `scheme: http` のサービスだけ
+   * `true`。それ以外（書かない・`false`）は、今までどおり HTTPS のときだけ置き換える
+   */
+  readonly allowHttp?: boolean;
 }
 
 export interface NetworkPolicy {
@@ -82,6 +87,13 @@ export interface NetworkPolicy {
    * 書かなければ空（内向きのアドレスへはどこへも届かない。5.1.4）
    */
   readonly localDestinations?: readonly LocalDestination[];
+  /**
+   * D-271 の3：設定に登録したすべての `network: local` のサービスの宛先（host:port。社員によらない）。
+   * `localDestinations` にないものでも、名前解決のあとのアドレスがインターネットのものなら届かない
+   * （`isBlockedAddressFor` の `localOnly`）。渡していない宛先が DNS の書き換えでインターネットへ出ないように。
+   * 書かなければ空
+   */
+  readonly localOnlyDestinations?: readonly LocalDestination[];
 }
 
 /** 箱から外へ出ようとしている HTTP/HTTPS のリクエスト */

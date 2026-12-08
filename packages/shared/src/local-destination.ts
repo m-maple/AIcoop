@@ -15,7 +15,9 @@ import { isBlockedAddress, isLocalNetworkAddress, isLoopbackAddress } from "./ad
  *   `reserveLoopbackPort`）は、登録しても通さない（D-267 の4）
  * - ホスト名は英小文字・数字・ハイフンのラベルを `.` でつないだものか IP アドレスだけ。`*`（Gondolin の
  *   `allowedInternalHosts` ではパターンになる）・`_` などは登録の時点で断る（D-267 の5）
- * - 登録した宛先の名前がインターネットのアドレスに引けたときは、ふだんの判定と同じ（届いてよい）
+ * - 登録した宛先（host:port ちょうど）へは、ローカルの網のアドレスにだけ届く。名前がインターネットの
+ *   アドレスに引けたときも断る（D-271。「この PC・LAN の宛先」として登録したものが、DNS の書き換えで
+ *   インターネットへ出ないように）。登録していない宛先は `isBlockedAddress` のまま
  *
  * 資格プロキシ（保留の再送）・srt・vm の箱のドライバーは、`NetworkPolicy.localDestinations` を受け取り、
  * この判定で宛先のアドレスを照らす。モデルの接続先の中継（D-262）も、この判定に「ローカルの網だけ」を重ねて使う。
@@ -111,24 +113,44 @@ export function isReservedLoopbackPort(port: number): boolean {
 }
 
 /**
- * 名前解決のあとのアドレス `ip` が、その宛先に対して届いてはならないか（D-267）。
- * 登録した宛先なら、ローカルの網のアドレスも通す。ただし、ループバックの aicoop 自身の待ち受けのポートは
- * 通さない（D-267 の4）。それ以外は `isBlockedAddress` のまま
+ * 名前解決のあとのアドレス `ip` が、その宛先に対して届いてはならないか（D-267・D-271）。
+ * - `list`（この箱・この社員が使ってよい登録した宛先）にあれば、ローカルの網のアドレスだけを通す
+ *   （インターネットのアドレスも断る。D-271）。ただし、ループバックの aicoop 自身の待ち受けのポートは
+ *   通さない（D-267 の6）
+ * - `list` になければ `isBlockedAddress` のまま。さらに `localOnly`（設定に登録したすべての
+ *   `network: local` の宛先。D-271 の3）にあれば、インターネットのアドレスへも出さない
+ *   （渡していない宛先が、DNS の書き換えでインターネットへ出ないように。結果としてどこへも届かない）
  */
 export function isBlockedAddressFor(
   ip: string,
   target: DestinationTarget,
   list: readonly LocalDestination[],
+  localOnly: readonly LocalDestination[] = [],
 ): boolean {
-  if (!isBlockedAddress(ip)) return false;
-  if (isLoopbackAddress(ip) && isReservedLoopbackPort(target.port)) return true;
-  return !(isLocalNetworkAddress(ip) && isLocalDestination(list, target));
+  if (isLocalDestination(list, target)) {
+    if (!isLocalNetworkAddress(ip)) return true;
+    return isLoopbackAddress(ip) && isReservedLoopbackPort(target.port);
+  }
+  if (isBlockedAddress(ip)) return true;
+  return isLocalDestination(localOnly, target) && !isLocalNetworkAddress(ip);
 }
 
 /** `checkDestination`・`checkedAddress` に渡す形（宛先ごとの判定） */
 export function blockedAddressCheck(
   target: DestinationTarget,
   list: readonly LocalDestination[],
+  localOnly: readonly LocalDestination[] = [],
 ): (ip: string) => boolean {
-  return (ip) => isBlockedAddressFor(ip, target, list);
+  return (ip) => isBlockedAddressFor(ip, target, list, localOnly);
+}
+
+/**
+ * D-270 の5：ループバックを指す名前か（IP アドレスの 127/8・`::1`、`localhost` とその下）。
+ * vm の箱の中ではこれらは箱そのもので、この PC には届かない。名前解決でループバックに引ける
+ * ほかの名前は、ここでは分からない（箱から届かないだけで、ほかへは出ない）
+ */
+export function isLoopbackHostName(host: string): boolean {
+  const h = normalizeDestinationHost(host);
+  if (isIP(h) !== 0) return isLoopbackAddress(h);
+  return h === "localhost" || h.endsWith(".localhost");
 }

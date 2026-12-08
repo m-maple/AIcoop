@@ -96,6 +96,126 @@ describe("identifyOperations", () => {
   });
 });
 
+// 5.2.4 の1（D-269 の2）：scheme とポートも照らす
+describe("identifyOperations：宛先の scheme とポート（5.2.4 の1、D-269）", () => {
+  const local = createServiceCatalog([
+    service({
+      id: "github",
+      hosts: ["api.github.com"],
+      secret: { env: "GITHUB_TOKEN", kind: "github_app", header: "authorization" },
+      operations: {
+        "repo.read": { access: "read", match: [{ method: "GET", path: "/repos/**" }] },
+      },
+    }),
+    service({
+      id: "comfyui",
+      hosts: ["127.0.0.1", "localhost"],
+      port: 8188,
+      scheme: "http",
+      network: "local",
+      operations: {
+        "prompt.queue": { access: "write", match: [{ method: "POST", path: "/prompt" }] },
+      },
+    }),
+    service({
+      id: "llm",
+      hosts: ["llm.lan"],
+      port: 8443,
+      network: "local",
+      secret: { env: "LLM_KEY", kind: "static_token", header: "authorization" },
+      operations: {
+        "models.read": { access: "read", match: [{ method: "GET", path: "/v1/models" }] },
+      },
+    }),
+    service({
+      id: "plain",
+      hosts: ["plain.example.com"],
+      operations: { "x.read": { access: "read", match: [{ method: "GET", path: "/x" }] } },
+    }),
+    service({
+      id: "web",
+      hosts: ["*"],
+      operations: { read: { access: "read", match: [{ method: "GET", path: "/**" }] } },
+    }),
+  ]);
+  const at = (req: {
+    method: string;
+    host: string;
+    path: string;
+    scheme?: "http" | "https";
+    port?: number;
+  }) => identifyOperations(local, req).map((m) => m.operation.id);
+
+  it("port と scheme を書いたサービスは、その scheme とポートのリクエストに当たる", () => {
+    expect(
+      at({ method: "POST", host: "127.0.0.1", path: "/prompt", scheme: "http", port: 8188 }),
+    ).toEqual(["comfyui.prompt.queue"]);
+    expect(
+      at({ method: "POST", host: "LOCALHOST.", path: "/prompt", scheme: "http", port: 8188 }),
+    ).toEqual(["comfyui.prompt.queue"]);
+  });
+
+  it("拒否側：ポートが違う・scheme が違う・scheme とポートが分からないリクエストには当たらない", () => {
+    expect(
+      at({ method: "POST", host: "127.0.0.1", path: "/prompt", scheme: "http", port: 8189 }),
+    ).toEqual([]);
+    expect(
+      at({ method: "POST", host: "127.0.0.1", path: "/prompt", scheme: "https", port: 8188 }),
+    ).toEqual([]);
+    expect(
+      at({ method: "POST", host: "127.0.0.1", path: "/prompt", scheme: "http", port: 80 }),
+    ).toEqual([]);
+    expect(at({ method: "POST", host: "127.0.0.1", path: "/prompt" })).toEqual([]);
+  });
+
+  it("port を書かないサービスは、既定のポート（https は 443・http は 80）だけに当たる", () => {
+    expect(
+      at({ method: "GET", host: "plain.example.com", path: "/x", scheme: "https", port: 443 }),
+    ).toEqual(["plain.x.read"]);
+    expect(
+      at({ method: "GET", host: "plain.example.com", path: "/x", scheme: "http", port: 80 }),
+    ).toEqual(["plain.x.read"]);
+    expect(
+      at({ method: "GET", host: "plain.example.com", path: "/x", scheme: "https", port: 8443 }),
+    ).toEqual([]);
+    expect(
+      at({ method: "GET", host: "plain.example.com", path: "/x", scheme: "http", port: 443 }),
+    ).toEqual([]);
+  });
+
+  it("scheme とポートを渡さない呼び出しは、port・scheme を書いていないサービスにだけ当たる（今までどおり）", () => {
+    expect(at({ method: "GET", host: "plain.example.com", path: "/x" })).toEqual(["plain.x.read"]);
+    expect(at({ method: "GET", host: "example.com", path: "/" })).toEqual(["web.read"]);
+  });
+
+  it("拒否側：資格のあるサービスは、scheme: http と network: local を書いていなければ http に当たらない（D-272）", () => {
+    expect(
+      at({ method: "GET", host: "api.github.com", path: "/repos/o/n", scheme: "http", port: 80 }),
+    ).toEqual([]);
+    expect(
+      at({ method: "GET", host: "llm.lan", path: "/v1/models", scheme: "http", port: 8443 }),
+    ).toEqual([]);
+    expect(
+      at({ method: "GET", host: "llm.lan", path: "/v1/models", scheme: "https", port: 8443 }),
+    ).toEqual(["llm.models.read"]);
+  });
+
+  it("拒否側：web の * は既定のポートだけで、ほかのサービスのホスト名はポートが違っても含まない", () => {
+    expect(
+      at({ method: "GET", host: "example.com", path: "/", scheme: "https", port: 443 }),
+    ).toEqual(["web.read"]);
+    expect(
+      at({ method: "GET", host: "example.com", path: "/", scheme: "https", port: 8443 }),
+    ).toEqual([]);
+    expect(at({ method: "GET", host: "127.0.0.1", path: "/", scheme: "http", port: 80 })).toEqual(
+      [],
+    );
+    expect(at({ method: "GET", host: "127.0.0.1", path: "/", scheme: "http", port: 8188 })).toEqual(
+      [],
+    );
+  });
+});
+
 // 5.2.4 の8（D-227 の5）：メソッドの名前だけで「読むだけ」とは言えない
 describe("judgedMethod（判定に使うメソッド。5.2.4 の8、D-227 の5）", () => {
   it("5.2.4 の8：本文のない GET・HEAD・OPTIONS は、そのメソッドのまま", () => {

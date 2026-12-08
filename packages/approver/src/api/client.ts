@@ -66,6 +66,7 @@ import type {
   ListModelEndpointsResponse,
   ListOrgProposalsResponse,
   ListSecretsResponse,
+  ListServicesResponse,
   ListTasksResponse,
   ListTicketsResponse,
   ListToolPinsResponse,
@@ -100,6 +101,7 @@ import type {
   RevertOrgProposalResponse,
   RevokeDeviceResponse,
   SeenConversationResponse,
+  ServiceChangeRequest,
   SetGroupBackgroundRequest,
   SetGroupBackgroundResponse,
   SetupCompanyRequest,
@@ -416,6 +418,10 @@ export function createApiClient(options: ApiClientOptions = {}) {
       post<CreateConfigChangeResponse>("/model-endpoints/changes", req),
     checkModelEndpoint: (id: string) =>
       post<CheckModelEndpointResponse>(`/model-endpoints/${seg(id)}/check`, {}),
+    // 5.2.3・D-268〜D-274：サービス（HTTP の API。足す・変える・消すは設定の変更）
+    services: () => get<ListServicesResponse>("/services"),
+    createServiceChange: (req: ServiceChangeRequest) =>
+      post<CreateConfigChangeResponse>("/services/changes", req),
 
     // ---- 準備の画面（5.14 の3。PC のブラウザだけ） ----
     setup: () => get<SetupResponse>("/setup"),

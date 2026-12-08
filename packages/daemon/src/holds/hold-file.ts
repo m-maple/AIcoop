@@ -59,9 +59,11 @@ export function savedRequestFrom(
     headers[lower] = value;
   }
   const host = req.host.includes(":") ? `[${req.host}]` : req.host;
+  // D-269 の5：既定でないポート（登録したサービスの port）は URL に書く
+  const port = req.port === (req.protocol === "https" ? 443 : 80) ? "" : `:${req.port}`;
   return {
     method: req.method,
-    url: maskPlaceholders(`${req.protocol}://${host}${req.path}`),
+    url: maskPlaceholders(`${req.protocol}://${host}${port}${req.path}`),
     headers,
     body,
     auth,

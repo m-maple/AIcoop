@@ -358,6 +358,69 @@ describe("5.4.3 の2：使える道具とルール", () => {
     expect(text).toContain("`POST gmail.googleapis.com/gmail/v1/users/me/messages/send`");
   });
 
+  it("D-269 の6：scheme・port を書いたサービスの形には、<scheme>:// と :<port> を付ける", () => {
+    const parsed = parseServiceDefinition({
+      id: "comfyui",
+      hosts: ["127.0.0.1"],
+      port: 8188,
+      scheme: "http",
+      network: "local",
+      operations: {
+        "prompt.queue": { access: "write", match: [{ method: "POST", path: "/prompt" }] },
+      },
+    });
+    if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues));
+    const local = createServiceCatalog([...builtins, parsed.value]);
+    const effective = effectivePermissions({
+      allow: [{ op: "comfyui.prompt.queue" }],
+      ceiling: [{ op: "comfyui.prompt.queue" }],
+      now: NOW,
+    });
+    const text = buildToolsAndRules({ catalog: local, effective, tools: [] });
+    expect(text).toContain("`POST http://127.0.0.1:8188/prompt`");
+  });
+
+  it("拒否側（D-270 の5）：vm の箱（loopbackIsBox）には、network: local のサービスのループバックの名前の宛先を書かない", () => {
+    const parsed = parseServiceDefinition({
+      id: "comfyui",
+      hosts: ["127.0.0.1", "localhost", "gpu.lan"],
+      port: 8188,
+      scheme: "http",
+      network: "local",
+      operations: {
+        "prompt.queue": { access: "write", match: [{ method: "POST", path: "/prompt" }] },
+      },
+    });
+    const only = parseServiceDefinition({
+      id: "llm",
+      hosts: ["127.0.0.1"],
+      port: 8080,
+      scheme: "http",
+      network: "local",
+      operations: {
+        "models.read": { access: "read", match: [{ method: "GET", path: "/v1/models" }] },
+      },
+    });
+    if (!parsed.ok || !only.ok) throw new Error("サービス定義が読めない");
+    const local = createServiceCatalog([...builtins, parsed.value, only.value]);
+    const effective = effectivePermissions({
+      allow: [{ op: "comfyui.prompt.queue" }, { op: "llm.models.read" }],
+      ceiling: [{ op: "comfyui.prompt.queue" }, { op: "llm.models.read" }],
+      now: NOW,
+    });
+    const vm = buildToolsAndRules({ catalog: local, effective, tools: [], loopbackIsBox: true });
+    expect(vm).toContain("`POST http://gpu.lan:8188/prompt`");
+    expect(vm).not.toContain("http://127.0.0.1");
+    expect(vm).not.toContain("http://localhost");
+    // 届く宛先が1つもなければ、届かないと書く
+    expect(vm).toContain("この箱からは届きません");
+    // srt（loopbackIsBox なし）には、いままでどおりすべて書く
+    const srt = buildToolsAndRules({ catalog: local, effective, tools: [] });
+    expect(srt).toContain("`POST http://127.0.0.1:8188/prompt`");
+    expect(srt).toContain("`GET http://127.0.0.1:8080/v1/models`");
+    expect(srt).not.toContain("この箱からは届きません");
+  });
+
   it("パラメーターの制限は、実際に効く範囲で書く（役職 myorg/app × 上限 myorg/* → myorg/app）", () => {
     const effective = effectivePermissions({
       allow: [{ op: "github.git.push", params: { repo: ["myorg/app", "other/x"] } }],

@@ -27,7 +27,9 @@ import { createHttpHooks, type HttpHooks, type SecretDefinition } from "@earendi
  * 名前解決のあとのアドレスは `isBlockedAddressFor` で照らす（5.1.4）。オーナーが登録した内向きの宛先
  * （`network.localDestinations`。D-267）だけは、その host:port ちょうどにローカルの網のアドレスでも届く。
  * Gondolin の内向きの範囲の判定（`blockInternalRanges`）は名前でしか外せないので、登録した名前を
- * `allowedInternalHosts` に渡し、ポートとアドレスはこちらの判定で照らす。
+ * `allowedInternalHosts` に渡し、ポートとアドレスはこちらの判定で照らす。設定に登録したローカルの網の宛先
+ * （`network.localOnlyDestinations`）は、この箱に渡していなくても、インターネットのアドレスへは出さない（D-271 の3。
+ * `isIpAllowed` はインターネットのアドレスでも呼ばれる）。
  */
 export interface ProxyHooks {
   /** Gondolin の VM に渡すフック */
@@ -40,7 +42,9 @@ export interface ProxyHooks {
 
 export interface ProxyHooksInput {
   readonly network: Pick<NetworkPolicy, "onRequest"> &
-    Partial<Pick<NetworkPolicy, "passthroughHosts" | "localDestinations">>;
+    Partial<
+      Pick<NetworkPolicy, "passthroughHosts" | "localDestinations" | "localOnlyDestinations">
+    >;
   readonly secrets: readonly BoxSecret[];
   /** 判定が例外を投げたときに呼ぶ（ログ用） */
   readonly onError?: (error: unknown) => void;
@@ -60,6 +64,7 @@ export function createProxyHooks(input: ProxyHooksInput): ProxyHooks {
 
   const passthrough = [...(input.network.passthroughHosts ?? [])];
   const localDestinations = [...(input.network.localDestinations ?? [])];
+  const localOnly = [...(input.network.localOnlyDestinations ?? [])];
   // createHttpHooks の結果（仮の札）が決まってから埋める
   const pairs: { readonly real: string; readonly placeholder: string }[] = [];
 
@@ -90,7 +95,12 @@ export function createProxyHooks(input: ProxyHooksInput): ProxyHooks {
       ...new Set(localDestinations.map((d) => normalizeDestinationHost(d.host))),
     ],
     isIpAllowed: (info) =>
-      !isBlockedAddressFor(info.ip, { host: info.hostname, port: info.port }, localDestinations),
+      !isBlockedAddressFor(
+        info.ip,
+        { host: info.hostname, port: info.port },
+        localDestinations,
+        localOnly,
+      ),
     onRequest,
   });
 

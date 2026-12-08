@@ -22,13 +22,20 @@
  * 加えて、拒否側に倒す決まり：
  * - 実行が動いていない（Claude Code の起動前・終了後。箱を壊せずに残ったときも）ときは、何も送らない
  *   （403、監査ログの理由は `run_not_active`）。仮の札を無効にする（5.1.3 の2）のを、箱のドライバーに頼らない
- * - ポートは、そのプロトコルの既定（https は 443、http は 80）だけ。ほかは、どの操作にも当てない
- * - 資格を使うサービスへの http（暗号なし）は、どの操作にも当てない（本物の資格を平文で流さない）
+ * - ポートは、そのプロトコルの既定（https は 443、http は 80）か、サービスに書いた `port` だけ。
+ *   ほかは、どの操作にも当てない（scheme とポートも操作の特定で照らす。5.2.4 の1、D-269）
+ * - 資格を使うサービスへの http（暗号なし）は、どの操作にも当てない（本物の資格を平文で流さない）。
+ *   ただし `network: local` で `scheme: http` のサービスは通す（宛先はローカルの網だけ。D-271・D-272）
+ * - `network: local` のサービスの操作に当たったら、宛先の host:port がこの実行に渡した登録した宛先
+ *   （`localDestinations`）にあることを求める。なければ 403（`blocked_address`）。実行の途中で効いた一時権限
+ *   （D-270 の3）・手元の MCP サーバーの箱（D-270 の4。宛先を渡さない）からは、判定が通っても送らない
+ *   （箱の網に宛先がないので、名前がインターネットのアドレスに引けると、そちらへ出てしまうため。D-271）
  * - 監査ログのパスと保留の URL の中の仮の札は伏せ字にし、仮の札の入ったヘッダーは保留に保存しない（11.5）
  * - 本文やメソッドの上書きのある GET・HEAD・OPTIONS は POST として判定する（5.2.4 の8、D-227 の5）
  */
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import {
+  allowsPlainHttpSecret,
   blockedAddressCheck,
   type CompanyConfig,
   denyResponse,
@@ -36,8 +43,10 @@ import {
   effectivePermissionsFor,
   evaluateRequest,
   holdResponse,
+  isLocalDestination,
   judgedMethod,
   type LocalDestination,
+  localOnlyDestinationsOf,
   newId,
   type ProxiedRequest,
   type ProxyDecision,
@@ -105,6 +114,7 @@ export interface ProxyContext {
   /**
    * D-267：この実行（役職）が使ってよい、オーナーが登録した内向きの宛先（host:port）。箱の網に渡す
    * `NetworkPolicy.localDestinations` と同じもの。保留にする前の宛先の確かめも、これで照らす。なければ空
+   * （`network: local` のサービスの操作は、どれも blocked_address で断る。D-270 の3・4）
    */
   readonly localDestinations?: readonly LocalDestination[];
   /**
@@ -127,9 +137,19 @@ export function createProxyHandler(
   }
   // 保留を出した部署（部長は役員室。5.1.1）
   const holdGroup = resolved.member.group;
-  const secretServices = new Set(
-    ctx.config.services.filter((s) => s.secret !== null).map((s) => s.id),
+  // 平文の http で送ってはならないサービス（資格を使うもの。D-272 の http のローカルの網のものを除く）
+  const httpsOnlyServices = new Set(
+    ctx.config.services
+      .filter((s) => s.secret !== null && !allowsPlainHttpSecret(s))
+      .map((s) => s.id),
   );
+  // D-270：この PC・LAN の宛先のサービス。宛先がこの実行に渡した登録した宛先にあるときだけ送る
+  const localServices = new Set(
+    ctx.config.services.filter((s) => s.network === "local").map((s) => s.id),
+  );
+  const localDestinations = [...(ctx.localDestinations ?? [])];
+  // D-271 の3：設定に登録したすべてのローカルの網の宛先（渡していなくても、インターネットへは出さない）
+  const localOnly = localOnlyDestinationsOf(ctx.config.services);
   const logHoldLimit = (operation: string) =>
     ctx.logger?.warn(
       {
@@ -159,6 +179,9 @@ export function createProxyHandler(
           member: ctx.memberId,
           operation,
           host: req.host,
+          // D-269 の7：同じホストのポート違い（127.0.0.1:8188 と :80）を見分けられるように
+          port: req.port,
+          scheme: req.protocol,
           path,
           decision,
           reason,
@@ -178,11 +201,6 @@ export function createProxyHandler(
       return denyResponse(null, "not_allowed");
     }
 
-    if (req.port !== (req.protocol === "https" ? 443 : 80)) {
-      audit("deny", null, "no_operation", req.bodyBytes);
-      return denyResponse(null, "no_operation");
-    }
-
     // D-259：メソッドを上書きするヘッダーの値が実際のメソッドと違えば、どの操作にも当てない
     const method = judgedMethod(req);
     if (method === null) {
@@ -197,7 +215,7 @@ export function createProxyHandler(
     const result = evaluateRequest(
       ctx.config.catalog,
       effective,
-      { method, host: req.host, path: req.path },
+      { method, host: req.host, path: req.path, scheme: req.protocol, port: req.port },
       ctx.repoBoundServices === undefined ? {} : { repoBoundServices: ctx.repoBoundServices },
     );
 
@@ -206,9 +224,19 @@ export function createProxyHandler(
       return denyResponseFor(result);
     }
     const op = result.operation;
-    if (req.protocol !== "https" && secretServices.has(op.service)) {
+    // 操作の特定でも外しているが、重ねて断る（本物の資格を平文で流さない）
+    if (req.protocol !== "https" && httpsOnlyServices.has(op.service)) {
       audit("deny", null, "no_operation", req.bodyBytes);
       return denyResponse(null, "no_operation");
+    }
+    // D-270 の3・4：ローカルの網のサービスは、この実行に渡した登録した宛先へだけ（判定が通っても）
+    if (localServices.has(op.service) && !isLocalDestination(localDestinations, req)) {
+      audit("deny", op.id, "blocked_address", req.bodyBytes);
+      ctx.logger?.warn(
+        { run: ctx.runId, member: ctx.memberId, operation: op.id, host: req.host, port: req.port },
+        "この PC・LAN のサービスの宛先が、この実行に渡した宛先にないので送りません（実行の途中で効いた一時権限は次の実行から。手元の MCP サーバーの箱からは送りません）",
+      );
+      return denyResponse(op.id, "blocked_address");
     }
 
     if (result.decision === "allow") {
@@ -233,7 +261,7 @@ export function createProxyHandler(
     const destination = await checkDestination(
       req.host,
       ctx.lookup,
-      blockedAddressCheck(req, ctx.localDestinations ?? []),
+      blockedAddressCheck(req, localDestinations, localOnly),
     );
     if (!destination.ok) {
       const reason = destination.reason === "blocked_address" ? "blocked_address" : "hold_failed";

@@ -222,6 +222,8 @@ export function claimHoldReplay(db: StateDb, id: string, responsePath: string): 
 export interface ListHoldsOptions {
   readonly statuses?: readonly HoldStatus[];
   readonly memberId?: string;
+  /** サービスの ID（その操作のものだけ。D-268 の4） */
+  readonly service?: string;
   /** 既定 100 */
   readonly limit?: number;
 }
@@ -232,6 +234,7 @@ export function listHolds(db: StateDb, opts: ListHoldsOptions = {}): Hold[] {
   const conditions: SQL[] = [];
   if (opts.statuses !== undefined) conditions.push(inArray(holds.status, [...opts.statuses]));
   if (opts.memberId !== undefined) conditions.push(eq(holds.memberId, opts.memberId));
+  if (opts.service !== undefined) conditions.push(eq(holds.service, opts.service));
   return db.orm
     .select()
     .from(holds)

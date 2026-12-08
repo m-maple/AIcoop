@@ -64,6 +64,12 @@ export function HostToolsScreen() {
         に登録したもの）です。起動・停止は、あなたと CEO だけができます。GPU
         などを使うので、使わないときは止めてください。
       </p>
+      <p className="muted small">
+        ComfyUI の generate_image では、社員が送れるのは決めたプリセットの置き換えだけで、送る前に
+        ComfyUI の起動の引数とカスタムノードを確かめます。ComfyUI の API
+        を設定の画面の「サービス（HTTP の
+        API）」に登録して使わせると、社員は任意のワークフローを送れ、入れたカスタムノードをそのまま使えます（起動の前の確かめはありません）。
+      </p>
       <StaleNote since={res.staleSince} />
       {error !== null && <ErrorBox error={error} title="できませんでした" />}
       {tools === undefined ? (

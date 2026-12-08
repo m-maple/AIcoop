@@ -44,6 +44,8 @@ import {
   excerptMemoryIndex,
   isClaudeLoginFailure,
   isTerminalTaskStatus,
+  localDestinationsOf,
+  localOnlyDestinationsOf,
   type ModelEndpointConfig,
   promptFilesFor,
   type ResolvedMember,
@@ -733,6 +735,8 @@ class RunExecution {
             ],
             // B-16：srt の箱はホストのパスで動く（5.1.7 の4）
             workDir: kind === "srt" ? hostWork : GUEST_PATHS.work,
+            // D-270 の5：vm の箱の中の 127.0.0.1・localhost は箱そのもの（ループバックの宛先を書かない）
+            loopbackIsBox: kind === "vm",
             memoryDir: kind === "srt" ? memoryDir : GUEST_PATHS.memory,
             chat: this.#isChat(),
             ...(browser !== undefined && { browser: browser.prompt }),
@@ -811,9 +815,18 @@ class RunExecution {
     // D-261 の3：頭が接続先なら、素通しの宛先を空にする（Anthropic のホストへは資格プロキシがすべて断る）
     const passthroughHosts =
       endpoint === null ? boxPassthroughHosts(this.#config.aicoop.anthropic_passthrough_hosts) : [];
+    // D-270：E(m) に操作のある network: local のサービスの宛先（実行の始まりの E(m)。CEO の none には渡さない。
+    // vm の箱の中の 127.0.0.1・localhost は箱そのものなので、ループバックの名前の宛先は渡さない。D-270 の5）
+    const localDestinations =
+      kind === "none"
+        ? []
+        : localDestinationsOf(this.#config, effective, { withoutLoopback: kind === "vm" });
     const proxyNetwork = () => ({
       passthroughHosts: [...passthroughHosts],
       gatewayPort,
+      localDestinations: [...localDestinations],
+      // D-271 の3：設定に登録したすべてのローカルの網の宛先は、インターネットのアドレスへは出さない
+      localOnlyDestinations: localOnlyDestinationsOf(this.#config.services),
       onRequest: createProxyHandler({
         db,
         paths: this.#env.paths,
@@ -833,6 +846,8 @@ class RunExecution {
         // 5.2.4 の6（D-82）：gh のログインから資格を取ったサービス
         repoBoundServices: new Set(prepared.ghServices),
         ...(this.#env.ghCli !== undefined && { ghCli: this.#env.ghCli }),
+        // D-270：保留にする前の宛先の確かめも、箱の網と同じ登録した宛先で照らす
+        localDestinations: [...localDestinations],
       }),
     });
 
