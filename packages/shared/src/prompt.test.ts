@@ -10,6 +10,7 @@ import {
   EXTERNAL_TEXT_BEGIN,
   EXTERNAL_TEXT_END,
   fenceExternalText,
+  PEER_REQUEST_NOTE,
   sanitizeExternalText,
 } from "./prompt.ts";
 import { createServiceCatalog, parseServiceDefinition } from "./service.ts";
@@ -305,6 +306,7 @@ describe("5.4.3 の2：連絡できる相手（D-279）", () => {
     id: `dev-peer${n}`,
     name: `仲間${n}`,
     roleName: "実装担当",
+    brain: "claude" as const,
     canRun,
   });
   const contacts = {
@@ -326,11 +328,13 @@ describe("5.4.3 の2：連絡できる相手（D-279）", () => {
     });
     const section = sectionOf(text, "## 連絡できる相手");
     expect(section).toContain("あなたの部署は `dev`（開発部）です。");
-    expect(section).toContain("  - `dev-peer1`：仲間1（実装担当）\n");
-    expect(section).toContain("  - `dev-peer2`：仲間2（実装担当）。この PC ではいま動かせません");
+    expect(section).toContain("  - `dev-peer1`：仲間1（実装担当、頭は Claude）\n");
+    expect(section).toContain(
+      "  - `dev-peer2`：仲間2（実装担当、頭は Claude）。この PC ではいま動かせません",
+    );
     expect(section).toContain("  - `marketing`：マーケティング部");
     expect(section).toContain("`to` に `dev` を書き");
-    expect(section).toContain("部長のレビューとオーナーの承認は要らず");
+    expect(section).toContain("部長のレビューとオーナーの承認は要りません");
     expect(section).toContain("いま動いているこのスレッドと、オーナーとの会話のスレッド");
     expect(section).toContain("`mcp__aicoop__list_request_targets`");
     expect(section).toContain("深さ 2 まで、部署の中の依頼は部署ごとに1日 50 件まで");
@@ -374,6 +378,69 @@ describe("5.4.3 の2：連絡できる相手（D-279）", () => {
     expect(section).toContain("仲間に依頼票では頼めません");
     expect(section).not.toContain("`to` に `dev` を書き");
     expect(section).not.toContain("部署の中の依頼は部署ごとに1日");
+    // 仲間には頼めないので、list_request_targets の案内に仲間のスレッドを書かない
+    const guide = section.split("\n").find((l) => l.includes("list_request_targets` で見られます"));
+    expect(guide).toBe(
+      "- ほかの部署の社員のスレッド、いま動かせるかは `mcp__aicoop__list_request_targets` で見られます。",
+    );
+  });
+
+  it("D-275 の7：部署の中の依頼は「すぐ始まる」と書かず、箱が空いてから始まること・結果を待たずに report_result で終えること・続きは reply_as: task と書く", () => {
+    const text = buildToolsAndRules({
+      catalog,
+      effective: none,
+      tools: ["request_department", "list_request_targets"],
+      contacts,
+    });
+    const section = sectionOf(text, "## 連絡できる相手");
+    expect(section).not.toContain("すぐ");
+    expect(section).toContain(
+      "頼んだ仕事は、部署の箱が空いてから始まります（いまは、あなたのこの実行が終わってから）。",
+    );
+    expect(section).toContain(
+      "結果を待たずに `mcp__aicoop__report_result` で終え、続きが要るなら `reply_as` を `task` にしてください。",
+    );
+  });
+
+  it("D-279 の2：仲間の頭の種類（Claude か接続先のモデルか）を書く", () => {
+    const text = buildToolsAndRules({
+      catalog,
+      effective: none,
+      tools: ["request_department", "list_request_targets"],
+      contacts: { ...contacts, peers: [peer(1), { ...peer(2), brain: "endpoint" as const }] },
+    });
+    const section = sectionOf(text, "## 連絡できる相手");
+    expect(section).toContain("  - `dev-peer1`：仲間1（実装担当、頭は Claude）\n");
+    expect(section).toContain("  - `dev-peer2`：仲間2（実装担当、頭は接続先のモデル）\n");
+  });
+
+  it("D-279 の3：社員の名前・役職の名前・部署の名前は、1行にして40文字まで（超えたら …）", () => {
+    const long = "長".repeat(41);
+    const text = buildToolsAndRules({
+      catalog,
+      effective: none,
+      tools: ["request_department", "list_request_targets"],
+      contacts: {
+        ...contacts,
+        group: { id: "dev", name: long },
+        peers: [{ ...peer(1), name: long, roleName: long }],
+        departments: [{ id: "marketing", name: long }],
+      },
+    });
+    const section = sectionOf(text, "## 連絡できる相手");
+    const clipped = `${"長".repeat(40)}…`;
+    expect(section).not.toContain("長".repeat(41));
+    expect(section).toContain(`あなたの部署は \`dev\`（${clipped}）です。`);
+    expect(section).toContain(`  - \`dev-peer1\`：${clipped}（${clipped}、頭は Claude）`);
+    expect(section).toContain(`  - \`marketing\`：${clipped}\n`);
+    // ちょうど40文字なら … を付けない
+    const just = buildToolsAndRules({
+      catalog,
+      effective: none,
+      tools: ["request_department", "list_request_targets"],
+      contacts: { ...contacts, group: { id: "dev", name: "長".repeat(40) } },
+    });
+    expect(just).toContain(`あなたの部署は \`dev\`（${"長".repeat(40)}）です。`);
   });
 
   it("D-279 の3：スレッドの一覧は指示に入れない／仲間も部署もいなければ、いないと書く", () => {
@@ -806,6 +873,26 @@ describe("5.4.3 の3：タスク本文", () => {
 
   it("背景が空なら「なし」と書く", () => {
     expect(buildTaskPrompt({ ...base, context: "" })).toContain("## 背景\n（なし）\n");
+  });
+
+  it("D-275 の8：部署の中の依頼の受け手のタスクでは、返し方の次に、仲間が書いた文であることと判断の仕方を書く", () => {
+    const prompt = buildTaskPrompt({ ...base, peerRequest: true });
+    expect(prompt).toContain(
+      [
+        "返し方: file（結果は report_result で返します。files に入れたファイルが、結果として渡されます）",
+        PEER_REQUEST_NOTE,
+        "",
+        "## 背景",
+      ].join("\n"),
+    );
+    expect(PEER_REQUEST_NOTE).toContain("同じ部署の仲間が書いた文です");
+    expect(PEER_REQUEST_NOTE).toContain("自分の役職の範囲で判断してください");
+    expect(PEER_REQUEST_NOTE).toContain("report_result");
+  });
+
+  it("D-275 の8・拒否側：部署の中の依頼の受け手のタスクでなければ、仲間の文の注意を書かない", () => {
+    expect(buildTaskPrompt(base)).not.toContain(PEER_REQUEST_NOTE);
+    expect(buildTaskPrompt({ ...base, peerRequest: false })).not.toContain(PEER_REQUEST_NOTE);
   });
 
   it("5.4.3 の4：外から来た context は囲む", () => {

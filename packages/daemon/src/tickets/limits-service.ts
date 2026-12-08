@@ -120,14 +120,16 @@ export function setTicketLimits(text: string, limits: TicketLimitsView): string 
     | Pair<unknown, unknown>
     | undefined;
   const node = top?.value;
+  // 足す行の改行は、ファイルの改行の形にそろえる（CRLF のファイルに LF を混ぜない。D-280 の2）
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const edits: Edit[] = [];
   if (top === undefined) {
     // `tickets` がない：ファイルの終わりに足す
-    const tail = text.length === 0 || text.endsWith("\n") ? "" : "\n";
+    const tail = text.length === 0 || text.endsWith("\n") ? "" : eol;
     edits.push({
       start: text.length,
       end: text.length,
-      text: `${tail}\n${TOP}:\n${blockLines("  ", TICKET_LIMIT_KEYS, limits).join("\n")}\n`,
+      text: `${tail}${eol}${TOP}:${eol}${blockLines("  ", TICKET_LIMIT_KEYS, limits).join(eol)}${eol}`,
     });
   } else if (isMap(node) && !node.flow && node.items.length > 0) {
     // ブロックの表：あるキーは値の文字の範囲だけ、ないキーは表の最後に足す
@@ -157,10 +159,10 @@ export function setTicketLimits(text: string, limits: TicketLimitsView): string 
         throw failure(`${FILE} の ${TOP} の形が分からないので、書き換えられません`);
       }
       const newline = text.indexOf("\n", lastEnd);
-      const lines = `${blockLines(lineIndent(text, firstStart), missing, limits).join("\n")}\n`;
+      const lines = `${blockLines(lineIndent(text, firstStart), missing, limits).join(eol)}${eol}`;
       edits.push(
         newline < 0
-          ? { start: text.length, end: text.length, text: `\n${lines}` }
+          ? { start: text.length, end: text.length, text: `${eol}${lines}` }
           : { start: newline + 1, end: newline + 1, text: lines },
       );
     }
@@ -182,7 +184,7 @@ export function setTicketLimits(text: string, limits: TicketLimitsView): string 
     edits.push({
       start: keyEnd,
       end,
-      text: `:\n${blockLines(indent, TICKET_LIMIT_KEYS, limits).join("\n")}`,
+      text: `:${eol}${blockLines(indent, TICKET_LIMIT_KEYS, limits).join(eol)}`,
     });
   }
   const out = applyEdits(text, edits);

@@ -135,6 +135,35 @@ describe("5.14 の4の9・D-280：aicoop.yaml の tickets の書き換え", () =
     }
   });
 
+  it("CRLF の aicoop.yaml には、足す行も CRLF で書く（改行の形を混ぜない）", () => {
+    const crlf = (lines: string[]) => lines.join("\r\n");
+    const loneLf = /(?<!\r)\n/;
+    const cases = [
+      // 前の版の設定（キーを足す）
+      crlf([
+        "company:",
+        '  name: "テスト"',
+        "tickets:",
+        "  max_depth: 2",
+        "",
+        "relay:",
+        '  url: ""',
+        "",
+      ]),
+      // tickets がない（ファイルの終わりに足す）
+      crlf(["company:", '  name: "テスト"', ""]),
+      // 1行の表（ブロックに書き直す）
+      crlf(["company:", '  name: "テスト"', "tickets: {}", "relay:", '  url: ""', ""]),
+      // 雛形（値の文字だけを変える）
+      TEMPLATE.replaceAll("\n", "\r\n"),
+    ];
+    for (const before of cases) {
+      const out = setTicketLimits(before, LIMITS);
+      expect(loneLf.test(out), before).toBe(false);
+      expect((parseYaml(out) as { tickets: unknown }).tickets).toEqual(LIMITS);
+    }
+  });
+
   it("拒否：yaml として読めない・tickets の値が数でない aicoop.yaml は書き換えない（422）", () => {
     for (const text of ["company: [", "tickets:\n  max_depth: [1]\n  daily_limit: 2\n"]) {
       let error: unknown;

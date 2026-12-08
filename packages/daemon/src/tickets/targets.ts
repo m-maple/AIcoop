@@ -2,7 +2,7 @@
  * 連絡できる相手の一覧（5.3.3 の list_request_targets、5.6 の2の4・10、D-176・D-278）。
  *
  * - `same_group`：自分の部署（部署の中の依頼を使える社員だけ。D-275・D-281）の AI の社員（自分を含む。
- *   自分か・この PC でいま動かせるか）と、社員ごとの指定できる最近のスレッド（自分のいま動いているスレッドを除く）
+ *   頭の種類・自分か・この PC でいま動かせるか）と、社員ごとの指定できる最近のスレッド（自分のいま動いているスレッドを除く）
  * - `departments`：依頼元の部署の `can_request` にある部署（自分の部署・役員室・CEO・知らない部署を除く）。
  *   部署ごとに、直接の依頼を受けるか（`require_review` でない、または部長がいない）・部長がいるかと、
  *   AI の社員（ID・名前・役職・いま動かせるか）と、社員ごとの指定できる最近のスレッド（題・最後に動いた時刻）
@@ -15,6 +15,7 @@ import {
   ID_PATTERN,
   managerOf,
   membersOfGroup,
+  type ResolvedMember,
   resolveMember,
 } from "@aicoop/shared";
 import type { GatewayToolResult } from "../gateway/server.ts";
@@ -45,6 +46,8 @@ export interface RequestTargetMember {
   readonly id: string;
   readonly name: string;
   readonly role: { readonly id: string; readonly name: string };
+  /** 頭の種類（役職の `endpoint` があれば接続先のモデル。D-278 の2・3） */
+  readonly brain: "claude" | "endpoint";
   /** この PC でいま動かせるか（動かせない社員への依頼は断られる。D-278 の3） */
   readonly can_run: boolean;
   readonly threads: readonly RecentThread[];
@@ -68,6 +71,11 @@ export interface SameGroupTarget {
 
 type CanRun = HoldDeps["canRun"];
 
+/** 頭の種類（5.4.9。役職の `endpoint` で決まる） */
+function brainOf(member: ResolvedMember): "claude" | "endpoint" {
+  return member.role.endpoint === undefined ? "claude" : "endpoint";
+}
+
 function membersOf(
   deps: HoldDeps,
   config: CompanyConfig,
@@ -87,6 +95,7 @@ function membersOf(
       id,
       name: m.member.name,
       role: { id: m.role.id, name: m.role.name },
+      brain: brainOf(m),
       can_run: canRun(config, id),
       threads: recentThreads(deps.db, id, groupId, since, undefined, exclude),
     });
@@ -207,7 +216,15 @@ export function contactsFor(
     .flatMap((id) => {
       const m = resolveMember(config, id);
       if (m === undefined || m.group.id !== groupId) return [];
-      return [{ id, name: m.member.name, roleName: m.role.name, canRun: canRun(config, id) }];
+      return [
+        {
+          id,
+          name: m.member.name,
+          roleName: m.role.name,
+          brain: brainOf(m),
+          canRun: canRun(config, id),
+        },
+      ];
     });
   const departments = canRequestDepartment(config, memberId)
     ? from.group.can_request

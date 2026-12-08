@@ -47,6 +47,11 @@ export interface NewTaskInput {
   readonly timeoutMinutes: number;
   /** このタスクを作るきっかけになったタスク（t_...。CEO の assign_task・CEO に聞く。D-33） */
   readonly sourceTaskId?: string | null;
+  /**
+   * 優先度（5.5.1。小さいほど先）。書かなければトリガーの種類の値。部署の中の依頼のタスクだけが
+   * `cron` と同じ値で作る（D-277 の5）
+   */
+  readonly priority?: number;
 }
 
 export class TaskNotFoundError extends Error {
@@ -112,6 +117,10 @@ export function createTask(
   if (input.sourceTaskId != null && !isId(input.sourceTaskId, "task")) {
     throw new TypeError("sourceTaskId はタスクの ID（t_...）にしてください");
   }
+  const priority = input.priority ?? TRIGGER_PRIORITY[input.triggerKind];
+  if (!Number.isInteger(priority) || priority < 0) {
+    throw new RangeError("優先度は0以上の整数にしてください（5.5.1）");
+  }
   const subject = input.reviewSubject;
   if (
     subject != null &&
@@ -130,7 +139,7 @@ export function createTask(
       groupId: input.groupId,
       triggerKind: input.triggerKind,
       triggerId: input.triggerId ?? null,
-      priority: TRIGGER_PRIORITY[input.triggerKind],
+      priority,
       thread: input.thread ?? `task-${id}`,
       status: "queued",
       purpose,

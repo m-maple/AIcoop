@@ -94,6 +94,15 @@ describe("7.2・5.5.3：タスク", () => {
       expect(task.priority).toBe(priority);
     });
 
+    it("D-277 の5：優先度を書けば、トリガーの種類の値の代わりに使う（部署の中の依頼のタスク）", () => {
+      const task = createTask(db, {
+        ...base,
+        triggerKind: "ticket",
+        priority: TRIGGER_PRIORITY.cron,
+      });
+      expect(task).toMatchObject({ triggerKind: "ticket", priority: TRIGGER_PRIORITY.cron });
+    });
+
     it("5.4.5 の2：スレッドを指定しなければ task-<task_id>", () => {
       const task = createTask(db, { ...base, thread: undefined });
       expect(task.thread).toBe(`task-${task.id}`);
@@ -130,6 +139,8 @@ describe("7.2・5.5.3：タスク", () => {
           TypeError,
         ],
         ["知らない返し方", { replyAs: "mail" }, TypeError],
+        ["優先度が負（5.5.1）", { priority: -1 }, RangeError],
+        ["優先度が整数でない", { priority: 1.5 }, RangeError],
       ] as const)("%s", (_label, patch, error) => {
         expect(() => createTask(db, { ...base, ...patch } as NewTaskInput)).toThrow(error);
         expect(listTasks(db)).toEqual([]);

@@ -4,6 +4,7 @@
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pickTasksToStart, SAME_GROUP_TICKET_PRIORITY, TRIGGER_PRIORITY } from "@aicoop/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createTask, listTasks, recordTaskResult, type Task, transitionTask } from "../db/tasks.ts";
 import { getTicket, listTickets } from "../db/tickets.ts";
@@ -14,6 +15,7 @@ import { createHoldTestEnv, type HoldTestEnv } from "../testing/holds.ts";
 import { settleTicketForTask } from "./finish.ts";
 import { requestDepartment, THREAD_NOT_ALLOWED, taskTicketDepth } from "./request.ts";
 import { contactsFor, listRequestTargets } from "./targets.ts";
+import { isPeerRequestTask, sameGroupRequesterLabel } from "./tasks.ts";
 
 type Yaml = Record<string, Record<string, unknown>>;
 
@@ -53,6 +55,7 @@ const GROUP_OF: Record<string, string> = {
   "marketing-analyst": "marketing",
   "sales-researcher": "sales",
   "sales-writer": "sales",
+  "design-image": "design",
   "mgr-marketing": "executives",
   ceo: "ceo",
 };
@@ -446,6 +449,7 @@ describe("5.3.3・D-278：連絡できる相手を見せる", () => {
             id: "sales-researcher",
             name: "調査AI",
             role: { id: "researcher", name: "調査担当" },
+            brain: "claude",
             self: true,
             can_run: true,
             threads: [
@@ -456,6 +460,7 @@ describe("5.3.3・D-278：連絡できる相手を見せる", () => {
             id: "sales-writer",
             name: "文案AI",
             role: { id: "researcher", name: "調査担当" },
+            brain: "claude",
             self: false,
             can_run: false,
             threads: [{ thread: "proposal-7", title: "仕事", last_active_at: expect.any(String) }],
@@ -531,7 +536,15 @@ describe("5.4.3 の2・D-279：実行の指示の「連絡できる相手」の�
     expect(contactsFor(t.config, "marketing-sns", canRun)).toEqual({
       group: { id: "marketing", name: "マーケ部" },
       withinGroup: true,
-      peers: [{ id: "marketing-analyst", name: "分析AI", roleName: "分析担当", canRun: false }],
+      peers: [
+        {
+          id: "marketing-analyst",
+          name: "分析AI",
+          roleName: "分析担当",
+          brain: "claude",
+          canRun: false,
+        },
+      ],
       departments: [{ id: "design", name: "デザイン部" }],
       maxDepth: 2,
       sameGroupDailyLimit: 50,
@@ -555,5 +568,342 @@ describe("5.4.3 の2・D-279：実行の指示の「連絡できる相手」の�
       withinGroup: false,
       departments: [{ id: "design" }],
     });
+  });
+});
+
+/** 同じ部署の順番待ちから、始める順にタスクの ID を並べる（部署の箱は1つずつ。5.5.4） */
+function startOrder(tasks: readonly Task[]): string[] {
+  let queued = tasks.map((x) => ({
+    id: x.id,
+    groupId: x.groupId,
+    boxKind: "vm" as const,
+    priority: x.priority,
+    createdAt: x.createdAt,
+  }));
+  const order: string[] = [];
+  while (queued.length > 0) {
+    const [next] = pickTasksToStart({
+      queued,
+      active: [],
+      maxConcurrentBoxes: 1,
+      now: t.clock.now(),
+    });
+    if (next === undefined) break;
+    order.push(next.id);
+    queued = queued.filter((q) => q.id !== next.id);
+  }
+  return order;
+}
+
+function callRequest(task: Task, args: Record<string, unknown>) {
+  const tools = ticketTools({ deps: t.deps, memberId: task.memberId, task, active: () => true });
+  const tool = tools.find((x) => x.name === "request_department");
+  if (tool === undefined) throw new Error("request_department がありません");
+  return { tool, result: tool.call(args) };
+}
+
+const messageOf = (result: unknown) =>
+  ((result as { value?: { message?: string } }).value?.message ?? "") as string;
+
+describe("5.6 の10・D-275 の7：仕事は部署の箱が空いてから始まる", () => {
+  it("道具の説明と部署の中の依頼の返事に「すぐ始まる」と書かず、箱が空いてから始まること・結果を待たずに report_result で終えること・reply_as: task を書く", () => {
+    const { tool, result } = callRequest(taskOf("sales-researcher", "weekly"), {
+      to: "sales",
+      ...basic,
+      member: "sales-writer",
+    });
+    expect(tool.description).not.toContain("すぐ");
+    expect(tool.description).toContain("部署の箱が空いてから");
+    expect(tool.description).toContain("report_result");
+    expect(tool.description).toContain("reply_as: task");
+    const message = messageOf(result);
+    expect(message).not.toContain("すぐ");
+    expect(message).not.toContain("仕事を始めます");
+    expect(message).toContain("部署の中の依頼");
+    expect(message).toContain(
+      "社員 sales-writer の仕事は、部署の箱が空いてから始まります（いまは、あなたのこの実行が終わってから）。",
+    );
+    expect(message).toContain("結果を待たずに、この仕事を report_result で終えてください。");
+  });
+
+  it("拒否側：ほかの部署への直接の依頼の返事は今までどおり（部署の中の依頼の文にしない）", () => {
+    const { result } = callRequest(taskOf("marketing-sns", "spring"), {
+      to: "design",
+      ...basic,
+      member: "design-image",
+    });
+    const message = messageOf(result);
+    expect(message).toContain(
+      "依頼票を出しました（直接の依頼）。社員 design-image が仕事を始めます。",
+    );
+    expect(message).not.toContain("部署の中の依頼");
+  });
+});
+
+describe("5.6 の10・D-277 の5：部署の中の依頼のタスクの優先度", () => {
+  it("受け手のタスクと返しのタスクは cron と同じ優先度4（トリガーは ticket のまま）。ほかの部署への依頼票のタスクは2のまま", () => {
+    expect(SAME_GROUP_TICKET_PRIORITY).toBe(TRIGGER_PRIORITY.cron);
+    const inside = ask(taskOf("sales-researcher", "weekly"), {
+      to: "sales",
+      ...basic,
+      member: "sales-writer",
+      reply_as: "task",
+    });
+    if (!inside.ok) throw new Error(inside.message);
+    const receiver = ticketTasks()[0] as Task;
+    expect(receiver).toMatchObject({ triggerKind: "ticket", priority: 4 });
+    finishTask(receiver.id, "failed");
+    settleTicketForTask(t.deps, receiver.id);
+    const reply = listTasks(t.db).find(
+      (x) => x.ticketId === inside.ticket.id && x.memberId === "sales-researcher",
+    );
+    expect(reply).toMatchObject({ triggerKind: "ticket", priority: 4 });
+
+    const outside = ask(taskOf("marketing-sns", "spring"), {
+      to: "design",
+      ...basic,
+      member: "design-image",
+    });
+    if (!outside.ok) throw new Error(outside.message);
+    expect(ticketTasks().find((x) => x.ticketId === outside.ticket.id)).toMatchObject({
+      priority: TRIGGER_PRIORITY.ticket,
+    });
+  });
+
+  it("拒否：部署の中の依頼のタスクは、先に順番待ちにあった同じ部署の cron・github のタスクを追い越さない", () => {
+    const cron = taskOf("sales-writer", "daily", { triggerKind: "cron" });
+    t.clock.advance(1000);
+    const github = taskOf("sales-writer", "issue-1", { triggerKind: "github" });
+    t.clock.advance(1000);
+    const result = ask(taskOf("sales-researcher", "weekly"), {
+      to: "sales",
+      ...basic,
+      member: "sales-writer",
+    });
+    if (!result.ok) throw new Error(result.message);
+    const receiver = ticketTasks()[0] as Task;
+    t.clock.advance(1000);
+    const laterCron = taskOf("sales-writer", "daily-2", { triggerKind: "cron" });
+    const queued = [cron, github, receiver, laterCron].map(
+      (x) => listTasks(t.db).find((y) => y.id === x.id) as Task,
+    );
+    // github（3）→ 先に来た cron（4）→ 部署の中の依頼（4）→ あとから来た cron（4）
+    expect(startOrder(queued)).toEqual([github.id, cron.id, receiver.id, laterCron.id]);
+  });
+
+  it("ほかの部署からの依頼票のタスクは、今までどおり先に来た cron・github より先に始まる", () => {
+    const cron = taskOf("design-image", "daily", { triggerKind: "cron" });
+    t.clock.advance(1000);
+    const github = taskOf("design-image", "issue-1", { triggerKind: "github" });
+    t.clock.advance(1000);
+    const result = ask(taskOf("marketing-sns", "spring"), {
+      to: "design",
+      ...basic,
+      member: "design-image",
+    });
+    if (!result.ok) throw new Error(result.message);
+    const receiver = ticketTasks().find((x) => x.ticketId === result.ticket.id) as Task;
+    expect(startOrder([cron, github, receiver])).toEqual([receiver.id, github.id, cron.id]);
+  });
+});
+
+describe("5.6 の10・D-275 の8・10.1 の T-21：仲間が書いた依頼", () => {
+  it("受け手のタスクの目的の頭に「同じ部署の <社員 ID>（<役職の名前>）からの依頼票」を書き、実行の指示に仲間の文の注意を入れる", () => {
+    const result = ask(taskOf("marketing-sns", "spring"), {
+      to: "marketing",
+      ...basic,
+      member: "marketing-analyst",
+    });
+    if (!result.ok) throw new Error(result.message);
+    const receiver = ticketTasks()[0] as Task;
+    expect(receiver.purpose).toBe(
+      `同じ部署の marketing-sns（SNS担当）からの依頼票 ${result.ticket.id}：${basic.purpose}`,
+    );
+    expect(receiver.contextUntrusted).toBe(true);
+    expect(isPeerRequestTask(t.db, receiver)).toBe(true);
+  });
+
+  it("拒否側：ほかの部署からの依頼票・返しのタスク・依頼票と関係ないタスクには、仲間の文の注意を入れない（目的も今までどおり）", () => {
+    const inside = ask(taskOf("sales-researcher", "weekly"), {
+      to: "sales",
+      ...basic,
+      member: "sales-researcher",
+      reply_as: "task",
+    });
+    if (!inside.ok) throw new Error(inside.message);
+    const receiver = ticketTasks()[0] as Task;
+    finishTask(receiver.id, "done");
+    settleTicketForTask(t.deps, receiver.id);
+    const reply = listTasks(t.db).find(
+      (x) => x.ticketId === inside.ticket.id && x.thread === "weekly",
+    ) as Task;
+    expect(isPeerRequestTask(t.db, reply)).toBe(false);
+
+    const outside = ask(taskOf("marketing-sns", "spring"), {
+      to: "design",
+      ...basic,
+      member: "design-image",
+    });
+    if (!outside.ok) throw new Error(outside.message);
+    const other = ticketTasks().find((x) => x.ticketId === outside.ticket.id) as Task;
+    expect(other.purpose).toBe(
+      `部署 マーケ部（marketing） からの依頼票 ${outside.ticket.id}：${basic.purpose}`,
+    );
+    expect(isPeerRequestTask(t.db, other)).toBe(false);
+    expect(isPeerRequestTask(t.db, taskOf("sales-writer", "plain"))).toBe(false);
+  });
+
+  it("依頼元が設定にいなければ、目的には社員 ID だけを書く", () => {
+    const result = ask(taskOf("sales-researcher", "weekly"), {
+      to: "sales",
+      ...basic,
+      member: "sales-writer",
+    });
+    if (!result.ok) throw new Error(result.message);
+    // 依頼元を解雇した設定で、受け手のタスクの目的を作り直す
+    t.reload({
+      ...FILES,
+      members: Object.fromEntries(
+        Object.entries(FILES.members as Yaml).filter(([id]) => id !== "sales-researcher"),
+      ),
+      groups: {
+        ...(FILES.groups as Yaml),
+        sales: { ...(FILES.groups as Yaml).sales, intake_member: "sales-writer" },
+      },
+    } as CompanyFiles);
+    expect(sameGroupRequesterLabel(t.config, result.ticket)).toBe("同じ部署の sales-researcher");
+  });
+});
+
+describe("5.6 の6・D-276 の6：会話のスレッドから出した依頼の返し", () => {
+  const CHAT = "chat-v_01JD6V8X3S0Q5W7KQ9M2T4R6YC";
+
+  it("会話のターン（chat- のスレッド）から reply_as: task で出した依頼の返しのタスクは reply-<ticket_id> で動き、背景の頭に出した依頼を書く（失敗の知らせも同じ）", () => {
+    const turn = taskOf("sales-researcher", CHAT, { triggerKind: "chat" });
+    for (const status of ["done", "failed"] as const) {
+      const result = ask(turn, { to: "sales", ...basic, member: "sales-writer", reply_as: "task" });
+      if (!result.ok) throw new Error(result.message);
+      const receiver = ticketTasks().find(
+        (x) => x.ticketId === result.ticket.id && x.memberId === "sales-writer",
+      ) as Task;
+      finishTask(receiver.id, status);
+      settleTicketForTask(t.deps, receiver.id);
+      const reply = listTasks(t.db).find(
+        (x) => x.ticketId === result.ticket.id && x.memberId === "sales-researcher",
+      );
+      expect(reply, status).toMatchObject({
+        triggerKind: "ticket",
+        thread: `reply-${result.ticket.id}`,
+        contextUntrusted: true,
+      });
+      expect(reply?.context).toContain("## 出した依頼");
+      expect(reply?.context).toContain(`目的: ${basic.purpose}`);
+      expect(reply?.context).toContain(`完了の条件: ${basic.done_when}`);
+      // 返しのタスクは依頼票を出したときの深さ（受け手のタスクではない）
+      expect(taskTicketDepth(t.deps, reply as Task)).toBe(0);
+    }
+    expect(listTasks(t.db).filter((x) => x.thread === CHAT && x.triggerKind !== "chat")).toEqual(
+      [],
+    );
+  });
+
+  it("名前が chat- でなくても、トリガー chat のタスクがあるスレッドなら同じ。ほかの部署への依頼票も同じ", () => {
+    const turn = taskOf("marketing-sns", "talk", { triggerKind: "chat" });
+    const result = ask(turn, { to: "design", ...basic, member: "design-image", reply_as: "task" });
+    if (!result.ok) throw new Error(result.message);
+    const receiver = ticketTasks().find((x) => x.ticketId === result.ticket.id) as Task;
+    finishTask(receiver.id, "done");
+    settleTicketForTask(t.deps, receiver.id);
+    const reply = listTasks(t.db).find(
+      (x) => x.ticketId === result.ticket.id && x.memberId === "marketing-sns",
+    );
+    expect(reply).toMatchObject({ thread: `reply-${result.ticket.id}`, priority: 2 });
+  });
+
+  it("拒否側：仕事のスレッドから出した依頼の返しは、今までどおり依頼を出したスレッドで動き、背景に出した依頼を足さない", () => {
+    const result = ask(taskOf("sales-researcher", "weekly"), {
+      to: "sales",
+      ...basic,
+      member: "sales-writer",
+      reply_as: "task",
+    });
+    if (!result.ok) throw new Error(result.message);
+    const receiver = ticketTasks()[0] as Task;
+    finishTask(receiver.id, "done");
+    settleTicketForTask(t.deps, receiver.id);
+    const reply = listTasks(t.db).find(
+      (x) => x.ticketId === result.ticket.id && x.memberId === "sales-researcher",
+    );
+    expect(reply?.thread).toBe("weekly");
+    expect(reply?.context).not.toContain("## 出した依頼");
+  });
+});
+
+describe("D-278・D-279 の2：相手の頭の種類", () => {
+  const LOCAL: CompanyFiles = {
+    ...withAicoop({
+      model_endpoints: {
+        strata: { url: "http://127.0.0.1:8080", format: "anthropic_messages" },
+      },
+    }),
+    roles: {
+      ...(FILES.roles as Yaml),
+      local: { name: "手元の担当", model: "qwen3", endpoint: "strata", allow: [] },
+    },
+    members: {
+      ...(FILES.members as Yaml),
+      "sales-writer": { name: "文案AI", group: "sales", role: "local" },
+    },
+  } as CompanyFiles;
+
+  it("list_request_targets と「連絡できる相手」に、役職の endpoint があれば endpoint、なければ claude を出す", () => {
+    t.reload(LOCAL);
+    const result = listRequestTargets(t.deps, "sales-researcher", { to: "sales" });
+    if (!result.ok || !("value" in result)) throw new Error();
+    const members = (result.value as { same_group: { members: { id: string; brain: string }[] } })
+      .same_group.members;
+    expect(members.map((m) => [m.id, m.brain])).toEqual([
+      ["sales-researcher", "claude"],
+      ["sales-writer", "endpoint"],
+    ]);
+    expect(contactsFor(t.config, "sales-researcher", () => true)?.peers).toMatchObject([
+      { id: "sales-writer", brain: "endpoint" },
+    ]);
+    // ほかの部署の社員にも出す
+    const other = listRequestTargets(t.deps, "design-image", { to: "sales" });
+    if (!other.ok || !("value" in other)) throw new Error();
+    expect(other.value).toMatchObject({
+      departments: [
+        {
+          id: "sales",
+          members: [
+            { id: "sales-researcher", brain: "claude" },
+            { id: "sales-writer", brain: "endpoint" },
+          ],
+        },
+      ],
+    });
+  });
+});
+
+describe("5.3.3・D-281：役員室の社員（部長）", () => {
+  it("拒否：役員室に can_request を手で書いても、部長には依頼票の道具を見せず、呼んでも not_allowed", () => {
+    t.reload(withAicoop({}, { executives: { can_request: ["design"] } }));
+    expect(ticketToolNamesFor(t.config, "mgr-marketing")).toEqual([]);
+    expect(contactsFor(t.config, "mgr-marketing", () => true)).toBeUndefined();
+    const review = taskOf("mgr-marketing", "review-x", { triggerKind: "review" });
+    expect(ask(review, { to: "design", ...basic })).toMatchObject({
+      ok: false,
+      code: "not_allowed",
+    });
+    expect(ask(review, { to: "design", ...basic, member: "design-image" })).toMatchObject({
+      ok: false,
+      code: "not_allowed",
+    });
+    expect(listRequestTargets(t.deps, "mgr-marketing", {})).toMatchObject({
+      ok: false,
+      code: "not_allowed",
+    });
+    expect(listTickets(t.db)).toEqual([]);
   });
 });

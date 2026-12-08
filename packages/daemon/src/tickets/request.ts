@@ -66,10 +66,14 @@ export function isRequestTarget(config: CompanyConfig, from: ResolvedMember, to:
   );
 }
 
-/** ほかの部署に依頼票を出せる社員か（部署の can_request が空でない。CEO は除く。5.3.3） */
+/**
+ * ほかの部署に依頼票を出せる社員か（部署の can_request が空でない。CEO と役員室の社員は、役員室に
+ * can_request を手で書いても除く。5.3.3、D-281）
+ */
 export function canRequestDepartment(config: CompanyConfig, memberId: string): boolean {
   const member = resolveMember(config, memberId);
   if (member === undefined || member.role.id === "ceo") return false;
+  if (NOT_RECEIVERS.has(member.group.id)) return false;
   return member.group.can_request.length > 0;
 }
 
@@ -91,7 +95,7 @@ export function canUseTicketTools(config: CompanyConfig, memberId: string): bool
 
 /** D-276 の2：いま動いている自分のスレッド自身への依頼 */
 export const OWN_RUNNING_THREAD =
-  "いま動いているあなたのスレッド自身には頼めません（この仕事が終わるまで始まらず、同じ会話に自分の依頼が混ざります）。自分に別のスレッドで頼むなら、member に自分の ID を書き、thread を書かないでください";
+  "いま動いているあなたのスレッド自身には頼めません（この実行の続きにはならず、終わったあとの同じ会話に自分の依頼が混ざります）。自分に別のスレッドで頼むなら、member に自分の ID を書き、thread を書かないでください";
 
 export const REQUEST_DEPARTMENT_INPUT_SCHEMA = {
   type: "object",
