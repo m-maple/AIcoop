@@ -352,6 +352,34 @@ describe("5.17 の14の10・D-256 の2：aicoop chat <会話ID>", () => {
     expect(posts()).toEqual([]);
   });
 
+  it("部署の部屋の会話にも、会話 ID で発言する（部屋を作らない）", async () => {
+    daemon.on(`GET /conversations/${ROOM}`, {
+      body: {
+        conversation: conversation({
+          id: ROOM,
+          kind: "room",
+          member_id: null,
+          group_id: "dev",
+          title: "開発部の部屋",
+        }),
+        participants,
+      },
+    });
+    daemon.on(`GET /conversations/${ROOM}/events`, replyFlow(ROOM));
+    daemon.on(`POST /conversations/${ROOM}/messages`, (req) => ({
+      status: 201,
+      body: {
+        message: message({ conversation_id: ROOM, body: (req.body as { text: string }).text }),
+        turns: [turn({ conversation_id: ROOM })],
+      },
+    }));
+    const r = await cli.run(["chat", ROOM, "@dev-implementer 見てください"]);
+    expect(r.code, r.stderr).toBe(0);
+    expect(posts().map((x) => x.path)).toEqual([`/conversations/${ROOM}/messages`]);
+    expect(posts()[0]?.body).toEqual({ text: "@dev-implementer 見てください" });
+    expect(r.stdout).toContain("足しました");
+  });
+
   it("拒否：知らない会話 ID は、何も送らずに終了コード 1（D-258 の3）", async () => {
     const unknown = "v_01JD6V8X3S0Q5W7KQ9M2T4R6ZZ";
     daemon.on(`GET /conversations/${unknown}`, {
@@ -441,6 +469,7 @@ describe('5.17 の14の10・D-256 の3・D-257：aicoop chat <社員ID> --fork <
   });
 
   for (const [status, error, reason, hint] of [
+    [400, "invalid_input", "スレッドの形が違います", "aicoop chat dev-implementer --sessions"],
     [
       404,
       "not_found",
@@ -458,6 +487,13 @@ describe('5.17 の14の10・D-256 の3・D-257：aicoop chat <社員ID> --fork <
       "invalid_state",
       "元のセッションの記録が見つかりません（Claude Code が古い記録を消したなど）。新しいチャットで始めてください",
       'aicoop chat dev-implementer "<発言>" --new',
+    ],
+    // 会話が上限のときは --new も同じ理由で断られるので、消し方も出す（理由の文では分けない）
+    [
+      409,
+      "invalid_state",
+      "会話は 500 までです。要らない会話を消してから作ってください",
+      "aicoop chat rm",
     ],
     [422, "unknown_member", "「dev-implementer」はいま動かせません", "aicoop status"],
   ] as const) {
@@ -493,4 +529,77 @@ describe('5.17 の14の10・D-256 の3・D-257：aicoop chat <社員ID> --fork <
       expect(r.stderr).not.toContain("\u001b[2J");
     });
   }
+});
+
+describe("5.17 の14の10・D-256 の6：会話 ID・スレッドを発言の位置に書いた取り違え", () => {
+  for (const [name, args] of [
+    ["社員 ID のあと", ["chat", "dev-implementer", OLDER]],
+    ["部署の部屋のあと（前後の空白）", ["chat", "#dev", ` ${OLDER} `]],
+    ["--new と一緒", ["chat", "dev-implementer", OLDER, "--new"]],
+    ["--fork の発言", ["chat", "dev-implementer", "--fork", "issue-42", OLDER]],
+    ["会話 ID のあと", ["chat", LATEST, OLDER]],
+  ] as const) {
+    it(`拒否：会話 ID の形の発言（${name}）は、daemon に送らずに使い方の誤りで、その会話の開き方を出す（終了コード 2）`, async () => {
+      const r = await cli.run(args);
+      expect(r.code).toBe(2);
+      expect(daemon.requests).toEqual([]);
+      expect(r.stderr).toContain(`aicoop chat ${OLDER}`);
+    });
+  }
+
+  for (const [name, args] of [
+    ["スレッドだけ", ["chat", "dev-implementer", "issue-42"]],
+    ["--new と一緒", ["chat", "dev-implementer", " cron-daily ", "--new"]],
+  ] as const) {
+    it(`拒否：その社員の仕事のセッションのスレッドだけの発言（${name}）は、発言を送らずに使い方の誤りで、--fork と --sessions を出す（終了コード 2）`, async () => {
+      const r = await cli.run(args);
+      expect(r.code).toBe(2);
+      expect(posts()).toEqual([]);
+      const thread = String(args[2]).trim();
+      expect(r.stderr).toContain(`aicoop chat dev-implementer --fork ${thread}`);
+      expect(r.stderr).toContain("aicoop chat dev-implementer --sessions");
+      const ws = daemon.requests.find((x) => x.path === "/conversations/work-sessions");
+      expect(ws?.query.get("member")).toBe("dev-implementer");
+    });
+  }
+
+  const talksToLatest = () => {
+    daemon.on(`GET /conversations/${LATEST}/events`, replyFlow(LATEST));
+    daemon.on(`POST /conversations/${LATEST}/messages`, (req) => ({
+      status: 201,
+      body: {
+        message: message({ conversation_id: LATEST, body: (req.body as { text: string }).text }),
+        turns: [turn({ conversation_id: LATEST })],
+      },
+    }));
+  };
+
+  it("スレッドでない1語の発言は、今までどおり、いちばん新しい会話に送る", async () => {
+    talksToLatest();
+    const r = await cli.run(["chat", "dev-implementer", "issue-7"]);
+    expect(r.code, r.stderr).toBe(0);
+    expect(posts().map((x) => x.path)).toEqual([`/conversations/${LATEST}/messages`]);
+    expect(posts()[0]?.body).toEqual({ text: "issue-7" });
+  });
+
+  it("仕事のセッションの一覧を読めなければ（社員がいないなど）、確かめずに今までどおり送る", async () => {
+    talksToLatest();
+    daemon.on("GET /conversations/work-sessions", {
+      status: 404,
+      body: { error: "not_found", message: "社員「dev-implementer」はいません" },
+    });
+    const r = await cli.run(["chat", "dev-implementer", "issue-42"]);
+    expect(r.code, r.stderr).toBe(0);
+    expect(posts()[0]?.body).toEqual({ text: "issue-42" });
+  });
+
+  it("空白や日本語を含む発言では、仕事のセッションの一覧を読まない（発言のたびに要求を増やさない）", async () => {
+    talksToLatest();
+    for (const text of ["issue-42 を見て", "続けて"]) {
+      const r = await cli.run(["chat", "dev-implementer", text]);
+      expect(r.code, r.stderr).toBe(0);
+    }
+    expect(daemon.requests.some((x) => x.path === "/conversations/work-sessions")).toBe(false);
+    expect(posts().map((x) => x.body)).toEqual([{ text: "issue-42 を見て" }, { text: "続けて" }]);
+  });
 });

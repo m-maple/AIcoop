@@ -366,3 +366,115 @@ describe("9.1・5.17：aicoop chat（D-94）", () => {
     expect(daemon.requests.map((x) => x.path)).not.toContain(`/conversations/${CONV}/messages`);
   });
 });
+
+/** 走らせている CLI が、ある所まで進むのを待つ（4秒まで） */
+async function waitFor(check: () => boolean): Promise<void> {
+  for (let i = 0; i < 400; i++) {
+    if (check()) return;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+describe("D-257 の3・4・D-258 の7：作るときの Ctrl+C・返事を待つあいだの失敗・--json", () => {
+  const creating = () =>
+    daemon.requests.some((x) => x.method === "POST" && x.path === "/conversations");
+
+  it("作る要求の返事を待つあいだの1回目の Ctrl+C は、返事を待ってから、そのターンを止める（終了コード 130）", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    daemon.on("POST /conversations", async (req) => {
+      await gate;
+      const body = req.body as { message: { text: string } };
+      return {
+        status: 201,
+        body: {
+          conversation: conversation(),
+          posted: { message: message({ body: body.message.text }), turns: [turn()] },
+        },
+      };
+    });
+    daemon.on(`POST /conversations/${CONV}/stop`, { body: { cancelled: [TURN] } });
+    const running = cli.start(["chat", "ceo", "長い仕事"]);
+    await waitFor(creating);
+    cli.interrupts.fire();
+    await waitFor(() => running.stderr.text.includes("待っています"));
+    expect(running.stderr.text).toContain("もう一度 Ctrl+C");
+    release();
+    const r = await running.done;
+    expect(r.code).toBe(130);
+    expect(daemon.requests.find((x) => x.path === `/conversations/${CONV}/stop`)?.body).toEqual({});
+    // 止めるので、流れにはつながない
+    expect(daemon.requests.map((x) => x.path)).not.toContain(`/conversations/${CONV}/events`);
+  });
+
+  it("2回目の Ctrl+C では、作る要求の返事を待たずに終わり、ターンが動き続けうることと確かめ方を出す（終了コード 130）", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    daemon.on("POST /conversations", async () => {
+      await gate;
+      return { status: 500, body: { error: "internal", message: "遅すぎました" } };
+    });
+    const running = cli.start(["chat", "ceo", "長い仕事"]);
+    await waitFor(creating);
+    cli.interrupts.fire();
+    await waitFor(() => running.stderr.text.includes("待っています"));
+    cli.interrupts.fire();
+    const r = await running.done;
+    release();
+    expect(r.code).toBe(130);
+    expect(r.stderr).toContain("待たずに終わりました");
+    expect(r.stderr).toContain("止まらずに動きます");
+    expect(r.stderr).toContain("aicoop cancel");
+    expect(daemon.requests.some((x) => x.path.endsWith("/stop"))).toBe(false);
+  });
+
+  it("拒否：返事を待つあいだに流れがいきなり切れたら、送り直さずに、会話の ID であとから読む書き方を出す（終了コード 1）", async () => {
+    daemon.on("GET /conversations", { body: { conversations: [conversation()] } });
+    daemon.on(`GET /conversations/${CONV}/events`, flowing(true));
+    const running = cli.start(["chat", "ceo", "長い仕事"]);
+    await waitFor(() => running.stderr.text.includes("考えます"));
+    // 制御サーバーが落ちた（流れを閉じずに切る）
+    await daemon.closeServer();
+    const r = await running.done;
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("つながりが切れました");
+    expect(r.stderr).toContain(`aicoop chat ${CONV} で、あとから返事を読めます`);
+    expect(r.stderr).not.toContain("思いがけない");
+    expect(
+      daemon.requests.filter(
+        (x) => x.method === "POST" && x.path === `/conversations/${CONV}/messages`,
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("拒否：作ったあとの読み直しに失敗したら、発言したことと会話の ID を出す（終了コード 1。D-257 の4）", async () => {
+    daemon.on(`GET /conversations/${CONV}/events`, flowing(true));
+    daemon.on(`GET /conversations/${CONV}/messages`, {
+      status: 500,
+      body: { error: "internal", message: "発言を読めませんでした\u001b[2J" },
+    });
+    const r = await cli.run(["chat", "ceo", "一緒に会社を作ろう"]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain(`発言しました（会話 ${CONV}）`);
+    expect(r.stderr).toContain("発言を読めませんでした");
+    expect(r.stderr).not.toContain("\u001b[2J");
+    expect(r.stderr).toContain(`aicoop chat ${CONV} で、あとから返事を読めます`);
+    // 送り直さない
+    expect(daemon.requests.filter((x) => x.method === "POST")).toHaveLength(1);
+  });
+
+  it("D-258 の7：--json で相手との会話がなければ、標準出力は JSON だけ（最近の発言と同じ形の空）", async () => {
+    const r = await cli.run(["chat", "ceo", "--json"]);
+    expect(r.code, r.stderr).toBe(0);
+    expect(JSON.parse(r.stdout)).toEqual({
+      messages: [],
+      turns: [],
+      proposals: [],
+      assignments: [],
+    });
+  });
+});

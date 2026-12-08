@@ -103,6 +103,15 @@ function checkUsage(
         "長い話は、いくつかの発言に分けてください",
       ]);
     }
+    // D-256 の6：`aicoop chat dev-implementer v_…` は、その会話を開くつもり（発言として送らない）
+    const word = message.trim();
+    if (CONVERSATION_ID.test(word)) {
+      throw new UsageError(`発言「${word}」は、会話の ID の形です`, [
+        `その会話を開く：aicoop chat ${word}`,
+        `その会話に発言する：aicoop chat ${word} "<発言>"`,
+        "会話の ID だけを発言として送るときは、ほかの言葉を添えてください",
+      ]);
+    }
   }
   const isNew = values.new === true;
   const sessions = values.sessions === true;
@@ -200,9 +209,23 @@ export async function run(input: CommandInput): Promise<number> {
         talkOptions,
       );
     }
+    if (target.kind === "direct" && message !== undefined) {
+      await refuseThreadAsMessage(client, target.member, message);
+    }
     const conversation = values.new === true ? undefined : await latestConversation(client, target);
     if (message === undefined) {
       if (conversation === undefined) {
+        // D-258 の7：--json では標準出力を JSON だけにする（最近の発言と同じ形の空）
+        if (values.json === true) {
+          const empty: ListConversationMessagesResponse = {
+            messages: [],
+            turns: [],
+            proposals: [],
+            assignments: [],
+          };
+          out.line(JSON.stringify(empty, null, 2));
+          return EXIT.ok;
+        }
         out.line(`${describeTarget(target)}との会話は、まだありません。`);
         out.line(`  ${out.style.cyan(`aicoop chat ${rawTarget} "<発言>"`)}  話しかける`);
         if (target.kind === "direct") sessionsHint(out, target.member);
@@ -257,10 +280,12 @@ function forkRefusal(e: unknown, member: string): unknown {
     case 404:
       return new CliError(EXIT.failure, reason, [notCreated, sessions]);
     case 409:
+      // 理由の文では分けない。会話が上限のときは --new も同じ理由で断られるので、消し方も添える
       return new CliError(EXIT.failure, reason, [
         notCreated,
         sessions,
         `新しいチャットで始める：aicoop chat ${member} "<発言>" --new`,
+        "会話が上限のときは、要らない会話を消す：aicoop chat rm <会話ID>...（相手のいない会話は aicoop chat rm --orphaned）",
       ]);
     case 422:
       return new CliError(EXIT.failure, reason, [
@@ -270,6 +295,38 @@ function forkRefusal(e: unknown, member: string): unknown {
     default:
       return e;
   }
+}
+
+/** D-256 の6：仕事のセッションのスレッドらしい発言（空白のない英数字・記号だけ） */
+const THREAD_LIKE = /^[\x21-\x7e]{1,200}$/;
+
+/**
+ * D-256 の6：`aicoop chat dev-implementer issue-42` は、その仕事のセッションを開くつもり。発言がその社員の
+ * 仕事のセッションのスレッドとぴったり同じなら、発言を送らずに使い方の誤りにする。一覧を読めなければ確かめない
+ */
+async function refuseThreadAsMessage(
+  client: DaemonClient,
+  member: string,
+  message: string,
+): Promise<void> {
+  const word = message.trim();
+  if (!THREAD_LIKE.test(word)) return;
+  let work: ListWorkSessionsResponse;
+  try {
+    work = await client.get<ListWorkSessionsResponse>(
+      `/conversations/work-sessions?member=${encodeURIComponent(member)}&limit=${SESSIONS_LIMIT}`,
+    );
+  } catch (e) {
+    // 社員がいないなど：確かめずに今までどおり送る（送るときに制御サーバーが断る）
+    if (e instanceof ApiRequestError) return;
+    throw e;
+  }
+  if (!work.sessions.some((s) => s.thread === word)) return;
+  throw new UsageError(`発言「${word}」は、「${member}」の仕事のセッションのスレッドと同じです`, [
+    `その仕事のセッションの続きから話す：aicoop chat ${member} --fork ${word} "<発言>"`,
+    `社員のセッションの一覧：aicoop chat ${member} --sessions`,
+    "その言葉だけを発言として送るときは、ほかの言葉を添えてください",
+  ]);
 }
 
 function describeTarget(target: Target): string {
@@ -567,10 +624,22 @@ async function talk(
   const abort = new AbortController();
   let interrupted = false;
   let offInterrupt = () => {};
+  // D-257 の3：作る要求の返事を待つあいだは、2回目の Ctrl+C で待たずに終わる
+  let creating = false;
+  let giveUp = () => {};
   const listenInterrupt = () => {
     offInterrupt = ctx.deps.onInterrupt(() => {
+      if (creating && interrupted) {
+        giveUp();
+        return;
+      }
       interrupted = true;
       abort.abort();
+      if (creating) {
+        err.line(
+          "会話を作る要求の返事を待っています。作られたら、そのターンを止めます（もう一度 Ctrl+C で、待たずに終わります）",
+        );
+      }
     });
   };
   try {
@@ -596,14 +665,33 @@ async function talk(
     } else {
       // D-257 の3：作る要求を送ったあとの Ctrl+C は、その会話のターンを止める
       listenInterrupt();
-      let created: CreateConversationResponse;
+      const request = client.post<CreateConversationResponse>(opening.path, {
+        ...opening.body,
+        message: { text },
+      });
+      // 待たずに終わったあとに断られても、知らせない（もう終わっている）
+      request.catch(() => {});
+      const givenUp = new Promise<null>((resolve) => {
+        giveUp = () => resolve(null);
+      });
+      let created: CreateConversationResponse | null;
+      creating = true;
       try {
-        created = await client.post<CreateConversationResponse>(opening.path, {
-          ...opening.body,
-          message: { text },
-        });
+        created = await Promise.race([request, givenUp]);
       } catch (e) {
         throw opening.refused?.(e) ?? e;
+      } finally {
+        creating = false;
+      }
+      if (created === null) {
+        err.line("会話を作る要求の返事を待たずに終わりました。");
+        err.line(
+          "制御サーバーが要求を受け取っていれば、会話と最初の発言が作られ、そのターンは止まらずに動きます。",
+        );
+        err.line(
+          "  aicoop chat で会話の一覧（返事待ちの数）を確かめ、止めるときは aicoop tasks で見て aicoop cancel <タスクID>",
+        );
+        return EXIT.interrupted;
       }
       conversation = created.conversation;
       if (created.posted === undefined) {
@@ -625,7 +713,7 @@ async function talk(
             abort.signal,
           );
         } catch (e) {
-          if (!interrupted) throw lostStream(e, conversation.id);
+          if (!interrupted) throw lostStream(e, conversation.id, "返事の流れにつなげませんでした");
         }
       }
       // 名前は見出しと返事に使うだけ（読めなければ社員 ID のまま出す）
@@ -653,11 +741,21 @@ async function talk(
         ),
       );
     }
+    let snapshot: ListConversationMessagesResponse | null = null;
     if (opening.kind === "create" && events !== null && !interrupted) {
       // D-257 の2：つなぐ前に待つのをやめる状態になったターンは、その返事をここで出して待たない
-      const snapshot = await client.get<ListConversationMessagesResponse>(
-        `/conversations/${conversation.id}/messages?limit=500`,
-      );
+      try {
+        snapshot = await client.get<ListConversationMessagesResponse>(
+          `/conversations/${conversation.id}/messages?limit=500`,
+        );
+      } catch (e) {
+        // D-257 の4：発言はもう届いている。送り直さずに、あとから読む案内を出す
+        if (!interrupted) {
+          throw lostStream(e, conversation.id, "返事を待つための読み直しができませんでした");
+        }
+      }
+    }
+    if (snapshot !== null) {
       const early = new Set(
         snapshot.turns
           .filter((t) => ours.has(t.task_id) && SETTLED.has(t.status))
@@ -696,8 +794,9 @@ async function talk(
           if (pending.size === 0) break;
         }
       }
-    } catch (e) {
-      if (!interrupted) throw e;
+    } catch {
+      // D-257 の4：Ctrl+C でなく読めなくなった（制御サーバーが落ちて流れがいきなり切れたなど）ときは、
+      // 「つながりが切れた」として下で会話の ID を案内する。発言はもう届いているので、送り直さない
     }
     if (interrupted) {
       const stopped = await client.post<{ cancelled: string[] }>(
@@ -734,19 +833,17 @@ async function talk(
   }
 }
 
-/** D-257 の4：会話を作って発言したあとに、流れにつなげなかった */
-function lostStream(e: unknown, conversationId: string): CliError {
+/** D-257 の4：会話を作って発言したあとに、返事を待てなかった（流れにつなげない・読み直せない） */
+function lostStream(e: unknown, conversationId: string, what: string): CliError {
   const reason =
     e instanceof ApiRequestError && e.body !== null
       ? `（${cleanLine(e.body.message)}）`
       : e instanceof CliError
         ? `（${cleanLine(e.headline)}）`
         : "";
-  return new CliError(
-    EXIT.failure,
-    `発言しました（会話 ${conversationId}）が、返事の流れにつなげませんでした${reason}`,
-    [`aicoop chat ${conversationId} で、あとから返事を読めます`],
-  );
+  return new CliError(EXIT.failure, `発言しました（会話 ${conversationId}）が、${what}${reason}`, [
+    `aicoop chat ${conversationId} で、あとから返事を読めます`,
+  ]);
 }
 
 /**
