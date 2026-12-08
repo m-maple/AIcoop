@@ -1,6 +1,7 @@
 import { X509Certificate } from "node:crypto";
+import forge from "node-forge";
 import { describe, expect, it } from "vitest";
-import { createBoxCa } from "./ca.ts";
+import { createBoxCa, serialFromBytes } from "./ca.ts";
 
 describe("D-54：srt の箱ごとの使い捨ての CA", () => {
   const ca = createBoxCa(new Date("2026-11-29T00:00:00Z"));
@@ -41,5 +42,43 @@ describe("D-54：srt の箱ごとの使い捨ての CA", () => {
 
   it("CA の証明書に秘密鍵は入らない", () => {
     expect(ca.certPem).not.toContain("PRIVATE KEY");
+  });
+});
+
+describe("D-54：CA・証明書の通し番号（DER の整数の形）", () => {
+  /** その通し番号で自己署名の証明書を作り、Node.js（OpenSSL）で読む */
+  function parsedWithSerial(serialHex: string): X509Certificate {
+    const keys = forge.pki.rsa.generateKeyPair({ bits: 1024, e: 0x10001 });
+    const cert = forge.pki.createCertificate();
+    cert.publicKey = keys.publicKey;
+    cert.serialNumber = serialHex;
+    cert.validity.notBefore = new Date("2026-11-29T00:00:00Z");
+    cert.validity.notAfter = new Date("2026-11-30T00:00:00Z");
+    const name = [{ name: "commonName", value: "aicoop test" }];
+    cert.setSubject(name);
+    cert.setIssuer(name);
+    cert.sign(keys.privateKey, forge.md.sha256.create());
+    return new X509Certificate(forge.pki.certificateToPem(cert));
+  }
+
+  it("拒否：乱数の先頭が 0x00 でも、余分な 0 の詰め物のない正の整数にする（OpenSSL が ILLEGAL_PADDING で読めなくならない）", () => {
+    const hex = serialFromBytes(new Uint8Array(16));
+    const first = Number.parseInt(hex.slice(0, 2), 16);
+    expect(first).toBeGreaterThan(0);
+    expect(first).toBeLessThan(0x80);
+    expect(() => parsedWithSerial(hex)).not.toThrow();
+  });
+
+  it("乱数の先頭が 0x80 以上でも、負の値にならない（先頭のバイトは 0x80 未満）", () => {
+    const hex = serialFromBytes(new Uint8Array(16).fill(0xff));
+    expect(Number.parseInt(hex.slice(0, 2), 16)).toBeLessThan(0x80);
+    expect(() => parsedWithSerial(hex)).not.toThrow();
+  });
+
+  it("通し番号は16バイト（16進で32文字）で、先頭のバイトのほかは乱数のまま", () => {
+    const bytes = Uint8Array.from({ length: 16 }, (_, i) => i * 7);
+    const hex = serialFromBytes(bytes);
+    expect(hex).toHaveLength(32);
+    expect(hex.slice(2)).toBe(Buffer.from(bytes.subarray(1)).toString("hex"));
   });
 });
