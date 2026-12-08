@@ -120,11 +120,9 @@ describe("5.14 の4・D-260 の1：接続先を足す・変える・消す（aic
     );
     writeFileSync(join(home, "aicoop.yaml"), original);
     service().createChange({
-      type: "upsert",
+      op: "upsert",
       id: "ollama",
-      name: "手元の Ollama",
-      url: "http://127.0.0.1:11434",
-      context_tokens: 32768,
+      entry: { name: "手元の Ollama", url: "http://127.0.0.1:11434", context_tokens: 32768 },
     });
     expect(proposed).toHaveLength(1);
     expect(proposed[0]?.[0]).toMatchObject({ path: "aicoop.yaml" });
@@ -142,19 +140,21 @@ describe("5.14 の4・D-260 の1：接続先を足す・変える・消す（aic
       "\nmodel_endpoints: {}\n",
     );
     writeFileSync(join(home, "aicoop.yaml"), original);
-    service().createChange({ type: "upsert", id: "ollama", url: "http://127.0.0.1:11434" });
+    service().createChange({
+      op: "upsert",
+      id: "ollama",
+      entry: { url: "http://127.0.0.1:11434" },
+    });
     const parsed = parseYaml(proposedText()) as { model_endpoints: unknown };
     expect(parsed.model_endpoints).toEqual({ ollama: { url: "http://127.0.0.1:11434" } });
     expect(proposedText()).not.toContain("{}");
   });
 
-  it("あるものを変える：書いていない・null の項目は消す（鍵を外す）", () => {
+  it("あるものを変える：entry に書いていない項目は消す（鍵を外す）", () => {
     service().createChange({
-      type: "upsert",
+      op: "upsert",
       id: "strata",
-      name: "Strata（2階）",
-      url: "http://192.168.1.20:8080",
-      secret: null,
+      entry: { name: "Strata（2階）", url: "http://192.168.1.20:8080" },
     });
     const parsed = parseYaml(proposedText()) as { model_endpoints: Record<string, unknown> };
     expect(parsed.model_endpoints.strata).toEqual({
@@ -163,18 +163,23 @@ describe("5.14 の4・D-260 の1：接続先を足す・変える・消す（aic
     });
   });
 
+  const GOOD_URL = "http://127.0.0.1:8080";
   it.each([
-    ["url に利用者名・パスワード", { url: "http://user:pass@127.0.0.1:8080" }],
-    ["url に ?", { url: "http://127.0.0.1:8080/?key=x" }],
-    ["url が http・https でない", { url: "ftp://127.0.0.1/" }],
-    ["url がない", { url: undefined }],
-    ["知らないキー", { url: "http://127.0.0.1:8080", headers: { a: "b" } }],
-    ["id の形が不正", { id: "../aicoop", url: "http://127.0.0.1:8080" }],
-    ["secret の形が不正", { url: "http://127.0.0.1:8080", secret: "a b" }],
-    ["context_tokens が範囲の外", { url: "http://127.0.0.1:8080", context_tokens: 10 }],
-    ["name に改行", { url: "http://127.0.0.1:8080", name: "a\nb" }],
+    ["url に利用者名・パスワード", { entry: { url: "http://user:pass@127.0.0.1:8080" } }],
+    ["url に ?", { entry: { url: "http://127.0.0.1:8080/?key=x" } }],
+    ["url が http・https でない", { entry: { url: "ftp://127.0.0.1/" } }],
+    ["url がない", { entry: {} }],
+    ["entry がない", { entry: undefined }],
+    ["entry の知らないキー", { entry: { url: GOOD_URL, headers: { a: "b" } } }],
+    ["本文の知らないキー", { entry: { url: GOOD_URL }, url: GOOD_URL }],
+    ["op が違う", { op: "replace", entry: { url: GOOD_URL } }],
+    ["id の形が不正", { id: "../aicoop", entry: { url: GOOD_URL } }],
+    ["secret の形が不正", { entry: { url: GOOD_URL, secret: "a b" } }],
+    ["secret が null", { entry: { url: GOOD_URL, secret: null } }],
+    ["context_tokens が範囲の外", { entry: { url: GOOD_URL, context_tokens: 10 } }],
+    ["name に改行", { entry: { url: GOOD_URL, name: "a\nb" } }],
   ])("拒否：%s なら 400 で、変更を作らない", (_label, over) => {
-    const body = { type: "upsert", id: "strata", ...over };
+    const body = { op: "upsert", id: "strata", ...over };
     expect(() => service().createChange(body)).toThrow(ApprovalFailure);
     try {
       service().createChange(body);
@@ -187,7 +192,7 @@ describe("5.14 の4・D-260 の1：接続先を足す・変える・消す（aic
   it("拒否：役職の頭にしている接続先は消せない（422）。ない接続先は 404", () => {
     const used = (() => {
       try {
-        service().createChange({ type: "remove", id: "strata" });
+        service().createChange({ op: "remove", id: "strata" });
       } catch (error) {
         return error as ApprovalFailure;
       }
@@ -195,7 +200,7 @@ describe("5.14 の4・D-260 の1：接続先を足す・変える・消す（aic
     })();
     expect(used?.status).toBe(422);
     expect(used?.message).toContain("役職 local の頭");
-    expect(() => service().createChange({ type: "remove", id: "nothing" })).toThrow(
+    expect(() => service().createChange({ op: "remove", id: "nothing" })).toThrow(
       /登録されていません/,
     );
     expect(proposed).toEqual([]);
@@ -205,7 +210,7 @@ describe("5.14 の4・D-260 の1：接続先を足す・変える・消す（aic
     config = loadTestCompany(home, {
       aicoop: { model_endpoints: { spare: { url: "http://127.0.0.1:9999" } } },
     });
-    service().createChange({ type: "remove", id: "spare" });
+    service().createChange({ op: "remove", id: "spare" });
     const parsed = parseYaml(proposedText()) as { model_endpoints: unknown };
     expect(parsed.model_endpoints).toEqual({});
   });

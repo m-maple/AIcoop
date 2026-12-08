@@ -107,7 +107,7 @@ describe("5.14 の4・D-260・D-266：設定の画面の「モデルの接続先
     fireEvent.click(within(rowOf(s, "ollama")).getByRole("button", { name: "消す" }));
     await waitFor(() =>
       expect(api.calls.find((c) => c.path === "/model-endpoints/changes")?.body).toEqual({
-        type: "remove",
+        op: "remove",
         id: "ollama",
       }),
     );
@@ -155,17 +155,19 @@ describe("5.14 の4・D-260・D-266：設定の画面の「モデルの接続先
     fireEvent.click(form.getByRole("button", { name: "登録する変更を作る" }));
     await waitFor(() =>
       expect(api.calls.find((c) => c.path === "/model-endpoints/changes")?.body).toEqual({
-        type: "upsert",
+        op: "upsert",
         id: "lan",
-        name: "LAN の LLM",
-        url: "http://192.168.1.30:8000",
-        secret: "lan-llm",
-        context_tokens: 32768,
+        entry: {
+          name: "LAN の LLM",
+          url: "http://192.168.1.30:8000",
+          secret: "lan-llm",
+          context_tokens: 32768,
+        },
       }),
     );
   });
 
-  test("変えるフォームは今の値を入れて開き、空にした項目は null で送る（鍵を外す）", async () => {
+  test("変えるフォームは今の値を入れて開き、空にした項目は entry に書かない（鍵を外す）", async () => {
     const api = setup();
     const s = await section();
     fireEvent.click(within(rowOf(s, "Strata")).getByRole("button", { name: "変える" }));
@@ -179,12 +181,9 @@ describe("5.14 の4・D-260・D-266：設定の画面の「モデルの接続先
     fireEvent.click(form.getByRole("button", { name: "変える変更を作る" }));
     await waitFor(() =>
       expect(api.calls.find((c) => c.path === "/model-endpoints/changes")?.body).toEqual({
-        type: "upsert",
+        op: "upsert",
         id: "strata",
-        name: "Strata",
-        url: "http://192.168.1.20:8080",
-        secret: null,
-        context_tokens: null,
+        entry: { name: "Strata", url: "http://192.168.1.20:8080" },
       }),
     );
   });

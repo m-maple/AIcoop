@@ -94,9 +94,13 @@ function parseId(value: unknown): string {
   return value;
 }
 
-/** upsert の本文を、aicoop.yaml に書く項目にする（書いていない・null の項目は消す） */
-function upsertEntry(body: Record<string, unknown>): Record<string, YamlValue | typeof DELETE_KEY> {
-  onlyKeys(body, ["type", "id", "name", "url", "secret", "context_tokens"]);
+/**
+ * upsert の `entry` を、aicoop.yaml に書く項目にする。`entry` は接続先の項目のすべてで、
+ * 書いていない項目は消す（名前の空の文字は、書いていないのと同じ）
+ */
+function upsertEntry(body: unknown): Record<string, YamlValue | typeof DELETE_KEY> {
+  if (!isRecord(body)) throw invalidInput("entry は JSON のオブジェクトにしてください");
+  onlyKeys(body, ["name", "url", "secret", "context_tokens"]);
   const url = body.url;
   if (typeof url !== "string" || !isModelEndpointUrl(url)) {
     throw invalidInput(
@@ -104,7 +108,7 @@ function upsertEntry(body: Record<string, unknown>): Record<string, YamlValue | 
     );
   }
   let name: string | null = null;
-  if (body.name !== undefined && body.name !== null) {
+  if (body.name !== undefined) {
     if (typeof body.name !== "string") throw invalidInput("name は文字列にしてください");
     const trimmed = body.name.trim();
     // biome-ignore lint/suspicious/noControlCharactersInRegex: 改行・制御文字を拒否するため
@@ -117,14 +121,14 @@ function upsertEntry(body: Record<string, unknown>): Record<string, YamlValue | 
     name = trimmed === "" ? null : trimmed;
   }
   let secret: string | null = null;
-  if (body.secret !== undefined && body.secret !== null) {
+  if (body.secret !== undefined) {
     if (typeof body.secret !== "string" || !ID_PATTERN.test(body.secret)) {
       throw invalidInput("secret は資格の ID（英小文字・数字・ハイフン）にしてください");
     }
     secret = body.secret;
   }
   let contextTokens: number | null = null;
-  if (body.context_tokens !== undefined && body.context_tokens !== null) {
+  if (body.context_tokens !== undefined) {
     const n = body.context_tokens;
     if (
       typeof n !== "number" ||
@@ -243,8 +247,9 @@ export function createModelEndpointsService(deps: ModelEndpointsDeps): ModelEndp
       const id = parseId(body.id);
       const config = deps.config();
       const { content, base } = readText();
-      if (body.type === "upsert") {
-        const entry = upsertEntry(body);
+      if (body.op === "upsert") {
+        onlyKeys(body, ["op", "id", "entry"]);
+        const entry = upsertEntry(body.entry);
         const parsed = parseYaml(content) as unknown;
         const top = isRecord(parsed) ? parsed[TOP] : undefined;
         const hasEntries = isRecord(top) && Object.keys(top).length > 0;
@@ -254,8 +259,8 @@ export function createModelEndpointsService(deps: ModelEndpointsDeps): ModelEndp
         verifyEntry(text, id, entry);
         return propose(text, base);
       }
-      if (body.type === "remove") {
-        onlyKeys(body, ["type", "id"]);
+      if (body.op === "remove") {
+        onlyKeys(body, ["op", "id"]);
         endpointOf(config, id);
         const users = rolesUsingEndpoint(config, id);
         if (users.length > 0) {
@@ -274,7 +279,7 @@ export function createModelEndpointsService(deps: ModelEndpointsDeps): ModelEndp
         verifyEntry(text, id, undefined);
         return propose(text, base);
       }
-      throw invalidInput("type は upsert か remove です");
+      throw invalidInput("op は upsert か remove です");
     },
 
     async check(id) {

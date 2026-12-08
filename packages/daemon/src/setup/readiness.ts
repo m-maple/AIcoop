@@ -82,7 +82,7 @@ export interface ReadinessOptions {
   readonly acceptStaticToken?: boolean;
   /**
    * D-266 の3：役職が頭にしている、モデルの接続先が答えるかを確かめる（`GET <url>/v1/models` を1回ずつ）。
-   * `aicoop check` だけが渡す（承認アプリでは、設定の画面の「モデルの接続先」で確かめる）。lookup・ca はテスト用
+   * `aicoop check` と準備の画面（`GET /setup`。5.14 の4の7）が渡す。lookup・ca はテスト用
    */
   readonly modelEndpoints?: { readonly lookup?: HostLookup; readonly ca?: readonly string[] };
 }

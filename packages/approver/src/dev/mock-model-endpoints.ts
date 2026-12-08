@@ -84,7 +84,7 @@ export function createMockModelEndpoints(changes: Map<string, unknown>) {
     if (method === "POST" && path === "/model-endpoints/changes") {
       const b = (body ?? {}) as Record<string, unknown>;
       const id = String(b.id);
-      if (b.type === "remove") {
+      if (b.op === "remove") {
         return proposal(
           `--- a/aicoop.yaml\n+++ b/aicoop.yaml\n@@ -9,3 +9,1 @@\n model_endpoints:\n-  ${id}:\n-    url: "…"\n`,
           () => {
@@ -93,22 +93,22 @@ export function createMockModelEndpoints(changes: Map<string, unknown>) {
           },
         );
       }
-      if (b.type === "upsert") {
-        const lines = ["name", "url", "secret", "context_tokens"]
-          .filter((k) => b[k] !== null && b[k] !== undefined)
-          .map((k) => `+    ${k}: ${JSON.stringify(b[k])}`)
+      if (b.op === "upsert") {
+        const e = (b.entry ?? {}) as Record<string, unknown>;
+        const lines = Object.entries(e)
+          .map(([k, v]) => `+    ${k}: ${JSON.stringify(v)}`)
           .join("\n");
         return proposal(
           `--- a/aicoop.yaml\n+++ b/aicoop.yaml\n@@ -9,1 +9,3 @@\n model_endpoints:\n+  ${id}:\n${lines}\n`,
           () => {
             const view: ModelEndpointView = {
               id,
-              name: typeof b.name === "string" ? b.name : null,
-              url: String(b.url),
+              name: typeof e.name === "string" ? e.name : null,
+              url: String(e.url),
               format: "anthropic_messages",
-              secret: typeof b.secret === "string" ? b.secret : null,
-              context_tokens: typeof b.context_tokens === "number" ? b.context_tokens : null,
-              key: typeof b.secret === "string" ? "ok" : "none",
+              secret: typeof e.secret === "string" ? e.secret : null,
+              context_tokens: typeof e.context_tokens === "number" ? e.context_tokens : null,
+              key: typeof e.secret === "string" ? "ok" : "none",
               roles: endpoints.find((x) => x.id === id)?.roles ?? [],
             };
             const i = endpoints.findIndex((x) => x.id === id);
@@ -117,7 +117,7 @@ export function createMockModelEndpoints(changes: Map<string, unknown>) {
           },
         );
       }
-      return json(400, { error: "invalid_input", message: "type が違います" });
+      return json(400, { error: "invalid_input", message: "op が違います" });
     }
     return null;
   };

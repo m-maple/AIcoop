@@ -15,6 +15,7 @@ import {
   loadTestCompany,
   writeCompanyFiles,
 } from "../testing/company-config.ts";
+import { type FakeModelEndpoint, startFakeModelEndpoint } from "../testing/fake-model-endpoint.ts";
 import { type TempDir, tempDir } from "../testing/state-db.ts";
 import {
   checkHostReadiness,
@@ -571,5 +572,60 @@ describe("D-229 の3：ブラウザ（5.19）の用意", () => {
     expect(
       byId(await checkHostReadiness(host(), home, config), "browser:chromium"),
     ).toBeUndefined();
+  });
+});
+
+describe("D-266 の3・5.14 の4の7：役職が頭にしているモデルの接続先の確かめ", () => {
+  let fake: FakeModelEndpoint;
+  beforeEach(async () => {
+    fake = await startFakeModelEndpoint({ models: ["qwen3"] });
+  });
+  afterEach(async () => {
+    await fake.close();
+  });
+  const withEndpoint = () =>
+    loadTestCompany(home, {
+      aicoop: { model_endpoints: { strata: { name: "Strata", url: fake.origin() } } },
+      roles: {
+        ...DEFAULT_ROLES,
+        local: { name: "ローカル担当", allow: [], model: "qwen3", endpoint: "strata" },
+      },
+      members: {
+        ...DEFAULT_MEMBERS,
+        "dev-local": { name: "ローカルAI", group: "dev", role: "local" },
+      },
+    });
+
+  it("modelEndpoints を渡したときだけ確かめ、答えれば済み（設定の誤りではないので、そのほかの項目）", async () => {
+    const config = withEndpoint();
+    const without = await checkHostReadiness(host(), home, config);
+    expect(without.some((i) => i.id.startsWith("model_endpoint:"))).toBe(false);
+    expect(fake.seen).toEqual([]);
+    const items = await checkHostReadiness(host(), home, config, { modelEndpoints: {} });
+    expect(byId(items, "model_endpoint:strata")).toEqual({
+      id: "model_endpoint:strata",
+      ok: true,
+      message: "モデルの接続先「Strata」が答えました（モデル 1 個）",
+    });
+    expect(fake.seen.map((r) => `${r.method} ${r.url}`)).toEqual(["GET /v1/models"]);
+  });
+
+  it("拒否側：インターネットのアドレスに引ける接続先には送らず、済んでいないとして出す", async () => {
+    const config = loadTestCompany(home, {
+      aicoop: { model_endpoints: { strata: { url: `http://strata.lan:${fake.port}` } } },
+      roles: {
+        ...DEFAULT_ROLES,
+        local: { name: "ローカル担当", allow: [], model: "qwen3", endpoint: "strata" },
+      },
+      members: {
+        ...DEFAULT_MEMBERS,
+        "dev-local": { name: "ローカルAI", group: "dev", role: "local" },
+      },
+    });
+    const items = await checkHostReadiness(host(), home, config, {
+      modelEndpoints: { lookup: async () => ["203.0.113.7"] },
+    });
+    expect(byId(items, "model_endpoint:strata")?.ok).toBe(false);
+    expect(fake.seen).toEqual([]);
   });
 });

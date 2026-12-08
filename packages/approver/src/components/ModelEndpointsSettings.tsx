@@ -181,7 +181,7 @@ export function ModelEndpointsSettings() {
                 locked={locked}
                 onCheck={() => void check(e.id)}
                 onEdit={() => setPanel({ kind: "form", endpoint: e })}
-                onRemove={() => void change({ type: "remove", id: e.id }, "消す")}
+                onRemove={() => void change({ op: "remove", id: e.id }, "消す")}
               />
             </li>
           ))}
@@ -343,12 +343,15 @@ function EndpointForm({
     setProblems(p);
     if (p.length > 0) return;
     onSubmit({
-      type: "upsert",
+      op: "upsert",
       id: e?.id ?? id,
-      name: name.trim() === "" ? null : name.trim(),
-      url: url.trim(),
-      secret: secret === "" ? null : secret,
-      context_tokens: tokens,
+      // 項目のすべてを送る（空の項目は書かない＝消す）
+      entry: {
+        ...(name.trim() !== "" ? { name: name.trim() } : {}),
+        url: url.trim(),
+        ...(secret !== "" ? { secret } : {}),
+        ...(tokens !== null ? { context_tokens: tokens } : {}),
+      },
     });
   };
 

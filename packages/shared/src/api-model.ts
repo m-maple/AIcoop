@@ -51,20 +51,22 @@ export interface ListModelEndpointsResponse {
   readonly key_secrets: readonly string[];
 }
 
+/** 接続先の項目（`aicoop.yaml` の `model_endpoints.<ID>`。`format` は `anthropic_messages` だけなので書かない） */
+export interface ModelEndpointEntryInput {
+  readonly name?: string;
+  readonly url: string;
+  /** 鍵の資格（`static_token`）の ID */
+  readonly secret?: string;
+  readonly context_tokens?: number;
+}
+
 /**
- * `POST /model-endpoints/changes`：足す・変えるなら `upsert`（書いていない・null の項目は消す）、消すなら `remove`。
- * 応答は `POST /config/changes` と同じ（`CreateConfigChangeResponse`）
+ * `POST /model-endpoints/changes`：足す・変えるなら `upsert`（`entry` が項目のすべて。書いていない項目は消す）、
+ * 消すなら `remove`。応答は `POST /config/changes` と同じ（`CreateConfigChangeResponse`）
  */
 export type ModelEndpointChangeRequest =
-  | {
-      readonly type: "upsert";
-      readonly id: string;
-      readonly name?: string | null;
-      readonly url: string;
-      readonly secret?: string | null;
-      readonly context_tokens?: number | null;
-    }
-  | { readonly type: "remove"; readonly id: string };
+  | { readonly op: "upsert"; readonly id: string; readonly entry: ModelEndpointEntryInput }
+  | { readonly op: "remove"; readonly id: string };
 
 /** 接続先が答えるかの確かめの結果（D-266 の2） */
 export type ModelEndpointCheckView =

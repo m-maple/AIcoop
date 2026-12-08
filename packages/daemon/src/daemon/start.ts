@@ -1018,6 +1018,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         settings,
         config: cfg,
         loginTerminal: options.loginTerminal ?? NO_LOGIN_TERMINAL,
+        // 5.14 の4の7・D-266 の3：役職が頭にしている接続先が答えるかも出す
+        modelEndpoints: { ...(options.lookup !== undefined && { lookup: options.lookup }) },
         images: createImageBuilds({
           home,
           platform: host.platform,

@@ -82,13 +82,13 @@ const ROUTES: Array<["GET" | "POST", string]> = [
 
 describe("9.2・D-266 の4：モデルの接続先の道は PC のブラウザのセッションだけ", () => {
   it.each(ROUTES)("拒否：CLI の Bearer で %s %s は 401（何もしない）", async (method, path) => {
-    const res = await call("bearer", method, path, { type: "remove", id: "strata" });
+    const res = await call("bearer", method, path, { op: "remove", id: "strata" });
     expect(res.status).toBe(401);
     expect(res.calls).toEqual([]);
   });
 
   it.each(ROUTES)("拒否：中継（スマホ）から %s %s は 404（何もしない）", async (method, path) => {
-    const res = await call("phone", method, path, { type: "remove", id: "strata" });
+    const res = await call("phone", method, path, { op: "remove", id: "strata" });
     expect(res.status).toBe(404);
     expect(res.calls).toEqual([]);
   });
