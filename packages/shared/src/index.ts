@@ -158,6 +158,7 @@ export {
   type CeoToolsAndRulesInput,
   type ChatPromptInput,
   type ClaudeMdParts,
+  type ContactsPromptInfo,
   EXTERNAL_TEXT_BEGIN,
   EXTERNAL_TEXT_END,
   fenceExternalText,

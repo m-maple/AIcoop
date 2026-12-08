@@ -95,6 +95,7 @@ import { type LoginTerminal, NO_LOGIN_TERMINAL } from "../setup/login-terminal.t
 import type { ReadinessHost } from "../setup/readiness.ts";
 import { createSetup } from "../setup/service.ts";
 import { settleOpenTickets, settleTicketForTask } from "../tickets/finish.ts";
+import { createTicketLimitsService } from "../tickets/limits-service.ts";
 import { systemTimers, type TimerHandle, type Timers } from "../timers.ts";
 import {
   createGithubWebhookHandler,
@@ -1114,6 +1115,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
           logger,
           ...(options.lookup !== undefined && { lookup: options.lookup }),
         }),
+        // 5.14 の4の9・D-280：依頼の上限（aicoop.yaml の tickets）
+        ticketLimits: createTicketLimitsService({ home, config: cfg, settings }),
         // 5.2.3・D-268：サービス（HTTP の API。足す・変える・消す）
         services: createServicesService({
           config: cfg,

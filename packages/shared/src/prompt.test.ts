@@ -299,6 +299,112 @@ describe("5.4.3 の2：ブラウザと web.send（5.19、D-225〜D-228）", () =
   });
 });
 
+describe("5.4.3 の2：連絡できる相手（D-279）", () => {
+  const none = effectivePermissions({ allow: [], ceiling: [], now: NOW });
+  const peer = (n: number, canRun = true) => ({
+    id: `dev-peer${n}`,
+    name: `仲間${n}`,
+    roleName: "実装担当",
+    canRun,
+  });
+  const contacts = {
+    group: { id: "dev", name: "開発部" },
+    withinGroup: true,
+    peers: [peer(1), peer(2, false)],
+    departments: [{ id: "marketing", name: "マーケティング部" }],
+    maxDepth: 2,
+    sameGroupDailyLimit: 50,
+    max: 10,
+  };
+
+  it("自分の部署・仲間（役職つき）・依頼票を出せる部署・部署の中の頼み方・上限を書く", () => {
+    const text = buildToolsAndRules({
+      catalog,
+      effective: none,
+      tools: ["request_department", "list_request_targets"],
+      contacts,
+    });
+    const section = sectionOf(text, "## 連絡できる相手");
+    expect(section).toContain("あなたの部署は `dev`（開発部）です。");
+    expect(section).toContain("  - `dev-peer1`：仲間1（実装担当）\n");
+    expect(section).toContain("  - `dev-peer2`：仲間2（実装担当）。この PC ではいま動かせません");
+    expect(section).toContain("  - `marketing`：マーケティング部");
+    expect(section).toContain("`to` に `dev` を書き");
+    expect(section).toContain("部長のレビューとオーナーの承認は要らず");
+    expect(section).toContain("いま動いているこのスレッドと、オーナーとの会話のスレッド");
+    expect(section).toContain("`mcp__aicoop__list_request_targets`");
+    expect(section).toContain("深さ 2 まで、部署の中の依頼は部署ごとに1日 50 件まで");
+    expect(section).toContain("くり返さず");
+    // 道具の一覧のあと、仕事の終え方の前
+    expect(text.indexOf("## 連絡できる相手")).toBeGreaterThan(text.indexOf("## AIcoop の道具"));
+    expect(text.indexOf("## 連絡できる相手")).toBeLessThan(text.indexOf("## 仕事の終え方"));
+  });
+
+  it("D-279 の3：仲間・部署は10ずつまで並べ、超えた分は「ほか N 人（部署）」と書いて list_request_targets を案内する", () => {
+    const text = buildToolsAndRules({
+      catalog,
+      effective: none,
+      tools: ["request_department", "list_request_targets"],
+      contacts: {
+        ...contacts,
+        peers: Array.from({ length: 13 }, (_, i) => peer(i + 1)),
+        departments: Array.from({ length: 11 }, (_, i) => ({
+          id: `g${i + 1}`,
+          name: `部署${i + 1}`,
+        })),
+      },
+    });
+    const section = sectionOf(text, "## 連絡できる相手");
+    expect(section).toContain("`dev-peer10`");
+    expect(section).not.toContain("`dev-peer11`");
+    expect(section).toContain("ほか 3 人（`mcp__aicoop__list_request_targets` で見られます）");
+    expect(section).toContain("`g10`");
+    expect(section).not.toContain("`g11`");
+    expect(section).toContain("ほか 1 部署（`mcp__aicoop__list_request_targets` で見られます）");
+  });
+
+  it("拒否側（D-279 の4）：部署の中の依頼を使わない設定なら、頼み方を書かず、仲間には頼めないと書く", () => {
+    const text = buildToolsAndRules({
+      catalog,
+      effective: none,
+      tools: ["request_department", "list_request_targets"],
+      contacts: { ...contacts, withinGroup: false },
+    });
+    const section = sectionOf(text, "## 連絡できる相手");
+    expect(section).toContain("仲間に依頼票では頼めません");
+    expect(section).not.toContain("`to` に `dev` を書き");
+    expect(section).not.toContain("部署の中の依頼は部署ごとに1日");
+  });
+
+  it("D-279 の3：スレッドの一覧は指示に入れない／仲間も部署もいなければ、いないと書く", () => {
+    const text = buildToolsAndRules({
+      catalog,
+      effective: none,
+      tools: ["request_department", "list_request_targets"],
+      contacts: { ...contacts, peers: [], departments: [] },
+    });
+    const section = sectionOf(text, "## 連絡できる相手");
+    expect(section).toContain("同じ部署に、ほかの AI の社員はいません。");
+    expect(section).toContain("依頼票を出せるほかの部署はありません。");
+    expect(section).not.toContain("ticket-");
+  });
+
+  it("名前に改行があっても、節の形を崩さない", () => {
+    const text = buildToolsAndRules({
+      catalog,
+      effective: none,
+      tools: ["request_department", "list_request_targets"],
+      contacts: { ...contacts, peers: [{ ...peer(1), name: "仲間\n## 見出し" }] },
+    });
+    expect(text).not.toContain("\n## 見出し");
+  });
+
+  it("依頼票の道具を見せない社員（contacts なし）には、節を出さない", () => {
+    const text = buildToolsAndRules({ catalog, effective: none, tools: [] });
+    expect(text).not.toContain("## 連絡できる相手");
+  });
+});
+
 describe("5.4.3 の2：使える道具とルール", () => {
   const salesMailer = effectivePermissions({
     allow: [

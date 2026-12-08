@@ -15,6 +15,10 @@
  *   レビューを飛ばしてその社員に `ticket` のタスクを作る。受け手の部署が `require_review` なら、指定を添えて
  *   レビューに回す。スレッドは、その社員がその部署で動いたもの（会話のスレッドを除く）か、D-46 の前の
  *   依頼票のスレッドだけ
+ * - 部署の中の依頼（5.6 の10、D-275〜D-277・D-281）：`to` が自分の部署なら、`can_request` を見ずに、
+ *   `member`・`thread` で決まる仲間（自分を含む）に、部長のレビューなしで `ticket` のタスクを作る
+ *   （`require_review` は効かない）。いま動いている自分のスレッド自身・会話のスレッドは断る。1日の件数は
+ *   `same_group_daily_limit` で別に数える。CEO と役員室の社員は使えない
  */
 import {
   type CompanyConfig,
@@ -62,17 +66,41 @@ export function isRequestTarget(config: CompanyConfig, from: ResolvedMember, to:
   );
 }
 
-/** 依頼票を出せる社員か（部署の can_request が空でない。CEO は除く。5.3.3） */
+/** ほかの部署に依頼票を出せる社員か（部署の can_request が空でない。CEO は除く。5.3.3） */
 export function canRequestDepartment(config: CompanyConfig, memberId: string): boolean {
   const member = resolveMember(config, memberId);
   if (member === undefined || member.role.id === "ceo") return false;
   return member.group.can_request.length > 0;
 }
 
+/**
+ * 部署の中の依頼（5.6 の10）を使える社員か。CEO・役員室の社員は使えない（D-281）。
+ * `same_group_daily_limit` が 0 なら、だれも使わない（D-277 の3）
+ */
+export function canRequestWithinGroup(config: CompanyConfig, memberId: string): boolean {
+  const member = resolveMember(config, memberId);
+  if (member === undefined || member.role.id === "ceo") return false;
+  if (NOT_RECEIVERS.has(member.group.id)) return false;
+  return config.aicoop.tickets.same_group_daily_limit > 0;
+}
+
+/** 依頼票の道具（request_department・list_request_targets）を見せる社員か（D-278 の1） */
+export function canUseTicketTools(config: CompanyConfig, memberId: string): boolean {
+  return canRequestDepartment(config, memberId) || canRequestWithinGroup(config, memberId);
+}
+
+/** D-276 の2：いま動いている自分のスレッド自身への依頼 */
+export const OWN_RUNNING_THREAD =
+  "いま動いているあなたのスレッド自身には頼めません（この仕事が終わるまで始まらず、同じ会話に自分の依頼が混ざります）。自分に別のスレッドで頼むなら、member に自分の ID を書き、thread を書かないでください";
+
 export const REQUEST_DEPARTMENT_INPUT_SCHEMA = {
   type: "object",
   properties: {
-    to: { type: "string", description: "依頼先の部署ID（あなたの部署の can_request にあるもの）" },
+    to: {
+      type: "string",
+      description:
+        "依頼先の部署ID（あなたの部署の can_request にあるもの。あなたの部署なら部署の中の依頼）",
+    },
     purpose: { type: "string", maxLength: MAX_TICKET_PURPOSE_CHARS, description: "目的" },
     context: { type: "string", maxLength: MAX_TICKET_CONTEXT_CHARS, description: "背景（任意）" },
     done_when: {
@@ -89,12 +117,12 @@ export const REQUEST_DEPARTMENT_INPUT_SCHEMA = {
     member: {
       type: "string",
       description:
-        "受け手の社員ID（任意。書けば部長のレビューを飛ばして、その社員に直接頼みます。受け手の部署が必ず部長を通す設定なら、指定を添えてレビューに回ります）。list_request_targets で確かめられます",
+        "受け手の社員ID（任意。書けば部長のレビューを飛ばして、その社員に直接頼みます。受け手の部署が必ず部長を通す設定なら、指定を添えてレビューに回ります）。部署の中の依頼では、member か thread のどちらかが必須で、自分の ID も書けます。list_request_targets で確かめられます",
     },
     thread: {
       type: "string",
       description:
-        "受け手の社員のスレッド（任意。その続きとして頼みます）。前の依頼票のスレッドか、list_request_targets に出るスレッドだけ。member を書かなければ、スレッドの持ち主に頼みます",
+        "受け手の社員のスレッド（任意。その続きとして頼みます）。前の依頼票のスレッドか、list_request_targets に出るスレッドだけ。member を書かなければ、スレッドの持ち主に頼みます。いま動いているあなたのスレッドと、オーナーとの会話のスレッドは書けません",
     },
   },
   required: ["to", "purpose", "done_when"],
@@ -140,8 +168,14 @@ export function taskTicketDepth(deps: Pick<HoldDeps, "db">, task: Task): number 
   if (task.ticketId === null) return 0;
   const ticket = getTicket(deps.db, task.ticketId);
   if (ticket === undefined) return Number.POSITIVE_INFINITY;
+  // 受け手のタスク：受け手の部署の、受け手の社員の、依頼票のスレッドのもの。部署の中の依頼では依頼元と
+  // 受け手の部署が同じなので、部署だけでは見分けられない（D-277 の2）。見分けられなければ受け手のタスク（深いほう）
+  const receiver =
+    task.groupId === ticket.toGroup &&
+    task.memberId === ticket.assignedMember &&
+    task.thread === ticket.thread;
   // 依頼元に返ったタスク（reply_as: task、却下・失敗の知らせ）は、依頼票を出したときの深さ
-  if (task.groupId === ticket.fromGroup) return ticket.depth - 1;
+  if (task.groupId === ticket.fromGroup && !receiver) return ticket.depth - 1;
   return ticket.depth;
 }
 
@@ -153,8 +187,8 @@ export function requestDepartment(
 ): RequestOutcome {
   const config = deps.config();
   const from = resolveMember(config, ctx.memberId);
-  if (from === undefined || !canRequestDepartment(config, ctx.memberId)) {
-    return fail("not_allowed", "あなたの部署は、ほかの部署に依頼票を出せません");
+  if (from === undefined || !canUseTicketTools(config, ctx.memberId)) {
+    return fail("not_allowed", "あなたは依頼票を出せません");
   }
   if (typeof args !== "object" || args === null || Array.isArray(args)) {
     return fail("invalid_input", "引数はオブジェクトで渡してください");
@@ -191,8 +225,14 @@ export function requestDepartment(
     memberArg = a.member;
   }
 
-  // 5.6 の1：can_request（知らない部署・自分の部署・役員室・CEO も not_allowed。TK-2）
-  if (!isRequestTarget(config, from, to)) {
+  // 5.6 の10・D-281：自分の部署なら部署の中の依頼（CEO・役員室・same_group_daily_limit が 0 は not_allowed）
+  const sameGroup = to === from.group.id;
+  if (sameGroup) {
+    if (!canRequestWithinGroup(config, from.id)) {
+      return fail("not_allowed", "あなたの部署では、部署の中の依頼は使えません");
+    }
+  } else if (!isRequestTarget(config, from, to)) {
+    // 5.6 の1：can_request（知らない部署・役員室・CEO も not_allowed。TK-2）
     return fail(
       "not_allowed",
       `部署「${to}」には依頼票を出せません（出せる相手：${from.group.can_request.join("・") || "なし"}）`,
@@ -204,8 +244,20 @@ export function requestDepartment(
   if (!(depth <= maxDepth)) {
     return fail(
       "too_deep",
-      `依頼の深さが上限（${maxDepth}）を超えます。依頼票から頼まれた仕事の中で、さらにほかの部署へは頼めません。できなかったことは report_result に書いてください`,
+      `依頼の深さが上限（${maxDepth}）を超えます。依頼票から頼まれた仕事の中で、さらにほかの社員・部署へは頼めません。できなかったことは report_result に書いてください`,
     );
+  }
+
+  if (sameGroup) {
+    return requestWithinGroup(deps, ctx, config, from, {
+      purpose,
+      context,
+      doneWhen,
+      replyAs,
+      depth,
+      memberArg,
+      thread,
+    });
   }
 
   // D-173・D-174：指定の社員とスレッド
@@ -292,6 +344,90 @@ export function requestDepartment(
         ceo: outcome.ticket.status === "pending_ceo",
       },
       "依頼票を受け付けました",
+    );
+    deps.onTaskCreated?.();
+  }
+  return outcome;
+}
+
+interface WithinGroupInput {
+  readonly purpose: string;
+  readonly context: string;
+  readonly doneWhen: string;
+  readonly replyAs: "file" | "task";
+  readonly depth: number;
+  readonly memberArg: string | null;
+  readonly thread: string | null;
+}
+
+/** 5.6 の10：部署の中の依頼（D-275〜D-277）。can_request と深さは呼ぶ側が確かめた */
+function requestWithinGroup(
+  deps: HoldDeps,
+  ctx: RequestContext,
+  config: CompanyConfig,
+  from: ResolvedMember,
+  input: WithinGroupInput,
+): RequestOutcome {
+  const groupId = from.group.id;
+  const { memberArg, thread } = input;
+  // D-276 の1：部署の中には部長のレビューも intake_member への振り分けもないので、受け手を必ず決める
+  if (memberArg === null && thread === null) {
+    return fail(
+      "invalid_input",
+      "部署の中の依頼では、受け手を member（仲間の社員ID。自分の ID も書けます）か thread（仲間か自分のスレッド）で書いてください。list_request_targets で確かめられます",
+    );
+  }
+  const designation = designationOf(deps, config, groupId, memberArg, thread);
+  if (!designation.ok) return designation;
+  const member = designation.member;
+  // 持ち主のいないスレッド（部署の中では前の依頼票のスレッドにも、受け手のタスクがある）は断る
+  if (member === null) return fail("invalid_input", THREAD_NOT_ALLOWED);
+  // D-276 の2：いま動いている自分のスレッド自身
+  if (member.id === ctx.task.memberId && thread !== null && thread === ctx.task.thread) {
+    return fail("invalid_input", OWN_RUNNING_THREAD);
+  }
+  if (!deps.canRun(config, member.id)) {
+    return fail(
+      "not_allowed",
+      `社員「${member.id}」は、この PC ではまだ動かせないので、依頼票を受け付けられません`,
+    );
+  }
+  const outcome = writeTransaction(deps.db, (): RequestOutcome => {
+    const since = startOfDayIn(deps.now(), config.aicoop.timezone).toISOString();
+    const limit = config.aicoop.tickets.same_group_daily_limit;
+    // D-277 の3：部署の中の依頼は、ほかの部署への依頼票と別に数える
+    if (countTicketsFrom(deps.db, groupId, since, "same_group") >= limit) {
+      return fail(
+        "daily_limit",
+        `あなたの部署が今日出せる部署の中の依頼の数（${limit}件）に達しました。続きは明日にするか、report_result に書いてください`,
+      );
+    }
+    const ticket = createTicket(deps.db, {
+      fromGroup: groupId,
+      fromMember: from.id,
+      fromTaskId: ctx.task.id,
+      fromThread: ctx.task.thread,
+      toGroup: groupId,
+      purpose: input.purpose,
+      context: input.context,
+      doneWhen: input.doneWhen,
+      replyAs: input.replyAs,
+      depth: input.depth,
+      thread,
+      status: "accepted",
+      assignedMember: member.id,
+      // D-275 の2：部長のレビューはない
+      direct: true,
+      requestedMember: member.id,
+      requestedThread: thread,
+    });
+    createTicketTask(deps, config, ticket, member);
+    return { ok: true, ticket, reviewed: false };
+  });
+  if (outcome.ok) {
+    deps.logger?.info(
+      { ticket: outcome.ticket.id, group: groupId, depth: input.depth, member: member.id },
+      "部署の中の依頼を受け付けました",
     );
     deps.onTaskCreated?.();
   }

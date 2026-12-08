@@ -578,11 +578,14 @@ describe.skipIf(!ENABLED)(
         expect(box.status("mcp-initialized")).toBe("202");
         expect(box.status("mcp-list")).toBe("200");
         const list = box.json("mcp-list.body") as { result: { tools: { name: string }[] } };
-        // P2 で list_my_holds・request_access が足された（review_decision は部長だけ）
+        // P2 で list_my_holds・request_access が足された（review_decision は部長だけ）。
+        // D-278 で、部長と CEO でない社員には依頼票の道具も
         expect(list.result.tools.map((t) => t.name)).toEqual([
           "report_result",
           "list_my_holds",
           "request_access",
+          "request_department",
+          "list_request_targets",
         ]);
         expect(box.status("mcp-report")).toBe("200");
         const report = box.json("mcp-report.body") as {
@@ -803,10 +806,13 @@ describe.skipIf(!ENABLED)(
       const tools = Array.isArray(init?.tools) ? (init.tools as string[]) : [];
       const mcpTools = tools.filter((t) => t.startsWith("mcp__"));
       // P2 で、部長でない役職に list_my_holds・request_access が足された（review_decision は部長だけ）
+      // D-278：部長と CEO でない社員には依頼票の道具も
       expect([...mcpTools].sort()).toEqual([
         "mcp__aicoop__list_my_holds",
+        "mcp__aicoop__list_request_targets",
         "mcp__aicoop__report_result",
         "mcp__aicoop__request_access",
+        "mcp__aicoop__request_department",
       ]);
       // D-241・D-244・V-8：claude_tools を書かない役職（既定で全部オン）では、Web 検索（WebSearch）も道具の一覧に出る
       expect(tools).toContain("WebSearch");
@@ -851,8 +857,10 @@ describe.skipIf(!ENABLED)(
       // MCP の道具（道具ゲート）は、道具を絞っても変わらない
       expect(tools.filter((t) => t.startsWith("mcp__")).sort()).toEqual([
         "mcp__aicoop__list_my_holds",
+        "mcp__aicoop__list_request_targets",
         "mcp__aicoop__report_result",
         "mcp__aicoop__request_access",
+        "mcp__aicoop__request_department",
       ]);
       console.log(`[V-8] 本物の Claude Code の道具（道具を絞った役職）：${tools.join(", ")}`);
       expect(realClaudeLimited.task.status).toBe("failed");

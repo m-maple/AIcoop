@@ -23,6 +23,8 @@ export * from "./api-model.ts";
 export * from "./api-org.ts";
 // 設定の画面の「サービス（HTTP の API）」（5.2.3、D-268〜D-274）
 export * from "./api-services.ts";
+// 設定の画面の「依頼の上限」（5.6、D-280）。設定のスキーマも同じ範囲を使う
+export * from "./api-tickets.ts";
 // 部署の背景（5.18、D-196・D-197）。承認アプリも同じ一覧と既定の決まりを使う
 export * from "./backgrounds.ts";
 // Claude Code の組み込みの道具の付け外し（6.4 の claude_tools、D-241〜D-244）。承認アプリの役職のフォームも使う

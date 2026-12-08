@@ -93,13 +93,17 @@ export function threadTitle(purpose: string): string {
     : line;
 }
 
-/** その社員がその部署で、ある時刻のあとに動いたスレッド（会話のスレッドを除く。新しい順） */
+/**
+ * その社員がその部署で、ある時刻のあとに動いたスレッド（会話のスレッドを除く。新しい順）。
+ * `excludeThread` は並べない（依頼元のいま動いているスレッド。D-278 の2）
+ */
 export function recentThreads(
   db: StateDb,
   memberId: string,
   groupId: string,
   sinceIso: string,
   limit = RECENT_THREADS_PER_MEMBER,
+  excludeThread?: string,
 ): RecentThread[] {
   const last = max(sql<string>`coalesce(${tasks.endedAt}, ${tasks.startedAt}, ${tasks.createdAt})`);
   const rows = db.orm
@@ -118,6 +122,7 @@ export function recentThreads(
   for (const row of rows) {
     if (result.length >= limit) break;
     if (Number(row.chats) === 1 || isChatThreadName(row.thread) || row.last === null) continue;
+    if (row.thread === excludeThread) continue;
     if (hasChatTask(db, memberId, row.thread)) continue;
     const firstTask = db.orm
       .select({ purpose: tasks.purpose })
