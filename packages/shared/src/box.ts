@@ -87,6 +87,13 @@ export interface NetworkPolicy {
    * 書かなければ空（内向きのアドレスへはどこへも届かない。5.1.4）
    */
   readonly localDestinations?: readonly LocalDestination[];
+  /**
+   * D-271 の3：設定に登録したすべての `network: local` のサービスの宛先（host:port。社員によらない）。
+   * `localDestinations` にないものでも、名前解決のあとのアドレスがインターネットのものなら届かない
+   * （`isBlockedAddressFor` の `localOnly`）。渡していない宛先が DNS の書き換えでインターネットへ出ないように。
+   * 書かなければ空
+   */
+  readonly localOnlyDestinations?: readonly LocalDestination[];
 }
 
 /** 箱から外へ出ようとしている HTTP/HTTPS のリクエスト */

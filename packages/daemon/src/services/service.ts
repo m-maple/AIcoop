@@ -5,6 +5,8 @@
  *   フォームで変えられるか（D-268 の3）、ひな形（D-273）
  * - `createChange`：足す・変える・消すを、`services/<ID>.yaml` の設定の変更（`config_change`。署名を待つ）にする。
  *   ファイルは丸ごと書き直す。オーナーだけの道（CEO の提案ではできない。D-268 の1）
+ * - 消すのは、役職の許可・部署の上限が使っておらず、そのサービスの操作の保留（決まっていない・再送を待つ）と
+ *   一時権限（申請中・期限の来ていない active）がないときだけ（D-268 の4）
  */
 import {
   type CompanyConfig,
@@ -24,11 +26,16 @@ import {
 } from "@aicoop/shared/api";
 import type { Logger } from "pino";
 import { ApprovalFailure, invalidInput } from "../approvals/errors.ts";
+import { GRANT_PENDING_STATUSES, listGrants } from "../db/grants.ts";
+import { HOLD_PENDING_STATUSES, listHolds } from "../db/holds.ts";
+import type { StateDb } from "../db/open.ts";
 import { listSecrets, type SecretListEntry } from "../secrets/store.ts";
 import type { Settings } from "../settings/service.ts";
 
 export interface ServicesDeps {
   readonly config: () => CompanyConfig;
+  /** 消すときに、そのサービスの操作の保留・一時権限を見る（D-268 の4） */
+  readonly db: StateDb;
   readonly secretsPath: string;
   readonly settings: Pick<Settings, "proposeConfigChange">;
   readonly logger: Logger;
@@ -77,6 +84,37 @@ export function usersOfService(config: CompanyConfig, id: string): ServiceView["
       .map(([groupId, g]) => ({ id: groupId, name: g.name }))
       .sort(byId),
   };
+}
+
+/** そのサービスを消すと宙に浮く数の上限（それより多くは出さない） */
+const MAX_LISTED_IN_FLIGHT = 5;
+
+/**
+ * D-268 の4：そのサービスの操作の、決まっていない・再送を待つ保留（pending_manager・pending_owner・approved）と、
+ * 申請中の一時権限・期限の来ていない active の一時権限。消す前に片付けてもらう（ID の順の文）
+ */
+export function inFlightOfService(db: StateDb, id: string, now: Date): string[] {
+  const holds = listHolds(db, {
+    service: id,
+    statuses: [...HOLD_PENDING_STATUSES, "approved"],
+    limit: 1000,
+  }).map((h) => `保留 ${h.id}（社員 ${h.memberId}・${h.operation}）`);
+  const grants = listGrants(db, {
+    service: id,
+    statuses: [...GRANT_PENDING_STATUSES, "active"],
+    limit: 1000,
+  })
+    .filter((g) => {
+      if (g.status !== "active") return true;
+      const expires = g.expiresAt === null ? Number.NaN : Date.parse(g.expiresAt);
+      // 読めない期限は、まだ効いているものとみなす（拒否側）
+      return Number.isNaN(expires) || now.getTime() < expires;
+    })
+    .map(
+      (g) =>
+        `一時権限 ${g.id}（社員 ${g.memberId}・${g.operation}・${g.status === "active" ? `${g.expiresAt ?? "?"} まで有効` : "申請中"}）`,
+    );
+  return [...holds, ...grants].sort();
 }
 
 /** 鍵の状態（5.2.8。資格の ID はサービスの ID）。中身は読まない（種類だけ） */
@@ -246,6 +284,20 @@ export function createServicesService(deps: ServicesDeps): ServicesService {
             422,
             "config_invalid",
             `${names.join("・")}が、このサービスの操作を使っているので消せません。先に組織の画面で、許可・上限から外してください`,
+          );
+        }
+        // D-268 の4：そのサービスの操作の保留・一時権限が残っているあいだも消さない
+        const inFlight = inFlightOfService(deps.db, id, deps.db.now());
+        if (inFlight.length > 0) {
+          const shown = inFlight.slice(0, MAX_LISTED_IN_FLIGHT).join("・");
+          const more =
+            inFlight.length > MAX_LISTED_IN_FLIGHT
+              ? ` ほか ${inFlight.length - MAX_LISTED_IN_FLIGHT} 件`
+              : "";
+          throw new ApprovalFailure(
+            422,
+            "config_invalid",
+            `${shown}${more}が、このサービスの操作を使っているので消せません。保留と一時権限の申請は承認アプリで却下し、有効な一時権限は期限が来てから消してください`,
           );
         }
         deps.logger.info({ service: id, op: "remove" }, "サービスの変更を作ります");

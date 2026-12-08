@@ -20,6 +20,7 @@ import type { DenyReason } from "./decision-response.ts";
 import { AICOOP_DECISION_HEADER, HOLD_MESSAGE } from "./decision-response.ts";
 import { matchesGlob } from "./glob.ts";
 import { isId } from "./ids.ts";
+import { isLoopbackHostName } from "./local-destination.ts";
 import { MEMORY_INDEX_FILE, MEMORY_INDEX_MAX_BYTES, MEMORY_INDEX_MAX_LINES } from "./memory.ts";
 import type { EffectivePermission, Mode } from "./permission.ts";
 import {
@@ -235,6 +236,11 @@ export interface ToolsAndRulesInput {
   readonly browser?: BrowserPromptInfo;
   /** 役職の `claude_tools`（6.4、D-241）。書かなければ全部使える */
   readonly claudeTools?: ClaudeToolsConfig;
+  /**
+   * D-270 の5：vm の箱。箱の中の `127.0.0.1`・`localhost` は箱そのもので、この PC には届かない。
+   * `network: local` のサービスの宛先の形に、ループバックの名前を書かない（届く宛先がなければそう書く）
+   */
+  readonly loopbackIsBox?: boolean;
 }
 
 export type BrowserPromptInfo =
@@ -316,7 +322,7 @@ const UPSTREAM_TOOL_NAME = /^([a-z0-9-]+)\.([A-Za-z0-9_-]+)$/;
 /** 5.4.3 の2：「使える道具とルール」の本文（見出し `# 使える道具とルール` は `buildClaudeMd` が付ける） */
 export function buildToolsAndRules(input: ToolsAndRulesInput): string {
   const workDir = (input.workDir ?? "/work").replace(/\/+$/, "") || "/";
-  const ops = describePermissions(input.catalog, input.effective);
+  const ops = describePermissions(input.catalog, input.effective, input.loopbackIsBox === true);
   const usesGlob = ops.some((o) => o.usesGlob);
   const secrets = [
     ...new Map(
@@ -673,6 +679,7 @@ interface DescribedOperation {
 function describePermissions(
   catalog: ServiceCatalog,
   effective: readonly EffectivePermission[],
+  loopbackIsBox: boolean,
 ): DescribedOperation[] {
   const groups = new Map<string, { op: CompiledOperation; mode: Mode; items: Scope[] }>();
   for (const p of effective) {
@@ -698,7 +705,7 @@ function describePermissions(
       for (const s of items) lines.push(`    - ${s.text}`);
     }
     lines.push(ACCESS_TEXT[op.access]);
-    lines.push(`  - 形：${shapesOf(service, op)}`);
+    lines.push(`  - 形：${shapesOf(service, op, loopbackIsBox)}`);
     if (service.secret) {
       lines.push(
         `  - 資格：環境変数 ${code(service.secret.env)}（${code(service.secret.header)} ヘッダーに入れて送る）`,
@@ -764,18 +771,26 @@ function oneOf(values: readonly string[]): string {
     : `${values.map(code).join("・")} のどれか`;
 }
 
-function shapesOf(service: CompiledService, op: CompiledOperation): string {
+function shapesOf(service: CompiledService, op: CompiledOperation, loopbackIsBox: boolean): string {
   const shapes: string[] = [];
   for (const m of op.matchers) {
     const methods = [...m.methods].join("・");
-    const hosts =
+    const all =
       m.host !== undefined ? [m.host] : service.wildcard ? ["<任意のホスト>"] : [...service.hosts];
+    // D-270 の5：vm の箱からは、この PC のループバックへは届かない
+    const hosts =
+      loopbackIsBox && service.network === "local"
+        ? all.filter((h) => !isLoopbackHostName(h))
+        : all;
     // D-269 の6：scheme・port を書いたサービスは、宛先の形にも書く
     const scheme = service.scheme !== undefined ? `${service.scheme}://` : "";
     const port = service.port !== undefined ? `:${service.port}` : "";
     for (const host of hosts) {
       shapes.push(code(`${methods} ${scheme}${host}${port}${m.pattern.source}`));
     }
+  }
+  if (shapes.length === 0) {
+    return "（この箱からは届きません。箱の中の `127.0.0.1`・`localhost` は箱そのもので、この PC の API には届きません）";
   }
   return [...new Set(shapes)].join("、");
 }

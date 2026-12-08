@@ -475,6 +475,38 @@ describe("D-54：srt の箱の資格プロキシ", () => {
     }
   });
 
+  it("拒否側（D-271・D-271 の3）：登録した名前が公開のアドレスに引けたら断る（この箱に渡した宛先でも、渡していない宛先でも）", async () => {
+    const onRequest = async (req: ProxiedRequest) => {
+      decided.push(req);
+      return decide(req);
+    };
+    // 名前の書き換え（DNS）で、登録した LAN の名前が公開のアドレスに引けた
+    const resolve = async (host: string) =>
+      host === "llm.lan" || host === "comfy.lan" ? ["93.184.216.34"] : ["127.0.0.1"];
+    const proxy = await start({
+      isBlocked: undefined,
+      resolve,
+      network: {
+        passthroughHosts: [PASSTHROUGH],
+        gatewayPort,
+        onRequest,
+        // この箱（社員）に渡した宛先
+        localDestinations: [{ host: "comfy.lan", port: 8188 }],
+        // 設定に登録したすべての network: local の宛先（llm.lan はこの箱に渡していない）
+        localOnlyDestinations: [
+          { host: "comfy.lan", port: 8188 },
+          { host: "llm.lan", port: 8080 },
+        ],
+      },
+    });
+    for (const url of ["http://comfy.lan:8188/prompt", "http://llm.lan:8080/v1/models"]) {
+      const res = await httpViaProxy({ proxyPort: proxy.port, url });
+      expect(res.status, url).toBe(403);
+      expect(JSON.parse(res.body), url).toMatchObject({ reason: "blocked_address" });
+    }
+    expect(upstream.seen).toHaveLength(0);
+  });
+
   it("D-267 の4：外側の待ち受けのポートを aicoop の待ち受けとして記録し、閉じたら外す。登録した宛先でも、ほかの箱のプロキシのポートへは届かない", async () => {
     const other = await start();
     expect(isReservedLoopbackPort(other.port)).toBe(true);

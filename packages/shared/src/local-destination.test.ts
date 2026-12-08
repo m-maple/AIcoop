@@ -4,6 +4,7 @@ import {
   isBlockedAddressFor,
   isDestinationHost,
   isLocalDestination,
+  isLoopbackHostName,
   isReservedLoopbackPort,
   type LocalDestination,
   localDestinationOf,
@@ -69,6 +70,54 @@ describe("D-267：登録した内向きの宛先（host:port）の例外", () =>
     expect(check("127.0.0.1")).toBe(false);
     expect(check("169.254.169.254")).toBe(true);
     expect(blockedAddressCheck({ host: "127.0.0.1", port: 8189 }, LIST)("127.0.0.1")).toBe(true);
+  });
+
+  describe("D-271 の3：ローカルの網にしか出さない宛先（設定に登録したすべての network: local の host:port）", () => {
+    const LOCAL_ONLY = [COMFY, STRATA, { host: "llm.lan", port: 8080 }];
+
+    it("拒否側：この箱に渡していない（社員の並びにない）登録した宛先でも、インターネットのアドレスへは出さない", () => {
+      expect(isBlockedAddressFor("8.8.8.8", { host: "llm.lan", port: 8080 }, [], LOCAL_ONLY)).toBe(
+        true,
+      );
+      expect(
+        isBlockedAddressFor("2001:4860::8888", { host: "llm.lan", port: 8080 }, [], LOCAL_ONLY),
+      ).toBe(true);
+      expect(
+        blockedAddressCheck({ host: "LLM.LAN.", port: 8080 }, [], LOCAL_ONLY)("93.184.216.34"),
+      ).toBe(true);
+    });
+
+    it("拒否側：社員の並びにない登録した宛先は、ローカルの網のアドレスへも届かない（ふだんの判定）", () => {
+      expect(
+        isBlockedAddressFor("192.168.1.20", { host: "llm.lan", port: 8080 }, [], LOCAL_ONLY),
+      ).toBe(true);
+      expect(
+        isBlockedAddressFor("127.0.0.1", { host: "127.0.0.1", port: 8188 }, [], LOCAL_ONLY),
+      ).toBe(true);
+    });
+
+    it("社員の並びにある宛先は、いままでどおりローカルの網のアドレスにだけ届く", () => {
+      expect(isBlockedAddressFor("192.168.1.20", STRATA, LIST, LOCAL_ONLY)).toBe(false);
+      expect(isBlockedAddressFor("8.8.8.8", STRATA, LIST, LOCAL_ONLY)).toBe(true);
+    });
+
+    it("登録していない宛先（ポートが違う・ほかの名前）は、ふだんの判定（インターネットのアドレスへ届く）", () => {
+      expect(isBlockedAddressFor("8.8.8.8", { host: "llm.lan", port: 443 }, [], LOCAL_ONLY)).toBe(
+        false,
+      );
+      expect(
+        isBlockedAddressFor("8.8.8.8", { host: "example.com", port: 8080 }, [], LOCAL_ONLY),
+      ).toBe(false);
+    });
+  });
+
+  it("D-270 の5：isLoopbackHostName は、ループバックを指す名前（IP アドレス・localhost）だけ", () => {
+    for (const host of ["127.0.0.1", "127.1.2.3", "::1", "localhost", "LOCALHOST", "a.localhost"]) {
+      expect(isLoopbackHostName(host), host).toBe(true);
+    }
+    for (const host of ["192.168.1.20", "llm.lan", "localhost.lan", "mylocalhost", "fd00::1"]) {
+      expect(isLoopbackHostName(host), host).toBe(false);
+    }
   });
 
   it("localDestinationOf は URL から host:port を作る（既定のポート・IPv6 の角かっこ・大文字）", () => {

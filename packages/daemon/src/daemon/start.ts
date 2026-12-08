@@ -1117,6 +1117,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         // 5.2.3・D-268：サービス（HTTP の API。足す・変える・消す）
         services: createServicesService({
           config: cfg,
+          db,
           secretsPath: paths.secrets,
           settings,
           logger,

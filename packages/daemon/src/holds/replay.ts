@@ -29,6 +29,7 @@ import {
   type LocalDestination,
   localDestinationOf,
   localDestinationsFor,
+  localOnlyDestinationsOf,
   resolveMember,
 } from "@aicoop/shared";
 import { activeGrantsFor } from "../db/grants.ts";
@@ -122,7 +123,12 @@ export async function replayHold(
       : await checkDestination(
           target.host,
           deps.lookup,
-          blockedAddressCheck(target, deps.localDestinations?.(config, hold.memberId) ?? []),
+          blockedAddressCheck(
+            target,
+            deps.localDestinations?.(config, hold.memberId) ?? [],
+            // D-271 の3：登録したローカルの網の宛先は、インターネットのアドレスへは送らない
+            localOnlyDestinationsOf(config.services),
+          ),
         );
   if (!destination.ok) {
     return destination.reason === "blocked_address"

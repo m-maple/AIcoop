@@ -237,13 +237,15 @@ describe("5.14 の4の8・D-268：設定の画面の「サービス（HTTP の A
       expect(changeBody(api)).toEqual({
         op: "upsert",
         id: "comfyui",
-        // 札の空の配列は送らない（書かないのと同じ）
+        // 札の空の配列は送らない（書かないのと同じ）。reads_internal（D-273 の4）は送る
         entry: {
           ...comfy?.entry,
           operations: Object.fromEntries(
             Object.entries(comfy?.entry.operations ?? {}).map(([k, v]) => [
               k,
-              { access: v.access, match: v.match },
+              v.tags && v.tags.length > 0
+                ? { access: v.access, match: v.match, tags: v.tags }
+                : { access: v.access, match: v.match },
             ]),
           ),
         },

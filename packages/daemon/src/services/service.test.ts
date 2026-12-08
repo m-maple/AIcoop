@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import {
   type CompanyConfig,
   loadConfig,
+  newId,
   parseServiceYaml,
   serviceEntryOf,
   serviceYamlFrom,
@@ -16,6 +17,9 @@ import {
 import { pino } from "pino";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ApprovalFailure } from "../approvals/errors.ts";
+import { createGrant, transitionGrant } from "../db/grants.ts";
+import { createHold, transitionHold } from "../db/holds.ts";
+import type { StateDb } from "../db/open.ts";
 import { setSecret } from "../secrets/store.ts";
 import type { ConfigChangeInput } from "../settings/service.ts";
 import {
@@ -29,7 +33,7 @@ import {
   loadTestCompany,
   type Yaml,
 } from "../testing/company-config.ts";
-import { type TempDir, tempDir } from "../testing/state-db.ts";
+import { type FakeClock, memoryDb, type TempDir, tempDir } from "../testing/state-db.ts";
 import { createServicesService } from "./service.ts";
 
 /** テストのためだけの鍵（本物ではない） */
@@ -40,6 +44,8 @@ let home: string;
 let secretsPath: string;
 let config: CompanyConfig;
 let proposed: ConfigChangeInput[][];
+let db: StateDb;
+let clock: FakeClock;
 
 function load(files: CompanyFiles): void {
   config = loadTestCompany(home, files);
@@ -48,6 +54,7 @@ function load(files: CompanyFiles): void {
 function service() {
   return createServicesService({
     config: () => config,
+    db,
     secretsPath,
     settings: {
       proposeConfigChange(changes): CreateConfigChangeResponse {
@@ -121,6 +128,7 @@ beforeEach(() => {
   home = join(tmp.path, ".aicoop");
   secretsPath = join(home, "secrets.json");
   proposed = [];
+  ({ db, clock } = memoryDb("2026-12-08T00:00:00.000Z"));
   load({
     ...LOCAL_API_FILES,
     services: { comfyui: COMFYUI_SERVICE, lanllm: LAN_LLM_SERVICE },
@@ -416,5 +424,128 @@ describe("D-268 の4：消す", () => {
   it("拒否側：ない ID は 404、組み込みは 422", () => {
     expectRefused({ op: "remove", id: "nothing" }, 404);
     expectRefused({ op: "remove", id: "web" }, 422);
+  });
+
+  describe("D-268 の4：そのサービスの操作の保留・一時権限が残っているあいだも消さない", () => {
+    beforeEach(() => {
+      load({
+        ...LOCAL_API_FILES,
+        services: { comfyui: COMFYUI_SERVICE, lanllm: LAN_LLM_SERVICE, inspect: INSPECT_SERVICE },
+      });
+    });
+    const hold = () =>
+      createHold(db, {
+        id: newId("hold", db.now().getTime()),
+        runId: newId("run"),
+        taskId: newId("task"),
+        memberId: "design-image",
+        groupId: "design",
+        thread: "task-x",
+        service: "inspect",
+        operation: "check.run",
+        params: {},
+        requestPath: join(home, "state", "holds", "x.bin"),
+        requestBytes: 2,
+        summary: { kind: "default" },
+        status: "pending_owner",
+        expiresAt: "2026-12-09T00:00:00.000Z",
+      });
+    const grant = () =>
+      createGrant(db, {
+        memberId: "design-image",
+        service: "inspect",
+        operation: "check.run",
+        params: {},
+        mode: "hold",
+        reason: "検品する",
+        durationHours: 24,
+        status: "pending_owner",
+      });
+    const OWNER = "owner:test" as const;
+
+    it("拒否側：決まっていない保留があれば、その保留を出して断る（422）", () => {
+      const h = hold();
+      const error = expectRefused({ op: "remove", id: "inspect" }, 422);
+      expect(error.message).toContain(h.id);
+      expect(error.message).toContain("却下");
+    });
+
+    it("拒否側：承認されて再送を待つ保留があっても断る", () => {
+      const h = hold();
+      transitionHold(db, h.id, {
+        from: ["pending_owner"],
+        to: "approved",
+        by: OWNER,
+        actor: OWNER,
+        decide: true,
+      });
+      expect(expectRefused({ op: "remove", id: "inspect" }, 422).message).toContain(h.id);
+    });
+
+    it("拒否側：申請中の一時権限・期限の来ていない有効な一時権限があれば断る", () => {
+      const pending = grant();
+      expect(expectRefused({ op: "remove", id: "inspect" }, 422).message).toContain(pending.id);
+      transitionGrant(db, pending.id, {
+        from: ["pending_owner"],
+        to: "active",
+        by: OWNER,
+        actor: OWNER,
+        decide: true,
+        startsAt: "2026-12-08T00:00:00.000Z",
+        expiresAt: "2026-12-09T00:00:00.000Z",
+      });
+      const error = expectRefused({ op: "remove", id: "inspect" }, 422);
+      expect(error.message).toContain(pending.id);
+      expect(error.message).toContain("期限が来てから");
+    });
+
+    it("結果の出た保留・却下した申請・期限の過ぎた一時権限は数えない（消す変更を作る）", () => {
+      const h = hold();
+      transitionHold(db, h.id, {
+        from: ["pending_owner"],
+        to: "rejected",
+        by: OWNER,
+        actor: OWNER,
+        decide: true,
+      });
+      const rejected = grant();
+      transitionGrant(db, rejected.id, {
+        from: ["pending_owner"],
+        to: "rejected",
+        by: OWNER,
+        actor: OWNER,
+        decide: true,
+      });
+      const old = grant();
+      transitionGrant(db, old.id, {
+        from: ["pending_owner"],
+        to: "active",
+        by: OWNER,
+        actor: OWNER,
+        decide: true,
+        startsAt: "2026-12-07T00:00:00.000Z",
+        expiresAt: "2026-12-07T12:00:00.000Z",
+      });
+      // ほかのサービスの保留も数えない
+      createHold(db, {
+        id: newId("hold", db.now().getTime()),
+        runId: newId("run"),
+        taskId: newId("task"),
+        memberId: "design-image",
+        groupId: "design",
+        thread: "task-x",
+        service: "comfyui",
+        operation: "prompt.queue",
+        params: {},
+        requestPath: join(home, "state", "holds", "y.bin"),
+        requestBytes: 2,
+        summary: { kind: "default" },
+        status: "pending_owner",
+        expiresAt: "2026-12-09T00:00:00.000Z",
+      });
+      clock.set("2026-12-08T01:00:00.000Z");
+      service().createChange({ op: "remove", id: "inspect" });
+      expect(proposed).toHaveLength(1);
+    });
   });
 });

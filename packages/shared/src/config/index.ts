@@ -8,6 +8,7 @@ export {
   effectivePermissionsFor,
   localDestinationsFor,
   localDestinationsOf,
+  localOnlyDestinationsOf,
   managerOf,
   memberConfigFilesFor,
   membersOfGroup,

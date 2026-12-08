@@ -286,6 +286,47 @@ describe("5.1.2・R-6 を外す：srt の部署の社員を srt の箱で動か�
     ]);
   });
 
+  it("拒否側（D-270 の5）：vm の部署の社員の箱には、ループバックの名前の宛先（127.0.0.1）を網にも指示にも渡さない（LAN の名前は渡す）", async () => {
+    const design = LOCAL_API_FILES.groups?.design as Record<string, unknown>;
+    const config = t.reloadConfig({
+      ...LOCAL_API_FILES,
+      groups: { ...LOCAL_API_FILES.groups, design: { ...design, box: "vm" } },
+    });
+    let claudeMd = "";
+    let comfy: unknown;
+    t.driver.claude = async (claude) => {
+      claude.emit(fakeEvents.init("vm-sess"));
+      claudeMd = readFileSync(claude.hostPath("/home/agent/.claude/CLAUDE.md"), "utf8");
+      comfy = await claude.box.spec.network.onRequest({
+        method: "GET",
+        protocol: "http",
+        host: "127.0.0.1",
+        port: 8188,
+        path: "/history/abc",
+        headers: {},
+        bodyBytes: null,
+        readBody: async () => new Uint8Array(),
+      });
+      await claude.reportResult("調べました");
+      claude.emit(fakeEvents.result());
+      return 0;
+    };
+    const queued = t.queueTask({ memberId: "design-image", purpose: "モデルを調べる" });
+    expect((await startRun(t.env, { taskId: queued.id, config }).done).status).toBe("done");
+    const network = t.driver.lastBox.spec.network;
+    expect(network.localDestinations).toEqual([{ host: "llm.lan", port: 8080 }]);
+    // D-271 の3：設定に登録したすべてのローカルの網の宛先は、インターネットへ出さない
+    expect(network.localOnlyDestinations).toEqual([
+      { host: "127.0.0.1", port: 8188 },
+      { host: "llm.lan", port: 8080 },
+    ]);
+    expect(claudeMd).toContain("`GET http://llm.lan:8080/v1/models`");
+    expect(claudeMd).not.toContain("http://127.0.0.1:8188");
+    expect(claudeMd).toContain("この箱からは届きません");
+    expect(comfy).toMatchObject({ action: "respond", status: 403 });
+    expect(srt.boxes).toHaveLength(0);
+  });
+
   it("拒否側（D-270）：network: local のサービスの操作を持たない社員の箱には、宛先を渡さない", async () => {
     const config = t.reloadConfig(LOCAL_API_FILES);
     t.driver.claude = reporting;

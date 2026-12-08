@@ -202,6 +202,8 @@ export function transitionGrant(db: StateDb, id: string, opts: TransitionGrantOp
 export interface ListGrantsOptions {
   readonly statuses?: readonly GrantStatus[];
   readonly memberId?: string;
+  /** サービスの ID（その操作のものだけ。D-268 の4） */
+  readonly service?: string;
   /** 既定 100 */
   readonly limit?: number;
 }
@@ -212,6 +214,7 @@ export function listGrants(db: StateDb, opts: ListGrantsOptions = {}): Grant[] {
   const conditions: SQL[] = [];
   if (opts.statuses !== undefined) conditions.push(inArray(grants.status, [...opts.statuses]));
   if (opts.memberId !== undefined) conditions.push(eq(grants.memberId, opts.memberId));
+  if (opts.service !== undefined) conditions.push(eq(grants.service, opts.service));
   return db.orm
     .select()
     .from(grants)

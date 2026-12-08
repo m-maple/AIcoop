@@ -445,6 +445,35 @@ describe("D-267：オーナーが登録した内向きの宛先（host:port）�
     expect(await allowed(hostname, ip, port)).toBe(false);
   });
 
+  it("拒否側（D-271）：登録した宛先の名前がインターネットのアドレスに引けたら届かない", async () => {
+    expect(await allowed("comfy.lan", "93.184.216.34", 8188)).toBe(false);
+    expect(await allowed("comfy.lan", "2606:4700::6810:84e5", 8188)).toBe(false);
+  });
+
+  it("拒否側（D-271 の3）：この箱に渡していない登録した宛先（localOnlyDestinations）は、インターネットのアドレスにも LAN にも届かない", async () => {
+    const other = createProxyHooks({
+      network: {
+        onRequest: forward,
+        localDestinations: [],
+        localOnlyDestinations: [{ host: "llm.lan", port: 8080 }],
+      },
+      secrets: [],
+    });
+    const ip = (hostname: string, address: string, port: number) =>
+      other.httpHooks.isIpAllowed?.({
+        hostname,
+        ip: address,
+        family: address.includes(":") ? 6 : 4,
+        port,
+        protocol: "http",
+      });
+    expect(await ip("llm.lan", "93.184.216.34", 8080)).toBe(false);
+    expect(await ip("llm.lan", "192.168.1.5", 8080)).toBe(false);
+    // 登録した宛先でない（ポートが違う・ほかの名前）なら、ふだんどおりインターネットのアドレスへ届く
+    expect(await ip("llm.lan", "93.184.216.34", 443)).toBe(true);
+    expect(await ip("example.com", "93.184.216.34", 8080)).toBe(true);
+  });
+
   it("登録がない箱は、いままでどおりどの内向きのアドレスにも届かない", async () => {
     const { hooks: plain } = setup();
     expect(

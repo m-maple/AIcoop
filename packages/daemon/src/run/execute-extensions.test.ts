@@ -13,7 +13,7 @@ import type { CommandRunner } from "../extensions/command.ts";
 import { installNpmServer } from "../extensions/npm.ts";
 import { installPlugin } from "../extensions/plugin.ts";
 import { contentDir } from "../extensions/store.ts";
-import { DEFAULT_ROLES } from "../testing/company-config.ts";
+import { DEFAULT_GROUPS, DEFAULT_ROLES } from "../testing/company-config.ts";
 import type { FakeClaude } from "../testing/fake-box.ts";
 import { FakeMcpBoxDriver } from "../testing/fake-mcp-box.ts";
 import { writeRegistryLock } from "../testing/npm-lock.ts";
@@ -156,6 +156,83 @@ describe("5.3.9・D-216・D-217：役職の tools の手元の MCP サーバー"
       return 0;
     });
     expect(mcpDriver.specs).toEqual([]);
+  });
+
+  it("拒否側（D-270 の4・D-271 の3）：手元の MCP サーバーの箱には登録した宛先を渡さず、社員の許可にある network: local（https・鍵あり）のサービスへの通信も blocked_address で断る", async () => {
+    const sha256 = await installServer();
+    const LAN_KEY = "lan-REALKEY-FOR-MCP-0123456789";
+    t.setSecret("lanapi", "static_token", { token: LAN_KEY });
+    const dev = DEFAULT_GROUPS.dev as { ceiling: unknown[] };
+    const implementer = DEFAULT_ROLES.implementer as { allow: unknown[] };
+    t.reloadConfig({
+      groups: {
+        ...DEFAULT_GROUPS,
+        dev: { ...dev, ceiling: [...dev.ceiling, { op: "lanapi.models.read" }] },
+      },
+      roles: {
+        ...DEFAULT_ROLES,
+        implementer: {
+          ...implementer,
+          tools: ["gh.echo"],
+          allow: [...implementer.allow, { op: "lanapi.models.read" }],
+        },
+      },
+      mcpServers: {
+        gh: {
+          npm: "mcp-gh@1.0.0",
+          env: { LAN_KEY: { secret_of: "lanapi" } },
+          services: ["lanapi"],
+          sha256,
+        },
+      },
+      services: {
+        lanapi: {
+          id: "lanapi",
+          hosts: ["llm.lan"],
+          port: 8443,
+          scheme: "https",
+          network: "local",
+          secret: { env: "LANAPI_KEY", kind: "static_token", header: "authorization" },
+          operations: {
+            "models.read": { access: "read", match: [{ method: "GET", path: "/v1/models" }] },
+          },
+        },
+      },
+    });
+    const models = {
+      method: "GET",
+      protocol: "https" as const,
+      host: "llm.lan",
+      port: 8443,
+      path: "/v1/models",
+      headers: {},
+      bodyBytes: null,
+      readBody: async () => new Uint8Array(),
+    };
+    let fromMcp: ProxyDecision | undefined;
+    let fromMember: ProxyDecision | undefined;
+    const outcome = await runOnce(async (claude) => {
+      await claude.listTools();
+      fromMcp = await mcpDriver.specs[0]?.network.onRequest(models);
+      fromMember = await claude.box.spec.network.onRequest(models);
+      await claude.reportResult("呼びました");
+      return 0;
+    });
+    expect(outcome.status, t.logs.join("\n")).toBe("done");
+    const network = mcpDriver.specs[0]?.network;
+    expect(network?.localDestinations ?? []).toEqual([]);
+    expect(network?.localOnlyDestinations).toEqual([{ host: "llm.lan", port: 8443 }]);
+    expect(fromMcp).toMatchObject({ action: "respond", status: 403 });
+    expect(JSON.parse((fromMcp as { body: string }).body)).toMatchObject({
+      reason: "blocked_address",
+    });
+    // 社員の箱（vm）には渡す（ループバックでない名前なので、vm の箱からも届く）
+    expect(t.driver.lastBox.spec.network.localDestinations).toEqual([
+      { host: "llm.lan", port: 8443 },
+    ]);
+    expect(fromMember).toEqual({ action: "forward" });
+    // 鍵の本物は資格（ドライバーが仮の札にする）にだけあり、箱の環境変数には入らない
+    expect(JSON.stringify(mcpDriver.specs[0]?.env)).not.toContain(LAN_KEY);
   });
 });
 

@@ -82,6 +82,19 @@ describe("D-273：サービスのひな形", () => {
     expect(parsed.definition.secret).toBeNull();
     expect(parsed.definition.network).toBe("local");
   });
+
+  it("D-273 の4：ComfyUI のひな形の、ほかの部署のワークフロー・画像を読める操作（履歴・キュー・画像）には reads_internal を付け、部署をまたぐことを注意に書く", () => {
+    const comfy = SERVICE_TEMPLATES.find((t) => t.id === "comfyui");
+    const tagged = Object.entries(comfy?.entry.operations ?? {})
+      .filter(([, op]) => op.tags?.includes("reads_internal"))
+      .map(([name]) => name)
+      .sort();
+    expect(tagged).toEqual(["history.read", "queue.read", "view.read"]);
+    const notes = (comfy?.notes ?? []).join("\n");
+    expect(notes).toContain("ほかの部署");
+    expect(notes).toContain("queue.cancel");
+    expect(notes).toContain("別のポート");
+  });
 });
 
 describe("D-268 の2・3：フォームの入力からサービス定義のファイルを作る", () => {

@@ -47,6 +47,10 @@ export interface AuditDataMap {
     readonly member: string;
     readonly operation: string | null;
     readonly host: string;
+    /** 宛先のポート（D-269 の7。同じホストのポート違いを見分ける）。この版より前の行にはない */
+    readonly port?: number;
+    /** 宛先の scheme（D-269 の7）。この版より前の行にはない */
+    readonly scheme?: "http" | "https";
     /** クエリ文字列を除いたパス */
     readonly path: string;
     readonly decision: "allow" | "hold" | "deny";

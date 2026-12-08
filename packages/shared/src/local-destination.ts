@@ -114,24 +114,43 @@ export function isReservedLoopbackPort(port: number): boolean {
 
 /**
  * 名前解決のあとのアドレス `ip` が、その宛先に対して届いてはならないか（D-267・D-271）。
- * 登録した宛先なら、ローカルの網のアドレスだけを通す（インターネットのアドレスも断る。D-271）。
- * ただし、ループバックの aicoop 自身の待ち受けのポートは通さない（D-267 の6）。
- * 登録していない宛先は `isBlockedAddress` のまま
+ * - `list`（この箱・この社員が使ってよい登録した宛先）にあれば、ローカルの網のアドレスだけを通す
+ *   （インターネットのアドレスも断る。D-271）。ただし、ループバックの aicoop 自身の待ち受けのポートは
+ *   通さない（D-267 の6）
+ * - `list` になければ `isBlockedAddress` のまま。さらに `localOnly`（設定に登録したすべての
+ *   `network: local` の宛先。D-271 の3）にあれば、インターネットのアドレスへも出さない
+ *   （渡していない宛先が、DNS の書き換えでインターネットへ出ないように。結果としてどこへも届かない）
  */
 export function isBlockedAddressFor(
   ip: string,
   target: DestinationTarget,
   list: readonly LocalDestination[],
+  localOnly: readonly LocalDestination[] = [],
 ): boolean {
-  if (!isLocalDestination(list, target)) return isBlockedAddress(ip);
-  if (!isLocalNetworkAddress(ip)) return true;
-  return isLoopbackAddress(ip) && isReservedLoopbackPort(target.port);
+  if (isLocalDestination(list, target)) {
+    if (!isLocalNetworkAddress(ip)) return true;
+    return isLoopbackAddress(ip) && isReservedLoopbackPort(target.port);
+  }
+  if (isBlockedAddress(ip)) return true;
+  return isLocalDestination(localOnly, target) && !isLocalNetworkAddress(ip);
 }
 
 /** `checkDestination`・`checkedAddress` に渡す形（宛先ごとの判定） */
 export function blockedAddressCheck(
   target: DestinationTarget,
   list: readonly LocalDestination[],
+  localOnly: readonly LocalDestination[] = [],
 ): (ip: string) => boolean {
-  return (ip) => isBlockedAddressFor(ip, target, list);
+  return (ip) => isBlockedAddressFor(ip, target, list, localOnly);
+}
+
+/**
+ * D-270 の5：ループバックを指す名前か（IP アドレスの 127/8・`::1`、`localhost` とその下）。
+ * vm の箱の中ではこれらは箱そのもので、この PC には届かない。名前解決でループバックに引ける
+ * ほかの名前は、ここでは分からない（箱から届かないだけで、ほかへは出ない）
+ */
+export function isLoopbackHostName(host: string): boolean {
+  const h = normalizeDestinationHost(host);
+  if (isIP(h) !== 0) return isLoopbackAddress(h);
+  return h === "localhost" || h.endsWith(".localhost");
 }

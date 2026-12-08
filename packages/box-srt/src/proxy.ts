@@ -11,7 +11,9 @@
  * - 判定の前に、ヘッダーの中の本物の値を仮の札に戻す。リダイレクトは追わずに箱へ返す（判定に本物を見せない）
  * - 外へつなぐ前に名前を引き、届いてはならないアドレス（`isBlockedAddressFor`）が1つでもあれば断る。
  *   確かめたアドレスにつなぎ、TLS は本物の証明書で確かめる。オーナーが登録した内向きの宛先
- *   （`network.localDestinations`。D-267）だけは、その host:port ちょうどにローカルの網のアドレスでも届く
+ *   （`network.localDestinations`。D-267）だけは、その host:port ちょうどにローカルの網のアドレスでも届く。
+ *   設定に登録したローカルの網の宛先（`network.localOnlyDestinations`）は、この箱に渡していなくても、
+ *   インターネットのアドレスへは出さない（D-271 の3）
  * - SOCKS・TLS でない CONNECT・`Upgrade` は切る
  * - 素通しでない Anthropic のホスト（`anthropic.com`・`claude.ai`・`claude.com` とその下。ログインのトークンの
  *   更新先 `platform.claude.com` は D-90 で素通しに足す）は、TLS をつながず・判定にも渡さずに `403` で断る（D-79）
@@ -115,9 +117,13 @@ export async function startSrtProxy(options: SrtProxyOptions): Promise<SrtProxy>
   const passthroughPort = options.passthroughPort ?? 443;
   const resolve = options.resolve ?? defaultResolve;
   const localDestinations = [...(options.network.localDestinations ?? [])];
-  /** 宛先ごとの判定（登録した内向きの宛先だけ、ローカルの網へも届く。D-267） */
+  const localOnly = [...(options.network.localOnlyDestinations ?? [])];
+  /**
+   * 宛先ごとの判定（登録した内向きの宛先だけ、ローカルの網へも届く。D-267。登録したすべての
+   * ローカルの網の宛先は、インターネットのアドレスへは出さない。D-271 の3）
+   */
   const blockedFor = (target: { readonly host: string; readonly port: number }) =>
-    options.isBlocked ?? blockedAddressCheck(target, localDestinations);
+    options.isBlocked ?? blockedAddressCheck(target, localDestinations, localOnly);
   const upstreamCa =
     options.upstreamCa === undefined ? undefined : [...rootCertificates, ...options.upstreamCa];
   const ca = options.ca ?? createBoxCa();

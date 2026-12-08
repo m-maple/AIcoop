@@ -337,6 +337,71 @@ describe("5.2.6 の2・3：再送", () => {
         expect(local.services.calls).toEqual([]);
       });
 
+      it("拒否側（D-271 の3）：登録した宛先が渡されなくても、登録した LAN の名前がインターネットのアドレスに引けたら送らない（blocked_address）", async () => {
+        local.resolve = () => [PUBLIC_TEST_ADDRESS];
+        const hold = local.hold({
+          memberId: "design-image",
+          groupId: "design",
+          service: "lanllm",
+          operation: "models.read",
+          summary: {
+            kind: "default",
+            operation: "lanllm.models.read",
+            member_id: "design-image",
+          },
+          status: "pending_owner",
+          request: {
+            method: "GET",
+            url: "http://llm.lan:8080/v1/models",
+            auth: null,
+            body: new Uint8Array(),
+          },
+        });
+        transitionHold(local.db, hold.id, {
+          from: ["pending_owner"],
+          to: "approved",
+          by: OWNER,
+          actor: OWNER,
+          decide: true,
+        });
+        // 渡す口（HoldDeps.localDestinations）がなくても、設定に登録した宛先なので公開のアドレスへは出さない
+        const after = await replayHold(local.deps, hold.id);
+        expect(after?.status).toBe("replay_failed");
+        expect(local.services.calls).toEqual([]);
+        const audits = listAuditLog(local.db)
+          .filter((r) => r.kind === "hold.state")
+          .map((r) => JSON.parse(r.data) as Record<string, unknown>);
+        expect(audits.at(-1)).toMatchObject({ to: "replay_failed", reason: "blocked_address" });
+        // 渡したとき（LAN のアドレスに引ける）も、公開のアドレスなら同じく送らない
+        const again = local.hold({
+          memberId: "design-image",
+          groupId: "design",
+          service: "lanllm",
+          operation: "models.read",
+          summary: {
+            kind: "default",
+            operation: "lanllm.models.read",
+            member_id: "design-image",
+          },
+          status: "pending_owner",
+          request: {
+            method: "GET",
+            url: "http://llm.lan:8080/v1/models",
+            auth: null,
+            body: new Uint8Array(),
+          },
+        });
+        transitionHold(local.db, again.id, {
+          from: ["pending_owner"],
+          to: "approved",
+          by: OWNER,
+          actor: OWNER,
+          decide: true,
+        });
+        expect((await replayHold(withDestinations(), again.id))?.status).toBe("replay_failed");
+        expect(local.services.calls).toEqual([]);
+      });
+
       it("memberLocalDestinations：いまの設定・一時権限で、その社員の宛先を求める。使えなくなった社員・いない社員は空", () => {
         const of = memberLocalDestinations(local.db, local.db.now);
         expect(of(local.config, "design-image")).toEqual([

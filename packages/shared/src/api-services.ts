@@ -149,7 +149,9 @@ function withApiPrefix(match: readonly ServiceMatchInput[]): ServiceMatchInput[]
 
 /**
  * D-273 の2：ComfyUI の API。道は ComfyUI の `server.py`（2026-12-08 に確かめた）から。
- * `/ws`（WebSocket）・ComfyUI-Manager の道（`/manager/…`）・`/userdata`・`/free`・`POST /history` は入れない
+ * `/ws`（WebSocket）・ComfyUI-Manager の道（`/manager/…`）・`/userdata`・`/free`・`POST /history` は入れない。
+ * D-273 の4：ComfyUI は1つの状態（履歴・キュー・入力と出力の画像）を PC で持つので、履歴・キュー・画像を読む操作は、
+ * ほかの部署・`generate_image` のワークフローとプロンプトも読める。札 `reads_internal` を付ける
  */
 const COMFYUI_TEMPLATE: ServiceTemplate = {
   id: "comfyui",
@@ -171,7 +173,7 @@ const COMFYUI_TEMPLATE: ServiceTemplate = {
       "history.read": {
         access: "read",
         match: withApiPrefix([{ method: ["GET"], path: "/history/**" }]),
-        tags: [],
+        tags: ["reads_internal"],
       },
       "view.read": {
         access: "read",
@@ -179,7 +181,7 @@ const COMFYUI_TEMPLATE: ServiceTemplate = {
           { method: ["GET"], path: "/view" },
           { method: ["GET"], path: "/view_metadata/*" },
         ]),
-        tags: [],
+        tags: ["reads_internal"],
       },
       "object-info.read": {
         access: "read",
@@ -193,7 +195,7 @@ const COMFYUI_TEMPLATE: ServiceTemplate = {
           { method: ["GET"], path: "/prompt" },
           { method: ["GET"], path: "/system_stats" },
         ]),
-        tags: [],
+        tags: ["reads_internal"],
       },
       "image.upload": {
         access: "write",
@@ -217,6 +219,8 @@ const COMFYUI_TEMPLATE: ServiceTemplate = {
     "ホストの道具の generate_image（決めたプリセットだけを送り、送る前に ComfyUI の起動の引数とカスタムノードを確かめる）と違い、社員は prompt.queue で任意のワークフローを送れ、入れたカスタムノード（この PC で動く Python）をそのまま使えます。起動の前の確かめはありません（5.12 の11、D-274）",
     "prompt.queue は mode: hold（オーナーか部長が中身を見てから送る）を勧めます。決めた絵だけを作らせたいなら generate_image を使ってください",
     "この PC の 127.0.0.1 へは srt の部署の社員だけが届きます（vm の箱の中の 127.0.0.1 は箱そのものです）",
+    "ComfyUI は履歴・キュー・画像を PC で1つだけ持ちます。history.read・queue.read・view.read を許した社員は、ほかの部署や generate_image のワークフロー・プロンプト・画像も読め、queue.cancel ではほかの部署の仕事を止め・消せ、image.upload では同じ名前の入力の画像を上書きできます（D-273 の4）",
+    "部署ごとに分けたいときは、ComfyUI を部署ごとに別のポート（と別の入力・出力のフォルダ）で動かし、別のサービス（例：comfyui-design）として登録してください。1つの ComfyUI を使うなら、history.read・view.read・queue.read・queue.cancel は1つの部署の上限だけに入れてください",
   ],
 };
 

@@ -3,9 +3,15 @@
  */
 import type { MemberConfigFile, MemberConfigFileKind } from "../api.ts";
 import type { BoxKind } from "../box.ts";
-import type { LocalDestination } from "../local-destination.ts";
+import { matchesGlob } from "../glob.ts";
+import { isLoopbackHostName, type LocalDestination } from "../local-destination.ts";
 import { type EffectivePermission, effectivePermissions, type GrantInput } from "../permission.ts";
-import type { ServiceCatalog, ServiceDefinition } from "../service.ts";
+import {
+  HOST_PARAM,
+  type ServiceCatalog,
+  type ServiceDefinition,
+  type ServiceNetwork,
+} from "../service.ts";
 import type {
   AicoopFile,
   AiMemberConfig,
@@ -113,25 +119,52 @@ export function effectivePermissionsFor(
   });
 }
 
+/** 宛先の並びの作り方（D-270 の5） */
+export interface LocalDestinationOptions {
+  /**
+   * ループバックの名前（127.0.0.1・`::1`・`localhost`）の宛先を入れない。vm の実行で使う
+   * （箱の中の 127.0.0.1 は箱そのもので、この PC には届かない）
+   */
+  readonly withoutLoopback?: boolean;
+}
+
+/** 許可の `params.host`（D-227）の絞りに、そのホストが合うか。絞っていなければ合う */
+function hostAllowedBy(permission: EffectivePermission, host: string): boolean {
+  const lists = Object.hasOwn(permission.params, HOST_PARAM)
+    ? permission.params[HOST_PARAM]
+    : undefined;
+  if (lists === undefined) return true;
+  return lists.every((globs) => globs.some((g) => matchesGlob(g, host)));
+}
+
 /**
  * D-270：有効な許可 E(m) に操作のある `network: local` のサービスの宛先（`hosts` のそれぞれと `port` の組）。
- * 設定の順、重なりなし。E(m) にないサービスの宛先は入れない（使わない社員の箱から LAN に届かせない）
+ * 設定の順、重なりなし。E(m) にないサービスの宛先は入れない（使わない社員の箱から LAN に届かせない）。
+ * 許可が `params.host` でホストを絞っていれば、その絞りに合う host だけを入れる（D-270 の2）
  */
 export function localDestinationsOf(
   config: CompanyConfig,
   effective: readonly EffectivePermission[],
+  options: LocalDestinationOptions = {},
 ): LocalDestination[] {
-  const used = new Set<string>();
+  // サービスの ID → そのサービスの操作の許可
+  const used = new Map<string, EffectivePermission[]>();
   for (const p of effective) {
     const op = config.catalog.getOperation(p.op);
-    if (op !== undefined) used.add(op.service);
+    if (op === undefined) continue;
+    const list = used.get(op.service) ?? [];
+    list.push(p);
+    used.set(op.service, list);
   }
   const result: LocalDestination[] = [];
   const seen = new Set<string>();
   for (const service of config.catalog.services) {
-    if (!used.has(service.id) || service.network !== "local" || service.port === undefined)
+    const permissions = used.get(service.id);
+    if (permissions === undefined || service.network !== "local" || service.port === undefined)
       continue;
     for (const host of service.hosts) {
+      if (options.withoutLoopback === true && isLoopbackHostName(host)) continue;
+      if (!permissions.some((p) => hostAllowedBy(p, host))) continue;
       const key = `${host}:${service.port}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -148,9 +181,37 @@ export function localDestinationsOf(
 export function localDestinationsFor(
   config: CompanyConfig,
   memberId: string,
-  opts: { readonly grants?: readonly GrantInput[]; readonly now: Date },
+  opts: { readonly grants?: readonly GrantInput[]; readonly now: Date } & LocalDestinationOptions,
 ): LocalDestination[] {
-  return localDestinationsOf(config, effectivePermissionsFor(config, memberId, opts));
+  return localDestinationsOf(config, effectivePermissionsFor(config, memberId, opts), opts);
+}
+
+/**
+ * D-271 の3：ローカルの網にしか出さない宛先。設定に登録したすべての `network: local` のサービスの
+ * host:port（社員によらない。設定の順、重なりなし）。箱の網・保留の前の確かめ・再送は、これを
+ * `isBlockedAddressFor` の `localOnly` に渡し、その箱・社員に渡していない宛先でも、インターネットの
+ * アドレスへは出さない
+ */
+export function localOnlyDestinationsOf(
+  services: readonly {
+    readonly hosts: Iterable<string>;
+    readonly port?: number | undefined;
+    readonly network: ServiceNetwork;
+  }[],
+): LocalDestination[] {
+  const result: LocalDestination[] = [];
+  const seen = new Set<string>();
+  for (const service of services) {
+    if (service.network !== "local" || service.port === undefined) continue;
+    for (const host of service.hosts) {
+      if (host === "*") continue;
+      const key = `${host}:${service.port}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push({ host, port: service.port });
+    }
+  }
+  return result;
 }
 
 /** 部署に所属する AI の社員（members.yaml の順） */

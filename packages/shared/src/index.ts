@@ -104,6 +104,7 @@ export {
   isBlockedAddressFor,
   isDestinationHost,
   isLocalDestination,
+  isLoopbackHostName,
   isReservedLoopbackPort,
   type LocalDestination,
   localDestinationOf,

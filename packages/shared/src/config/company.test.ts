@@ -15,6 +15,7 @@ import {
   type CompanyConfig,
   effectivePermissionsFor,
   localDestinationsFor,
+  localOnlyDestinationsOf,
   managerOf,
   memberConfigFilesFor,
   membersOfGroup,
@@ -181,6 +182,45 @@ describe("localDestinationsFor（D-270）", () => {
         now: new Date("2026-11-30T00:00:00.000Z"),
       }),
     ).toEqual([]);
+  });
+
+  it("D-270 の2：許可が params.host でホストを絞っていれば、その host だけを渡す（役職・上限の両方の絞りに合うもの）", () => {
+    const config = load(parts([{ op: "comfyui.history.read", params: { host: ["127.0.0.1"] } }]));
+    expect(localDestinationsFor(config, "design-image", { now: NOW })).toEqual([
+      { host: "127.0.0.1", port: 8188 },
+    ]);
+    // 絞らない許可がほかにあれば、すべての hosts
+    const both = load(
+      parts([
+        { op: "comfyui.history.read", params: { host: ["127.0.0.1"] } },
+        { op: "comfyui.prompt.queue" },
+      ]),
+    );
+    expect(localDestinationsFor(both, "design-image", { now: NOW })).toHaveLength(2);
+  });
+
+  it("拒否側（D-270 の2）：params.host の絞りに合う host がなければ、そのサービスの宛先を渡さない", () => {
+    const config = load(parts([{ op: "comfyui.history.read", params: { host: ["other.lan"] } }]));
+    expect(localDestinationsFor(config, "design-image", { now: NOW })).toEqual([]);
+  });
+
+  it("拒否側（D-270 の5）：vm の実行（withoutLoopback）には、ループバックの名前の宛先（127.0.0.1・localhost）を渡さない", () => {
+    const config = load(parts([{ op: "comfyui.history.read" }]));
+    expect(
+      localDestinationsFor(config, "design-image", { now: NOW, withoutLoopback: true }),
+    ).toEqual([]);
+  });
+
+  it("D-271 の3：localOnlyDestinationsOf は、設定に登録したすべての network: local の host:port（社員によらない）", () => {
+    const config = load(parts([{ op: "acme.x.read" }]));
+    expect(localOnlyDestinationsOf(config.services)).toEqual([
+      { host: "127.0.0.1", port: 8188 },
+      { host: "localhost", port: 8188 },
+    ]);
+    expect(localOnlyDestinationsOf(config.catalog.services)).toEqual([
+      { host: "127.0.0.1", port: 8188 },
+      { host: "localhost", port: 8188 },
+    ]);
   });
 });
 
