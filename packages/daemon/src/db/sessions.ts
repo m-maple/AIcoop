@@ -9,6 +9,14 @@ import { assertMemberId, assertSessionId, assertThread } from "./validate.ts";
 
 export type Session = typeof sessions.$inferSelect;
 
+/** D-292：セッションの枠（1以上の整数。ホームのフォルダの名前になるので、大きすぎるものも断る） */
+export const MAX_SESSION_SLOT = 99;
+export function isSessionSlot(slot: unknown): slot is number {
+  return (
+    typeof slot === "number" && Number.isInteger(slot) && slot >= 1 && slot <= MAX_SESSION_SLOT
+  );
+}
+
 export function getSession(db: StateDb, memberId: string, thread: string): Session | undefined {
   return db.orm
     .select()
@@ -30,6 +38,8 @@ export function saveSession(
     readonly thread: string;
     readonly sessionId: string;
     readonly brain?: BrainKey;
+    /** そのセッションを始めた枠（D-292）。書かなければ1 */
+    readonly slot?: number;
   },
 ): Session {
   assertMemberId(input.memberId);
@@ -37,6 +47,8 @@ export function saveSession(
   assertSessionId(input.sessionId);
   const brain = input.brain ?? "claude";
   if (!isBrainKey(brain)) throw new TypeError("セッションの頭の形が不正です");
+  const slot = input.slot ?? 1;
+  if (!isSessionSlot(slot)) throw new TypeError("セッションの枠は1以上の整数にしてください");
   return writeTransaction(db, () => {
     const now = db.now().toISOString();
     const existing = getSession(db, input.memberId, input.thread);
@@ -48,6 +60,7 @@ export function saveSession(
           thread: input.thread,
           sessionId: input.sessionId,
           brain,
+          slot,
           createdAt: now,
           lastUsedAt: now,
         })
@@ -55,8 +68,8 @@ export function saveSession(
     } else {
       const patch =
         existing.sessionId === input.sessionId
-          ? { lastUsedAt: now, brain }
-          : { sessionId: input.sessionId, brain, createdAt: now, lastUsedAt: now };
+          ? { lastUsedAt: now, brain, slot }
+          : { sessionId: input.sessionId, brain, slot, createdAt: now, lastUsedAt: now };
       db.orm
         .update(sessions)
         .set(patch)

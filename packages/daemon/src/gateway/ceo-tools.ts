@@ -23,6 +23,7 @@ import {
   isTaskStatus,
   MEMORY_INDEX_FILE,
   MEMORY_INDEX_MAX_BYTES,
+  QUEUE_REVIEW_THREAD_PREFIX,
   type ResolvedMember,
   resolveMember,
   TASK_STATUSES,
@@ -47,6 +48,7 @@ import {
 import { writeMemoryIndex } from "../memory/store.ts";
 import type { OrgService } from "../org/service.ts";
 import type { AicoopPaths } from "../paths.ts";
+import { ceoQueueStatus, taskQueuePositions } from "../queue/queue.ts";
 import { setGroupBackgroundTool } from "./background-tools.ts";
 import { getOrgTool, proposeOrgChangeTool } from "./org-tools.ts";
 import { hasUnsafeChar } from "./report-result.ts";
@@ -370,6 +372,12 @@ function assignTaskTool(ctx: CeoToolsContext): GatewayTool {
         if (typeof a.thread !== "string" || !THREAD.test(a.thread)) {
           return invalid("thread は1〜200文字で、改行や制御文字を含めないでください");
         }
+        // D-295 の3：構造の見直しのスレッドは制御サーバーだけが作る（前の見直しの時刻をずらさない）
+        if (a.thread.startsWith(QUEUE_REVIEW_THREAD_PREFIX)) {
+          return invalid(
+            `thread は ${QUEUE_REVIEW_THREAD_PREFIX} で始められません（構造の見直しのスレッドは制御サーバーが作ります）`,
+          );
+        }
         thread = a.thread;
       }
       if (assigned >= MAX_ASSIGNS_PER_RUN) {
@@ -414,8 +422,10 @@ function assignTaskTool(ctx: CeoToolsContext): GatewayTool {
           group,
           member: memberId,
           status: task.status,
+          // D-294 の4：その部署の順番待ちの中で何番目か（1 が次。目安）
+          queue_position: taskQueuePositions(ctx.db).get(task.id) ?? null,
           message:
-            "タスクを作り、順番待ちに入れました。終わったら read_task_result で結果を読めます。",
+            "タスクを作り、順番待ちに入れました（空きがなくても断らずに待ちます）。終わったら read_task_result で結果を読めます。",
         },
       };
     }),
@@ -432,7 +442,7 @@ function getStatusTool(ctx: CeoToolsContext): GatewayTool {
   return {
     name: "get_status",
     description:
-      "部署と社員・動いている箱・タスク（状態ごとの数と新しいもの30件）・保留・組織の提案（承認を待つ数と新しいもの10件の状態）・利用枠・ホストの道具の状態を見ます。タスクの中身は read_task_result で、会社の形は get_org で読みます。",
+      "部署と社員・動いている箱・タスク（状態ごとの数と新しいもの30件）・保留・組織の提案（承認を待つ数と新しいもの10件の状態）・利用枠・ホストの道具・順番待ち（queue：部署と社員ごとの待ちの数・いちばん古い待ち・動いている数・同時に動かす数の上限・終わった実行の時間と、見直しのしきい値）の状態を見ます。タスクの中身は read_task_result で、会社の形は get_org で読みます。",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     call: guarded(ctx, (args) => {
       const a = objectArgs(args, []);
@@ -520,6 +530,13 @@ function getStatusTool(ctx: CeoToolsContext): GatewayTool {
               message: "ホストの道具は登録されていません（host_tools.yaml）",
             }),
           },
+          // D-295 の4：順番待ち（数と ID と時刻だけ）
+          queue: ceoQueueStatus(
+            db,
+            config,
+            db.now(),
+            running.filter((r) => r.box !== null && r.box !== "none").length,
+          ),
         },
       };
     }),

@@ -25,7 +25,7 @@ import {
   resolveMember,
 } from "../config/company.ts";
 import { nextCronRun } from "../config/cron.ts";
-import type { TriggerConfig } from "../config/schema.ts";
+import { groupMaxRuns, roleMaxSessions, type TriggerConfig } from "../config/schema.ts";
 import { GITHUB_TEMPLATE_VARIABLES } from "../config/template.ts";
 import { BROWSER_TOOL } from "../config/validate.ts";
 import type { ConfigIssue } from "../config-issue.ts";
@@ -172,6 +172,7 @@ export function buildOrgView(config: CompanyConfig, opts: OrgViewOptions): OrgRe
     can_request: [...g.can_request],
     require_review: g.require_review,
     ceiling: items(g.ceiling),
+    max_runs: groupMaxRuns(g),
     manager: managerOf(config, id) ?? null,
     members:
       id === EXECUTIVES_GROUP
@@ -189,6 +190,7 @@ export function buildOrgView(config: CompanyConfig, opts: OrgViewOptions): OrgRe
       name: r.name,
       model: r.model,
       max_turns: r.max_turns,
+      max_sessions: roleMaxSessions(r),
       prompt,
       has_instructions: config.prompts.has(prompt),
       allow: items(r.allow),

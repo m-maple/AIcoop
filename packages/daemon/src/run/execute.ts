@@ -42,6 +42,7 @@ import {
   type EffectivePermission,
   effectivePermissionsFor,
   excerptMemoryIndex,
+  groupMaxRuns,
   isClaudeLoginFailure,
   isTerminalTaskStatus,
   localDestinationsOf,
@@ -88,7 +89,7 @@ import { markLocalBrainRun } from "../db/local-brain-marks.ts";
 import { writeTransaction } from "../db/open.ts";
 import { createRun, finishRun, setRunSessionId } from "../db/runs.ts";
 import type { RunEndReason } from "../db/schema.ts";
-import { getSession, saveSession } from "../db/sessions.ts";
+import { getSession, isSessionSlot, saveSession } from "../db/sessions.ts";
 import {
   getTask,
   InvalidTaskTransitionError,
@@ -188,8 +189,11 @@ export function createStartRun(options: StartRunOptions = {}): StartRun {
     const boxKind: BoxKind =
       request.config.groups[task.groupId]?.box ?? resolved?.group.box ?? "vm";
     const startedAt = (env.now ?? env.db.now)().toISOString();
+    // D-292：枠は順番待ちが決める。形の違う値なら始めない（ホームのパスを作らない）
+    const slot = request.slot ?? 1;
+    if (!isSessionSlot(slot)) throw new TypeError("セッションの枠は 1〜99 の整数にしてください");
 
-    const execution = new RunExecution(env, request.config, task, resolved, groupId, options);
+    const execution = new RunExecution(env, request.config, task, resolved, groupId, slot, options);
     const done: Promise<RunOutcome> =
       task.status === "queued"
         ? execution.start()
@@ -200,6 +204,8 @@ export function createStartRun(options: StartRunOptions = {}): StartRun {
       groupId,
       memberId: task.memberId,
       boxKind,
+      thread: task.thread,
+      slot,
       startedAt,
       runId: () => execution.runId,
       done,
@@ -245,6 +251,8 @@ class RunExecution {
   readonly #task: Task;
   readonly #member: ResolvedMember | null;
   readonly #groupId: string;
+  /** この実行のセッションの枠（D-292） */
+  readonly #slot: number;
   readonly #options: StartRunOptions;
   readonly #now: () => Date;
   #log: Logger;
@@ -321,6 +329,7 @@ class RunExecution {
     task: Task,
     member: ResolvedMember | null,
     groupId: string,
+    slot: number,
     options: StartRunOptions,
   ) {
     this.#env = env;
@@ -328,9 +337,29 @@ class RunExecution {
     this.#task = task;
     this.#member = member;
     this.#groupId = groupId;
+    this.#slot = slot;
     this.#options = options;
     this.#now = env.now ?? env.db.now;
-    this.#log = env.logger.child({ task: task.id, member: task.memberId, group: groupId });
+    this.#log = env.logger.child({
+      task: task.id,
+      member: task.memberId,
+      group: groupId,
+      ...(slot === 1 ? {} : { slot }),
+    });
+  }
+
+  /**
+   * D-292・D-293：この実行のほかに、同じ部署・同じ社員で動いている実行の数。数を渡されなければ、ほかの実行が
+   * 動いているものとして扱う（D-293 の6。拒否側）
+   */
+  #concurrent(): { readonly sameGroup: number; readonly sameMember: number } {
+    return (
+      this.#env.concurrentRuns?.({
+        taskId: this.#task.id,
+        groupId: this.#groupId,
+        memberId: this.#task.memberId,
+      }) ?? { sameGroup: 1, sameMember: 1 }
+    );
   }
 
   /** 取り消し・停止を頼む（すぐに返る。終わりは done で待つ） */
@@ -418,6 +447,12 @@ class RunExecution {
     if (kind === "none" && member.role.id !== "ceo") {
       throw new RunFailure(
         `箱なし（none）の部署「${this.#groupId}」で動けるのは CEO（役職 ceo）だけです。社員「${member.id}」を箱のある部署に移してください`,
+      );
+    }
+    // D-292 の7：CEO はいつも枠1（ホームのログインの見張り（D-90）を1つの実行で持つ）
+    if (member.role.id === "ceo" && this.#slot !== 1) {
+      throw new RunFailure(
+        `CEO は枠1 でだけ動きます（枠 ${this.#slot} で始めようとしました）。もう一度頼み直してください`,
       );
     }
     const endpoint = this.#endpointOf(brain, member, kind);
@@ -609,14 +644,25 @@ class RunExecution {
     }
     this.#checkStop();
 
-    // 5.4.4：掃除（箱を起こす前に、ホスト側で）
-    const cleaned = cleanupBeforeRun({
-      db,
-      paths: this.#env.paths,
-      runId: run.id,
-      groupId: this.#groupId,
-      memberId: member.id,
-    });
+    // 5.4.4：掃除（箱を起こす前に、ホスト側で）。D-292：この実行の枠のホームだけ。D-293 の2：同じ部署で
+    // ほかの実行が動いていれば、隔離先を箱から見えない state/quarantine/ にする（移せなければ止める）
+    const othersAtStart = this.#concurrent();
+    let cleaned: ReturnType<typeof cleanupBeforeRun>;
+    try {
+      cleaned = cleanupBeforeRun({
+        db,
+        paths: this.#env.paths,
+        runId: run.id,
+        groupId: this.#groupId,
+        memberId: member.id,
+        slot: this.#slot,
+        othersInGroup: othersAtStart.sameGroup > 0,
+      });
+    } catch (error) {
+      if (othersAtStart.sameGroup > 0 && error instanceof Error)
+        throw new RunFailure(error.message);
+      throw error;
+    }
     if (cleaned.quarantined.length > 0) {
       this.#log.warn(
         { quarantined: cleaned.quarantined },
@@ -624,13 +670,15 @@ class RunExecution {
       );
     }
     // SEC-2：この部署の箱が動いていたあいだに届けられなかった依頼票の結果・知らせを、箱を起こす前に届ける
-    // （いまこの部署の箱は動いていない。返しのタスクは、この時点で必ず受け取れる）
-    const delivered = deliverStagedInbox(
-      { paths: this.#env.paths, logger: this.#log },
-      this.#groupId,
-    );
-    if (delivered > 0)
-      this.#log.info({ tickets: delivered }, "依頼票の結果を /work/inbox に届けました");
+    // （この部署のほかの箱が動いていないときだけ。D-293 の3。動いていれば、順番待ちが部署の空くのを待って届ける）
+    if (this.#concurrent().sameGroup === 0) {
+      const delivered = deliverStagedInbox(
+        { paths: this.#env.paths, logger: this.#log },
+        this.#groupId,
+      );
+      if (delivered > 0)
+        this.#log.info({ tickets: delivered }, "依頼票の結果を /work/inbox に届けました");
+    }
 
     // D-86・D-87：社員の記憶のフォルダを用意し、実行の前の中身を記録する（オーナーが手で直したものを、
     // AI の変更と分けるため）。掃除（5.4.4）では消さない
@@ -642,7 +690,11 @@ class RunExecution {
       throw error;
     }
     this.#memoryMember = member.id;
-    await this.#recordMemory(member.id, `実行の前（タスク ${this.#task.id}・実行 ${run.id}）`);
+    await this.#recordMemory(
+      member.id,
+      `実行の前（タスク ${this.#task.id}・実行 ${run.id}）`,
+      "before",
+    );
 
     // 5.2.8：資格を用意する（CEO は外のサービスを使わないので、資格を渡さない。5.11）
     const effective =
@@ -726,7 +778,7 @@ class RunExecution {
 
     // 5.4.3・5.1.7：ファイルを書く
     const hostWork = this.#env.paths.groupWork(this.#groupId);
-    const hostHome = this.#env.paths.memberHome(member.id);
+    const hostHome = this.#env.paths.memberHome(member.id, this.#slot);
     // 5.19（D-225・D-229）：役職の tools に browser がある社員だけ、箱の中のブラウザを渡す
     const browser = this.#browser(kind, member, image, hostWork, run.id);
     // D-241：役職の claude_tools で外した Claude Code の道具（起動の引数と管理設定・--settings の両方に並べる）。
@@ -766,6 +818,8 @@ class RunExecution {
             // D-237 の7：組織の提案の節は、実行のときの設定で書き分ける
             orgChanges: this.#config.aicoop.ceo.org_changes,
             claudeTools: member.role.claude_tools,
+            // D-297 の3：順番待ちと構造の見直し（同じ部署を変えない間）
+            queueReviewCooldownHours: this.#config.aicoop.queue.review_cooldown_hours,
           })
         : buildToolsAndRules({
             catalog: this.#config.catalog,
@@ -787,6 +841,8 @@ class RunExecution {
             wish: this.#wishMode,
             ...(browser !== undefined && { browser: browser.prompt }),
             claudeTools,
+            // D-293 の5：部署の max_runs が2以上なら、同時に動く実行と作業フォルダを共有すると書く
+            parallelWork: groupMaxRuns(member.group) >= 2,
             ...(contacts !== undefined && { contacts }),
           }) + missingSecretsNote(prepared.missing);
     writeHomeClaudeFiles(
@@ -933,6 +989,7 @@ class RunExecution {
                   runId: run.id,
                   groupId: this.#groupId,
                   memberId: member.id,
+                  slot: this.#slot,
                 }),
                 // D-229 の2：ブラウザを使う実行だけ、Chromium・Playwright MCP・起動の台を読めるようにする
                 ...(browser?.run?.readDirs ?? []).map((dir) => ({
@@ -960,6 +1017,7 @@ class RunExecution {
                 runId: run.id,
                 groupId: this.#groupId,
                 memberId: member.id,
+                slot: this.#slot,
               }),
               pinnedFiles: loginPath === null ? [] : [GUEST_PATHS.credentials],
               env: { ...BOX_ENV },
@@ -1466,6 +1524,8 @@ class RunExecution {
         sessionId,
         // D-263 の3：このセッションの頭（違う頭では続きから始めない）
         brain: brainKey(this.#brain),
+        // D-292：このセッションの枠（続きはこの枠のホームで動かす）
+        slot: this.#slot,
       });
       return true;
     });
@@ -1642,7 +1702,13 @@ class RunExecution {
       outputDir = browserOutputDir(hostWork, taskId);
     }
     // D-228：ダウンロードの置き場所（作業フォルダの browser/<task_id>/）を、箱を起こす前に作る。
-    // 作業フォルダは箱の中の者も書けるので、リンクを辿らない（リンク・ファイルがあれば、この実行では渡さない）
+    // 作業フォルダは箱の中の者も書けるので、リンクを辿らない（リンク・ファイルがあれば、この実行では渡さない）。
+    // D-293 の2：同じ部署のほかの実行が動いているあいだは、ホストでは作らない（動いている箱が書いている
+    // 作業フォルダの中を、制御サーバーが辿らない）。箱の中の Playwright MCP が、保存するときに作る
+    if (this.#concurrent().sameGroup > 0) {
+      this.#log.info("同じ部署のほかの実行が動いているので、ブラウザの置き場所は箱の中で作ります");
+      return { run, prompt: { available: true, outputDir } };
+    }
     if (ensureOwnDir(hostWork, ["browser", taskId]) === null) {
       return unavailable(
         `作業フォルダの browser/${taskId} を作れない（リンクかファイルが置かれている。中身を確かめてから消すと、次の実行で使える）`,
@@ -1702,6 +1768,9 @@ class RunExecution {
   #resumeSessionId(): string | null {
     const session = getSession(this.#env.db, this.#task.memberId, this.#task.thread);
     if (session === undefined || !isSafeSessionId(session.sessionId)) return null;
+    // D-292 の2：セッションはその枠のホームにある。ほかの枠のホームで続けない（拒否側）
+    if (session.slot !== this.#slot)
+      throw new RunFailure(slotMismatchText(session.slot, this.#slot));
     if (session.brain !== brainKey(this.#brain)) {
       this.#log.info(
         { before: session.brain, now: brainKey(this.#brain) },
@@ -1739,6 +1808,10 @@ class RunExecution {
     const sourceSession = getSession(db, member.id, thread);
     if (sourceSession?.sessionId !== source) {
       throw new RunFailure(FORK_REPLACED_TEXT);
+    }
+    // D-292 の2：元のセッションの記録は、その枠のホームにある（ほかの枠のホームで分けない。拒否側）
+    if (sourceSession.slot !== this.#slot) {
+      throw new RunFailure(slotMismatchText(sourceSession.slot, this.#slot));
     }
     // D-263 の3：元のセッションの頭が、いまの頭と違う（ローカルのモデルだけが読んだ会話を Claude に渡さない。逆も）
     if (sourceSession.brain !== brainKey(this.#brain)) throw new RunFailure(FORK_BRAIN_TEXT);
@@ -1884,7 +1957,8 @@ class RunExecution {
       // D-87：箱を壊したあとで、この実行で変わった記憶を記録する
       await this.#recordMemory(
         this.#memoryMember,
-        `実行のあと（タスク ${this.#task.id}・実行 ${this.runId ?? "-"}）`,
+        `タスク ${this.#task.id}・実行 ${this.runId ?? "-"}`,
+        "after",
       );
     }
     this.#memoryMember = null;
@@ -1973,10 +2047,24 @@ class RunExecution {
     }
   }
 
-  /** D-87：記憶のフォルダを記録する。記録できなくても実行は止めない（ログに書く） */
-  async #recordMemory(memberId: string, message: string): Promise<void> {
+  /**
+   * D-87：記憶のフォルダを記録する。記録できなくても実行は止めない（ログに書く）。
+   * D-292 の5：その社員のほかの実行が動いているあいだは記録しない（動いている箱が書けるフォルダを読まない）。
+   * 「実行のあと」は、記録待ちの所（`memoryRecords`）があればそこに印を付け、順番待ちがその社員の実行を
+   * すべて外したときに1回記録する（近い時刻に終わった実行の記録が、どちらも飛ばないように）
+   */
+  async #recordMemory(memberId: string, label: string, when: "before" | "after"): Promise<void> {
     const history = this.#env.memoryHistory;
     if (history === undefined) return;
+    if (when === "after" && this.#env.memoryRecords !== undefined) {
+      this.#env.memoryRecords.defer(memberId, label);
+      return;
+    }
+    if (this.#concurrent().sameMember > 0) {
+      this.#log.info("同じ社員のほかの実行が動いているので、記憶の記録はあとに回します");
+      return;
+    }
+    const message = when === "after" ? `実行のあと（${label}）` : label;
     try {
       const r = await history.record(memberId, message);
       if (r.status === "recorded") this.#log.info({ commit: r.commit }, "社員の記憶を記録しました");
@@ -2081,6 +2169,9 @@ const forkMovedText = (from: string, to: string) =>
 /** L-c・D-248 の7：分けたときの役職が、いまの役職と違う */
 const forkRoleChangedText = (from: string, to: string) =>
   `この社員の役職が、分けたとき（${from}）からいま（${to}）に変わったので、元の仕事のセッションからは分けませんでした（前の役職の会話を持ち込まない）。新しいチャットで始めてください`;
+/** D-292 の2：続き・分ける元のセッションの枠が、この実行の枠と違う（ほかの枠のホームで続けない） */
+const slotMismatchText = (session: number, run: number) =>
+  `このスレッドのセッションは枠 ${session} のホームにありますが、この実行は枠 ${run} で始まったので、続けませんでした。もう一度頼み直してください`;
 /** L-b・D-248 の5：元の記録がハードリンク（ほかの名前がある）なので、起動しない */
 /** D-262 の2：接続先の鍵を読めない（鍵の中身は書かない） */
 function endpointKeyText(

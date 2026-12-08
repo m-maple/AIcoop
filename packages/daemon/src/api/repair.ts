@@ -113,6 +113,8 @@ function registerRepairRoutes(api: Hono, control: RepairApiControl): void {
       host_tools: [],
       mode: control.mode(),
       config_errors: control.issues(),
+      // 修理モードでは AI 社員を動かさない（順番待ちは数えない）
+      queue: { groups: [], members: [] },
     };
     return c.json(body);
   });

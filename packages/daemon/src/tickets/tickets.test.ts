@@ -15,7 +15,12 @@ import { ticketToolNamesFor, ticketTools } from "../gateway/ticket-tools.ts";
 import { reviewDecision } from "../holds/review.ts";
 import { TICKET_FILES } from "../testing/company-config.ts";
 import { createHoldTestEnv, type HoldTestEnv } from "../testing/holds.ts";
-import { settleOpenTickets, settleTicketForTask, TICKET_NOTICE_FILE } from "./finish.ts";
+import {
+  drainHostWork,
+  settleOpenTickets,
+  settleTicketForTask,
+  TICKET_NOTICE_FILE,
+} from "./finish.ts";
 import { requestDepartment, taskTicketDepth } from "./request.ts";
 
 let t: HoldTestEnv;
@@ -607,5 +612,43 @@ describe("5.6 の5・6：受け手が終えたら、ファイルを依頼元の 
     settleOpenTickets(t.deps);
     expect(existsSync(join(outside, ticketId))).toBe(false);
     expect(existsSync(staged("dev", ticketId))).toBe(false);
+  });
+
+  const idle = (g: string) => !t.busy.has(g);
+
+  it("D-293 の4・SEC-3：受け手の部署で箱が動いているあいだは、受け手が done の依頼票を終えず、その部署を返す（新しい実行を始めない）。空いたら終える", () => {
+    const done = accepted("file");
+    put("marketing", "a.md", "a");
+    finishTask(done.task.id, "done", ["a.md"]);
+    t.busy.add("marketing");
+    expect([...drainHostWork(t.deps, idle)]).toEqual(["marketing"]);
+    expect(getTicket(t.db, done.ticketId)?.status).toBe("accepted");
+
+    t.busy.delete("marketing");
+    expect([...drainHostWork(t.deps, idle)]).toEqual([]);
+    expect(getTicket(t.db, done.ticketId)?.status).toBe("done");
+    expect(readFileSync(work("dev", "inbox", done.ticketId, "a.md"), "utf8")).toBe("a");
+  });
+
+  it("D-293 の4・SEC-2：依頼元に届ける前のもの（state/inbox）が残っている部署は、箱が動いていれば書かずに返し、空いていれば届けて返さない", () => {
+    const { ticketId, task } = accepted("file");
+    put("marketing", "a.md", "a");
+    finishTask(task.id, "done", ["a.md"]);
+    t.busy.add("dev");
+    settleTicketForTask(t.deps, task.id);
+    expect([...drainHostWork(t.deps, idle)]).toEqual(["dev"]);
+    expect(existsSync(work("dev", "inbox", ticketId))).toBe(false);
+
+    t.busy.delete("dev");
+    expect([...drainHostWork(t.deps, idle)]).toEqual([]);
+    expect(readFileSync(work("dev", "inbox", ticketId, "a.md"), "utf8")).toBe("a");
+  });
+
+  it("D-293 の4：受け手が失敗した依頼票は、受け手の部署が動いていても終える（受け手の作業フォルダを読まない）", () => {
+    const failed = accepted("file");
+    finishTask(failed.task.id, "failed");
+    t.busy.add("marketing");
+    expect([...drainHostWork(t.deps, idle)]).toEqual([]);
+    expect(getTicket(t.db, failed.ticketId)?.status).toBe("failed");
   });
 });

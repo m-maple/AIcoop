@@ -26,10 +26,32 @@ describe("7.2：セッション（sessions。5.4.5）", () => {
       createdAt: "2026-11-28T00:00:00.000Z",
       lastUsedAt: "2026-11-28T00:00:00.000Z",
       brain: "claude",
+      slot: 1,
     });
     expect(getSession(db, "dev-implementer", "issue-42")).toEqual(saved);
     expect(getSession(db, "dev-implementer", "issue-43")).toBeUndefined();
     expect(getSession(db, "dev-reviewer", "issue-42")).toBeUndefined();
+  });
+
+  it("D-292 の2：セッションを始めた枠を記録する（書かなければ1）。同じスレッドの行は枠を書き換える", () => {
+    expect(
+      saveSession(db, { memberId: "dev-a", thread: "issue-1", sessionId: "s-1", slot: 2 }).slot,
+    ).toBe(2);
+    expect(saveSession(db, { memberId: "dev-a", thread: "issue-2", sessionId: "s-2" }).slot).toBe(
+      1,
+    );
+    expect(
+      saveSession(db, { memberId: "dev-a", thread: "issue-1", sessionId: "s-3", slot: 3 }).slot,
+    ).toBe(3);
+  });
+
+  it("D-292 の拒否側：枠は1以上の整数だけ", () => {
+    for (const slot of [0, -1, 1.5, Number.NaN]) {
+      expect(() =>
+        saveSession(db, { memberId: "dev-a", thread: "issue-1", sessionId: "s-1", slot }),
+      ).toThrow();
+    }
+    expect(getSession(db, "dev-a", "issue-1")).toBeUndefined();
   });
 
   it("同じセッションをもう一度書くと、最後に使った時刻だけが変わる", () => {

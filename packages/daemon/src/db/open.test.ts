@@ -60,6 +60,8 @@ const DESIGN_TABLES: Record<string, string[]> = {
     "last_used_at",
     // 版15（D-263：セッションの頭）
     "brain",
+    // 版18（D-292・D-299：セッションの枠）
+    "slot",
   ],
   holds: [
     "id",
@@ -543,7 +545,7 @@ describe("7.1・11.4：openStateDb", () => {
 
     const db = openStateDb(path);
     expect(db.sqlite.pragma("user_version", { simple: true })).toBe(STATE_DB_VERSION);
-    expect(STATE_DB_VERSION).toBe(17);
+    expect(STATE_DB_VERSION).toBeGreaterThanOrEqual(17);
     expect(db.sqlite.prepare("SELECT * FROM wishes").all()).toEqual([]);
     expect(db.sqlite.prepare("SELECT * FROM wish_reviews").all()).toEqual([]);
     const wishColumns = (db.sqlite.pragma("table_info(wishes)") as { name: string }[]).map(
@@ -554,6 +556,39 @@ describe("7.1・11.4：openStateDb", () => {
     expect(db.sqlite.prepare("SELECT target_id FROM local_brain_marks").all()).toEqual([
       { target_id: "qa-l" },
     ]);
+    db.close();
+  });
+
+  it("7.2・D-299 の版18：セッションの枠（sessions.slot）を足す版は、前の行を枠1にして残す", () => {
+    const path = join(dir.path, "state.db");
+    const raw = new Database(path);
+    // slot の移行の位置で切る（あとに移行が足されても、その前の版から上げる）
+    const before = MIGRATIONS.findIndex((sql) => sql.includes("ADD COLUMN slot"));
+    expect(before).toBeGreaterThanOrEqual(17);
+    for (const sql of MIGRATIONS.slice(0, before)) raw.exec(sql);
+    raw.pragma(`user_version = ${before}`);
+    raw
+      .prepare(
+        `INSERT INTO sessions (member_id, thread, session_id, created_at, last_used_at, brain)
+         VALUES ('dev-a', 'issue-1', 'sess-1', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', 'claude')`,
+      )
+      .run();
+    raw.close();
+
+    const db = openStateDb(path);
+    expect(db.sqlite.pragma("user_version", { simple: true })).toBe(STATE_DB_VERSION);
+    expect(db.sqlite.prepare("SELECT session_id, slot FROM sessions").all()).toEqual([
+      { session_id: "sess-1", slot: 1 },
+    ]);
+    // 枠は1以上（拒否側）
+    expect(() =>
+      db.sqlite
+        .prepare(
+          `INSERT INTO sessions (member_id, thread, session_id, created_at, last_used_at, slot)
+           VALUES ('dev-a', 'issue-2', 'sess-2', 'x', 'x', 0)`,
+        )
+        .run(),
+    ).toThrow();
     db.close();
   });
 

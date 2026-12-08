@@ -128,6 +128,19 @@ describe("5.11 の2・D-243：CEO の Web 検索（役職 ceo の claude_tools �
 });
 
 describe("5.11 の2：CEO（box: none）をホストで動かす", () => {
+  it("D-292 の7 の拒否側：CEO の実行は枠1 でだけ動く（枠2 なら箱なしの実行も始めずに失敗にする）", async () => {
+    let started = false;
+    none.claude = async () => {
+      started = true;
+      return 0;
+    };
+    const task = ceoTask();
+    const outcome = await startRun(t.env, { taskId: task.id, config: t.config, slot: 2 }).done;
+    expect(outcome.status).toBe("failed");
+    expect(getTask(t.db, task.id)?.error).toContain("CEO は枠1 でだけ動きます");
+    expect(started).toBe(false);
+  });
+
   it("拒否側（D-270 の4）：CEO（none）の実行には、登録した内向きの宛先を渡さず、ローカルの網のサービスへの通信も通さない", async () => {
     t.reloadConfig({
       ...CEO_FILES,
@@ -663,6 +676,12 @@ describe("5.3.3：assign_task", () => {
       [{ group: "dev", purpose: "x\u001b[2J", done_when: "y" }, "invalid_input"],
       [{ group: "dev", purpose: "x" }, "invalid_input"],
       [{ ...base, group: "dev", thread: "a\nb" }, "invalid_input"],
+      // D-295 の3：構造の見直しのスレッドは作れない（前の見直しの時刻をずらせない）
+      [{ ...base, group: "dev", thread: "queue-review-dev" }, "invalid_input"],
+      [
+        { ...base, group: "dev", member: "dev-reviewer", thread: "queue-review-sales" },
+        "invalid_input",
+      ],
     ];
     const results: CallToolResult[] = [];
     await runCeo(

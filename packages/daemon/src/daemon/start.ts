@@ -61,6 +61,7 @@ import { appendAudit, pruneAuditLog } from "../db/audit.ts";
 import { unreadConversationHeads } from "../db/conversations.ts";
 import { openStateDb, type StateDb } from "../db/open.ts";
 import { recoverAfterRestart } from "../db/restart.ts";
+import { getTask } from "../db/tasks.ts";
 import type { CommandRunner } from "../extensions/command.ts";
 import { createExtensionsService } from "../extensions/service.ts";
 import { createToolPinTarget } from "../gateway/tool-pin-approvals.ts";
@@ -74,17 +75,25 @@ import { createHostToolManager, type HostToolManager } from "../host-tools/manag
 import type { WindowsHost } from "../host-tools/windows.ts";
 import { createDaemonLogger, type LineStream, pruneOldLogs } from "../log.ts";
 import { MemoryHistory } from "../memory/history.ts";
+import { PendingMemoryRecords } from "../memory/pending.ts";
 import { createModelEndpointsService } from "../model/service.ts";
 import { type DesktopNotifier, NO_DESKTOP_NOTIFIER } from "../notify/desktop.ts";
 import { startDesktopNotifications } from "../notify/watch.ts";
 import { createOrgService, type OrgService } from "../org/service.ts";
-import { aicoopPaths } from "../paths.ts";
+import { aicoopPaths, memberSlotHomes } from "../paths.ts";
 import { type DistroTerminator, NO_DISTRO_TERMINATOR } from "../power/wsl-terminate.ts";
 import type { HostLookup } from "../proxy/address.ts";
+import { createQueueUsageWatch, reviewQueues } from "../queue/queue.ts";
+import { createQueueSettingsService } from "../queue/settings-service.ts";
 import { createRelayService, type RelayService } from "../relay/service.ts";
 import { removeStaleRuntimeDirs } from "../run/runtime-files.ts";
 import type { BoxDrivers, RunEnvironment, StartRun } from "../run/types.ts";
-import { createTaskScheduler, type TaskScheduler } from "../scheduler/scheduler.ts";
+import {
+  concurrentRunsOf,
+  createTaskScheduler,
+  othersBusyInGroup,
+  type TaskScheduler,
+} from "../scheduler/scheduler.ts";
 import type { GhCli } from "../secrets/gh-cli.ts";
 import { readSecret } from "../secrets/store.ts";
 import { createServicesService } from "../services/service.ts";
@@ -94,7 +103,7 @@ import { createImageBuilds, type ImageBuildRunner } from "../setup/image-build.t
 import { type LoginTerminal, NO_LOGIN_TERMINAL } from "../setup/login-terminal.ts";
 import type { ReadinessHost } from "../setup/readiness.ts";
 import { createSetup } from "../setup/service.ts";
-import { settleOpenTickets, settleTicketForTask } from "../tickets/finish.ts";
+import { drainHostWork, settleOpenTickets, settleTicketForTask } from "../tickets/finish.ts";
 import { createTicketLimitsService } from "../tickets/limits-service.ts";
 import { systemTimers, type TimerHandle, type Timers } from "../timers.ts";
 import {
@@ -874,9 +883,14 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       // （CEO の none は数えない）。そのあいだ、制御サーバーはその部署の作業フォルダを読み書きしない
       // D-87：社員の記憶の履歴（実行と API で同じものを使い、同じ社員の記録・消す・戻すを1つずつにする）
       const memoryHistory = new MemoryHistory(paths);
+      // D-292 の5：同じ社員の実行が重なったときの「実行のあと」の記録は、その社員の実行がなくなってから1回する
+      const memoryAfterRuns = new PendingMemoryRecords(memoryHistory, logger);
       const groupBusy = (groupId: string): boolean =>
         scheduler === undefined ||
         scheduler.active().some((h) => h.groupId === groupId && h.boxKind !== "none");
+      // D-292・D-293：この実行のほかに、同じ部署・同じ社員で動いている実行の数
+      const concurrentRuns = (self: { taskId: string; groupId: string; memberId: string }) =>
+        concurrentRunsOf(scheduler?.active() ?? [], self);
       const env: RunEnvironment = {
         db,
         paths,
@@ -885,6 +899,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         memoryHistory,
         claudeLogin: options.claudeLogin,
         groupBusy,
+        concurrentRuns,
+        memoryRecords: memoryAfterRuns,
         hostTools: tools,
         logger,
         now,
@@ -905,7 +921,14 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         },
         // 5.6 の5・6：受け手のタスクが終わったら、依頼票を終える。5.12 の6：道具待ちなら CEO に頼む
         onTaskFinished: (taskId) => {
-          settleTicketForTask(holdDeps, taskId);
+          // SEC-3・D-293：同じ部署のほかの箱が動いていれば、受け手の作業フォルダを読まない（順番待ちの見直しの前の
+          // drainHostWork が、部署が空いてから終える）
+          const othersBusy = othersBusyInGroup(
+            scheduler?.active() ?? [],
+            taskId,
+            getTask(db, taskId)?.groupId,
+          );
+          if (!othersBusy) settleTicketForTask(holdDeps, taskId);
           handleBlockedTask({ ...holdDeps, hostTools: tools }, taskId);
           // D-122・D-123：会話から振った仕事なら、結果を会話に出し、すべて終わっていれば CEO を起こす
           conversations?.syncAssignments();
@@ -939,6 +962,14 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         timers,
         now,
         logger,
+        // D-293 の4：空いた部署に届ける・終える仕事を済ませ、残っている部署では新しい実行を始めない
+        drain: (idle) => drainHostWork(holdDeps, idle),
+        // D-292 の5：その社員の実行がなくなったら、あとに回した記憶の記録を1回する
+        onRunEnded: (handle, stillActive) =>
+          memoryAfterRuns.settle(
+            handle.memberId,
+            stillActive.some((h) => h.memberId === handle.memberId),
+          ),
       });
       scheduler = tasks;
 
@@ -1081,7 +1112,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         taskCreated: () => tasks.kick(),
         handleFor: (taskId) => tasks.handleFor(taskId),
         // D-165：会話を消すとき、そのセッションのファイルを社員のホームから消す
-        memberHome: (memberId) => paths.memberHome(memberId),
+        memberHome: (memberId, slot) => paths.memberHome(memberId, slot),
+        memberHomes: (memberId) => memberSlotHomes(paths, memberId),
       });
       conversations = conversationService;
 
@@ -1153,6 +1185,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
           settings,
           logger,
         }),
+        // 5.14 の4の10・D-298：同時に動かす数と順番待ち（aicoop.yaml の値を変える設定の変更）
+        queueSettings: createQueueSettingsService({ home, config: cfg, settings }),
         ...(options.conversationPingMs !== undefined && {
           conversationPingMs: options.conversationPingMs,
         }),
@@ -1173,6 +1207,9 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         tasks.start();
         tasks.kick();
         scheduleMaintenance();
+        // D-295 の2：この時刻と利用枠が明けた時刻より前からの待ちだけでは、構造の見直しを頼まない
+        const activeSince = now();
+        const usageWatch = createQueueUsageWatch();
         // D-121〜D-123：会話から振った仕事の状態を3秒ごとに見る（取り消し・起動の失敗・再起動で変わったものも拾う）
         const syncAssignments = () => {
           conversationService.syncAssignments();
@@ -1201,6 +1238,22 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
             org.expireOverdue();
           } catch (error) {
             logger.error({ err: error }, "組織の提案の期限を確かめられませんでした");
+          }
+          // D-295：順番待ちが溜まった部署について、CEO に構造の見直しを頼む
+          try {
+            reviewQueues({
+              db,
+              config: cfg,
+              now,
+              canRun: holdDeps.canRun,
+              startedAt: activeSince,
+              usageWatch,
+              heldGroups: () => tasks.heldGroups(),
+              logger,
+              onTaskCreated: () => tasks.kick(),
+            });
+          } catch (error) {
+            logger.error({ err: error }, "順番待ちを見直せませんでした");
           }
           // 社員の要望の見直し（5.20、D-286 の3・D-287 の5）：取り消し・再起動で終わった見直しも拾う
           checkWishes();

@@ -53,12 +53,29 @@ export interface SchedulableTask {
    * 書かなければ使うとみなす（利用枠で止まっているあいだは始めない）
    */
   readonly usesClaude?: boolean;
+  /** 社員（D-290。書かなければ社員ごとの上限・枠を見ない） */
+  readonly memberId?: string;
+  /** スレッド（5.4.5。同じ（社員, スレッド）は同時に動かさない。null は毎回新しいもの） */
+  readonly thread?: string | null;
+  /**
+   * そのタスクのセッションの枠（D-292）。続きのセッションがあればその枠、なければ null（空いている枠を使う）
+   */
+  readonly slot?: number | null;
 }
 
 /** 動いている実行（starting・running のタスク）の箱 */
 export interface ActiveBox {
   readonly groupId: string;
   readonly boxKind: BoxKind;
+  readonly memberId?: string;
+  readonly thread?: string | null;
+  /** その実行の枠（D-292。書かなければ1） */
+  readonly slot?: number;
+}
+
+/** 選んだタスクと、そのタスクを動かす枠（D-292） */
+export interface PickedTask extends SchedulableTask {
+  readonly slot: number;
 }
 
 /** 利用枠の状態（7.2 の usage_state のうち、判定に使う部分） */
@@ -86,8 +103,13 @@ export function isUsageBlocked(usage: UsageGate | null | undefined, now: Date): 
  * 5.5.4：順番待ちから、いま始めるタスクを始める順に返す。
  *
  * 1. 優先度の小さい順、同じなら作られた順（同じ時刻なら ID の順）に並べる
- * 2. 先頭から順に見て、次の両方を満たすタスクを選ぶ。満たさなければ飛ばして次を見る
- *    - その部署の箱で、ほかの実行が動いていない（5.1.3。`none` の部署も1つずつ）
+ * 2. 先頭から順に見て、次のすべてを満たすタスクを選ぶ。満たさなければ飛ばして次を見る（D-290〜D-293）
+ *    - その部署で動いている実行の数が、部署の `max_runs` 未満（5.1.3。既定1。`none` の部署も同じ）
+ *    - その社員で動いている実行の数が、役職の `max_sessions` 未満（既定1）
+ *    - 同じ（社員, スレッド）の実行が動いていない（5.4.5 の6）
+ *    - そのタスクの枠（続きのセッションの枠）をほかの実行が使っていない。新しいスレッドは、空いている枠の
+ *      うち 1〜`max_sessions` のいちばん小さいもの（D-292）
+ *    - その部署に、届ける・終える仕事が残っていない（`heldGroups`。D-293 の4）
  *    - `none` 以外なら、起動中の箱の数が上限未満（5.1.5。`none` は数えない）
  * 3. 利用枠で止まっているあいだは、Claude の利用枠を使うタスクを選ばない（頭が接続先のモデルの社員のタスクは
  *    選んでよい。D-263 の2）
@@ -96,32 +118,103 @@ export function pickTasksToStart(input: {
   readonly queued: readonly SchedulableTask[];
   readonly active: readonly ActiveBox[];
   readonly maxConcurrentBoxes: number;
+  /** 部署の `max_runs`（D-290）。書かなければ1 */
+  readonly groupMaxRuns?: (groupId: string) => number;
+  /** 社員の役職の `max_sessions`（D-290）。書かなければ1 */
+  readonly memberMaxSessions?: (memberId: string) => number;
+  /** 新しい実行を始めない部署（D-293 の4） */
+  readonly heldGroups?: ReadonlySet<string>;
   readonly usage?: UsageGate | null;
   readonly now: Date;
-}): SchedulableTask[] {
+}): PickedTask[] {
   const max = input.maxConcurrentBoxes;
   if (!Number.isInteger(max) || max < 1) {
     throw new RangeError(`daemon.max_concurrent_boxes は1以上の整数にしてください: ${max}`);
   }
   const blocked = isUsageBlocked(input.usage, input.now);
+  const groupLimit = (g: string) => limitOf(input.groupMaxRuns?.(g));
+  const memberLimit = (m: string) => limitOf(input.memberMaxSessions?.(m));
 
-  const busyGroups = new Set(input.active.map((b) => b.groupId));
-  let boxes = input.active.filter((b) => b.boxKind !== "none").length;
+  const groupRuns = new Map<string, number>();
+  const memberRuns = new Map<string, number>();
+  const memberSlots = new Map<string, Set<number>>();
+  const threads = new Set<string>();
+  let boxes = 0;
+  const occupy = (b: {
+    groupId: string;
+    boxKind: BoxKind;
+    memberId?: string;
+    thread?: string | null;
+    slot: number;
+  }) => {
+    groupRuns.set(b.groupId, (groupRuns.get(b.groupId) ?? 0) + 1);
+    if (b.boxKind !== "none") boxes++;
+    if (b.memberId === undefined) return;
+    memberRuns.set(b.memberId, (memberRuns.get(b.memberId) ?? 0) + 1);
+    const slots = memberSlots.get(b.memberId) ?? new Set<number>();
+    slots.add(b.slot);
+    memberSlots.set(b.memberId, slots);
+    if (b.thread !== undefined && b.thread !== null) threads.add(threadKey(b.memberId, b.thread));
+  };
+  for (const b of input.active) occupy({ ...b, slot: b.slot ?? 1 });
 
-  const picked: SchedulableTask[] = [];
+  const picked: PickedTask[] = [];
   for (const task of [...input.queued].sort(compareTasks)) {
     if (blocked && task.usesClaude !== false) continue;
-    if (busyGroups.has(task.groupId)) continue;
+    if (input.heldGroups?.has(task.groupId) === true) continue;
+    if ((groupRuns.get(task.groupId) ?? 0) >= groupLimit(task.groupId)) continue;
     const counts = task.boxKind !== "none";
     if (counts && boxes >= max) continue;
-    picked.push(task);
-    busyGroups.add(task.groupId);
-    if (counts) boxes++;
+    let slot = 1;
+    const member = task.memberId;
+    if (member !== undefined) {
+      if ((memberRuns.get(member) ?? 0) >= memberLimit(member)) continue;
+      if (
+        task.thread !== undefined &&
+        task.thread !== null &&
+        threads.has(threadKey(member, task.thread))
+      ) {
+        continue;
+      }
+      const used = memberSlots.get(member) ?? new Set<number>();
+      const chosen = chooseSlot(task.slot ?? null, used, memberLimit(member));
+      if (chosen === null) continue;
+      slot = chosen;
+    }
+    picked.push({ ...task, slot });
+    occupy({ ...task, slot });
   }
   return picked;
 }
 
-function compareTasks(a: SchedulableTask, b: SchedulableTask): number {
+/** 書いていない・おかしな上限は1（拒否側） */
+function limitOf(n: number | undefined): number {
+  return n !== undefined && Number.isInteger(n) && n >= 1 ? n : 1;
+}
+
+function threadKey(member: string, thread: string): string {
+  return `${member}\u0000${thread}`;
+}
+
+/** D-292：続きの枠が空いていればそれ、新しいスレッドなら 1〜上限の空いているいちばん小さい枠。なければ null */
+function chooseSlot(
+  pinned: number | null,
+  used: ReadonlySet<number>,
+  limit: number,
+): number | null {
+  if (pinned !== null) {
+    if (!Number.isInteger(pinned) || pinned < 1) return null;
+    return used.has(pinned) ? null : pinned;
+  }
+  for (let k = 1; k <= limit; k++) if (!used.has(k)) return k;
+  return null;
+}
+
+/** 5.5.4 の1：順番待ちの並べ方（優先度の小さい順、同じなら作られた順、同じ時刻なら ID の順） */
+export function compareTasks(
+  a: Pick<SchedulableTask, "id" | "priority" | "createdAt">,
+  b: Pick<SchedulableTask, "id" | "priority" | "createdAt">,
+): number {
   if (a.priority !== b.priority) return a.priority - b.priority;
   const ta = timeOf(a.createdAt);
   const tb = timeOf(b.createdAt);

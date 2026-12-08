@@ -1236,6 +1236,33 @@ describe("6.10 設定の検証", () => {
       }
     });
 
+    it("E-013・D-290 の4：部署 ceo の max_runs と役職 ceo の max_sessions は1だけ", () => {
+      const parts = withCeo({ group: { max_runs: 2 } });
+      const [group] = expectError(check(parts), "E-013");
+      expect(group?.path).toBe("groups.ceo.max_runs");
+      const roles = { ...parts.roles, ceo: { name: "CEO", model: "opus", max_sessions: 2 } };
+      const found = expectError(check({ ...withCeo(), roles }), "E-013");
+      expect(found.map((i) => i.path)).toEqual(["roles.ceo.max_sessions"]);
+      // 1 と書くのはよい
+      const one = withCeo({ group: { max_runs: 1 } });
+      expectClean(
+        check({ ...one, roles: { ...one.roles, ceo: { name: "CEO", max_sessions: 1 } } }),
+      );
+    });
+
+    it("D-290 の6：ほかの部署・役職は 2 以上でよい（部署の数が役職の数より小さくても警告しない）", () => {
+      const parts = withCeo();
+      const dev = (parts.groups as Record<string, GroupInput | undefined>).dev;
+      const groups = { ...parts.groups, dev: { ...dev, max_runs: 2 } as GroupInput };
+      const roles = Object.fromEntries(
+        Object.entries(parts.roles).map(([id, r]) => [
+          id,
+          id === "ceo" ? r : { ...r, max_sessions: 4 },
+        ]),
+      );
+      expectClean(check({ ...parts, groups, roles }));
+    });
+
     it("E-013・D-265：役職 ceo には endpoint を書けない（登録した接続先でも）", () => {
       const roles = { ...baseRoles, ceo: { name: "CEO", model: "qwen3", endpoint: "strata" } };
       const [issue] = expectError(check({ aicoop: endpoints, roles }), "E-013");

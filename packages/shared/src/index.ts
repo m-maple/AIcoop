@@ -164,6 +164,7 @@ export {
   fenceExternalText,
   type HoldResultInput,
   type HoldResultStatus,
+  PARALLEL_WORK_NOTE,
   PEER_REQUEST_NOTE,
   sanitizeExternalText,
   type TaskPromptInput,
@@ -171,8 +172,22 @@ export {
   type WishPromptMode,
 } from "./prompt.ts";
 export {
+  QUEUE_REVIEW_THREAD_PREFIX,
+  type QueueGroupStats,
+  type QueueMemberStats,
+  type QueueReviewThresholds,
+  type QueueStats,
+  type QueueTaskInput,
+  queuePositions,
+  queueReviewReason,
+  queueReviewThread,
+  queueStats,
+} from "./queue.ts";
+export {
   type ActiveBox,
+  compareTasks,
   isUsageBlocked,
+  type PickedTask,
   pickTasksToStart,
   SAME_GROUP_TICKET_PRIORITY,
   type SchedulableTask,

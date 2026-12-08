@@ -241,6 +241,11 @@ export interface ToolsAndRulesInput {
    * `network: local` のサービスの宛先の形に、ループバックの名前を書かない（届く宛先がなければそう書く）
    */
   readonly loopbackIsBox?: boolean;
+  /**
+   * D-293 の5：その部署の `max_runs` が2以上（同じ部署のほかの社員・この社員のほかのセッションが同時に動きうる）。
+   * 「記憶と共有の資料」に、同じファイルを同時に書き換えないことを足す
+   */
+  readonly parallelWork?: boolean;
   /** 社員の要望を頼むか（5.20 の1・2、D-282）。書かなければ頼まない */
   readonly wish?: WishPromptMode;
   /** 連絡できる相手（5.4.3 の2、D-279）。依頼票の道具を見せる社員だけ。なければ節を書かない */
@@ -271,7 +276,16 @@ export interface ContactsPromptInfo {
   readonly sameGroupDailyLimit: number;
   /** 仲間と部署を並べる数（D-279 の3） */
   readonly max: number;
+  /**
+   * 部署の `max_runs`（D-290）。2以上なら、頼んだ仕事は依頼元の実行が終わる前に始まることもある
+   * （D-275 の7 の「いまは依頼元の実行が終わってから」は、1のときだけ書く）。書かなければ1
+   */
+  readonly maxRuns?: number;
 }
+
+/** D-293 の5：同じ部署で同時に動く実行があるときの「記憶と共有の資料」の1行 */
+export const PARALLEL_WORK_NOTE =
+  "- 同じ部署のほかの社員・あなたのほかのセッションが同時に動いていることがあります。同じファイルを同時に書き換えないでください。リポジトリで作業するときは、スレッドごとに `git worktree` で分けてください。記憶の索引は、書く直前に読み直してから足してください。";
 
 /**
  * 社員の要望の頼み方（5.20 の1・2・11、D-282）
@@ -343,7 +357,8 @@ const BUILTIN_TOOL_TEXT: Readonly<Record<string, (workDir: string) => string>> =
     "保留・一時権限の申請・依頼票のレビュー結果を返します（`item_id`・`decision`（`pass` か `reject`）・`comment`・`assign_to`）。`pass` は承認ではなく、オーナーの承認に進めることです。",
   assign_task: () =>
     "部署にタスクを作ります（`group`・`purpose`・`context`・`done_when`・`member`・`thread`）。",
-  get_status: () => "箱・タスク・保留・利用枠・ホストの道具の状態を見ます。",
+  get_status: () =>
+    "箱・タスク・保留・利用枠・ホストの道具・順番待ち（`queue`：部署と社員ごとの待ちの数と時間・同時に動かす数）の状態を見ます。",
   read_task_result: () =>
     "タスクの要約と、結果のファイルのうちテキストのものを合計20KBまで読みます（`task_id`）。",
   request_human: () =>
@@ -482,7 +497,11 @@ export function buildToolsAndRules(input: ToolsAndRulesInput): string {
           ...(input.wish === "report" ? [WISH_REPORT_LINE] : []),
         ]),
     "",
-    ...memoryAndNotes(workDir, (input.memoryDir ?? "/memory").replace(/\/+$/, "") || "/"),
+    ...memoryAndNotes(
+      workDir,
+      (input.memoryDir ?? "/memory").replace(/\/+$/, "") || "/",
+      input.parallelWork === true,
+    ),
     "",
     ...externalTextRules(),
   );
@@ -544,7 +563,7 @@ function claudeToolRules(config: ClaudeToolsConfig): string[] {
 }
 
 /** D-86 の6：「記憶と共有の資料」の節（箱の中の社員） */
-function memoryAndNotes(workDir: string, memoryDir: string): string[] {
+function memoryAndNotes(workDir: string, memoryDir: string, parallel: boolean): string[] {
   const dir = memoryDir === "/" ? "" : memoryDir;
   const notes = `${workDir === "/" ? "" : workDir}/notes/`;
   return [
@@ -555,6 +574,7 @@ function memoryAndNotes(workDir: string, memoryDir: string): string[] {
     "- 記憶はあなただけのもので、ほかの社員には見えません。オーナーは中身と変化を読めて、元に戻せます。資格・トークン・パスワードは書かないでください。",
     `- 部署で共有する資料（調べて分かったこと、決めたこと、ほかの社員への引き継ぎ）は、${code(notes)} にファイルで書いてください。作業ディレクトリは、同じ部署の社員と共有です。`,
     "- 会話の記録は、古い部分から要約されて薄れます。残したいことは、記憶か共有の資料に書いてください。",
+    ...(parallel ? [PARALLEL_WORK_NOTE] : []),
   ];
 }
 
@@ -614,8 +634,8 @@ function orgProposalRules(chat: boolean, mode: CeoOrgChangesMode): string[] {
   return [
     "## 会社の形を変える（組織の提案）",
     "",
-    "- 社員を雇う・解雇する・異動する、部署や役職を作る・変えるときは、`mcp__aicoop__propose_org_change` で案を出します。部署の上限の中の案は、オーナーの承認なしですぐ効きます（社員の採用・解雇・異動・指示書、役職を作る・変える（`allow`・`tools`・`plugins`・`claude_tools`・やり方の md）、部署の名前・受け手）。",
-    "- 次のものを含む案は、案ごとオーナーの承認を待ちます：部署を作る、部署の `ceiling`・`box`・`memory_mib`・`cpus`・`packages`・`require_review`・`can_request` を変える、役職の `tools` にリモートの上流 MCP の道具を足す、役職で外へ送る操作を `mode: allow` で使えるようにする・その送り先（`params`）を変える、リモートの上流 MCP の道具か人への依頼を持つ役職に社員を就ける、CEO・部長・役員室（`executives`）の社員が使う役職を変える。承認なしで効かせたいものは、別の案に分けてください。",
+    "- 社員を雇う・解雇する・異動する、部署や役職を作る・変えるときは、`mcp__aicoop__propose_org_change` で案を出します。部署の上限の中の案は、オーナーの承認なしですぐ効きます（社員の採用・解雇・異動・指示書、役職を作る・変える（`allow`・`tools`・`plugins`・`claude_tools`・`max_sessions`・やり方の md）、部署の名前・受け手）。役職の `max_sessions`（同時に動かせるセッションの数）は、部署の `max_runs` を超えた分は効きません。",
+    "- 次のものを含む案は、案ごとオーナーの承認を待ちます：部署を作る、部署の `ceiling`・`box`・`memory_mib`・`cpus`・`packages`・`require_review`・`can_request`・`max_runs`（部署で同時に動かす数）を変える、役職の `tools` にリモートの上流 MCP の道具を足す、役職で外へ送る操作を `mode: allow` で使えるようにする・その送り先（`params`）を変える、リモートの上流 MCP の道具か人への依頼を持つ役職に社員を就ける、CEO・部長・役員室（`executives`）の社員が使う役職を変える。承認なしで効かせたいものは、別の案に分けてください。",
     ...common,
     "- 答えの `status` を見てください。`applied` ならもう効いています。`pending_owner` なら承認を待っています（理由は `approval_reasons`）。",
     "- 承認なしで効いた案も、オーナーが元に戻すことがあります。続きの仕事の前に `mcp__aicoop__get_org` で今の形を確かめてください。",
@@ -681,8 +701,13 @@ function contactsRules(c: ContactsPromptInfo): string[] {
   if (c.withinGroup) {
     lines.push(
       `- 部署の中の依頼：\`mcp__aicoop__request_department\` の \`to\` に ${code(c.group.id)} を書き、\`member\`（仲間の ID）か \`thread\`（仲間のスレッド）を書きます。部長のレビューとオーナーの承認は要りません。`,
-      // D-275 の7：部署の箱は1つずつ動くので、結果を待っても始まらない
-      "- 頼んだ仕事は、部署の箱が空いてから始まります（いまは、あなたのこの実行が終わってから）。結果を待たずに `mcp__aicoop__report_result` で終え、続きが要るなら `reply_as` を `task` にしてください。",
+      // D-275 の7：部署の箱は1つずつ動くので、結果を待っても始まらない。max_runs が2以上なら空きがあれば
+      // 始まるが、すぐとは限らない（D-294。順番待ち）
+      `- 頼んだ仕事は、部署の箱が空いてから始まります（${
+        (c.maxRuns ?? 1) >= 2
+          ? `この部署は同時に ${c.maxRuns} つまで動かせます。空きがなければ順番待ちで待ちます`
+          : "いまは、あなたのこの実行が終わってから"
+      }）。結果を待たずに \`mcp__aicoop__report_result\` で終え、続きが要るなら \`reply_as\` を \`task\` にしてください。`,
       "- `member` にあなたの ID を書けば、あなたのほかのスレッドや新しいスレッドにも頼めます。いま動いているこのスレッドと、オーナーとの会話のスレッド（`chat-` で始まるもの）には頼めません。",
     );
   }
@@ -738,8 +763,29 @@ export interface CeoToolsAndRulesInput {
   readonly orgChanges?: CeoOrgChangesMode;
   /** 役職 ceo の `claude_tools`（D-243）。CEO で効くのは `web_search` だけ。書かなければ使える */
   readonly claudeTools?: ClaudeToolsConfig;
+  /** `aicoop.yaml` の `queue.review_cooldown_hours`（D-297 の3）。書かなければ既定の24 */
+  readonly queueReviewCooldownHours?: number;
   /** CEO の要望を頼むか（5.20 の1・2、D-282 の3）。書かなければ頼まない */
   readonly wish?: WishPromptMode;
+}
+
+/** D-297 の3：CEO の「順番待ちと構造の見直し」の節 */
+function ceoQueueRules(cooldownHours: number, chat: boolean): string[] {
+  return [
+    "## 順番待ちと構造の見直し",
+    "",
+    "- あなたの目的は、会社全体の構造の安定と、目的の達成です。何より優先してください。",
+    "- 箱やセッションに空きがなくても、指示は断られずに順番待ちで待ちます。振った仕事がすぐ始まらなくても、同じ仕事を振り直さないでください。",
+    "- 部署の順番待ちが溜まると、「順番待ちが溜まっています」というタスク（スレッド `queue-review-<部署ID>`）が来ます。`mcp__aicoop__get_status` の `queue` で、部署と社員ごとの待ちの数・別のスレッドの待ちの数（`waiting_threads`。同じスレッドで並んでいるだけの待ちは、構造を変えても1つずつしか動きません）・いちばん古い待ち・動いている数・上限（`max_runs`・`max_sessions`）・終わった実行の時間を確かめてください。",
+    "- 部署の `max_runs` が1（既定）なら、同時に動くのは部署で1つだけです。役職の `max_sessions` を上げる・社員を足す・役職を分ける（承認なしの手）では、同時に動く数は増えません。このときの手は、(a) 部署の `max_runs` を上げる案（オーナーの承認待ち）、(b) 部署を分ける案（承認待ち）、(c) 何もしない、の3つです。効かない手は案にしないでください（構造の安定に反して、社員や役職だけが増えます）。",
+    "- `max_runs` が2以上なら、次から選びます。(a) 同じ社員の仕事が溜まり、別々のスレッドの仕事なら、役職の `max_sessions`（同時に動かせるセッションの数）を上げる。部署の `max_runs` が上限なので、それより上げても同時には動きません。(b) 1人では足りない仕事が続くなら、同じ役職の社員を足して分ける。(c) 性質の違う仕事が1つの役職に混ざっているなら、役職を分ける。(d) 部署の `max_runs` を上げる・部署を分ける（承認待ち）。(e) 一時的な待ち・急ぎでない仕事・Claude の利用枠で止まっているとき（構造では直らない）は、何もしない。",
+    "- 役職の `max_sessions` の変更は承認なしで効きます。部署の `max_runs` の変更はオーナーの承認を待ちます。この PC で同時に動かす箱の数（`max_concurrent_boxes`）は、オーナーだけが変えられます。要ると思えば、オーナーに頼むことを書いてください。",
+    `- 構造は、順番待ちが続くときだけ変えてください。同じ部署は、前の見直しから ${cooldownHours} 時間のあいだ、急ぎでなければ変えないでください。上げた数を下げる・足した社員を外すなど、行ったり来たりさせないでください。`,
+    chat
+      ? "- 決めたこと（選んだ手）と理由を、返事に書いてください。"
+      : "- 決めたこと（選んだ手）と理由を、`mcp__aicoop__report_result` の `summary` に書いてください。同じ部署の次の見直しは同じスレッドで続くので、前に何を決めたかを覚えておけます。",
+    "",
+  ];
 }
 
 /**
@@ -803,6 +849,9 @@ export function buildCeoToolsAndRules(input: CeoToolsAndRulesInput): string {
       : []),
     ...(input.tools.includes("propose_org_change")
       ? orgProposalRules(input.chat === true, input.orgChanges ?? "auto_within_ceiling")
+      : []),
+    ...(input.tools.includes("get_status")
+      ? ceoQueueRules(input.queueReviewCooldownHours ?? 24, input.chat === true)
       : []),
     "## 社員の報告・タスクの結果",
     "",

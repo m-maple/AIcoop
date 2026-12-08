@@ -549,6 +549,8 @@ describe("5.4.3 の2・D-279：実行の指示の「連絡できる相手」の�
       maxDepth: 2,
       sameGroupDailyLimit: 50,
       max: 10,
+      // D-294：部署の max_runs（書かなければ1）
+      maxRuns: 1,
     });
     expect(contactsFor(t.config, "sales-researcher", () => true)).toMatchObject({
       group: { id: "sales" },
@@ -624,6 +626,26 @@ describe("5.6 の10・D-275 の7：仕事は部署の箱が空いてから始ま
       "社員 sales-writer の仕事は、部署の箱が空いてから始まります（いまは、あなたのこの実行が終わってから）。",
     );
     expect(message).toContain("結果を待たずに、この仕事を report_result で終えてください。");
+  });
+
+  it("D-294：部署の max_runs が2以上なら、返事に「あなたのこの実行が終わってから」と書かず、同時に動かせる数と順番待ちを書く。順番待ちの何番目かも返す", () => {
+    t.reload(withAicoop({}, { sales: { max_runs: 2 } }));
+    const { tool, result } = callRequest(taskOf("sales-researcher", "weekly"), {
+      to: "sales",
+      ...basic,
+      member: "sales-writer",
+    });
+    expect(tool.description).toContain(
+      "同時に動かす数が1の部署では、あなたのこの実行が終わってから",
+    );
+    const message = messageOf(result);
+    expect(message).not.toContain("すぐ");
+    expect(message).not.toContain("いまは、あなたのこの実行が終わってから");
+    expect(message).toContain(
+      "社員 sales-writer の仕事は、部署の箱が空いてから始まります（この部署は同時に 2 つまで動かせます。空きがなければ順番待ちで待ちます）。",
+    );
+    // 依頼元のタスク（manual・queued）のほうが先なので2番目
+    expect((result as { value?: { queue_position?: number } }).value?.queue_position).toBe(2);
   });
 
   it("拒否側：ほかの部署への直接の依頼の返事は今までどおり（部署の中の依頼の文にしない）", () => {

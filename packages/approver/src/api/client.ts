@@ -94,6 +94,8 @@ import type {
   PairingRegisterResponse,
   PostConversationMessageRequest,
   PostConversationMessageResponse,
+  QueueSettingsChangeRequest,
+  QueueSettingsView,
   RegisterRelayRequest,
   RelayResponse,
   ReloadResponse,
@@ -427,6 +429,10 @@ export function createApiClient(options: ApiClientOptions = {}) {
     ticketLimits: () => get<TicketLimitsView>("/ticket-limits"),
     createTicketLimitsChange: (req: TicketLimitsView) =>
       post<CreateConfigChangeResponse>("/ticket-limits/changes", req),
+    // 5.14 の4の10・D-298：同時に動かす数と順番待ち（変えるのは設定の変更）
+    queueSettings: () => get<QueueSettingsView>("/queue-settings"),
+    createQueueSettingsChange: (req: QueueSettingsChangeRequest) =>
+      post<CreateConfigChangeResponse>("/queue-settings/changes", req),
     // 5.2.3・D-268〜D-274：サービス（HTTP の API。足す・変える・消すは設定の変更）
     services: () => get<ListServicesResponse>("/services"),
     createServiceChange: (req: ServiceChangeRequest) =>

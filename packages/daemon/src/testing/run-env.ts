@@ -83,6 +83,8 @@ export function createTestRunEnv(options: TestRunEnvOptions = {}): TestRunEnv {
     claudeLogin,
     logger,
     groupBusy: (groupId) => busy.has(groupId),
+    // D-293 の6：ほかに動いている実行の数を渡さないと、動いているものとして扱われる。テストの既定は1つだけ
+    concurrentRuns: () => ({ sameGroup: 0, sameMember: 0 }),
     fetch:
       options.fetch ??
       (async () => {

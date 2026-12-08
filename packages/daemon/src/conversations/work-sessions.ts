@@ -27,8 +27,8 @@ export interface ForkChecks {
   canRun():
     | { readonly ok: true; readonly groupId: string }
     | { readonly ok: false; readonly message: string };
-  /** そのセッションの記録のファイルが、社員のホームにあるか（読めないか） */
-  transcript(sessionId: string): SessionFileState;
+  /** そのセッションの記録のファイルが、社員のホーム（そのセッションの枠のホーム。D-292）にあるか（読めないか） */
+  transcript(sessionId: string, slot: number): SessionFileState;
 }
 
 export const FORK_RUNNING_TEXT =
@@ -124,7 +124,7 @@ export function forkProblem(db: StateDb, session: Session, checks: ForkChecks): 
   }
   const group = threadGroupProblem(db, session.memberId, session.thread, runnable.groupId);
   if (group !== null) return { status: 409, message: group };
-  const transcript = checks.transcript(session.sessionId);
+  const transcript = checks.transcript(session.sessionId, session.slot);
   if (transcript === "unreadable") return { status: 409, message: FORK_UNREADABLE_TEXT };
   if (transcript === "missing") return { status: 409, message: FORK_NO_TRANSCRIPT_TEXT };
   return null;

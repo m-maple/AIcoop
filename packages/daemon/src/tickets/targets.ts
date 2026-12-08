@@ -12,6 +12,7 @@
 import {
   type CompanyConfig,
   type ContactsPromptInfo,
+  groupMaxRuns,
   ID_PATTERN,
   managerOf,
   membersOfGroup,
@@ -239,5 +240,6 @@ export function contactsFor(
     maxDepth: config.aicoop.tickets.max_depth,
     sameGroupDailyLimit: config.aicoop.tickets.same_group_daily_limit,
     max: CONTACTS_PROMPT_MAX,
+    maxRuns: groupMaxRuns(from.group),
   };
 }

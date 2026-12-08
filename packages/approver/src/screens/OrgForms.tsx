@@ -11,6 +11,7 @@ import {
   CLAUDE_TOOL_LABELS,
   type ClaudeToolGroup,
   type ClaudeToolsConfig,
+  MAX_PARALLEL,
   type OrgCatalogView,
   type OrgChange,
   type OrgGroupView,
@@ -546,6 +547,10 @@ export function GroupForm({
   const [intake, setIntake] = useState(g?.intake_member ?? "");
   const [canRequest, setCanRequest] = useState<string[]>([...(g?.can_request ?? [])]);
   const [requireReview, setRequireReview] = useState(g?.require_review === true);
+  // D-290・D-298 の1：部署で同時に動かす数（部署 ceo は1だけなので出さない）
+  const showRuns = g?.id !== "ceo";
+  const runsBefore = g?.max_runs ?? 1;
+  const [runs, setRuns] = useState(String(runsBefore));
   const [ceiling, setCeiling] = useState<PermissionDraft[]>((g?.ceiling ?? []).map(draftOf));
   const [problems, setProblems] = useState<string[]>([]);
   const others = org.groups.filter((x) => !SPECIAL_GROUPS.has(x.id) && x.id !== g?.id);
@@ -572,6 +577,11 @@ export function GroupForm({
       if (!Number.isInteger(mem) || mem <= 0) p.push("メモリは正の整数（MiB）にしてください");
       if (!Number.isInteger(cpu) || cpu <= 0) p.push("CPU の数は正の整数にしてください");
     }
+    const runCount = Number(runs);
+    if (showRuns && !isParallelCount(runCount)) {
+      p.push(`部署で同時に動かす数は1〜${MAX_PARALLEL}の整数にしてください`);
+    }
+    const runsChange = showRuns && runCount !== runsBefore ? { max_runs: runCount } : {};
     setProblems(p);
     if (p.length > 0) return;
     if (g === null) {
@@ -583,6 +593,7 @@ export function GroupForm({
         ...(box === "vm" ? { memory_mib: mem, cpus: cpu, packages: pkgs } : {}),
         ...(canRequest.length > 0 ? { can_request: canRequest } : {}),
         ...(requireReview ? { require_review: true } : {}),
+        ...runsChange,
         ceiling: ceil.items,
       });
       return;
@@ -594,6 +605,7 @@ export function GroupForm({
         ...(name.trim() !== g.name ? { name: name.trim() } : {}),
         ...(execVm && mem !== g.memory_mib ? { memory_mib: mem } : {}),
         ...(execVm && cpu !== g.cpus ? { cpus: cpu } : {}),
+        ...runsChange,
       };
       if (Object.keys(change).length <= 2) {
         setProblems(["変えるところがありません"]);
@@ -615,6 +627,7 @@ export function GroupForm({
         : {}),
       ...(canRequest.join(",") !== g.can_request.join(",") ? { can_request: canRequest } : {}),
       ...(requireReview !== g.require_review ? { require_review: requireReview } : {}),
+      ...runsChange,
       ...(!sameItems(ceil.items, g.ceiling) ? { ceiling: ceil.items } : {}),
     };
     if (Object.keys(change).length <= 2) {
@@ -643,6 +656,18 @@ export function GroupForm({
         名前（60文字まで）
         <input value={name} onChange={(e) => setName(e.target.value)} />
       </label>
+      {showRuns && (
+        <>
+          <label>
+            部署で同時に動かす数（1〜{MAX_PARALLEL}）
+            <input value={runs} onChange={(e) => setRuns(e.target.value)} inputMode="numeric" />
+          </label>
+          <p className="muted small">
+            同じ部署の仕事を、別々の箱で同時にいくつまで動かすか。上げると Claude
+            の利用枠とメモリを多く使います。変えるとオーナーの承認になります（CEO の案でも）。
+          </p>
+        </>
+      )}
       {nameOnly ? (
         <>
           {execVm && (
@@ -663,7 +688,12 @@ export function GroupForm({
           )}
           <p className="muted small">
             この部署（{g?.id}）は消せず、上限の許可は空のままです
-            {execVm ? "（名前・メモリ・CPU だけを変えられます）" : "（名前だけを変えられます）"}。
+            {g?.id === "executives"
+              ? execVm
+                ? "（名前・同時に動かす数・メモリ・CPU だけを変えられます）"
+                : "（名前・同時に動かす数だけを変えられます）"
+              : "（名前だけを変えられます）"}
+            。
           </p>
         </>
       ) : (
@@ -793,6 +823,11 @@ function ReviewToggle({
 
 // ---- 役職 ----
 
+/** D-290：同時の数（1〜8の整数） */
+function isParallelCount(n: number): boolean {
+  return Number.isInteger(n) && n >= 1 && n <= MAX_PARALLEL;
+}
+
 export function RoleForm({
   org,
   role: r,
@@ -808,6 +843,9 @@ export function RoleForm({
   const [name, setName] = useState(r?.name ?? "");
   const [model, setModel] = useState(r?.model ?? "sonnet");
   const [maxTurns, setMaxTurns] = useState(String(r?.max_turns ?? 100));
+  // D-290・D-298 の1：同じ社員が同時に動かせるセッションの数（役職 ceo は1だけなので出さない）
+  const sessionsBefore = r?.max_sessions ?? 1;
+  const [sessions, setSessions] = useState(String(sessionsBefore));
   const [instructions, setInstructions] = useState("");
   const [allow, setAllow] = useState<PermissionDraft[]>((r?.allow ?? []).map(draftOf));
   const [tools, setTools] = useState<string[]>([...(r?.tools ?? [])]);
@@ -857,6 +895,12 @@ export function RoleForm({
       p.push("ターン数の上限は1〜500にしてください");
     }
     if (model.trim() === "") p.push("モデルを入れてください");
+    const sessionCount = Number(sessions);
+    if (!isCeo && !isParallelCount(sessionCount)) {
+      p.push(`同時に動かせるセッションの数は1〜${MAX_PARALLEL}の整数にしてください`);
+    }
+    const sessionsChange =
+      !isCeo && sessionCount !== sessionsBefore ? { max_sessions: sessionCount } : {};
     const al = permissionItems(allow, org.catalog.operations);
     p.push(...al.problems);
     setProblems(p);
@@ -868,6 +912,7 @@ export function RoleForm({
         name: name.trim(),
         model: model.trim(),
         max_turns: turns,
+        ...sessionsChange,
         allow: al.items,
         ...(tools.length > 0 ? { tools } : {}),
         ...(skills.length > 0 ? { skills } : {}),
@@ -885,6 +930,7 @@ export function RoleForm({
         ...(name.trim() !== r.name ? { name: name.trim() } : {}),
         ...(model.trim() !== r.model ? { model: model.trim() } : {}),
         ...(turns !== r.max_turns ? { max_turns: turns } : {}),
+        ...sessionsChange,
         ...(claudeChanged ? { claude_tools: claudeTools } : {}),
         ...endpointChange,
         ...(instructions.trim() !== "" ? { instructions } : {}),
@@ -902,6 +948,7 @@ export function RoleForm({
       ...(name.trim() !== r.name ? { name: name.trim() } : {}),
       ...(model.trim() !== r.model ? { model: model.trim() } : {}),
       ...(turns !== r.max_turns ? { max_turns: turns } : {}),
+      ...sessionsChange,
       ...(!sameItems(al.items, r.allow) ? { allow: al.items } : {}),
       ...(tools.join(",") !== r.tools.join(",") ? { tools } : {}),
       ...(skills.join(",") !== r.skills.join(",") ? { skills } : {}),
@@ -979,6 +1026,21 @@ export function RoleForm({
         ターン数の上限（1〜500）
         <input value={maxTurns} onChange={(e) => setMaxTurns(e.target.value)} inputMode="numeric" />
       </label>
+      {!isCeo && (
+        <>
+          <label>
+            同時に動かせるセッションの数（1〜{MAX_PARALLEL}）
+            <input
+              value={sessions}
+              onChange={(e) => setSessions(e.target.value)}
+              inputMode="numeric"
+            />
+          </label>
+          <p className="muted small">
+            この役職の社員1人が、別々のスレッドの仕事を同時にいくつまで進めるか。部署で同時に動かす数を超えては動きません。
+          </p>
+        </>
+      )}
       <label>
         やり方の md（{r === null ? "必須" : "書き換えるときだけ。全文を書きます"}。8000文字まで
         {r !== null && `。${r.prompt}`}）
@@ -990,7 +1052,8 @@ export function RoleForm({
             この役職（{r?.id}
             ）は消せず、許可・ブラウザ・MCP サーバーの道具・スキル・プラグインは空のままです（名前・
             {isCeo ? "" : "頭・"}
-            モデル・ターン数・やり方の md・Claude Code の道具だけを変えられます）。
+            モデル・ターン数・{isCeo ? "" : "同時に動かせるセッションの数・"}やり方の md・Claude
+            Code の道具だけを変えられます）。
           </p>
           <fieldset>
             <legend>道具</legend>

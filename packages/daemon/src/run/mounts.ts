@@ -30,7 +30,13 @@ export const GUEST_PATHS = {
  */
 export function srtMounts(
   paths: AicoopPaths,
-  run: { readonly runId: string; readonly groupId: string; readonly memberId: string },
+  run: {
+    readonly runId: string;
+    readonly groupId: string;
+    readonly memberId: string;
+    /** D-292：この実行の枠（書かなければ1） */
+    readonly slot?: number;
+  },
 ): Mount[] {
   const same = (path: string, readOnly: boolean): Mount => ({
     hostPath: path,
@@ -39,7 +45,7 @@ export function srtMounts(
   });
   return [
     same(paths.groupWork(run.groupId), false),
-    same(paths.memberHome(run.memberId), false),
+    same(paths.memberHome(run.memberId, run.slot ?? 1), false),
     same(paths.memberMemory(run.memberId), false),
     same(paths.runEtc(run.runId), true),
   ];
@@ -47,11 +53,21 @@ export function srtMounts(
 
 export function vmMounts(
   paths: AicoopPaths,
-  run: { readonly runId: string; readonly groupId: string; readonly memberId: string },
+  run: {
+    readonly runId: string;
+    readonly groupId: string;
+    readonly memberId: string;
+    /** D-292：この実行の枠（書かなければ1） */
+    readonly slot?: number;
+  },
 ): Mount[] {
   return [
     { hostPath: paths.groupWork(run.groupId), guestPath: GUEST_PATHS.work, readOnly: false },
-    { hostPath: paths.memberHome(run.memberId), guestPath: GUEST_PATHS.home, readOnly: false },
+    {
+      hostPath: paths.memberHome(run.memberId, run.slot ?? 1),
+      guestPath: GUEST_PATHS.home,
+      readOnly: false,
+    },
     // D-86：その社員の記憶だけ（ほかの社員の記憶はマウントしない）
     { hostPath: paths.memberMemory(run.memberId), guestPath: GUEST_PATHS.memory, readOnly: false },
     { hostPath: paths.runEtc(run.runId), guestPath: GUEST_PATHS.etc, readOnly: true },

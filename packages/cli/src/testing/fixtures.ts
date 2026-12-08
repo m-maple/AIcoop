@@ -127,6 +127,7 @@ export function statusResponse(overrides: Partial<StatusResponse> = {}): StatusR
     host_tools: [],
     mode: "normal",
     config_errors: [],
+    queue: { groups: [], members: [] },
     ...overrides,
   };
 }

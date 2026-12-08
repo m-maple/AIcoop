@@ -8,6 +8,7 @@
  */
 import { z } from "zod";
 import { CEO_ORG_CHANGES_MODES } from "../api-org.ts";
+import { MAX_PARALLEL, QUEUE_SETTING_LIMITS, type QueueSettingKey } from "../api-queue.ts";
 import { TICKET_LIMITS, type TicketLimitKey } from "../api-tickets.ts";
 import type { BoxKind } from "../box.ts";
 import type { ClaudeToolGroup } from "../claude-tools.ts";
@@ -64,6 +65,19 @@ const displayNameSchema = z.string().trim().min(1);
 /** 範囲つきの整数。書いていなければ既定値 */
 const intIn = (min: number, max: number, fallback: number) =>
   z.number().int().min(min).max(max).default(fallback);
+
+/** D-290：同時に動かす数（部署の `max_runs`・役職の `max_sessions`）の範囲。書かなければ1 */
+export { MAX_PARALLEL };
+
+const parallelCount = z.number().int().min(1).max(MAX_PARALLEL).optional();
+
+/** `aicoop.yaml` の `daemon.max_concurrent_boxes` と `queue` の値（範囲と既定は api-queue.ts。D-295・D-298） */
+const queueSetting = (key: QueueSettingKey) =>
+  intIn(
+    QUEUE_SETTING_LIMITS[key].min,
+    QUEUE_SETTING_LIMITS[key].max,
+    QUEUE_SETTING_LIMITS[key].default,
+  );
 
 /** `aicoop.yaml` の `tickets` の値（範囲と既定は api-tickets.ts。D-280） */
 const ticketLimit = (key: TicketLimitKey) =>
@@ -224,7 +238,7 @@ export const aicoopFileSchema = z.strictObject({
       /** 書いていなければ、実際に読んでいる置き場所（validate.ts で埋める） */
       home: z.string().min(1).optional(),
       port: intIn(1, 65535, 7070),
-      max_concurrent_boxes: intIn(1, 16, 3),
+      max_concurrent_boxes: queueSetting("max_concurrent_boxes"),
     })
     .prefault({}),
   task: z
@@ -246,6 +260,14 @@ export const aicoopFileSchema = z.strictObject({
     })
     .prefault({}),
   sessions: z.strictObject({ max_idle_days: intIn(1, 365, 30) }).prefault({}),
+  /** 5.11 の4・D-295：順番待ちが溜まったら CEO に構造の見直しを頼むしきい値（0 なら見ない） */
+  queue: z
+    .strictObject({
+      review_waiting: queueSetting("review_waiting"),
+      review_wait_minutes: queueSetting("review_wait_minutes"),
+      review_cooldown_hours: queueSetting("review_cooldown_hours"),
+    })
+    .prefault({}),
   audit: z.strictObject({ retention_days: intIn(30, 3650, 365) }).prefault({}),
   relay: z
     .strictObject({ url: emptyOr(urlSchema({ https: true, http: "none" })).default("") })
@@ -318,6 +340,8 @@ export const groupSchema = z.strictObject({
   // true なら、社員・スレッドを指定した依頼票も必ず部長のレビューを通す（5.6 の2の3、D-175）
   require_review: z.boolean().default(false),
   ceiling: z.array(permissionItemSchema).default([]),
+  /** この部署で同時に動かす実行の数の上限（5.1.3、D-290）。書かなければ1 */
+  max_runs: parallelCount,
 });
 export type GroupConfig = z.output<typeof groupSchema>;
 
@@ -371,6 +395,8 @@ export const roleSchema = z.strictObject({
   name: displayNameSchema,
   model: modelSchema.default("sonnet"),
   max_turns: intIn(1, 500, 100),
+  /** この役職の社員1人が同時に動かせる実行（セッション）の数（5.1.3、D-290）。書かなければ1 */
+  max_sessions: parallelCount,
   prompt: promptPathSchema.optional(),
   allow: z.array(permissionItemSchema).default([]),
   tools: z.array(toolSchema).default([]),
@@ -857,4 +883,14 @@ export function parseConfigFile<K extends ConfigFileName>(
   const result = schema.safeParse(value, { error: configErrorMap });
   if (result.success) return { ok: true, value: result.data };
   return { ok: false, issues: zodIssuesToConfigIssues(result.error, name, schema, value) };
+}
+
+/** D-290：部署で同時に動かす実行の数（書いていなければ1） */
+export function groupMaxRuns(group: Pick<GroupConfig, "max_runs"> | undefined): number {
+  return group?.max_runs ?? 1;
+}
+
+/** D-290：役職の社員1人が同時に動かせる実行の数（書いていなければ1） */
+export function roleMaxSessions(role: Pick<RoleConfig, "max_sessions"> | undefined): number {
+  return role?.max_sessions ?? 1;
 }

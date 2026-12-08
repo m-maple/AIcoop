@@ -72,4 +72,37 @@ describe.skipIf(!ENABLED)("本物の srt の箱で1件の実行（V-5）", () =>
       : [];
     expect(left).toEqual([]);
   }, 60_000);
+
+  it("D-291・D-292：同じ社員の2つの実行を同時に、別々の srt の箱（枠1・枠2のホーム）で動かし、どちらも done になる", async () => {
+    const running = new Set<string>();
+    t.env = {
+      ...t.env,
+      concurrentRuns: (self) => {
+        const others = [...running].filter((id) => id !== self.taskId).length;
+        return { sameGroup: others, sameMember: others };
+      },
+    };
+    const a = t.queueTask({ memberId: "design-image", purpose: "ロゴを描く", thread: "logo" });
+    const b = t.queueTask({ memberId: "design-image", purpose: "バナーを描く", thread: "banner" });
+    running.add(a.id);
+    running.add(b.id);
+    const started = Date.now();
+    const [oa, ob] = await Promise.all([
+      startRun(t.env, { taskId: a.id, config: t.config, slot: 1 }).done,
+      startRun(t.env, { taskId: b.id, config: t.config, slot: 2 }).done,
+    ]);
+    const ta = getTask(t.db, a.id) as Task;
+    const tb = getTask(t.db, b.id) as Task;
+    console.log(
+      `[D-291] srt で同時に2つ：${ta.status}・${tb.status}（${Date.now() - started} ms）`,
+    );
+    expect([oa.status, ta.error, ob.status, tb.error]).toEqual(["done", null, "done", null]);
+    expect(existsSync(t.paths.memberHome("design-image", 2))).toBe(true);
+    const left = existsSync(t.paths.runtimeDir)
+      ? (await import("node:fs"))
+          .readdirSync(t.paths.runtimeDir)
+          .filter((n) => n.startsWith("srt-"))
+      : [];
+    expect(left).toEqual([]);
+  }, 120_000);
 });

@@ -1660,6 +1660,25 @@ describe("5.4.5 の7・D-248：仕事のセッションから分けた会話の�
     expect(execCalls()).toEqual([]);
   });
 
+  it("拒否・D-292 の2：元のセッションの枠が、このターンの実行の枠と違うなら、分けずに failed（ほかの枠のホームで分けない）", async () => {
+    const c = forked();
+    // 元の仕事のセッションは枠2 のホームにある（同じ ID のまま枠だけを書く）
+    saveSession(t.db, {
+      memberId: "dev-implementer",
+      thread: "issue-42",
+      sessionId: SOURCE,
+      slot: 2,
+    });
+    const task = turn(c.id);
+    t.driver.claude = answers("sess-forked");
+    expect(
+      (await startRun(t.env, { taskId: task.id, config: t.config, slot: 1 }).done).status,
+    ).toBe("failed");
+    expect(getTask(t.db, task.id)?.error).toContain("枠 2");
+    expect(execCalls()).toEqual([]);
+    expect(getConversation(t.db, c.id)?.sourceForkedAt).toBeNull();
+  });
+
   it("拒否・D-263 の3：元のセッションの頭（接続先のモデル）が、いまの役職の頭（Claude）と違うなら、分けずに failed", async () => {
     const c = forked();
     // 元の仕事のセッションは、役職の頭が接続先だったころのもの（同じ ID のまま頭だけを書く）

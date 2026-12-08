@@ -16,11 +16,14 @@ import type { ConfigIssue } from "./config-issue.ts";
 export type { ConfigIssue } from "./config-issue.ts";
 
 import type { OrgChangeSummary, OrgOperationAccess, OrgProposalView } from "./api-org.ts";
+import type { QueueView } from "./api-queue.ts";
 
 export * from "./api-extensions.ts";
 // モデルの接続先の画面（5.4.9、D-260・D-266）
 export * from "./api-model.ts";
 export * from "./api-org.ts";
+// 順番待ちと、同時に動かす数と順番待ちの設定（5.5.4、D-294・D-298）
+export * from "./api-queue.ts";
 // 設定の画面の「サービス（HTTP の API）」（5.2.3、D-268〜D-274）
 export * from "./api-services.ts";
 // 設定の画面の「依頼の上限」（5.6、D-280）。設定のスキーマも同じ範囲を使う
@@ -118,6 +121,11 @@ export interface TaskView {
   readonly error: string | null;
   /** このタスクを作るきっかけになったタスク（CEO の assign_task・CEO に聞く。D-33） */
   readonly source_task_id: string | null;
+  /**
+   * 順番待ちのタスクが、その部署の順番待ちの中で何番目か（1 が次。目安。D-294 の4）。
+   * 順番待ちでないタスクと、数えない応答では書かない
+   */
+  readonly queue_position?: number;
 }
 
 export interface RunView {
@@ -190,6 +198,8 @@ export interface StatusResponse {
   readonly mode: DaemonMode;
   /** 修理モードの設定のエラー（6.10 の E-xxx）。ふつうは空 */
   readonly config_errors: readonly ConfigIssue[];
+  /** 順番待ち（D-294 の3）：部署と社員ごとの待ちの数・いちばん古い待ち・動いている数・上限 */
+  readonly queue: QueueView;
 }
 
 /** 制御サーバーの動き方（5.16 の3、D-135） */

@@ -68,14 +68,15 @@ beforeEach(() => {
     },
     taskCreated: () => {},
     handleFor: () => undefined,
-    memberHome: (memberId) => {
+    memberHome: (memberId, slot = 1) => {
       const hook = onHomeLookup;
       onHomeLookup = null;
       hook?.();
       if (unreadableHomes.has(memberId)) {
         throw Object.assign(new Error("permission denied"), { code: "EACCES" });
       }
-      return memberHome(memberId);
+      // D-292：枠 k（2以上）のホームは home-<k>
+      return slot === 1 ? memberHome(memberId) : join(homes, memberId, `home-${slot}`);
     },
   });
 });
@@ -187,6 +188,34 @@ describe("5.17 の14の2・D-246：仕事のセッションの一覧", () => {
     expect(res.sessions[1]?.last_task?.id).toBe(second.id);
     expect(JSON.stringify(res)).not.toContain(SID_ISSUE);
     expect(JSON.stringify(res)).not.toContain(SID_TICKET);
+  });
+
+  it("D-292 の6：記録のファイルは、そのセッションの枠のホームで探す（ほかの枠のホームにあっても分けられない）", () => {
+    worked("dev-implementer", "issue-42", SID_ISSUE);
+    worked("dev-implementer", "ticket-k1", SID_TICKET);
+    // issue-42 は枠2 で始めたセッション。記録は home-2 にある
+    saveSession(db, {
+      memberId: "dev-implementer",
+      thread: "issue-42",
+      sessionId: SID_ISSUE,
+      slot: 2,
+    });
+    const slot2 = join(homes, "dev-implementer", "home-2", ".claude", "projects", "-work");
+    mkdirSync(slot2, { recursive: true });
+    writeFileSync(join(slot2, `${SID_ISSUE}.jsonl`), '{"type":"user"}\n');
+    rmSync(join(projectDir("dev-implementer"), `${SID_ISSUE}.jsonl`));
+    // ticket-k1 は枠2 のセッションだが、記録は枠1 のホームにしかない
+    saveSession(db, {
+      memberId: "dev-implementer",
+      thread: "ticket-k1",
+      sessionId: SID_TICKET,
+      slot: 2,
+    });
+    const res = svc.workSessions("dev-implementer", 100);
+    expect(res.sessions.find((s) => s.thread === "issue-42")).toMatchObject({ forkable: true });
+    const ticket = res.sessions.find((s) => s.thread === "ticket-k1");
+    expect(ticket).toMatchObject({ forkable: false });
+    expect(ticket?.reason).toMatch(/記録/);
   });
 
   it("limit で数を絞る（新しいものから）", () => {

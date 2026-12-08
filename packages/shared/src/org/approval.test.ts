@@ -200,6 +200,22 @@ describe("5.11 の7・D-236：部署の上限の中の案は承認なしで効�
         },
       ],
     ],
+    [
+      "D-296 の1：役職の max_sessions（同時に動かせるセッションの数）を上げる・下げる",
+      [{ type: "role_update", role: "implementer", max_sessions: 4 }],
+    ],
+    [
+      "D-296 の1：max_sessions を書いて役職を作る",
+      [
+        {
+          type: "role_create",
+          role: "writer",
+          name: "文章担当",
+          max_sessions: 2,
+          instructions: "書く",
+        },
+      ],
+    ],
     ["部署の名前を変える", [{ type: "group_update", group: "dev", name: "開発本部" }]],
     ["部署の受け手を変える", [{ type: "group_update", group: "dev", intake_member: "dev-c" }]],
     ["部署の受け手を消す", [{ type: "group_update", group: "dev", intake_member: null }]],
@@ -254,6 +270,12 @@ describe("5.11 の7・D-236：承認が要る案（拒否される側）", () =>
     ["cpus", { type: "group_update", group: "dev", cpus: 4 }, /cpus/],
     ["packages", { type: "group_update", group: "dev", packages: ["nodejs"] }, /packages/],
     ["can_request", { type: "group_update", group: "dev", can_request: ["qa"] }, /can_request/],
+    // D-296 の2：部署の同時の数は、利用枠とメモリをどこまで使うかの上限
+    [
+      "max_runs",
+      { type: "group_update", group: "dev", max_runs: 3 },
+      /部署「dev」.*同時に動かす数（max_runs）/,
+    ],
   ])("(c)(e) 部署の %s を変える案は承認を待つ", (_key, change, reason) => {
     const r = judge([change]);
     expect(r.ownerRequired).toBe(true);

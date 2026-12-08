@@ -404,4 +404,9 @@ CREATE TABLE wish_reviews (
 CREATE INDEX wish_reviews_task ON wish_reviews (task_id);
 CREATE INDEX wish_reviews_status ON wish_reviews (status, created_at);
 `,
+  // 版18（P5）：セッションの枠（同じ社員が同時に動くときのホーム。5.4.5 の9、7.2・D-292・D-299）。前からある行は
+  // 枠1（`home/`）
+  `
+ALTER TABLE sessions ADD COLUMN slot INTEGER NOT NULL DEFAULT 1 CHECK (slot >= 1);
+`,
 ];

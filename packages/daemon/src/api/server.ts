@@ -48,6 +48,13 @@ import { MemoryHistory } from "../memory/history.ts";
 import type { ModelEndpointsService } from "../model/service.ts";
 import type { OrgService } from "../org/service.ts";
 import type { AicoopPaths } from "../paths.ts";
+import {
+  queueSnapshot,
+  taskQueuePositions,
+  toQueueView,
+  withQueuePosition,
+} from "../queue/queue.ts";
+import type { QueueSettingsService } from "../queue/settings-service.ts";
 import { RelayError, type RelayService } from "../relay/service.ts";
 import type { RunHandle } from "../run/types.ts";
 import type { ServicesService } from "../services/service.ts";
@@ -100,6 +107,7 @@ import { registerHoldRoutes } from "./routes/holds.ts";
 import { registerMemoryRoutes } from "./routes/memory.ts";
 import { modelEndpointsRoutes } from "./routes/model-endpoints.ts";
 import { orgRoutes } from "./routes/org.ts";
+import { queueSettingsRoutes } from "./routes/queue-settings.ts";
 import { servicesRoutes } from "./routes/services.ts";
 import { settingsRoutes } from "./routes/settings.ts";
 import { setupRoutes } from "./routes/setup.ts";
@@ -199,6 +207,8 @@ export interface ApiControl {
   readonly services?: ServicesService;
   /** 依頼の上限（5.14 の4の9、D-280）。なければ依頼の上限の道は 404 */
   readonly ticketLimits?: TicketLimitsService;
+  /** 同時に動かす数と順番待ち（5.14 の4の10、D-298）。なければその道は 404 */
+  readonly queueSettings?: QueueSettingsService;
   /** 社員の要望（5.20、D-288）。なければ要望の道は 404 */
   readonly wishes?: WishService;
   /** 会話の SSE のコメントの行の間隔（ミリ秒。テストで短くする） */
@@ -673,6 +683,7 @@ function registerApiRoutes(api: Hono, control: ApiControl): void {
       host_tools: control.hostTools.list().map(toHostToolView),
       mode: "normal",
       config_errors: [],
+      queue: toQueueView(queueSnapshot(db, config, db.now())),
     };
     return c.json(body);
   });
@@ -736,7 +747,11 @@ function registerApiRoutes(api: Hono, control: ApiControl): void {
       .orderBy(desc(tasks.createdAt), desc(tasks.id))
       .limit(limit)
       .all();
-    const body: ListTasksResponse = { tasks: rows.map(toTaskView) };
+    // D-294 の4：順番待ちのタスクには、その部署の順番待ちの中で何番目かを足す
+    const positions = taskQueuePositions(db);
+    const body: ListTasksResponse = {
+      tasks: rows.map((t) => withQueuePosition(toTaskView(t), positions)),
+    };
     return c.json(body);
   });
 
@@ -779,7 +794,9 @@ function registerApiRoutes(api: Hono, control: ApiControl): void {
     );
     logger.info({ task_id: task.id, member: task.memberId }, "手動のタスクを作りました");
     control.taskCreated();
-    const body: CreateTaskResponse = { task: toTaskView(task) };
+    const body: CreateTaskResponse = {
+      task: withQueuePosition(toTaskView(task), taskQueuePositions(db)),
+    };
     return c.json(body, 201);
   });
 
@@ -875,7 +892,7 @@ function registerApiRoutes(api: Hono, control: ApiControl): void {
     const task = getTask(db, id);
     if (task === undefined) throw new ApiFailure(404, "not_found", "そのタスクはありません");
     const body: GetTaskResponse = {
-      task: toTaskView(task),
+      task: withQueuePosition(toTaskView(task), taskQueuePositions(db)),
       runs: listRunsForTask(db, id).map(toRunView),
     };
     return c.json(body);
@@ -1069,6 +1086,11 @@ function registerApiRoutes(api: Hono, control: ApiControl): void {
   // サービス（HTTP の API。5.2.3、D-268）。PC のブラウザのセッションだけ（requireLocalSession）
   if (control.services !== undefined) {
     api.route("/", servicesRoutes({ services: control.services, logger }));
+  }
+
+  // 同時に動かす数と順番待ち（5.14 の4の10、D-298）。PC のブラウザのセッションだけ（requireLocalSession）
+  if (control.queueSettings !== undefined) {
+    api.route("/", queueSettingsRoutes({ queueSettings: control.queueSettings, logger }));
   }
 
   // 社員の要望（5.20、D-288）。PC のブラウザのセッションだけ（requireLocalSession）

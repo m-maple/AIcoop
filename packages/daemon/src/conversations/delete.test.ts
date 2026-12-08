@@ -66,6 +66,8 @@ beforeEach(() => {
     taskCreated: () => {},
     handleFor: (taskId) => handles.get(taskId),
     memberHome,
+    // D-292 の6：枠2のホームもある
+    memberHomes: (memberId) => [memberHome(memberId), join(homes, memberId, "home-2")],
   });
   ceoConversation = createConversation(db, {
     kind: "direct",
@@ -112,6 +114,44 @@ const auditRows = (kind: string) =>
   listAuditLog(db, { limit: 1000 }).filter((r) => r.kind === kind);
 
 describe("5.17 の13の1・2・D-165：消すもの・消さないもの", () => {
+  it("D-292 の6：会話のセッションのファイルは、その社員のすべての枠のホームから消す", async () => {
+    talkedOnce(ceoConversation);
+    const slot2 = join(homes, "ceo", "home-2", ".claude", "projects", "-work");
+    mkdirSync(slot2, { recursive: true });
+    writeFileSync(join(slot2, `${SID_A}.jsonl`), '{"type":"user"}\n');
+    writeFileSync(join(slot2, `${SID_OTHER}.jsonl`), '{"type":"user"}\n');
+    await svc.deleteMany({ ids: [ceoConversation.id] }, "owner:cli");
+    expect(sessionFileExists("ceo", SID_A)).toBe(false);
+    expect(existsSync(join(slot2, `${SID_A}.jsonl`))).toBe(false);
+    // ほかのセッションのファイルは残る
+    expect(existsSync(join(slot2, `${SID_OTHER}.jsonl`))).toBe(true);
+  });
+
+  it("D-292 の6：1つの枠のホームで消すのに失敗しても、残りの枠のホームからは消す（ホームごとに確かめる）", async () => {
+    svc.close();
+    svc = createConversationService({
+      db,
+      logger: pino({ level: "silent" }),
+      config: () => config,
+      canRun: (memberId) => {
+        const member = resolveMember(config, memberId);
+        if (member === undefined)
+          return { ok: false, message: `社員「${memberId}」は動かせません` };
+        return { ok: true, member };
+      },
+      taskCreated: () => {},
+      handleFor: (taskId) => handles.get(taskId),
+      memberHome,
+      // 枠1 の前に、読むと例外になるホーム（パスに NUL を含む）がある
+      memberHomes: (memberId) => [join(homes, memberId, "bad\0home"), memberHome(memberId)],
+    });
+    talkedOnce(ceoConversation);
+    expect(sessionFileExists("ceo", SID_A)).toBe(true);
+    await svc.deleteMany({ ids: [ceoConversation.id] }, "owner:cli");
+    expect(sessionFileExists("ceo", SID_A)).toBe(false);
+    expect(getConversation(db, ceoConversation.id)).toBeUndefined();
+  });
+
   it("会話・発言・ターン・chat-<会話ID> のセッションの行とファイルが消え、タスク・ほかの会話のセッション・ほかのファイルは残る", async () => {
     const turnTask = talkedOnce(ceoConversation);
     // ほかの会話（同じ CEO）のセッションと、仕事のスレッドのセッションは残す

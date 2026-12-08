@@ -90,6 +90,8 @@ export function fakeStartRun(
         groupId: task.groupId,
         memberId: task.memberId,
         boxKind: boxKindOf(request.config, task.groupId) ?? "vm",
+        thread: task.thread,
+        slot: request.slot ?? 1,
         startedAt: (env.now ?? env.db.now)().toISOString(),
         runId: () => null,
         done,
