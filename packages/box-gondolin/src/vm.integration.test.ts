@@ -113,6 +113,8 @@ describe.skipIf(!ENABLED)("Gondolin の VM（実機）", () => {
 
   let vm: VM | null = null;
   let box: Box | null = null;
+  let driver: ReturnType<typeof createGondolinDriver> | null = null;
+  let spec: BoxSpec | null = null;
   const boxOf = (): Box => {
     if (!box) throw new Error("箱がない");
     return box;
@@ -165,7 +167,7 @@ describe.skipIf(!ENABLED)("Gondolin の VM（実機）", () => {
     await new Promise<void>((resolve) => udp?.bind(0, "0.0.0.0", resolve));
     udpPort = udp.address().port;
 
-    const driver = createGondolinDriver({
+    driver = createGondolinDriver({
       createVm: async (options) => {
         const created = await VM.create(options);
         vm = created;
@@ -187,7 +189,7 @@ describe.skipIf(!ENABLED)("Gondolin の VM（実機）", () => {
       onProxyError: (error) => console.error("[proxy error]", error),
     });
 
-    const spec: BoxSpec = {
+    spec = {
       groupId: "it",
       memberId: "tester",
       runId: `run_it_${Date.now()}`,
@@ -548,6 +550,53 @@ for target in [('${ip}', ${tcpPort}), ('192.168.127.1', ${tcpPort})]:
     },
     T,
   );
+
+  it("D-291：同じ部署・同じ社員で同時に2つ目の箱を起こすと、別の仮の札になる。1つ目の箱の仮の札を2つ目の箱から送っても本物にならない。/work は同じ", async () => {
+    if (driver === null || spec === null) throw new Error("箱がない");
+    const base = spec;
+    const home2 = join(root, "home-2");
+    mkdirSync(join(home2, ".claude"), { recursive: true });
+    const firstVm = vm;
+    const started = Date.now();
+    const second = await driver.create({
+      ...base,
+      runId: `run_it2_${Date.now()}`,
+      mounts: base.mounts.map((m) =>
+        m.guestPath === "/home/agent" ? { ...m, hostPath: home2 } : m,
+      ),
+    });
+    // RSS を測る VM は1つ目のまま
+    vm = firstVm;
+    try {
+      const first = (await run(boxOf(), ["printenv", "GITHUB_TOKEN"])).stdout.trim();
+      const own = (await run(second, ["printenv", "GITHUB_TOKEN"])).stdout.trim();
+      expect(first).toMatch(/^GONDOLIN_SECRET_[0-9a-f]{48}$/);
+      expect(own).toMatch(/^GONDOLIN_SECRET_[0-9a-f]{48}$/);
+      expect(own).not.toBe(first);
+
+      const before = upstream.length;
+      await sh(
+        second,
+        `curl -sS -o /dev/null -w "%{http_code}" -H "Authorization: Bearer ${first}" https://api.github.com/other-run`,
+      );
+      expect(JSON.stringify(upstream.slice(before))).not.toContain(REAL);
+
+      // 2つの箱は同じ部署の作業フォルダを見る。ホームは枠ごとに別
+      const w = await sh(second, "echo from-second > /work/from-second.txt");
+      expect(w.exitCode).toBe(0);
+      expect(readFileSync(join(work, "from-second.txt"), "utf8").trim()).toBe("from-second");
+      const h = await sh(second, "touch /home/agent/slot-2");
+      expect(h.exitCode).toBe(0);
+      expect(readFileSync(join(home2, "slot-2"), "utf8")).toBe("");
+      const firstHome = await run(boxOf(), ["ls", "-a", "/home/agent"]);
+      expect(firstHome.stdout).not.toContain("slot-2");
+      console.log(
+        `[D-291] 同じ部署の2つ目の箱（起動 ${Date.now() - started} ms）は別の仮の札。1つ目の札を送っても本物にならない`,
+      );
+    } finally {
+      await second.destroy();
+    }
+  }, 900_000);
 
   it("資格プロキシに渡したリクエストのヘッダーに、本物の資格は1度も入らなかった", () => {
     expect(proxied.length).toBeGreaterThan(0);

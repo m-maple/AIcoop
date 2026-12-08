@@ -153,6 +153,20 @@ describe("D-54：srt の箱の資格プロキシ", () => {
     expect(JSON.stringify(upstream.seen)).not.toContain(REAL);
   });
 
+  it("D-291 の拒否：同じ部署で同時に動く実行A・Bの箱で、Aの仮の札をBのプロキシへ送っても本物にならない", async () => {
+    // 同じ部署・同じ社員の2つの実行は、それぞれ別の箱・別のプロキシ・別の仮の札を持つ
+    const a = await start();
+    const b = await start();
+    const pa = a.placeholders.GITHUB_TOKEN ?? "";
+    await viaProxy(b, { host: SERVICE, headers: { authorization: `Bearer ${pa}` } });
+    expect(upstream.seen[0]?.headers.authorization).toBe(`Bearer ${pa}`);
+    expect(JSON.stringify(upstream.seen)).not.toContain(REAL);
+    // B の札は B のプロキシでだけ本物になる
+    const pb = b.placeholders.GITHUB_TOKEN ?? "";
+    await viaProxy(b, { host: SERVICE, headers: { authorization: `Bearer ${pb}` } });
+    expect(upstream.seen[1]?.headers.authorization).toBe(`Bearer ${REAL}`);
+  });
+
   it("5.2.1 の3 の拒否：本文とクエリの仮の札は置き換わらない", async () => {
     const proxy = await start();
     const placeholder = proxy.placeholders.GITHUB_TOKEN ?? "";
