@@ -69,16 +69,27 @@ beforeEach(async () => {
   await cli.run(["init", "--template", "sample"]);
   daemon = await startFakeDaemon(cli.home);
   daemon.on("GET /conversations", { body: { conversations: [] } });
-  daemon.on("POST /conversations", (req) => ({
-    status: 201,
-    body: {
-      conversation: conversation(
-        (req.body as { kind: string }).kind === "room"
-          ? { kind: "room", member_id: null, group_id: "dev", title: "開発部の部屋" }
-          : {},
-      ),
-    },
-  }));
+  daemon.on("POST /conversations", (req) => {
+    const body = req.body as { kind: string; message?: { text: string } };
+    return {
+      status: 201,
+      body: {
+        conversation: conversation(
+          body.kind === "room"
+            ? { kind: "room", member_id: null, group_id: "dev", title: "開発部の部屋" }
+            : {},
+        ),
+        // D-247 の3・D-257：最初の発言を付けて作ったときだけ posted がある
+        ...(body.message !== undefined && {
+          posted: { message: message({ body: body.message.text }), turns: [turn()] },
+        }),
+      },
+    };
+  });
+  // D-257 の2：つないだあとに一度読む（まだ終わっていない）
+  daemon.on(`GET /conversations/${CONV}/messages`, {
+    body: { messages: [message()], turns: [turn()], proposals: [], assignments: [] },
+  });
   daemon.on(`GET /conversations/${CONV}`, {
     body: {
       conversation: conversation(),
@@ -156,21 +167,16 @@ const flowing = (keepOpen = false) => ({
 });
 
 describe("9.1・5.17：aicoop chat（D-94）", () => {
-  it("相手との会話がなければ作り、先に流れにつないでから発言し、返事が届いたら終わる", async () => {
+  it("会話があれば、先に流れにつないでから発言し、返事が届いたら終わる", async () => {
+    daemon.on("GET /conversations", { body: { conversations: [conversation()] } });
     daemon.on(`GET /conversations/${CONV}/events`, flowing());
     const r = await cli.run(["chat", "ceo", "一緒に会社を作ろう"]);
     expect(r.code, r.stderr).toBe(0);
     const order = daemon.requests.map((x) => `${x.method} ${x.path}`);
-    expect(order).toContain("POST /conversations");
+    expect(order).not.toContain("POST /conversations");
     expect(order.indexOf(`GET /conversations/${CONV}/events`)).toBeLessThan(
       order.indexOf(`POST /conversations/${CONV}/messages`),
     );
-    expect(
-      daemon.requests.find((x) => x.path === "/conversations" && x.method === "POST")?.body,
-    ).toEqual({
-      kind: "direct",
-      member: "ceo",
-    });
     expect(
       daemon.requests.find((x) => x.path.endsWith("/messages") && x.method === "POST")?.body,
     ).toEqual({
@@ -185,20 +191,50 @@ describe("9.1・5.17：aicoop chat（D-94）", () => {
     expect(r.stderr).not.toContain("\u001b[2J");
   });
 
-  it("いちばん新しい会話があれば、それに発言する（--new なら新しく作る）", async () => {
+  it("D-257：相手との会話がなければ、最初の発言を付けて1回で作り、そのあと発言のあとから流れにつなぐ", async () => {
+    daemon.on(`GET /conversations/${CONV}/events`, flowing());
+    const r = await cli.run(["chat", "ceo", "一緒に会社を作ろう"]);
+    expect(r.code, r.stderr).toBe(0);
+    const order = daemon.requests.map((x) => `${x.method} ${x.path}`);
+    expect(order.indexOf("POST /conversations")).toBeLessThan(
+      order.indexOf(`GET /conversations/${CONV}/events`),
+    );
+    // 作ってから別に発言しない（発言が断られたら会話も残らない。D-247 の3）
+    expect(order).not.toContain(`POST /conversations/${CONV}/messages`);
+    expect(
+      daemon.requests.find((x) => x.path === "/conversations" && x.method === "POST")?.body,
+    ).toEqual({
+      kind: "direct",
+      member: "ceo",
+      message: { text: "一緒に会社を作ろう" },
+    });
+    // 発言のあとの出来事から読む（つなぐまでに残った返事も来る）
+    expect(
+      daemon.requests.find((x) => x.path === `/conversations/${CONV}/events`)?.query.get("after"),
+    ).toBe(MSG);
+    expect(r.stdout).toContain("まず、何を売る会社にしますか？");
+  });
+
+  it("いちばん新しい会話があれば、それに発言する（--new なら新しく作り、題は発言の1行目。D-257 の5）", async () => {
     daemon.on("GET /conversations", { body: { conversations: [conversation()] } });
     daemon.on(`GET /conversations/${CONV}/events`, flowing());
     expect((await cli.run(["chat", "ceo", "続き"])).code).toBe(0);
     expect(daemon.requests.some((x) => x.method === "POST" && x.path === "/conversations")).toBe(
       false,
     );
-    expect((await cli.run(["chat", "ceo", "別の話", "--new"])).code).toBe(0);
-    expect(daemon.requests.some((x) => x.method === "POST" && x.path === "/conversations")).toBe(
-      true,
-    );
+    const r = await cli.run(["chat", "ceo", "  見積もりを作って\n来週までに", "--new"]);
+    expect(r.code, r.stderr).toBe(0);
+    expect(
+      daemon.requests.find((x) => x.method === "POST" && x.path === "/conversations")?.body,
+    ).toEqual({
+      kind: "direct",
+      member: "ceo",
+      title: "見積もりを作って",
+      message: { text: "  見積もりを作って\n来週までに" },
+    });
   });
 
-  it("#部署ID は部署の部屋", async () => {
+  it("#部署ID は部署の部屋（部屋の --new は既定の題のまま）", async () => {
     daemon.on(`GET /conversations/${CONV}/events`, flowing());
     const r = await cli.run(["chat", "#dev", "@dev-reviewer 見て"]);
     expect(r.code, r.stderr).toBe(0);
@@ -207,7 +243,52 @@ describe("9.1・5.17：aicoop chat（D-94）", () => {
     ).toEqual({
       kind: "room",
       group: "dev",
+      message: { text: "@dev-reviewer 見て" },
     });
+    const again = await cli.run(["chat", "#dev", "別の件", "--new"]);
+    expect(again.code, again.stderr).toBe(0);
+    expect(
+      daemon.requests.filter((x) => x.path === "/conversations" && x.method === "POST").at(-1)
+        ?.body,
+    ).toEqual({ kind: "room", group: "dev", message: { text: "別の件" } });
+  });
+
+  it("D-257 の2：流れにつなぐ前にターンが終わっていても、待ち続けずに返事を出して終わる（同じ返事は重ねて出さない）", async () => {
+    const reply = message({
+      id: REPLY,
+      author: "member",
+      member_id: "ceo",
+      body: "もう終わりました",
+      reply_to: MSG,
+      task_id: TURN,
+    });
+    // つないだ流れには、つなぐ前に残った返事だけが来て、ターンの知らせは来ない
+    daemon.on(`GET /conversations/${CONV}/events`, {
+      sse: { keepOpen: true, events: [{ event: "message", data: reply }] },
+    });
+    daemon.on(`GET /conversations/${CONV}/messages`, {
+      body: {
+        messages: [message(), reply],
+        turns: [turn({ status: "done" })],
+        proposals: [],
+        assignments: [],
+      },
+    });
+    const r = await cli.run(["chat", "ceo", "一緒に会社を作ろう"]);
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stdout.split("もう終わりました").length - 1).toBe(1);
+    expect(r.stderr).not.toContain("つながりが切れました");
+  });
+
+  it("D-257 の4：作ったあとに流れにつなげなければ、会話の ID と、あとから読む書き方を出す（終了コード 1）", async () => {
+    daemon.on(`GET /conversations/${CONV}/events`, {
+      status: 409,
+      body: { error: "invalid_state", message: "会話の流れのつなぎが多すぎます" },
+    });
+    const r = await cli.run(["chat", "ceo", "一緒に会社を作ろう"]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("会話の流れのつなぎが多すぎます");
+    expect(r.stderr).toContain(`aicoop chat ${CONV}`);
   });
 
   it("Ctrl+C で、そのターンを止める（終了コード 130）", async () => {
@@ -261,6 +342,7 @@ describe("9.1・5.17：aicoop chat（D-94）", () => {
   }
 
   it("拒否：daemon が宛先を断れば（422）、理由を出して終了コード 1", async () => {
+    daemon.on("GET /conversations", { body: { conversations: [conversation()] } });
     daemon.on(`GET /conversations/${CONV}/events`, flowing(true));
     daemon.on(`POST /conversations/${CONV}/messages`, {
       status: 422,
@@ -269,5 +351,18 @@ describe("9.1・5.17：aicoop chat（D-94）", () => {
     const r = await cli.run(["chat", "ceo", "x"]);
     expect(r.code).toBe(1);
     expect(r.stderr).toContain("この部屋の AI の社員ではありません");
+  });
+
+  it("拒否：D-257 の1：会話を作るときに発言が断られたら、理由を出して終了コード 1（別に発言しない・流れにつながない）", async () => {
+    daemon.on("POST /conversations", {
+      status: 422,
+      body: { error: "unknown_member", message: "「ceo」はいま動かせません\u001b[2J" },
+    });
+    const r = await cli.run(["chat", "ceo", "x"]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("いま動かせません");
+    expect(r.stderr).not.toContain("\u001b[2J");
+    expect(daemon.requests.map((x) => x.path)).not.toContain(`/conversations/${CONV}/events`);
+    expect(daemon.requests.map((x) => x.path)).not.toContain(`/conversations/${CONV}/messages`);
   });
 });
