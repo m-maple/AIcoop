@@ -456,9 +456,11 @@ export const wishes = sqliteTable(
     thread: text("thread").notNull(),
     triggerKind: text("trigger_kind").notNull(),
     createdAt: text("created_at").notNull(),
-    /** 渡した見直し（`n_...`）。見直しが失敗したら外す（D-287 の5） */
+    /** 渡した見直し（`n_...`）。見直しが失敗したとき・受け取らずに終わったときは外す（D-287 の5） */
     reviewId: text("review_id"),
-    /** CEO が見た時刻（見直しが done になった時刻） */
+    /** その見直しで CEO が `list_wishes` で受け取った時刻（`reviewId` と一緒に外す。D-287 の3） */
+    shownAt: text("shown_at"),
+    /** CEO が見た時刻（見直しが done になった時刻。受け取った要望だけ） */
     seenAt: text("seen_at"),
   },
   (t) => [

@@ -492,6 +492,8 @@ class RunExecution {
       taskId: this.#task.id,
       workDir: this.#env.paths.groupWork(this.#groupId),
       onReport: (result) => this.#onReport(result),
+      // D-282 の7：report_result の定義に wish を出すのは、要望を頼む実行（仕事のタスク）だけ
+      reportWish: this.#wishMode === "report",
       tools: [
         ...holdTools({
           deps: holdDeps,
@@ -1526,7 +1528,13 @@ class RunExecution {
     if (this.#reportWishRecorded) {
       return "要望（wish）は、この仕事でもう記録しています（1回の仕事で1件です）。";
     }
-    if (!this.#recordWish(member, wish.text, "report_result")) return undefined;
+    // D-284 の6：要望を書けなくても、記録した結果は落とさない（report_result をエラーにしない）
+    try {
+      if (!this.#recordWish(member, wish.text, "report_result")) return undefined;
+    } catch (error) {
+      this.#log.error({ err: this.#safeError(error) }, "社員の要望を記録できませんでした");
+      return "要望は記録できませんでした（結果は記録しました）。";
+    }
     this.#reportWishRecorded = true;
     return "要望も記録しました。";
   }

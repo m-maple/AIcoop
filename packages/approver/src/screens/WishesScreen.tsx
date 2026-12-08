@@ -347,6 +347,22 @@ function ReviewSection({
   );
 }
 
+/**
+ * D-288 の2：見直しの書き添え。終わらなかった見直しは、読まずに終わったのか、読んだあとで終わらなかったのかを分け、
+ * 一部だけ読んで終えた見直しは、読んだ数と未読に戻した数を出す（D-287 の5）
+ */
+function reviewNote(r: WishReviewView): string | undefined {
+  if (r.status === "failed") {
+    return r.read_at === null
+      ? "CEO が要望を読まずに終わったので、要望は未読に戻しました。"
+      : "CEO は要望を読みましたが、見直しのタスクが最後まで終わらなかったので（失敗・時間切れ・取り消しなど）、要望は未読に戻しました。";
+  }
+  if (r.status === "done" && r.read_count < r.wish_count) {
+    return `CEO が読んだのは ${r.wish_count} 件のうち ${r.read_count} 件です。読まなかった ${r.wish_count - r.read_count} 件は未読に戻しました。`;
+  }
+  return undefined;
+}
+
 function SummariesSection({ reviews }: { readonly reviews: readonly WishReviewView[] }) {
   return (
     <section aria-labelledby="wish-summaries-heading" className="section">
@@ -364,11 +380,7 @@ function SummariesSection({ reviews }: { readonly reviews: readonly WishReviewVi
                     {r.wish_count} 件の見直し（{REVIEW_REASON_LABELS[r.reason]}）
                   </a>
                 }
-                sub={
-                  r.status === "failed"
-                    ? "CEO が要望を読み終えずに終わったので、要望は未読に戻しました。"
-                    : undefined
-                }
+                sub={reviewNote(r)}
                 end={<TimeText iso={r.created_at} relative={false} />}
               >
                 {r.summary !== null && (

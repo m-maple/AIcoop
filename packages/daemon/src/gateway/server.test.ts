@@ -314,14 +314,37 @@ describe("5.3.3：report_result の入力の検証（9.3 の invalid_input）", 
 });
 
 describe("5.20 の1・3、D-282・D-283：report_result の wish", () => {
-  it("一覧の report_result に、任意の wish（100文字まで）が出る", async () => {
+  async function reportSchema(): Promise<Record<string, unknown> | undefined> {
     const client = await connect();
     const { tools } = await client.listTools();
     await client.close();
-    expect(tools[0]?.inputSchema).toMatchObject({
+    return tools.find((t) => t.name === "report_result")?.inputSchema;
+  }
+
+  it("要望を頼む実行（reportWish: true）では、一覧の report_result に、任意の wish（100文字まで）が出る", async () => {
+    await gateway.close();
+    gateway = await openGateway({
+      db,
+      memberId: "dev-implementer",
+      taskId,
+      workDir: work,
+      reportWish: true,
+      onReport: (r) => {
+        reports.push(r);
+      },
+    });
+    expect(await reportSchema()).toMatchObject({
       required: ["summary"],
       properties: { wish: { type: "string", maxLength: 100 } },
     });
+  });
+
+  it("D-282 の7：要望を頼まない実行（書かないとき・reportWish: false）では、report_result の定義に wish を出さない（拒否側）。渡されたときの受け付けは変えない", async () => {
+    const schema = await reportSchema();
+    expect(schema).toMatchObject({ required: ["summary"], additionalProperties: false });
+    expect(Object.keys((schema?.properties ?? {}) as object)).toEqual(["summary", "files"]);
+    expect((await call({ summary: "s", wish: "見せていない欄" })).isError).toBeFalsy();
+    expect(reports.at(-1)?.wish).toEqual({ kind: "wish", text: "見せていない欄" });
   });
 
   it("wish は整えて読み、結果と一緒に渡す。「特になし」は要望なし", async () => {

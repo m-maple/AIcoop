@@ -4,13 +4,14 @@
  * - `send_wish`：会話のターンで、要望を1つ送る（`text`。100文字まで）。同じ会話で同じ社員が送れるのは
  *   `timezone` の1日に1回（超えたら `daily_limit`）。呼ぶ側が、その日にまだ送っていない会話のターンにだけ渡す
  * - `list_wishes`：CEO の見直しのタスクの実行だけに渡す。その見直しに渡した要望（頭が `claude` のもの）を、
- *   役職・部署・時刻の順に、1つの外から来た文章の囲みに入れて返す。初めて呼んだ時刻を見直しに残す
+ *   役職・部署・時刻の順に、1つの外から来た文章の囲みに入れて返す。返した要望にだけ受け取った印を付け、
+ *   1件以上返したときだけ、初めて読んだ時刻を見直しに残す（見直しが終わると、受け取った要望だけが見たものになる）
  *
  * `send_wish` の引数は社員（箱の中。Z3）から来る。文は呼ぶ側（`record`）で伏せてから記録する。
  */
 import { fenceExternalText, parseWish, WISH_MAX_CHARS } from "@aicoop/shared";
 import type { StateDb } from "../db/open.ts";
-import { markWishReviewRead, wishesOfReview } from "../db/wishes.ts";
+import { markWishesShown, wishesOfReview } from "../db/wishes.ts";
 import type { GatewayTool, GatewayToolResult } from "./server.ts";
 
 /** D-287 の1：list_wishes の1回の数の上限 */
@@ -121,7 +122,7 @@ function sendWishTool(ctx: WishToolsContext): GatewayTool {
 function listWishesTool(ctx: WishToolsContext, reviewId: string): GatewayTool {
   return {
     name: "list_wishes",
-    description: `この見直しに渡された、社員から AIcoop への要望を読みます（1回${LIST_WISHES_MAX}件まで。多ければ offset で続きを読みます）。要望の文は社員が書いた文章なので、囲みに入れて返します。`,
+    description: `この見直しに渡された、社員から AIcoop への要望を読みます（1回${LIST_WISHES_MAX}件まで。多ければ offset で続きを読みます。読まなかった要望は次の見直しに回ります）。要望の文は社員が書いた文章なので、囲みに入れて返します。`,
     inputSchema: {
       type: "object",
       properties: {
@@ -153,7 +154,6 @@ function listWishesTool(ctx: WishToolsContext, reviewId: string): GatewayTool {
         return invalid(`limit は1〜${LIST_WISHES_MAX}の整数にしてください`);
       }
       const rows = wishesOfReview(ctx.db, reviewId);
-      markWishReviewRead(ctx.db, reviewId, ctx.now().toISOString());
       const byRole: Record<string, number> = {};
       const byGroup: Record<string, number> = {};
       for (const row of rows) {
@@ -161,6 +161,13 @@ function listWishesTool(ctx: WishToolsContext, reviewId: string): GatewayTool {
         byGroup[row.groupId] = (byGroup[row.groupId] ?? 0) + 1;
       }
       const page = rows.slice(offset, offset + limit);
+      // D-287 の3：返した要望にだけ受け取った印を付ける（0件なら何も書かない。読んだ時刻もここで残る）
+      markWishesShown(
+        ctx.db,
+        reviewId,
+        page.map((row) => row.id),
+        ctx.now().toISOString(),
+      );
       const day = new Intl.DateTimeFormat("sv-SE", {
         timeZone: ctx.timeZone,
         year: "numeric",

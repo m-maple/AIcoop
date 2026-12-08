@@ -15,7 +15,7 @@ import {
   getWishReview,
   insertWish,
   listWishRows,
-  markWishReviewRead,
+  markWishesShown,
   type WishRow,
   wishesOfReview,
 } from "../db/wishes.ts";
@@ -108,15 +108,21 @@ const reviewAudit = () =>
     .filter((a) => a.kind === "wish_review.state")
     .map((a) => ({ actor: a.actor, subject: a.subject, data: JSON.parse(a.data) }));
 
-/** 見直しのタスクを動かして終える（`read` なら CEO が list_wishes を呼んだことにする） */
+/** CEO が list_wishes で、見直しの要望を（`count` 件まで。既定はすべて）受け取ったことにする */
+function readWishes(reviewId: string, count?: number): void {
+  const ids = wishesOfReview(db, reviewId).map((w) => w.id);
+  markWishesShown(db, reviewId, ids.slice(0, count ?? ids.length), clock.now().toISOString());
+}
+
+/** 見直しのタスクを動かして終える（`read` なら CEO が list_wishes ですべて受け取ったことにする） */
 function finishReview(
   reviewId: string,
-  status: "done" | "failed" | "cancelled",
+  status: "done" | "done_without_report" | "failed" | "timeout" | "cancelled",
   opts: { read?: boolean; summary?: string } = {},
 ): void {
   const review = getWishReview(db, reviewId);
   if (review === undefined) throw new Error("見直しがありません");
-  if (opts.read ?? true) markWishReviewRead(db, reviewId, clock.now().toISOString());
+  if (opts.read ?? true) readWishes(reviewId);
   if (status === "cancelled") {
     transitionTask(db, review.taskId, "cancelled");
     return;
@@ -417,6 +423,8 @@ describe("D-287 の5：見直しの終わり", () => {
     expect(list.reviews[0]).toMatchObject({
       id: review.id,
       status: "done",
+      wish_count: 2,
+      read_count: 2,
       summary: "まとめ：ログを画面で読みたい",
       ended_at: clock.now().toISOString(),
     });
@@ -426,7 +434,7 @@ describe("D-287 の5：見直しの終わり", () => {
     expect(reviewAudit().at(-1)).toMatchObject({
       actor: "system",
       subject: review.id,
-      data: { from: "pending", to: "done" },
+      data: { from: "pending", to: "done", wishes: 2, read: 2 },
     });
   });
 
@@ -461,12 +469,79 @@ describe("D-287 の5：見直しの終わり", () => {
     const wishes = service();
     addWish();
     const { review } = wishes.requestReview({}, "owner:local");
-    markWishReviewRead(db, review.id, clock.now().toISOString());
+    readWishes(review.id);
     transitionTask(db, review.task_id, "starting");
     transitionTask(db, review.task_id, "running");
     wishes.check();
     expect(getWishReview(db, review.id)?.status).toBe("pending");
     expect(wishes.list({}).pending_review?.id).toBe(review.id);
+  });
+
+  it("利用枠で止まった（waiting_limit）見直しのタスクは、終えずに pending のまま。動き直して done で終われば done", () => {
+    const wishes = service();
+    addWishes(2);
+    const { review } = wishes.requestReview({}, "owner:local");
+    readWishes(review.id);
+    transitionTask(db, review.task_id, "starting");
+    transitionTask(db, review.task_id, "running");
+    transitionTask(db, review.task_id, "waiting_limit", {
+      retryAt: new Date(clock.now().getTime() + HOUR).toISOString(),
+    });
+    wishes.check();
+    expect(getWishReview(db, review.id)?.status).toBe("pending");
+    expect(wishes.list({}).wishes.map((w) => w.state)).toEqual(["reviewing", "reviewing"]);
+    expect(failure(() => wishes.requestReview({}, "owner:local")).code).toBe("review_pending");
+
+    transitionTask(db, review.task_id, "queued");
+    transitionTask(db, review.task_id, "starting");
+    transitionTask(db, review.task_id, "running");
+    transitionTask(db, review.task_id, "done");
+    wishes.check();
+    expect(getWishReview(db, review.id)?.status).toBe("done");
+  });
+
+  it("done_without_report でも、CEO が受け取っていれば done（まとめは空）", () => {
+    const wishes = service();
+    addWishes(2);
+    const { review } = wishes.requestReview({}, "owner:local");
+    finishReview(review.id, "done_without_report");
+    const list = wishes.list({});
+    expect(list.reviews[0]).toMatchObject({ status: "done", read_count: 2, summary: null });
+    expect(list.wishes.map((w) => w.state)).toEqual(["seen", "seen"]);
+  });
+
+  it("拒否：時間切れ（timeout）なら、受け取っていても failed にして、要望をすべて未読に戻す", () => {
+    const wishes = service();
+    addWishes(2);
+    const { review } = wishes.requestReview({}, "owner:local");
+    finishReview(review.id, "timeout");
+    const list = wishes.list({});
+    expect(list.reviews[0]).toMatchObject({ status: "failed", read_count: 0 });
+    expect(list.reviews[0]?.read_at).not.toBeNull();
+    expect(list.unread).toBe(2);
+    expect(list.wishes.map((w) => w.state)).toEqual(["unread", "unread"]);
+  });
+
+  it("D-287 の5：CEO が一部だけ受け取って done で終えたら、受け取った要望だけが見たものになり、残りは未読に戻る（拒否側）。監査ログに受け取った数を書く", () => {
+    const wishes = service();
+    addWishes(60);
+    const { review } = wishes.requestReview({}, "owner:local");
+    readWishes(review.id, 1);
+    expect(wishes.list({}).pending_review).toMatchObject({ wish_count: 60, read_count: 1 });
+    transitionTask(db, review.task_id, "starting");
+    transitionTask(db, review.task_id, "running");
+    recordTaskResult(db, review.task_id, { summary: "まとめ", files: [] });
+    transitionTask(db, review.task_id, "done");
+    wishes.check();
+    const list = wishes.list({ limit: "200" });
+    expect(list.reviews[0]).toMatchObject({ status: "done", wish_count: 60, read_count: 1 });
+    expect(list.unread).toBe(59);
+    expect(list.wishes.filter((w) => w.state === "seen")).toHaveLength(1);
+    expect(list.wishes.filter((w) => w.state === "unread")).toHaveLength(59);
+    expect(reviewAudit().at(-1)).toMatchObject({
+      subject: review.id,
+      data: { from: "pending", to: "done", wishes: 60, read: 1 },
+    });
   });
 });
 

@@ -47,8 +47,8 @@ import {
   respondModelError,
 } from "./model-relay.ts";
 import {
-  REPORT_RESULT_INPUT_SCHEMA,
   type ReportResult,
+  reportResultInputSchema,
   validateReportResult,
 } from "./report-result.ts";
 
@@ -100,6 +100,11 @@ export interface GatewayOptions {
    * 文字列を返したら、答えの message に足す（要望の扱い。5.20、D-283 の4）
    */
   readonly onReport: (result: ReportResult) => undefined | string | Promise<undefined | string>;
+  /**
+   * report_result の定義に `wish` を出すか（要望を頼む実行だけ true。5.20 の1、D-282 の7）。
+   * 書かなければ出さない。出さなくても、渡された `wish` は今までどおり読んで onReport に渡す
+   */
+  readonly reportWish?: boolean;
   /** report_result のほかに見せる道具（その役職の社員に見せるものだけ）。一覧にないものは呼べない */
   readonly tools?: readonly GatewayTool[];
   readonly logger?: Logger;
@@ -267,7 +272,7 @@ function createMcpServer(options: GatewayOptions): Server {
         name: REPORT_RESULT,
         description:
           "タスクの結果を記録します。仕事は必ずこれで終えてください。呼ばずに終えると「報告なしで終了」になります。",
-        inputSchema: REPORT_RESULT_INPUT_SCHEMA as unknown as {
+        inputSchema: reportResultInputSchema(options.reportWish === true) as unknown as {
           type: "object";
           properties: Record<string, object>;
         },

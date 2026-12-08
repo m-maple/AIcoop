@@ -55,8 +55,13 @@ export interface WishReviewView {
   readonly reason: WishReviewReason;
   readonly requested_by: string;
   readonly wish_count: number;
+  /**
+   * CEO が `list_wishes` で受け取った要望の数（D-287 の3）。`done` なら見たものにした数で、
+   * `wish_count` との差は未読に戻した数。`failed` なら0（すべて未読に戻した）
+   */
+  readonly read_count: number;
   readonly status: WishReviewStatus;
-  /** CEO が `list_wishes` を初めて呼んだ時刻 */
+  /** CEO が `list_wishes` で初めて1件以上を受け取った時刻 */
   readonly read_at: string | null;
   readonly created_at: string;
   readonly ended_at: string | null;

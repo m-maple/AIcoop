@@ -40,6 +40,7 @@ const DONE_REVIEW: WishReviewView = {
   reason: "count",
   requested_by: "system",
   wish_count: 20,
+  read_count: 20,
   status: "done",
   read_at: iso(NOW - 3_600_000),
   created_at: iso(NOW - 7_200_000),
@@ -74,6 +75,7 @@ const LIST: ListWishesResponse = {
       id: "n_01JQ0000000000000000000002",
       reason: "owner",
       status: "failed",
+      read_count: 0,
       summary: null,
       read_at: null,
     },
@@ -118,6 +120,7 @@ function setup(routes: Record<string, FakeHandler> = {}) {
             reason: "owner",
             requested_by: "owner:d_pc",
             wish_count: 1,
+            read_count: 0,
             status: "pending",
             read_at: null,
             ended_at: null,
@@ -158,10 +161,40 @@ describe("5.20・D-288 の1・2：社員の要望の画面", () => {
     expect(within(fenced).getByText(/ログを画面で読みたい（5件）/)).toBeTruthy();
     expect(s.getByText("見直し済み")).toBeTruthy();
     expect(s.getByText("終わりませんでした")).toBeTruthy();
-    expect(s.getByText(/要望は未読に戻しました/)).toBeTruthy();
+    expect(s.getByText("CEO が要望を読まずに終わったので、要望は未読に戻しました。")).toBeTruthy();
     expect(
       s.getByRole("link", { name: "20 件の見直し（未読の数がたまった）" }).getAttribute("href"),
     ).toBe("#/tasks/t_01JQ00000000000000000000C1");
+    // すべて読んで終えた見直しには、読んだ数の書き添えを出さない
+    expect(s.queryByText(/件のうち/)).toBeNull();
+  });
+
+  test("D-288 の2：読んだあとで終わらなかった見直しは「読まずに」と出さない。一部だけ読んで終えた見直しは、読んだ数と未読に戻した数を出す", async () => {
+    setup({
+      "GET /wishes": ok({
+        ...LIST,
+        reviews: [
+          { ...DONE_REVIEW, id: "n_01JQ0000000000000000000004", wish_count: 60, read_count: 1 },
+          {
+            ...DONE_REVIEW,
+            id: "n_01JQ0000000000000000000005",
+            status: "failed",
+            read_count: 0,
+            summary: null,
+          },
+        ],
+      }),
+    });
+    const s = await sectionOf("CEO のまとめ");
+    expect(
+      s.getByText("CEO が読んだのは 60 件のうち 1 件です。読まなかった 59 件は未読に戻しました。"),
+    ).toBeTruthy();
+    expect(
+      s.getByText(
+        "CEO は要望を読みましたが、見直しのタスクが最後まで終わらなかったので（失敗・時間切れ・取り消しなど）、要望は未読に戻しました。",
+      ),
+    ).toBeTruthy();
+    expect(s.queryByText(/読まずに終わった/)).toBeNull();
   });
 
   test("状態で絞ると、その状態を問い合わせに付けて読み直す", async () => {

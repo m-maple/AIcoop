@@ -4,7 +4,15 @@
 import { EXTERNAL_TEXT_BEGIN, EXTERNAL_TEXT_END, newId } from "@aicoop/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { StateDb } from "../db/open.ts";
-import { getWishReview, insertWish, insertWishReview, type WishRow } from "../db/wishes.ts";
+import {
+  finishWishReview,
+  getWishReview,
+  insertWish,
+  insertWishReview,
+  unreadWishIds,
+  type WishRow,
+  wishReviewShownCount,
+} from "../db/wishes.ts";
 import { type FakeClock, memoryDb } from "../testing/state-db.ts";
 import type { GatewayTool, GatewayToolResult } from "./server.ts";
 import {
@@ -256,5 +264,48 @@ describe("5.20 の6・D-287：list_wishes", () => {
       code: "not_allowed",
     });
     expect(getWishReview(db, other)?.readAt).toBeNull();
+  });
+
+  it("D-287 の3：返した要望だけに受け取った印を付ける（拒否側：limit: 1 で1回読んでも、ほかの要望は受け取ったことにならない）", async () => {
+    const ids = Array.from({ length: 60 }, () => addWish().id);
+    const id = review(ids);
+    const t = tool(context({ reviewId: id }), "list_wishes");
+    // biome-ignore lint/suspicious/noExplicitAny: 道具の答えを読むため
+    const one = (await call(t, { limit: 1 })) as any;
+    expect(one.value).toMatchObject({ total: 60, returned: 1, next_offset: 1 });
+    expect(wishReviewShownCount(db, id)).toBe(1);
+    expect(getWishReview(db, id)?.readAt).toBe(clock.now().toISOString());
+
+    // 見直しが done で終わっても、見たものになるのは受け取った1件だけ。残り59件は未読に戻る
+    finishWishReview(db, id, "done", clock.now().toISOString());
+    expect(unreadWishIds(db, 100)).toHaveLength(59);
+    expect(wishReviewShownCount(db, id)).toBe(1);
+  });
+
+  it("D-287 の3：範囲の外（0件）を読んでも、受け取った印も読んだ時刻も付かない（拒否側）", async () => {
+    const ids = [addWish().id, addWish().id];
+    const id = review(ids);
+    const t = tool(context({ reviewId: id }), "list_wishes");
+    // biome-ignore lint/suspicious/noExplicitAny: 道具の答えを読むため
+    const past = (await call(t, { offset: 999 })) as any;
+    expect(past.value).toMatchObject({ total: 2, returned: 0, wishes: "" });
+    expect(getWishReview(db, id)?.readAt).toBeNull();
+    expect(wishReviewShownCount(db, id)).toBe(0);
+
+    // このまま終えても、見たものにはならない（読まずに終えた見直しと同じ）
+    finishWishReview(db, id, "done", clock.now().toISOString());
+    expect(unreadWishIds(db, 10)).toEqual(ids);
+  });
+
+  it("続きを読めば、読んだ分だけ受け取った印が増える。読み直しても数は変わらない", async () => {
+    const ids = Array.from({ length: 5 }, () => addWish().id);
+    const id = review(ids);
+    const t = tool(context({ reviewId: id }), "list_wishes");
+    await call(t, { limit: 2 });
+    expect(wishReviewShownCount(db, id)).toBe(2);
+    await call(t, { offset: 1, limit: 2 });
+    expect(wishReviewShownCount(db, id)).toBe(3);
+    await call(t, {});
+    expect(wishReviewShownCount(db, id)).toBe(5);
   });
 });

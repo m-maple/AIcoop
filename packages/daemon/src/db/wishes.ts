@@ -3,8 +3,9 @@
  *
  * - 要望の文は、記録する前に整えて伏せたもの（呼ぶ側がする。D-283・D-284 の2）
  * - 頭が `claude` でない要望（読めない値を含む）は、CEO に渡さない（未読に数えない・見直しに渡さない。D-285）
- * - 見直しは `pending` から `done`・`failed` に1回だけ変わる。`done` なら渡した要望に `seen_at` を書き、
- *   `failed` なら渡した要望を未読に戻す（`review_id` を外す。D-287 の5）
+ * - CEO が `list_wishes` で受け取った要望に `shown_at` を書く（1件以上受け取ったときだけ、見直しに `read_at`。D-287 の3）
+ * - 見直しは `pending` から `done`・`failed` に1回だけ変わる。`done` なら受け取った要望にだけ `seen_at` を書き、
+ *   受け取っていない要望は未読に戻す。`failed` なら渡した要望をすべて未読に戻す（`review_id`・`shown_at` を外す。D-287 の5）
  * - 行は消さない（D-284 の5）
  */
 
@@ -61,6 +62,7 @@ export function insertWish(db: StateDb, input: NewWish): WishRow {
     triggerKind: input.triggerKind,
     createdAt: input.createdAt,
     reviewId: null,
+    shownAt: null,
     seenAt: null,
   };
   db.orm.insert(wishes).values(row).run();
@@ -206,19 +208,59 @@ export function listWishReviewRows(db: StateDb, limit: number): WishReviewRow[] 
     .all();
 }
 
-/** D-287 の3：CEO が初めて読んだ時刻を書く（もう書いてあれば変えない） */
-export function markWishReviewRead(db: StateDb, id: string, at: string): void {
+/**
+ * D-287 の3：CEO が `list_wishes` で受け取った要望に、受け取った時刻を書く（`pending` の見直しの、
+ * その見直しに渡した要望だけ。もう書いてあれば変えない）。1件以上書いたときだけ、見直しに初めて読んだ時刻を書く。
+ * 新しく書いた要望の数を返す
+ */
+export function markWishesShown(
+  db: StateDb,
+  reviewId: string,
+  wishIds: readonly string[],
+  at: string,
+): number {
   if (!isIsoTime(at)) throw new TypeError("時刻の形が違います");
-  db.orm
-    .update(wishReviews)
-    .set({ readAt: at })
-    .where(and(eq(wishReviews.id, id), isNull(wishReviews.readAt)))
-    .run();
+  if (wishIds.length === 0) return 0;
+  return writeTransaction(db, () => {
+    const review = getWishReview(db, reviewId);
+    if (review === undefined || review.status !== "pending") return 0;
+    const shown = db.orm
+      .update(wishes)
+      .set({ shownAt: at })
+      .where(
+        and(
+          eq(wishes.reviewId, reviewId),
+          inArray(wishes.id, [...wishIds]),
+          isNull(wishes.shownAt),
+          isNull(wishes.seenAt),
+        ),
+      )
+      .run();
+    if (shown.changes > 0) {
+      db.orm
+        .update(wishReviews)
+        .set({ readAt: at })
+        .where(and(eq(wishReviews.id, reviewId), isNull(wishReviews.readAt)))
+        .run();
+    }
+    return shown.changes;
+  });
+}
+
+/** その見直しで CEO が受け取った要望の数（`done` なら見たものにした数。`failed` なら0） */
+export function wishReviewShownCount(db: StateDb, reviewId: string): number {
+  const row = db.orm
+    .select({ count: sql<number>`count(*)` })
+    .from(wishes)
+    .where(and(eq(wishes.reviewId, reviewId), isNotNull(wishes.shownAt)))
+    .get();
+  return Number(row?.count ?? 0);
 }
 
 /**
  * D-287 の5：見直しを終える（`pending` のときだけ。変えたら true）。
- * `done` なら渡した要望を見たものにし、`failed` なら渡した要望を未読に戻す
+ * `done` なら受け取った要望（`shown_at` があるもの）だけを見たものにし、受け取っていない要望は未読に戻す。
+ * `failed` なら渡した要望をすべて未読に戻す
  */
 export function finishWishReview(
   db: StateDb,
@@ -238,15 +280,15 @@ export function finishWishReview(
       db.orm
         .update(wishes)
         .set({ seenAt: at })
-        .where(and(eq(wishes.reviewId, id), isNull(wishes.seenAt)))
-        .run();
-    } else {
-      db.orm
-        .update(wishes)
-        .set({ reviewId: null })
-        .where(and(eq(wishes.reviewId, id), isNull(wishes.seenAt)))
+        .where(and(eq(wishes.reviewId, id), isNotNull(wishes.shownAt), isNull(wishes.seenAt)))
         .run();
     }
+    // 見たものにしなかった要望（failed のときはすべて）を未読に戻す
+    db.orm
+      .update(wishes)
+      .set({ reviewId: null, shownAt: null })
+      .where(and(eq(wishes.reviewId, id), isNull(wishes.seenAt)))
+      .run();
     return true;
   });
 }

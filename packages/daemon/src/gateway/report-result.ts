@@ -35,30 +35,46 @@ export type ReportValidation =
   | { readonly ok: true; readonly value: ReportResult }
   | { readonly ok: false; readonly message: string };
 
-/** report_result の入力の JSON Schema（tools/list で見せる） */
-export const REPORT_RESULT_INPUT_SCHEMA = {
-  type: "object",
-  properties: {
-    summary: {
-      type: "string",
-      maxLength: MAX_SUMMARY_CHARS,
-      description: "やったこと・結果・残ったこと（必須。4000文字まで）",
-    },
-    files: {
-      type: "array",
-      items: { type: "string" },
-      maxItems: MAX_FILES,
-      description: `作ったファイルの、作業ディレクトリ（${GUEST_PATHS.work}）以下のパス（50個まで）`,
-    },
-    wish: {
-      type: "string",
-      maxLength: WISH_MAX_CHARS,
-      description: `AIcoop への「こんなことができたらいいな」（${WISH_MAX_CHARS}文字まで。なければ「特になし」）`,
-    },
-  },
-  required: ["summary"],
-  additionalProperties: false,
+const SUMMARY_PROPERTY = {
+  type: "string",
+  maxLength: MAX_SUMMARY_CHARS,
+  description: "やったこと・結果・残ったこと（必須。4000文字まで）",
 } as const;
+
+const FILES_PROPERTY = {
+  type: "array",
+  items: { type: "string" },
+  maxItems: MAX_FILES,
+  description: `作ったファイルの、作業ディレクトリ（${GUEST_PATHS.work}）以下のパス（50個まで）`,
+} as const;
+
+const WISH_PROPERTY = {
+  type: "string",
+  maxLength: WISH_MAX_CHARS,
+  description: `AIcoop への「こんなことができたらいいな」（${WISH_MAX_CHARS}文字まで。なければ「特になし」）`,
+} as const;
+
+/**
+ * report_result の入力の JSON Schema（tools/list で見せる）。
+ * `wish` は要望を頼む実行（仕事のタスク）だけに見せる（5.20 の1、D-282 の7）。見せなくても受け付けは変えない
+ */
+export function reportResultInputSchema(withWish: boolean): {
+  readonly type: "object";
+  readonly properties: Record<string, object>;
+  readonly required: readonly string[];
+  readonly additionalProperties: false;
+} {
+  return {
+    type: "object",
+    properties: {
+      summary: SUMMARY_PROPERTY,
+      files: FILES_PROPERTY,
+      ...(withWish && { wish: WISH_PROPERTY }),
+    },
+    required: ["summary"],
+    additionalProperties: false,
+  };
+}
 
 const fail = (message: string): ReportValidation => ({ ok: false, message });
 

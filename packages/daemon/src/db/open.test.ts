@@ -269,6 +269,7 @@ const DESIGN_TABLES: Record<string, string[]> = {
     "trigger_kind",
     "created_at",
     "review_id",
+    "shown_at",
     "seen_at",
   ],
   wish_reviews: [
@@ -527,7 +528,7 @@ describe("7.1・11.4：openStateDb", () => {
     db.close();
   });
 
-  it("7.2・D-284 の版17：版16 の state.db を開くと、空の wishes・wish_reviews ができ、前の行は残る", () => {
+  it("7.2・D-284・D-287 の版17：版16 の state.db を開くと、空の wishes（受け取った時刻 shown_at を含む）・wish_reviews ができ、前の行は残る", () => {
     const path = join(dir.path, "state.db");
     const raw = new Database(path);
     for (const sql of MIGRATIONS.slice(0, 16)) raw.exec(sql);
@@ -545,6 +546,11 @@ describe("7.1・11.4：openStateDb", () => {
     expect(STATE_DB_VERSION).toBe(17);
     expect(db.sqlite.prepare("SELECT * FROM wishes").all()).toEqual([]);
     expect(db.sqlite.prepare("SELECT * FROM wish_reviews").all()).toEqual([]);
+    const wishColumns = (db.sqlite.pragma("table_info(wishes)") as { name: string }[]).map(
+      (c) => c.name,
+    );
+    expect(wishColumns).toEqual(DESIGN_TABLES.wishes);
+    expect(wishColumns).toContain("shown_at");
     expect(db.sqlite.prepare("SELECT target_id FROM local_brain_marks").all()).toEqual([
       { target_id: "qa-l" },
     ]);

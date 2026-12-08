@@ -49,6 +49,7 @@ import {
   type WishReviewRow,
   type WishRow,
   wishFilterOptions,
+  wishReviewShownCount,
   wishStateOf,
 } from "../db/wishes.ts";
 import { readConfigFile } from "../settings/files.ts";
@@ -72,7 +73,7 @@ const REVIEWS_SHOWN = 20;
 /** D-286 の6：見直しのタスクの目的（決まった文。要望の文は入れない） */
 export function wishReviewPurpose(count: number, reviewId: string): string {
   if (!isId(reviewId, "wishReview")) throw new TypeError("見直しの ID の形が不正です");
-  return `社員から AIcoop（ハーネス：道具・権限・指示・仕事の流れ・画面）への要望が ${count} 件届いています（見直し ${reviewId}）。list_wishes で終わりまで読み、似たものをまとめてください。組織の提案で直せるものは propose_org_change で提案し、AIcoop のコードを変えないとできないものは「ハーネスへの要望のまとめ」として report_result の summary に書いてください。`;
+  return `社員から AIcoop（ハーネス：道具・権限・指示・仕事の流れ・画面）への要望が ${count} 件届いています（見直し ${reviewId}）。list_wishes で終わりまで読み（読まなかった要望は次の見直しに回ります）、似たものをまとめてください。組織の提案で直せるものは propose_org_change で提案し、AIcoop のコードを変えないとできないものは「ハーネスへの要望のまとめ」として report_result の summary に書いてください。`;
 }
 
 /** D-286 の6：見直しのタスクの完了の条件 */
@@ -150,6 +151,7 @@ export function createWishService(deps: WishServiceDeps): WishService {
       reason: row.reason,
       requested_by: row.requestedBy,
       wish_count: row.wishCount,
+      read_count: wishReviewShownCount(db, row.id),
       status: row.status,
       read_at: row.readAt,
       created_at: row.createdAt,
@@ -173,7 +175,10 @@ export function createWishService(deps: WishServiceDeps): WishService {
         (task.status === "done" || task.status === "done_without_report") &&
         review.readAt !== null;
       const status = ok ? "done" : "failed";
+      let read = 0;
       writeTransaction(db, () => {
+        // D-287 の5：done なら受け取った要望だけが見たものになる（数は終える前に読む）
+        read = status === "done" ? wishReviewShownCount(db, review.id) : 0;
         if (!finishWishReview(db, review.id, status, nowIso())) return;
         appendAudit(db, {
           actor: "system",
@@ -184,12 +189,13 @@ export function createWishService(deps: WishServiceDeps): WishService {
             to: status,
             reason: review.reason,
             wishes: review.wishCount,
+            read,
             task: review.taskId,
             by: review.requestedBy,
           },
         });
       });
-      logger.info({ review: review.id, status }, "要望の見直しが終わりました");
+      logger.info({ review: review.id, status, read }, "要望の見直しが終わりました");
     }
   };
 

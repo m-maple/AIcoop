@@ -44,6 +44,23 @@ describe("5.20 の3・D-283：要望の文の数え方", () => {
     expect(parseWish(text)).toEqual({ kind: "wish", text: "え".repeat(100) });
   });
 
+  it("D-283 の1：表示しない字（ハングルの埋め字・異体字の選択子など）は取り除き、点字の空白は空白にする", () => {
+    expect(normalizeWishText("ロ\u3164グ\u115F\u1160を\uFFA0見\uFE0Fたい")).toBe("ログを見たい");
+    expect(normalizeWishText("ログを\u2800\u2800見たい\u2800")).toBe("ログを 見たい");
+  });
+
+  for (const [name, text] of [
+    ["ハングルの埋め字 U+3164", "\u3164\u3164\u3164"],
+    ["点字の空白 U+2800", "\u2800\u2800"],
+    ["半角のハングルの埋め字 U+FFA0", "\uFFA0"],
+    ["ハングルの初声・中声の埋め字", "\u115F\u1160"],
+    ["いろいろな見えない字の混ざり", "\u3164 \u2800\u200B\u034F\u180E"],
+  ] as const) {
+    it(`拒否：${name}だけの文は none（見えない要望を記録しない）`, () => {
+      expect(parseWish(text)).toEqual({ kind: "none" });
+    });
+  }
+
   it("文字列でなければ invalid", () => {
     expect(parseWish(123)).toEqual({ kind: "invalid" });
     expect(parseWish({ text: "a" })).toEqual({ kind: "invalid" });
@@ -75,6 +92,11 @@ describe("5.20 の3・D-283：空・「特になし」は記録しない", () =>
     "-",
     "ｎｏｎｅ",
     "（特になし）",
+    "（特になし）。",
+    "「特になし。」",
+    "【なし】！",
+    "(none).",
+    "（特になし。）",
   ]) {
     it(`${JSON.stringify(text)} は none`, () => {
       expect(parseWish(text)).toEqual({ kind: "none" });
@@ -95,6 +117,10 @@ describe("5.20 の4・D-284 の2：資格に見える形を伏せる", () => {
     ["GitHub のトークン", `ghp_${"a1B2".repeat(9)}`],
     ["GitHub のトークン（ほかの種類）", `gho_${"Z9y8".repeat(9)}`],
     ["細かい権限の GitHub のトークン", `github_pat_${"11ABCDEFG0".repeat(4)}`],
+    ["GitLab の個人のトークン（20文字）", "glpat-AbCdEfGhIjKlMnOpQrSt"],
+    ["GitLab の個人のトークン（長い形）", "glpat-aB3_dE6-gH9.jK2mN5pQ8sT1vW4"],
+    ["GitLab のデプロイのトークン", "gldt-AbCdEfGhIjKlMnOpQrSt"],
+    ["GitLab の Runner のトークン", "glrt-AbCdEfGhIjKlMnOpQrSt"],
     ["sk- の鍵", `sk-ant-api03-${"xY9_".repeat(8)}`],
     ["Slack のトークン", "xoxb-1234567890-abcdefghij"],
     ["AWS のアクセスキー", "AKIAABCDEFGHIJKLMNOP"],

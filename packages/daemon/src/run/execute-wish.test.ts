@@ -43,21 +43,20 @@ function parse(result: CallToolResult): Record<string, unknown> {
   return JSON.parse(first?.type === "text" ? first.text : "null");
 }
 
+const driverFor = (task: Task) => (task.memberId === "ceo" ? none : t.driver);
+
 async function run(task: Task, claude: FakeClaude) {
-  const driver = task.memberId === "ceo" ? none : t.driver;
-  driver.claude = claude;
+  driverFor(task).claude = claude;
   const outcome = await startRun(t.env, { taskId: task.id, config: t.config }).done;
   return { outcome, task: getTask(t.db, task.id) as Task };
 }
 
 /** report_result を（wish つきで）呼んで終わる偽の社員。答えと CLAUDE.md と道具の一覧を残す */
-function reporting(
-  args: Array<Record<string, unknown>>,
-  seen: { answers: Record<string, unknown>[]; claudeMd: string; tools: string[] },
-): FakeClaude {
+function reporting(args: Array<Record<string, unknown>>, seen: Seen): FakeClaude {
   return async (claude) => {
     seen.claudeMd = readFileSync(claude.hostPath("/home/agent/.claude/CLAUDE.md"), "utf8");
     seen.tools = await claude.listTools();
+    seen.reportKeys = await reportKeysOf(claude);
     claude.emit(fakeEvents.init("sess-wish"));
     for (const a of args) {
       seen.answers.push(parse(await claude.callTool("report_result", { files: [], ...a })));
@@ -71,7 +70,22 @@ const seenBox = () => ({
   answers: [] as Record<string, unknown>[],
   claudeMd: "",
   tools: [] as string[],
+  reportKeys: [] as string[],
 });
+
+type Seen = ReturnType<typeof seenBox>;
+
+/** 道具の一覧の report_result の引数の名前（D-282 の7：wish を見せるか） */
+async function reportKeysOf(claude: Parameters<FakeClaude>[0]): Promise<string[]> {
+  const client = await claude.connectMcp();
+  try {
+    const { tools } = await client.listTools();
+    const schema = tools.find((x) => x.name === "report_result")?.inputSchema;
+    return Object.keys(schema?.properties ?? {});
+  } finally {
+    await client.close();
+  }
+}
 
 describe("5.20 の1・D-283・D-284：仕事の report_result の wish", () => {
   it("CLAUDE.md の「仕事の終え方」で毎回頼み、wish を整えて資格に見える形を伏せ、社員・役職・部署・頭・タスク・実行・スレッド・きっかけと記録する", async () => {
@@ -84,6 +98,7 @@ describe("5.20 の1・D-283・D-284：仕事の report_result の wish", () => {
     expect(outcome.status).toBe("done");
     expect(seen.claudeMd).toContain("`wish` には、AIcoop");
     expect(seen.tools).toContain("report_result");
+    expect(seen.reportKeys).toEqual(["summary", "files", "wish"]);
     expect(seen.tools).not.toContain("send_wish");
     expect(seen.tools).not.toContain("list_wishes");
     expect(seen.answers[0]?.message).toBe(
@@ -177,9 +192,51 @@ describe("5.20 の1・D-283・D-284：仕事の report_result の wish", () => {
       reporting([{ summary: "a", wish: "記録しないはず" }], seen),
     );
     expect(seen.claudeMd).not.toContain("`wish` には");
+    expect(seen.reportKeys).toEqual(["summary", "files"]);
     expect(seen.answers[0]?.message).toBe(
       "結果を記録しました。ほかに残った作業がなければ、これで仕事を終えてください。",
     );
+    expect(listWishRows(t.db, { limit: 10 })).toEqual([]);
+    expect(recordedCalls).toBe(0);
+  });
+
+  it("D-284 の6：要望を書けなくても（state.db のエラー）、report_result はエラーにせず結果を記録し、要望は記録できなかったと答える", async () => {
+    t.db.sqlite.exec(
+      "CREATE TRIGGER wishes_broken BEFORE INSERT ON wishes BEGIN SELECT RAISE(ABORT, 'テストのために書けなくした'); END;",
+    );
+    const seen = seenBox();
+    const { outcome, task } = await run(
+      t.queueTask({ memberId: "dev-implementer" }),
+      reporting([{ summary: "直しました", wish: "ログを画面で読みたい" }], seen),
+    );
+    expect(outcome.status).toBe("done");
+    expect(task.resultSummary).toBe("直しました");
+    expect(seen.answers[0]?.error).toBeUndefined();
+    expect(seen.answers[0]?.message).toBe(
+      "結果を記録しました。要望は記録できませんでした（結果は記録しました）。ほかに残った作業がなければ、これで仕事を終えてください。",
+    );
+    expect(t.logs.join("\n")).toContain("社員の要望を記録できませんでした");
+    expect(t.logs.join("\n")).not.toContain("ログを画面で読みたい");
+    t.db.sqlite.exec("DROP TRIGGER wishes_broken");
+    expect(listWishRows(t.db, { limit: 10 })).toEqual([]);
+    expect(recordedCalls).toBe(0);
+  });
+
+  it("拒否：会話でないタスクには send_wish を見せず、呼んでも not_allowed で記録しない", async () => {
+    const seen = seenBox();
+    const task = t.queueTask({ memberId: "dev-implementer" });
+    driverFor(task).claude = async (claude) => {
+      seen.tools = await claude.listTools();
+      claude.emit(fakeEvents.init("sess-no-send"));
+      seen.answers.push(parse(await claude.callTool("send_wish", { text: "タスクから送る" })));
+      await claude.callTool("report_result", { summary: "直しました", files: [] });
+      claude.emit(fakeEvents.result());
+      return 0;
+    };
+    const outcome = await startRun(t.env, { taskId: task.id, config: t.config }).done;
+    expect(outcome.status).toBe("done");
+    expect(seen.tools).not.toContain("send_wish");
+    expect(seen.answers[0]?.error).toBe("not_allowed");
     expect(listWishRows(t.db, { limit: 10 })).toEqual([]);
     expect(recordedCalls).toBe(0);
   });
@@ -192,7 +249,8 @@ describe("5.20 の受け入れ条件・D-285 の3：頭が接続先の社員の�
   });
   afterEach(async () => fake.close());
 
-  it("頭が接続先の役職の wish は、brain を endpoint:<ID> として記録する", async () => {
+  /** 頭が接続先 strata の役職 local と、その社員 dev-local を足す */
+  function useLocalMember(): void {
     const files: CompanyFiles = {
       ...CEO_FILES,
       aicoop: {
@@ -209,6 +267,41 @@ describe("5.20 の受け入れ条件・D-285 の3：頭が接続先の社員の�
     };
     t.reloadConfig(files);
     t.setSecret("strata-key", "static_token", { token: "sk-local-TESTKEY-0123456789" });
+  }
+
+  it("頭が接続先の社員の会話の send_wish も、brain を endpoint:<ID> として記録する", async () => {
+    useLocalMember();
+    const task = t.queueTask({
+      memberId: "dev-local",
+      triggerKind: "chat",
+      thread: "chat-v_01J0000000000000000000000L",
+      purpose: "要約して",
+      doneWhen: "オーナーの発言に、返事の文で答えた",
+    });
+    const answers: Record<string, unknown>[] = [];
+    let tools: string[] = [];
+    const { outcome } = await run(task, async (claude) => {
+      tools = await claude.listTools();
+      claude.emit(fakeEvents.init("local-chat"));
+      answers.push(parse(await claude.callTool("send_wish", { text: "長い文脈を一度に読みたい" })));
+      claude.emit(fakeEvents.result({ result: "はい" }));
+      return 0;
+    });
+    expect(outcome.status).toBe("done");
+    expect(tools).toContain("send_wish");
+    expect(answers[0]).toEqual({ ok: true, message: "要望を記録しました。" });
+    expect(listWishRows(t.db, { limit: 10 })).toEqual([
+      expect.objectContaining({
+        text: "長い文脈を一度に読みたい",
+        memberId: "dev-local",
+        source: "send_wish",
+        brain: "endpoint:strata",
+      }),
+    ]);
+  });
+
+  it("頭が接続先の役職の wish は、brain を endpoint:<ID> として記録する", async () => {
+    useLocalMember();
     const seen = seenBox();
     const { outcome } = await run(
       t.queueTask({ memberId: "dev-local" }),
@@ -238,11 +331,12 @@ describe("5.20 の2・D-282：会話のターンの send_wish", () => {
 
   function chatting(
     calls: Array<readonly [string, Record<string, unknown>]>,
-    seen: { answers: Record<string, unknown>[]; claudeMd: string; tools: string[] },
+    seen: Seen,
   ): FakeClaude {
     return async (claude) => {
       seen.claudeMd = readFileSync(claude.hostPath("/home/agent/.claude/CLAUDE.md"), "utf8");
       seen.tools = await claude.listTools();
+      seen.reportKeys = await reportKeysOf(claude);
       claude.emit(fakeEvents.init("chat-sess"));
       for (const [name, args] of calls) seen.answers.push(parse(await claude.callTool(name, args)));
       claude.emit(fakeEvents.result({ result: "はい" }));
@@ -257,6 +351,8 @@ describe("5.20 の2・D-282：会話のターンの send_wish", () => {
     expect(first.tools).toContain("send_wish");
     expect(first.claudeMd).toContain("`mcp__aicoop__send_wish` に100文字以内で送ってください");
     expect(first.claudeMd).not.toContain("`wish` には");
+    // D-282 の7：会話のターンでは report_result の定義に wish を出さない
+    expect(first.reportKeys).toEqual(["summary", "files"]);
     expect(first.answers[0]).toEqual({ ok: true, message: "要望を記録しました。" });
     const [wish] = listWishRows(t.db, { limit: 10 });
     expect(wish).toMatchObject({
@@ -339,12 +435,13 @@ describe("5.3.3・5.20 の6・D-287：list_wishes は CEO の見直しのタス�
   /** 道具の一覧と、list_wishes の答えを残して報告する偽の社員（CLAUDE.md の場所は呼ぶ側が渡す） */
   function probing(
     claudeMdPath: (claude: Parameters<FakeClaude>[0]) => string,
-    seen: { answers: Record<string, unknown>[]; claudeMd: string; tools: string[] },
+    seen: Seen,
     report: Record<string, unknown> = { summary: "ハーネスへの要望のまとめ：なし" },
   ): FakeClaude {
     return async (claude) => {
       seen.claudeMd = readFileSync(claudeMdPath(claude), "utf8");
       seen.tools = await claude.listTools();
+      seen.reportKeys = await reportKeysOf(claude);
       claude.emit(fakeEvents.init("ceo-sess"));
       seen.answers.push(parse(await claude.callTool("list_wishes", {})));
       seen.answers.push(parse(await claude.callTool("report_result", { files: [], ...report })));
@@ -379,6 +476,7 @@ describe("5.3.3・5.20 の6・D-287：list_wishes は CEO の見直しのタス�
     expect(seen.tools).not.toContain("list_wishes");
     expect(seen.answers[0]?.error).toBe("not_allowed");
     expect(seen.claudeMd).toContain("`wish` には、AIcoop");
+    expect(seen.reportKeys).toEqual(["summary", "files", "wish"]);
     expect(listWishRows(t.db, { limit: 10 }).map((w) => [w.memberId, w.text])).toContainEqual([
       "ceo",
       "部署の予算を見たい",
@@ -400,6 +498,7 @@ describe("5.3.3・5.20 の6・D-287：list_wishes は CEO の見直しのタス�
     expect(seen.tools).not.toContain("send_wish");
     expect(seen.claudeMd).toContain("## 社員の要望の見直し");
     expect(seen.claudeMd).not.toContain("`wish` には");
+    expect(seen.reportKeys).toEqual(["summary", "files"]);
     expect(seen.answers[0]).toMatchObject({ review_id: reviewId, total: 1 });
     const text = seen.answers[0]?.wishes as string;
     expect(text.startsWith(EXTERNAL_TEXT_BEGIN)).toBe(true);

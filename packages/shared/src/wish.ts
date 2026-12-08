@@ -24,16 +24,25 @@ export type WishParse =
   /** 文字列でない */
   | { readonly kind: "invalid" };
 
-/** D-283 の1：要望の文を整える */
+/**
+ * D-283 の1：要望の文を整える。
+ * 空白に見える字（点字の空白 U+2800）は空白にし、表示しない字（Default_Ignorable_Code_Point：
+ * ハングルの埋め字 U+115F・U+1160・U+3164・U+FFA0、異体字の選択子など）は取り除く
+ */
 export function normalizeWishText(raw: string): string {
   return raw
-    .replace(/[\r\n\t\v\f\u0085\u2028\u2029]/g, " ")
-    .replace(/[\p{Cc}\p{Cf}]/gu, "")
+    .replace(/[\r\n\t\v\f\u0085\u2028\u2029\u2800]/g, " ")
+    .replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "")
     .replace(/\s+/gu, " ")
     .trim();
 }
 
-/** 要望なしとみなす言葉（NFKC・小文字にし、空白・かっこ・後ろの句読点を除いたあとで比べる） */
+/** 前のかっこ */
+const LEADING_BRACKETS = /^[(（「『【[]+/u;
+/** 後ろのかっこ・句読点（どの順に並んでいても） */
+const TRAILING_MARKS = /[)）」』】\]。．.、，,！!？?…]+$/u;
+
+/** 要望なしとみなす言葉（NFKC・小文字にし、空白・前のかっこ・後ろのかっこと句読点を除いたあとで比べる） */
 const NO_WISH_WORDS: ReadonlySet<string> = new Set([
   "特になし",
   "とくになし",
@@ -74,8 +83,8 @@ export function isNoWish(normalized: string): boolean {
     .normalize("NFKC")
     .toLowerCase()
     .replace(/\s+/gu, "")
-    .replace(/^[(（「『【[]+|[)）」』】\]]+$/gu, "")
-    .replace(/[。．.、，,！!？?…]+$/u, "");
+    .replace(LEADING_BRACKETS, "")
+    .replace(TRAILING_MARKS, "");
   return word === "" || NO_WISH_WORDS.has(word);
 }
 
@@ -102,6 +111,8 @@ const CREDENTIAL_PATTERNS: readonly RegExp[] = [
   // GitHub のトークン
   /\bgh[pousr]_[A-Za-z0-9]{20,}/g,
   /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
+  // GitLab のトークン（個人・デプロイ・Runner・パイプラインのきっかけ・CI・OAuth・フィード・受信メール・SCIM）
+  /\b(?:glpat|gldt|glrt|glptt|glcbt|gloas|glft|glimt|glsoat)-[A-Za-z0-9_.-]{20,}/g,
   // sk- で始まる鍵（Anthropic・OpenAI など）
   /\bsk-[A-Za-z0-9_-]{16,}/g,
   // Slack のトークン

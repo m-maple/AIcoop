@@ -368,7 +368,8 @@ CREATE TABLE local_brain_marks (
 );
 `,
   // 版17（P5）：社員の要望（ハーネスへの要望）と、CEO の要望の見直し（5.20、7.2・D-284）。
-  // 要望の文は伏せ字のあと。review_id は渡した見直し（失敗したら外す）、seen_at は CEO が見た時刻
+  // 要望の文は伏せ字のあと。review_id は渡した見直し（失敗したら外す）、shown_at は CEO が list_wishes で
+  // 受け取った時刻、seen_at は CEO が見た時刻（受け取った要望だけ。D-287）
   `
 CREATE TABLE wishes (
   id TEXT PRIMARY KEY,
@@ -384,6 +385,7 @@ CREATE TABLE wishes (
   trigger_kind TEXT NOT NULL,
   created_at TEXT NOT NULL,
   review_id TEXT,
+  shown_at TEXT,
   seen_at TEXT
 );
 CREATE INDEX wishes_review ON wishes (review_id, created_at);

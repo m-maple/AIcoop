@@ -239,13 +239,15 @@ export interface AuditDataMap {
   };
   /**
    * 社員の要望の見直し（5.20、D-284 の4・D-286・D-287。subject は見直しの ID）。変化前（作ったときは null）と
-   * 変化後の状態・きっかけ・渡した要望の数・CEO のタスク・頼んだ者。要望の文は書かない
+   * 変化後の状態・きっかけ・渡した要望の数・（終えたとき）CEO が受け取った数・CEO のタスク・頼んだ者。要望の文は書かない
    */
   "wish_review.state": {
     readonly from: "pending" | null;
     readonly to: "pending" | "done" | "failed";
     readonly reason: "count" | "days" | "owner";
     readonly wishes: number;
+    /** 終えたときだけ：`list_wishes` が返した要望の数（D-287 の3・5） */
+    readonly read?: number;
     readonly task: string;
     readonly by: string;
   };
