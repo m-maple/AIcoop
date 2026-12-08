@@ -116,6 +116,7 @@ import type {
   StopConversationRequest,
   StopConversationResponse,
   TaskLogResponse,
+  TicketLimitsView,
   UsageResponse,
   WishSettingsRequest,
   WishState,
@@ -422,6 +423,10 @@ export function createApiClient(options: ApiClientOptions = {}) {
       post<CreateConfigChangeResponse>("/model-endpoints/changes", req),
     checkModelEndpoint: (id: string) =>
       post<CheckModelEndpointResponse>(`/model-endpoints/${seg(id)}/check`, {}),
+    // 5.14 の4の9・D-280：依頼の上限（aicoop.yaml の tickets。変えるのは設定の変更）
+    ticketLimits: () => get<TicketLimitsView>("/ticket-limits"),
+    createTicketLimitsChange: (req: TicketLimitsView) =>
+      post<CreateConfigChangeResponse>("/ticket-limits/changes", req),
     // 5.2.3・D-268〜D-274：サービス（HTTP の API。足す・変える・消すは設定の変更）
     services: () => get<ListServicesResponse>("/services"),
     createServiceChange: (req: ServiceChangeRequest) =>

@@ -53,6 +53,7 @@ import type { RunHandle } from "../run/types.ts";
 import type { ServicesService } from "../services/service.ts";
 import type { Settings } from "../settings/service.ts";
 import type { Setup } from "../setup/service.ts";
+import type { TicketLimitsService } from "../tickets/limits-service.ts";
 import type { RunnableCheck } from "../triggers/runnable.ts";
 import type { WishService } from "../wishes/service.ts";
 import { actorOf, authenticate, callerOf, requirePcOwner } from "./auth.ts";
@@ -102,6 +103,7 @@ import { orgRoutes } from "./routes/org.ts";
 import { servicesRoutes } from "./routes/services.ts";
 import { settingsRoutes } from "./routes/settings.ts";
 import { setupRoutes } from "./routes/setup.ts";
+import { ticketLimitsRoutes } from "./routes/ticket-limits.ts";
 import { wishesRoutes } from "./routes/wishes.ts";
 import { formatTaskLog, sliceTaskLog } from "./task-log.ts";
 
@@ -195,6 +197,8 @@ export interface ApiControl {
   readonly modelEndpoints?: ModelEndpointsService;
   /** サービス（HTTP の API。5.2.3、D-268）。なければサービスの道は 404 */
   readonly services?: ServicesService;
+  /** 依頼の上限（5.14 の4の9、D-280）。なければ依頼の上限の道は 404 */
+  readonly ticketLimits?: TicketLimitsService;
   /** 社員の要望（5.20、D-288）。なければ要望の道は 404 */
   readonly wishes?: WishService;
   /** 会話の SSE のコメントの行の間隔（ミリ秒。テストで短くする） */
@@ -1055,6 +1059,11 @@ function registerApiRoutes(api: Hono, control: ApiControl): void {
   // モデルの接続先（5.4.9、D-260・D-266）。PC のブラウザのセッションだけ（requireLocalSession）
   if (control.modelEndpoints !== undefined) {
     api.route("/", modelEndpointsRoutes({ modelEndpoints: control.modelEndpoints, logger }));
+  }
+
+  // 依頼の上限（5.14 の4の9、D-280）。PC のブラウザのセッションだけ（requireLocalSession）
+  if (control.ticketLimits !== undefined) {
+    api.route("/", ticketLimitsRoutes({ ticketLimits: control.ticketLimits, logger }));
   }
 
   // サービス（HTTP の API。5.2.3、D-268）。PC のブラウザのセッションだけ（requireLocalSession）

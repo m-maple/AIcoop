@@ -1,6 +1,6 @@
 /**
  * 5.8 の4 (3) 稼働状況：箱（動いているもの・上限）、状態ごとのタスクの数、トリガー、設定の警告、
- * タスクの一覧（状態で絞る。要約・ファイル）、部署間の依頼票（5.6）。手動のタスクもここから作れる。
+ * タスクの一覧（状態で絞る。要約・ファイル）、依頼票（5.6。部署間と部署の中。D-280）。手動のタスクもここから作れる。
  *
  * 見た目は D-200・D-201：状態は点と言葉、一覧はカーソルで背景の出る行（カードを重ねない）。
  * D-202：絞り込みに、まとめた「終わっていないもの」「うまく終わらなかったもの」（aicoop tasks --status a,b）。
@@ -127,7 +127,7 @@ function TaskList({ filter }: { readonly filter: Filter }) {
   );
 }
 
-/** 5.6：部署間の依頼票（新しい順に50件）。依頼の中身は AI社員が書いたもの */
+/** 5.6：依頼票（部署間と部署の中。新しい順に50件。D-280）。依頼の中身は AI社員が書いたもの */
 function TicketList() {
   const app = useApp();
   const res = useResource(() => app.api.listTickets(), { key: "tickets" });
@@ -142,63 +142,70 @@ function TicketList() {
   if (tickets.length === 0) return <p className="empty">依頼票はありません。</p>;
   return (
     <ul className="rows">
-      {tickets.map((k) => (
-        <li key={k.id}>
-          <Row
-            kind={<StatusText status={statusLabel(TICKET_STATUS_LABELS, k.status)} />}
-            title={<SafeText text={clip(k.purpose, 160)} />}
-            sub={
-              <>
-                部署 {k.from_group} → {k.to_group}・深さ {k.depth}・
-                <span className="mono">{k.id}</span>
-              </>
-            }
-            end={<TimeText iso={k.created_at} relative={false} />}
-          >
-            {(k.direct || k.ceo_routed) && (
-              <span className="row-tags">
-                {/* D-177：部長のレビューを飛ばした直接の依頼 */}
-                {k.direct && <span className="tag">直接の依頼（部長のレビューなし）</span>}
-                {/* D-187：部長も受け手もいない部署なので CEO に回した依頼票（決まったあとも出す） */}
-                {k.ceo_routed && (
-                  <span className="tag">CEO に回した依頼（部長も受け手もいない部署）</span>
-                )}
-              </span>
-            )}
-            <span className="row-sub">
-              依頼したタスク{" "}
-              <a className="mono" href={hrefOf({ name: "task", id: k.from_task_id })}>
-                {k.from_task_id}
-              </a>
-              {k.assigned_member !== null && <>・受け手 {k.assigned_member}</>}・返し方{" "}
-              {k.reply_as === "task" ? "タスク" : "ファイル"}
-            </span>
-            {!k.direct && k.requested_member !== null && (
+      {tickets.map((k) => {
+        // D-280：依頼元と宛先の部署が同じなら、部署の中の依頼（D-275。いつも部長のレビューがない）
+        const sameGroup = k.from_group === k.to_group;
+        return (
+          <li key={k.id}>
+            <Row
+              kind={<StatusText status={statusLabel(TICKET_STATUS_LABELS, k.status)} />}
+              title={<SafeText text={clip(k.purpose, 160)} />}
+              sub={
+                <>
+                  {sameGroup ? `部署 ${k.from_group} の中` : `部署 ${k.from_group} → ${k.to_group}`}
+                  ・深さ {k.depth}・<span className="mono">{k.id}</span>
+                </>
+              }
+              end={<TimeText iso={k.created_at} relative={false} />}
+            >
+              {(sameGroup || k.direct || k.ceo_routed) && (
+                <span className="row-tags">
+                  {sameGroup && <span className="tag">部署の中の依頼</span>}
+                  {/* D-177：部長のレビューを飛ばした直接の依頼 */}
+                  {k.direct && !sameGroup && (
+                    <span className="tag">直接の依頼（部長のレビューなし）</span>
+                  )}
+                  {/* D-187：部長も受け手もいない部署なので CEO に回した依頼票（決まったあとも出す） */}
+                  {k.ceo_routed && (
+                    <span className="tag">CEO に回した依頼（部長も受け手もいない部署）</span>
+                  )}
+                </span>
+              )}
               <span className="row-sub">
-                依頼元の指定：社員 {k.requested_member}
-                {k.requested_thread !== null && (
-                  <>
-                    ・スレッド <SafeText text={clip(k.requested_thread, 80)} />
-                  </>
-                )}
-                （受け手の部署は必ず部長を通す設定）
+                依頼したタスク{" "}
+                <a className="mono" href={hrefOf({ name: "task", id: k.from_task_id })}>
+                  {k.from_task_id}
+                </a>
+                {k.assigned_member !== null && <>・受け手 {k.assigned_member}</>}・返し方{" "}
+                {k.reply_as === "task" ? "タスク" : "ファイル"}
               </span>
-            )}
-            {k.direct && k.requested_thread !== null && (
-              <span className="row-sub">
-                続きのスレッド <SafeText text={clip(k.requested_thread, 80)} />
-              </span>
-            )}
-            {k.manager_comment !== null && (
-              <span className="row-sub">
-                {/* D-187：CEO に回したものは、CEO か制御サーバーが書いたコメント */}
-                {k.ceo_routed ? "コメント：" : "部長のコメント："}
-                <SafeText text={clip(k.manager_comment, 200)} />
-              </span>
-            )}
-          </Row>
-        </li>
-      ))}
+              {!k.direct && k.requested_member !== null && (
+                <span className="row-sub">
+                  依頼元の指定：社員 {k.requested_member}
+                  {k.requested_thread !== null && (
+                    <>
+                      ・スレッド <SafeText text={clip(k.requested_thread, 80)} />
+                    </>
+                  )}
+                  （受け手の部署は必ず部長を通す設定）
+                </span>
+              )}
+              {k.direct && k.requested_thread !== null && (
+                <span className="row-sub">
+                  続きのスレッド <SafeText text={clip(k.requested_thread, 80)} />
+                </span>
+              )}
+              {k.manager_comment !== null && (
+                <span className="row-sub">
+                  {/* D-187：CEO に回したものは、CEO か制御サーバーが書いたコメント */}
+                  {k.ceo_routed ? "コメント：" : "部長のコメント："}
+                  <SafeText text={clip(k.manager_comment, 200)} />
+                </span>
+              )}
+            </Row>
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -359,7 +366,7 @@ export function StatusScreen() {
       </section>
 
       <section aria-labelledby="tickets-heading" className="section">
-        <h2 id="tickets-heading">部署間の依頼票</h2>
+        <h2 id="tickets-heading">依頼票</h2>
         <TicketList />
       </section>
 
