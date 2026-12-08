@@ -1119,3 +1119,119 @@ describe("D-203：部署を選んだ雇うフォームを道で開く（#/org?hi
     }
   });
 });
+
+describe("5.15 の7の5・D-260・D-264・D-265：役職の頭（考えるモデル）", () => {
+  const CLAUDE_TOOLS = "Claude Code の道具（Web 検索など）";
+  const BRAIN = /^頭（考えるモデル）/;
+
+  function withBrains(): FakeApi {
+    const api = createFakeApi({
+      "GET /holds": ok({ holds: [] }),
+      "GET /grants": ok({ grants: [] }),
+      "GET /tool-pins": ok({ tool_pins: [] }),
+      "GET /tasks": ok({ tasks: [] }),
+      "GET /status": ok(status()),
+      "GET /org": ok({
+        ...ORG,
+        roles: ORG.roles.map((r) =>
+          r.id === "reviewer" ? { ...r, model: "qwen3", endpoint: "strata" } : r,
+        ),
+        model_endpoints: [{ id: "strata", name: "Strata" }],
+      }),
+      "GET /org/proposals": ok({ proposals: [orgProposal()] }),
+    });
+    api.on("POST /org/changes", ok(CHANGE));
+    return api;
+  }
+
+  async function openRole(name: string, button = "変える…"): Promise<HTMLElement> {
+    const table = await screen.findByRole("table");
+    const row = within(table).getByText(name).closest("tr") as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: button }));
+    return screen.getByRole("region", { name: `役職「${name}」を変える` });
+  }
+
+  async function sent(api: FakeApi): Promise<unknown> {
+    await waitFor(() => expect(api.count("POST /org/changes")).toBe(1));
+    return api.calls.find((c) => c.path === "/org/changes")?.body;
+  }
+
+  test("役職の表と社員の詳細に「頭：Claude（sonnet）」「頭：Strata（qwen3）」と言葉で出す", async () => {
+    renderApp({ api: withBrains(), hash: "#/org" });
+    const table = await screen.findByRole("table");
+    const impl = within(table).getByText("実装").closest("tr") as HTMLElement;
+    expect(impl.textContent).toContain("頭：Claude（sonnet）");
+    const review = within(table).getByText("レビュー").closest("tr") as HTMLElement;
+    expect(review.textContent).toContain("頭：Strata（qwen3）");
+    const member = (
+      await screen.findByText("レビューAI", { selector: "summary strong > span" })
+    ).closest("details") as HTMLElement;
+    expect(member.textContent).toContain("頭：Strata（qwen3）");
+  });
+
+  test("接続先を選ぶと、モデルの欄は「接続先での名前」になり、Web 検索は選べない。role_update に endpoint を入れる", async () => {
+    const api = withBrains();
+    renderApp({ api, hash: "#/org" });
+    const form = await openRole("実装");
+    const brain = within(form).getByLabelText(BRAIN) as HTMLSelectElement;
+    expect(brain.value).toBe("");
+    expect(Array.from(brain.options).map((o) => o.textContent)).toEqual([
+      "Claude（サブスクリプション）",
+      "Strata",
+    ]);
+    fireEvent.change(brain, { target: { value: "strata" } });
+    const model = within(form).getByLabelText("モデルの名前（接続先での名前）");
+    const cc = within(form).getByRole("group", { name: CLAUDE_TOOLS });
+    const web = within(cc).getByRole("checkbox", { name: /^Web 検索/ }) as HTMLInputElement;
+    expect(web.checked).toBe(false);
+    expect(web.disabled).toBe(true);
+    expect(cc.textContent).toContain("頭が接続先のモデルのときは使えません");
+    fireEvent.change(model, { target: { value: "qwen3-coder" } });
+    fireEvent.click(within(form).getByRole("button", { name: "変更を作る" }));
+    expect(await sent(api)).toEqual({
+      changes: [
+        { type: "role_update", role: "implementer", model: "qwen3-coder", endpoint: "strata" },
+      ],
+    });
+  });
+
+  test("頭を Claude に戻すと endpoint: null を送る（外す）", async () => {
+    const api = withBrains();
+    renderApp({ api, hash: "#/org" });
+    const form = await openRole("レビュー");
+    const brain = within(form).getByLabelText(BRAIN) as HTMLSelectElement;
+    expect(brain.value).toBe("strata");
+    fireEvent.change(brain, { target: { value: "" } });
+    fireEvent.change(within(form).getByLabelText("モデル"), { target: { value: "sonnet" } });
+    fireEvent.click(within(form).getByRole("button", { name: "変更を作る" }));
+    expect(await sent(api)).toEqual({
+      changes: [{ type: "role_update", role: "reviewer", model: "sonnet", endpoint: null }],
+    });
+  });
+
+  test("部長のフォームにも頭の欄を出す", async () => {
+    const api = withBrains();
+    renderApp({ api, hash: "#/org" });
+    const form = await openRole("部長", "名前・モデル・道具を変える…");
+    fireEvent.change(within(form).getByLabelText(BRAIN), { target: { value: "strata" } });
+    fireEvent.click(within(form).getByRole("button", { name: "変更を作る" }));
+    expect(await sent(api)).toEqual({
+      changes: [{ type: "role_update", role: "manager", endpoint: "strata" }],
+    });
+  });
+
+  test("拒否：CEO のフォームには頭の欄を出さない（CEO の頭は Claude だけ。D-265）", async () => {
+    renderApp({ api: withBrains(), hash: "#/org" });
+    const form = await openRole("CEO", "名前・モデル・道具を変える…");
+    expect(within(form).queryByLabelText(BRAIN)).toBeNull();
+    expect(within(form).getByLabelText("モデル")).toBeTruthy();
+  });
+
+  test("接続先が登録されていなければ、Claude だけを選べ、設定の画面で登録すると案内する", async () => {
+    renderApp({ api: base(), hash: "#/org" });
+    const form = await openRole("実装");
+    const brain = within(form).getByLabelText(BRAIN) as HTMLSelectElement;
+    expect(brain.options).toHaveLength(1);
+    expect(form.textContent).toContain("設定の画面の「モデルの接続先」で登録します");
+  });
+});

@@ -17,6 +17,8 @@ import {
   type OrgProposalApprovalSummary,
   type OrgProposalStatus,
   type OrgProposalView,
+  type OrgResponse,
+  type OrgRoleView,
 } from "@aicoop/shared/api";
 import type { StatusLabel } from "./labels.ts";
 import { parseTime } from "./time.ts";
@@ -101,6 +103,7 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
   ceiling: "許可の上限",
   allow: "許可",
   model: "モデル",
+  endpoint: "頭（モデルの接続先）",
   max_turns: "ターン数の上限",
   tools: "道具",
   skills: "スキル",
@@ -156,6 +159,20 @@ export function fieldLabel(key: string): string {
 }
 
 /**
+ * 役職の頭を言葉で（5.15 の7の5、D-260）：「Claude（sonnet）」「Strata（qwen3）」。
+ * 接続先の名前は `GET /org` の `model_endpoints` から（なければ ID のまま）
+ */
+export function roleBrainText(
+  org: Pick<OrgResponse, "model_endpoints">,
+  role: Pick<OrgRoleView, "endpoint" | "model">,
+): string {
+  const id = role.endpoint ?? null;
+  if (id === null) return `Claude（${role.model}）`;
+  const name = (org.model_endpoints ?? []).find((e) => e.id === id)?.name ?? id;
+  return `${name}（${role.model}）`;
+}
+
+/**
  * 前後の値を1行の文字にする（なければ「なし」。配列は「・」でつなぐ。許可の項目は書いた形で。
  * 操作の読む・書くを渡せば、許可の項目に添える。D-254 の5）
  */
@@ -177,7 +194,8 @@ export function valueText(value: unknown, access?: OperationAccessMap): string {
 }
 
 /**
- * 項目ごとの前後の値（「必ず部長を通す」はオン・オフ。D-182。Claude Code の道具は外したまとまり。D-244。
+ * 項目ごとの前後の値（「必ず部長を通す」はオン・オフ。D-182。頭は書いていなければ Claude。D-260。
+ * Claude Code の道具は外したまとまり。D-244。
  * 役職 ceo の道具は Web 検索だけなので、その可否。D-243）。ほかは valueText（上限・許可の項目には、
  * 変更の項目の `access` で読む・書くを添える。D-254 の5）
  */
@@ -187,6 +205,8 @@ export function fieldValueText(
   options: { readonly ceo?: boolean; readonly access?: OperationAccessMap } = {},
 ): string {
   if (key === "require_review" && typeof value === "boolean") return value ? "オン" : "オフ";
+  // D-260：役職の頭。書いていなければ Claude（接続先は ID のまま見せる）
+  if (key === "endpoint" && (value === null || value === undefined)) return "Claude";
   if (key === "claude_tools") {
     const off = claudeToolsOff(value);
     if (off !== null && options.ceo === true) {

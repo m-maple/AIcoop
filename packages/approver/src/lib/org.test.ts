@@ -332,6 +332,15 @@ describe("D-182：「必ず部長を通す」の前後の書き方", () => {
   });
 });
 
+describe("D-260・D-264：役職の頭（endpoint）の前後の書き方", () => {
+  test("項目の名前は「頭（モデルの接続先）」、書いていなければ Claude、接続先は ID のまま", () => {
+    expect(fieldLabel("endpoint")).toBe("頭（モデルの接続先）");
+    expect(fieldValueText("endpoint", undefined)).toBe("Claude");
+    expect(fieldValueText("endpoint", null)).toBe("Claude");
+    expect(fieldValueText("endpoint", "strata")).toBe("strata");
+  });
+});
+
 describe("D-244 の4：役職の claude_tools（Claude Code の道具）の前後の書き方", () => {
   test("項目の名前は「Claude Code の道具」、値は外したまとまりの名前（外していなければ「すべて使える」）", () => {
     expect(fieldLabel("claude_tools")).toBe("Claude Code の道具");

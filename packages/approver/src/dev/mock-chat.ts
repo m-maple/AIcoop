@@ -528,6 +528,29 @@ export const MOCK_ORG_ROLES: OrgResponse["roles"] = [
     protected: false,
     members: [],
   },
+  // 5.4.9・D-260：頭が接続先のモデルの役職の見本
+  {
+    id: "local-coder",
+    name: "手元のモデルで実装",
+    model: "qwen3-coder",
+    max_turns: 100,
+    prompt: "roles/local-coder.md",
+    has_instructions: true,
+    allow: [{ op: "github.repo.read", params: { repo: ["acme/*"] } }],
+    tools: [],
+    skills: [],
+    plugins: [],
+    claude_tools: {},
+    endpoint: "strata",
+    protected: false,
+    members: [],
+  },
+];
+
+/** 役職の頭に選べる接続先の見本（D-260） */
+export const MOCK_MODEL_ENDPOINT_CHOICES: OrgResponse["model_endpoints"] = [
+  { id: "strata", name: "Strata（2階の PC）" },
+  { id: "ollama", name: "ollama" },
 ];
 
 /** 組織（5.15）の偽の道 */
@@ -541,6 +564,7 @@ export function mockOrgFetch(method: string, path: string, url: URL): Response |
       roles: MOCK_ORG_ROLES,
       pending_proposals: store.proposals.filter((p) => p.status === "pending_owner").length,
       ceo_org_changes: "auto_within_ceiling",
+      model_endpoints: MOCK_MODEL_ENDPOINT_CHOICES,
     });
   }
   // D-238：承認なしで効いた案を元に戻す（モックはファイルを持たないので、状態だけ変える）

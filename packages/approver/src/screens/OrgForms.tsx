@@ -817,6 +817,11 @@ export function RoleForm({
   // D-241・D-244：外した Claude Code の道具のまとまり（まとまりの順）。read を外していれば edit も外した形（D-241 の6）
   const offBefore = claudeToolsFormOff(r?.claude_tools);
   const [claudeOff, setClaudeOff] = useState<ClaudeToolGroup[]>(offBefore);
+  // D-260・D-264：頭（接続先の ID。"" は Claude）。CEO の頭は Claude だけ（D-265）
+  const endpointBefore = r?.endpoint ?? "";
+  const [endpoint, setEndpoint] = useState(endpointBefore);
+  const endpointChanged = !isCeo && endpoint !== endpointBefore;
+  const endpointChange = endpointChanged ? { endpoint: endpoint === "" ? null : endpoint } : {};
   const [problems, setProblems] = useState<string[]>([]);
   // D-230：MCP サーバーの道具（画像を作る道具と、上流・手元の MCP サーバーの道具）
   const toolChoices = [
@@ -868,6 +873,7 @@ export function RoleForm({
         ...(skills.length > 0 ? { skills } : {}),
         ...(plugins.length > 0 ? { plugins } : {}),
         ...(claudeOff.length > 0 ? { claude_tools: claudeTools } : {}),
+        ...(endpoint !== "" ? { endpoint } : {}),
         instructions,
       });
       return;
@@ -880,6 +886,7 @@ export function RoleForm({
         ...(model.trim() !== r.model ? { model: model.trim() } : {}),
         ...(turns !== r.max_turns ? { max_turns: turns } : {}),
         ...(claudeChanged ? { claude_tools: claudeTools } : {}),
+        ...endpointChange,
         ...(instructions.trim() !== "" ? { instructions } : {}),
       };
       if (Object.keys(change).length <= 2) {
@@ -900,6 +907,7 @@ export function RoleForm({
       ...(skills.join(",") !== r.skills.join(",") ? { skills } : {}),
       ...(plugins.join(",") !== r.plugins.join(",") ? { plugins } : {}),
       ...(claudeChanged ? { claude_tools: claudeTools } : {}),
+      ...endpointChange,
       ...(instructions.trim() !== "" ? { instructions } : {}),
     };
     if (Object.keys(change).length <= 2) {
@@ -908,6 +916,40 @@ export function RoleForm({
     }
     onSubmit(change);
   };
+  /** 選べる接続先。今の頭が登録にない接続先なら、それも出す（外せるように） */
+  const endpointChoices = [
+    ...(org.model_endpoints ?? []),
+    ...(endpointBefore !== "" && !(org.model_endpoints ?? []).some((e) => e.id === endpointBefore)
+      ? [{ id: endpointBefore, name: `${endpointBefore}（登録されていません）` }]
+      : []),
+  ];
+  const brainField = isCeo ? null : (
+    <>
+      <label>
+        頭（考えるモデル）
+        <select value={endpoint} onChange={(e) => setEndpoint(e.target.value)}>
+          <option value="">Claude（サブスクリプション）</option>
+          {endpointChoices.map((e) => (
+            <option key={e.id} value={e.id}>
+              {e.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {endpointChoices.length === 0 && (
+        <p className="muted small">
+          接続先のモデルを頭にするには、設定の画面の「モデルの接続先」で登録します。
+        </p>
+      )}
+      {endpoint !== "" && (
+        <p className="muted small">
+          この役職の社員は、Claude のログインを使わず、接続先のモデルで考えます。箱から Anthropic
+          へは届きません。ただし、結果・報告・依頼票は、それを読む CEO や Claude
+          の社員へ渡ります（5.4.9）。
+        </p>
+      )}
+    </>
+  );
 
   return (
     <FormShell
@@ -928,8 +970,9 @@ export function RoleForm({
         名前（60文字まで）
         <input value={name} onChange={(e) => setName(e.target.value)} />
       </label>
+      {brainField}
       <label>
-        モデル
+        {endpoint === "" || isCeo ? "モデル" : "モデルの名前（接続先での名前）"}
         <input value={model} onChange={(e) => setModel(e.target.value)} spellCheck={false} />
       </label>
       <label>
@@ -945,13 +988,18 @@ export function RoleForm({
         <>
           <p className="muted small">
             この役職（{r?.id}
-            ）は消せず、許可・ブラウザ・MCP
-            サーバーの道具・スキル・プラグインは空のままです（名前・モデル・ターン数・やり方の
-            md・Claude Code の道具だけを変えられます）。
+            ）は消せず、許可・ブラウザ・MCP サーバーの道具・スキル・プラグインは空のままです（名前・
+            {isCeo ? "" : "頭・"}
+            モデル・ターン数・やり方の md・Claude Code の道具だけを変えられます）。
           </p>
           <fieldset>
             <legend>道具</legend>
-            <ClaudeToolsField off={claudeOff} ceo={isCeo} onChange={setClaudeOff} />
+            <ClaudeToolsField
+              off={claudeOff}
+              ceo={isCeo}
+              endpointBrain={!isCeo && endpoint !== ""}
+              onChange={setClaudeOff}
+            />
           </fieldset>
         </>
       ) : (
@@ -965,7 +1013,12 @@ export function RoleForm({
           {/* D-244 の1：道具の欄を1か所にまとめる */}
           <fieldset>
             <legend>道具</legend>
-            <ClaudeToolsField off={claudeOff} ceo={false} onChange={setClaudeOff} />
+            <ClaudeToolsField
+              off={claudeOff}
+              ceo={false}
+              endpointBrain={endpoint !== ""}
+              onChange={setClaudeOff}
+            />
             <fieldset>
               <legend>ブラウザ</legend>
               <label className="check">
@@ -1051,18 +1104,22 @@ export function RoleForm({
 
 /**
  * 役職の Claude Code の道具（D-241・D-244）。まとまりごとのチェックで、既定は全部オン。
- * 役職 ceo は Web 検索だけを選べ、ほかは「CEO はいつも使えません」（D-243）
+ * 役職 ceo は Web 検索だけを選べ、ほかは「CEO はいつも使えません」（D-243）。
+ * 頭が接続先のモデルの役職は Web 検索を選べない（Anthropic の側で動くため。D-261）
  */
 function ClaudeToolsField({
   off,
   ceo,
+  endpointBrain,
   onChange,
 }: {
   readonly off: readonly ClaudeToolGroup[];
   readonly ceo: boolean;
+  readonly endpointBrain: boolean;
   readonly onChange: (off: ClaudeToolGroup[]) => void;
 }) {
-  const fixed = (g: ClaudeToolGroup) => ceo && !CEO_CLAUDE_TOOL_GROUPS.includes(g);
+  const noSearch = (g: ClaudeToolGroup) => endpointBrain && g === "web_search";
+  const fixed = (g: ClaudeToolGroup) => (ceo && !CEO_CLAUDE_TOOL_GROUPS.includes(g)) || noSearch(g);
   // D-241 の6：read を外すと edit も使えない（Read の禁止が Edit・Write も止める）。書くだけはオンにできない
   const editLocked = (g: ClaudeToolGroup) => !ceo && g === "edit" && off.includes("read");
   // 6.4：ファイルの道具を外しても、コマンドが使えればファイルに触れる
@@ -1080,7 +1137,13 @@ function ClaudeToolsField({
           />
           <span>{CLAUDE_TOOL_LABELS[g]}</span>
           <code>{g}</code>
-          {fixed(g) && <span className="muted small">（CEO はいつも使えません）</span>}
+          {fixed(g) && (
+            <span className="muted small">
+              {noSearch(g)
+                ? "（頭が接続先のモデルのときは使えません）"
+                : "（CEO はいつも使えません）"}
+            </span>
+          )}
           {editLocked(g) && (
             <span className="muted small">（読む道具を外すと、書く道具も使えません）</span>
           )}
@@ -1090,6 +1153,11 @@ function ClaudeToolsField({
         <p className="muted small">
           外した道具は、CEO には使えません。Web 検索は Anthropic
           の側で動き、検索の言葉は監査ログを通りません（検索の言葉は実行の記録には残ります）。社内のデータを検索の言葉に入れさせたくないなら、外すことも考えてください（10.2）。
+        </p>
+      ) : endpointBrain ? (
+        <p className="muted small">
+          外した道具は、この役職の社員には使えません。Web 検索は Anthropic
+          の側で動くので、頭が接続先のモデルの役職では使えません（D-261）。
         </p>
       ) : (
         <p className="muted small">

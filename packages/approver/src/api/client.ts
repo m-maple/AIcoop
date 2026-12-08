@@ -23,6 +23,7 @@ import type {
   CancelTaskResponse,
   CeoMessageRequest,
   CeoMessageResponse,
+  CheckModelEndpointResponse,
   ConfigIssue,
   ConversationDirectoryBriefResponse,
   ConversationDirectoryResponse,
@@ -62,6 +63,7 @@ import type {
   ListGrantsResponse,
   ListHoldsResponse,
   ListMemoryResponse,
+  ListModelEndpointsResponse,
   ListOrgProposalsResponse,
   ListSecretsResponse,
   ListTasksResponse,
@@ -78,6 +80,7 @@ import type {
   LogoutResponse,
   MemoryChangeResponse,
   MeResponse,
+  ModelEndpointChangeRequest,
   OrgCronPreviewResponse,
   OrgProposalStatus,
   OrgProposalView,
@@ -407,6 +410,12 @@ export function createApiClient(options: ApiClientOptions = {}) {
       post<InstallExtensionResponse>("/extensions/install", req),
     createExtensionChange: (req: ExtensionChangeRequest) =>
       post<CreateConfigChangeResponse>("/extensions/changes", req),
+    // 5.4.9・D-260・D-266：モデルの接続先（登録・変える・消すは設定の変更。確かめは1回の問い合わせ）
+    modelEndpoints: () => get<ListModelEndpointsResponse>("/model-endpoints"),
+    createModelEndpointChange: (req: ModelEndpointChangeRequest) =>
+      post<CreateConfigChangeResponse>("/model-endpoints/changes", req),
+    checkModelEndpoint: (id: string) =>
+      post<CheckModelEndpointResponse>(`/model-endpoints/${seg(id)}/check`, {}),
 
     // ---- 準備の画面（5.14 の3。PC のブラウザだけ） ----
     setup: () => get<SetupResponse>("/setup"),
