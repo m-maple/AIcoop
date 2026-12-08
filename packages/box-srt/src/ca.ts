@@ -41,11 +41,19 @@ function publicOf(key: forge.pki.rsa.PrivateKey): forge.pki.rsa.PublicKey {
   return forge.pki.setRsaPublicKey(key.n, key.e);
 }
 
-/** 正の値になる、ランダムな16バイトの通し番号（16進） */
-function serial(): string {
-  const bytes = randomBytes(16);
-  bytes[0] = (bytes[0] ?? 0) & 0x7f;
+/**
+ * ランダムな16バイトの通し番号（16進）。先頭のバイトを 0x40〜0x7f にして、正の値で、DER の整数として
+ * 最短の形にする。先頭が 0x00 のままだと、node-forge は 0x00 を1つしか外さないので、先頭の2バイトが 0x00 の
+ * ときに余分な 0 の詰め物が残り、OpenSSL が証明書を読めない（ERR_OSSL_ASN1_ILLEGAL_PADDING）
+ */
+export function serialFromBytes(random: Uint8Array): string {
+  const bytes = Buffer.from(random);
+  bytes[0] = ((bytes[0] ?? 0) & 0x3f) | 0x40;
   return bytes.toString("hex");
+}
+
+function serial(): string {
+  return serialFromBytes(randomBytes(16));
 }
 
 export function createBoxCa(now: Date = new Date()): BoxCa {
