@@ -777,3 +777,101 @@ describe("D-240 の13：守られた役職の claude_tools は、承認なしで
     ).toEqual({ ownerRequired: true, reasons: [APPROVE_MODE_REASON] });
   });
 });
+
+/** D-264：接続先（strata・ollama）と、頭が strata の役職 local。品質部は local の社員 qa-l だけ */
+const LOCAL: Record<string, string> = {
+  ...TEXTS,
+  "aicoop.yaml": `${TEXTS["aicoop.yaml"]}model_endpoints:
+  strata: { url: "http://127.0.0.1:8080" }
+  ollama: { url: "http://127.0.0.1:11434" }
+`,
+  "roles.yaml": `${TEXTS["roles.yaml"]}  local:
+    name: "ローカル担当"
+    endpoint: strata
+    model: "qwen3"
+    allow:
+      - { op: "github.repo.read" }
+`,
+  "members.yaml": `${TEXTS["members.yaml"]}  qa-l: { name: "L", group: "qa", role: "local" }
+`,
+};
+const LOCAL_PROMPT = { "roles/local.md": "# ローカル\n" };
+
+function judgeLocal(changes: readonly OrgChange[]) {
+  const before = mustLoad(LOCAL, { ...PROMPTS, ...LOCAL_PROMPT });
+  const writes = renderOrgChanges(before, LOCAL as never, changes);
+  const texts = { ...LOCAL };
+  for (const [path, content] of writes) {
+    if (!path.startsWith("prompts/") && content !== null) texts[path] = content;
+  }
+  const prompts: Record<string, string> = { ...PROMPTS, ...LOCAL_PROMPT };
+  for (const [path, content] of writes) {
+    if (path.startsWith("prompts/") && content !== null) {
+      prompts[path.slice("prompts/".length)] = content;
+    }
+  }
+  const after = mustLoad(texts, prompts);
+  return ceoOrgApproval({ mode: "auto_within_ceiling", before, after, writes });
+}
+
+describe("5.11 の7・D-264：頭（endpoint）を Claude から接続先にする案は承認なし", () => {
+  it("役職の頭を Claude から接続先にする案は承認なし（その役職の社員の部署が Claude だけでも）", () => {
+    expect(
+      judgeLocal([{ type: "role_update", role: "implementer", endpoint: "strata", model: "q" }]),
+    ).toEqual({ ownerRequired: false, reasons: [] });
+  });
+
+  it("接続先から別の接続先へ変える案・接続先の社員を接続先の部署に雇う案は承認なし", () => {
+    expect(judgeLocal([{ type: "role_update", role: "local", endpoint: "ollama" }])).toEqual({
+      ownerRequired: false,
+      reasons: [],
+    });
+    expect(
+      judgeLocal([{ type: "hire", member: "qa-m", name: "M", group: "qa", role: "local" }]),
+    ).toEqual({ ownerRequired: false, reasons: [] });
+  });
+
+  it("Claude の社員がいる部署に、Claude の社員を雇う案は今までどおり承認なし", () => {
+    expect(
+      judgeLocal([{ type: "hire", member: "dev-z", name: "Z", group: "dev", role: "implementer" }]),
+    ).toEqual({ ownerRequired: false, reasons: [] });
+  });
+});
+
+describe("5.11 の7・D-264：頭を接続先から Claude にする向きは承認（拒否される側）", () => {
+  it("(a)(b)(c) 役職の endpoint を外す案は、役職・その社員・接続先だけの部署のそれぞれで承認を待つ", () => {
+    const r = judgeLocal([{ type: "role_update", role: "local", endpoint: null }]);
+    expect(r.ownerRequired).toBe(true);
+    expect(r.reasons).toEqual([
+      "役職「local」の頭を、接続先「strata」のモデルから Claude に変える（ローカルのモデルだけが読んでいた作業フォルダ・記憶が Anthropic へ送られうる）",
+      "社員「qa-l」の頭を、接続先のモデルから Claude に変える（ローカルのモデルだけが読んでいた作業フォルダ・記憶が Anthropic へ送られうる）",
+      "接続先のモデルの社員だけだった部署「qa」に、Claude の頭の社員を入れる（ローカルのモデルだけが読んでいた作業フォルダ・記憶が Anthropic へ送られうる）",
+    ]);
+  });
+
+  it("(b) 接続先の社員の役職を Claude の役職に変える案は承認を待つ", () => {
+    const r = judgeLocal([{ type: "update", member: "qa-l", role: "implementer" }]);
+    expect(r.ownerRequired).toBe(true);
+    expect(r.reasons.some((x) => x.startsWith("社員「qa-l」の頭を"))).toBe(true);
+  });
+
+  it("(c) 接続先の社員だけの部署に、Claude の社員を雇う・異動させる案は承認を待つ", () => {
+    for (const change of [
+      { type: "hire", member: "qa-z", name: "Z", group: "qa", role: "implementer" },
+      { type: "update", member: "dev-c", group: "qa" },
+    ] as const) {
+      const r = judgeLocal([change]);
+      expect(r.ownerRequired).toBe(true);
+      expect(r.reasons).toEqual([
+        "接続先のモデルの社員だけだった部署「qa」に、Claude の頭の社員を入れる（ローカルのモデルだけが読んでいた作業フォルダ・記憶が Anthropic へ送られうる）",
+      ]);
+    }
+  });
+
+  it("(c) 接続先の社員を異動させて Claude の部署に混ぜても、異動先が Claude の社員のいる部署なら承認なし", () => {
+    expect(judgeLocal([{ type: "update", member: "qa-l", group: "dev" }])).toEqual({
+      ownerRequired: false,
+      reasons: [],
+    });
+  });
+});

@@ -106,6 +106,17 @@ export function disabledClaudeToolNames(config: ClaudeToolsConfig): string[] {
   return disabledClaudeToolGroups(config).flatMap((g) => CLAUDE_TOOL_NAMES[g]);
 }
 
+/**
+ * D-261 の4：実行に効かせる `claude_tools`。頭が接続先のモデルの役職は、役職の設定によらず Web 検索を外す
+ * （Anthropic のサーバーの側の道具で、接続先のモデルでは使えない）
+ */
+export function claudeToolsForBrain(
+  config: ClaudeToolsConfig,
+  brain: "claude" | "endpoint",
+): ClaudeToolsConfig {
+  return brain === "endpoint" ? { ...config, web_search: false } : config;
+}
+
 /** D-243：CEO に許す Claude Code の道具（`web_search` がオンなら `WebSearch` だけ） */
 export function ceoAllowedClaudeTools(config: ClaudeToolsConfig): string[] {
   return isClaudeToolGroupEnabled(config, "web_search") ? [...CLAUDE_TOOL_NAMES.web_search] : [];

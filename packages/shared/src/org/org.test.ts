@@ -1523,3 +1523,93 @@ describe("D-251：役職の Web 検索を付け直す変更は、要約の ⚠ �
     expect(summaryOf([change], start).summary.alerts).toEqual([]);
   });
 });
+
+describe("D-264 の3：役職の頭を接続先から Claude に戻す変更は、要約の ⚠ に出す", () => {
+  const alert = (role: string, endpoint: string) =>
+    `⚠ 役職「${role}」の頭を、接続先「${endpoint}」のモデルから Claude に変えます。この役職の社員が読む作業フォルダ・記憶は Anthropic へ送られます`;
+  /** 接続先 strata を登録し、implementer の頭を strata にした設定 */
+  const LOCAL = {
+    ...TEXTS,
+    "aicoop.yaml": `${TEXTS["aicoop.yaml"]}model_endpoints:\n  strata: { url: "http://192.168.1.20:8080" }\n  ollama: { url: "http://127.0.0.1:11434" }\n`,
+    "roles.yaml": (TEXTS["roles.yaml"] ?? "").replace(
+      '    name: "実装担当"\n',
+      '    name: "実装担当"\n    model: "qwen3"\n    endpoint: "strata"\n',
+    ),
+  };
+
+  it("endpoint: null（Claude に戻す）は、変更の欄に出し、alerts に ⚠ で出す", () => {
+    const { summary, writes } = summaryOf(
+      [{ type: "role_update", role: "implementer", endpoint: null, model: "sonnet" }],
+      LOCAL,
+    );
+    expect(summary.changes[0]?.fields).toContainEqual({
+      key: "endpoint",
+      before: "strata",
+      after: null,
+    });
+    expect(summary.alerts).toEqual([alert("implementer", "strata")]);
+    expect(writes.get("roles.yaml")).not.toContain("endpoint");
+  });
+
+  it.each<[string, OrgChange, typeof TEXTS]>([
+    [
+      "Claude から接続先にする",
+      { type: "role_update", role: "manager", endpoint: "ollama", model: "llama3" },
+      LOCAL,
+    ],
+    [
+      "接続先を別の接続先に替える",
+      { type: "role_update", role: "implementer", endpoint: "ollama" },
+      LOCAL,
+    ],
+    [
+      "接続先のまま、モデルの名前だけを替える",
+      { type: "role_update", role: "implementer", model: "qwen3-coder" },
+      LOCAL,
+    ],
+  ])("%s は ⚠ にしない", (_label, change, start) => {
+    expect(summaryOf([change], start).summary.alerts).toEqual([]);
+  });
+
+  it("D-260：組織図は、役職の endpoint と、選べる接続先（ID と名前だけ。URL は出さない）を返す", () => {
+    const named = {
+      ...LOCAL,
+      "aicoop.yaml": LOCAL["aicoop.yaml"].replace(
+        'strata: { url: "http://192.168.1.20:8080" }',
+        'strata: { name: "Strata の機械", url: "http://192.168.1.20:8080" }',
+      ),
+    };
+    const { config, warnings } = base(named);
+    const view = buildOrgView(config, {
+      warnings,
+      skills: [],
+      pendingProposals: 0,
+      now: new Date(),
+    });
+    expect(view.roles.find((r) => r.id === "implementer")?.endpoint).toBe("strata");
+    expect(view.roles.find((r) => r.id === "manager")?.endpoint).toBeNull();
+    expect(view.model_endpoints).toEqual([
+      { id: "ollama", name: "ollama" },
+      { id: "strata", name: "Strata の機械" },
+    ]);
+    expect(JSON.stringify(view)).not.toContain("192.168.1.20");
+  });
+
+  it("W-005（D-260）：Claude のモデル名のままの接続先の役職は、その役職の社員の警告に出す", () => {
+    const { config, warnings } = base({
+      ...LOCAL,
+      "roles.yaml": LOCAL["roles.yaml"].replace('model: "qwen3"', 'model: "sonnet"'),
+    });
+    expect(warnings.map((w) => w.code)).toContain("W-005");
+    const view = buildOrgView(config, {
+      warnings,
+      skills: [],
+      pendingProposals: 0,
+      now: new Date(),
+    });
+    const codes = (role: string) =>
+      view.members.filter((m) => m.role === role).flatMap((m) => m.warnings.map((w) => w.code));
+    expect(codes("implementer")).toContain("W-005");
+    expect(codes("manager")).not.toContain("W-005");
+  });
+});

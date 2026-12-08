@@ -1,4 +1,4 @@
-export { isBlockedAddress } from "./address.ts";
+export { isBlockedAddress, isLocalNetworkAddress } from "./address.ts";
 export {
   AUDIT_MIN_RETENTION_DAYS,
   type AuditActor,
@@ -41,6 +41,19 @@ export type {
   ProxyDecision,
   StdioHandle,
 } from "./box.ts";
+export {
+  type Brain,
+  type BrainKey,
+  brainKey,
+  brainText,
+  CLAUDE_BRAIN,
+  endpointLabel,
+  isBrainKey,
+  isClaudeModelName,
+  memberBrain,
+  roleBrain,
+  usesClaudeQuota,
+} from "./brain.ts";
 export { canonicalJson } from "./canonical-json.ts";
 // Claude のログイン（公式の Claude Code に、オーナーが AI 社員専用の場所へログインしたもの。5.4.1、D-77〜D-79・D-89〜D-91）
 export {
@@ -64,6 +77,7 @@ export {
   type ClaudeToolsConfig,
   ceoAllowedClaudeTools,
   ceoDeniedClaudeTools,
+  claudeToolsForBrain,
   disabledClaudeToolGroups,
   disabledClaudeToolNames,
   isClaudeToolGroupEnabled,

@@ -1085,6 +1085,56 @@ describe("6.10 設定の検証", () => {
     });
   });
 
+  describe("5.4.9・D-260：役職の頭（endpoint）", () => {
+    const endpoints = { model_endpoints: { strata: { url: "http://127.0.0.1:8080" } } };
+
+    it("登録した接続先を指し、接続先でのモデルの名前を書いた役職は、エラーも警告もない", () => {
+      const roles = {
+        ...baseRoles,
+        researcher: { name: "調査担当", endpoint: "strata", model: "qwen3-coder-30b" },
+      };
+      expectClean(check({ aicoop: endpoints, roles }));
+    });
+
+    it("E-001：登録していない接続先を指す役職（接続先が1つもないときも）", () => {
+      const roles = {
+        ...baseRoles,
+        researcher: { name: "調査担当", endpoint: "nothing", model: "qwen3" },
+      };
+      for (const aicoop of [endpoints, {}]) {
+        const [issue] = expectError(check({ aicoop, roles }), "E-001");
+        expect(issue?.path).toBe("roles.researcher.endpoint");
+        expect(issue?.message).toContain("model_endpoints");
+      }
+    });
+
+    it("E-013・D-265：役職 ceo には endpoint を書けない（登録した接続先でも）", () => {
+      const roles = { ...baseRoles, ceo: { name: "CEO", model: "qwen3", endpoint: "strata" } };
+      const [issue] = expectError(check({ aicoop: endpoints, roles }), "E-013");
+      expect(issue?.path).toBe("roles.ceo.endpoint");
+    });
+
+    it("W-005：endpoint を書いたのに model が Claude の名前（既定の sonnet を含む）", () => {
+      for (const model of [undefined, "sonnet", "opus", "haiku", "claude-sonnet-4-5", "opus[1m]"]) {
+        const roles = {
+          ...baseRoles,
+          researcher: {
+            name: "調査担当",
+            endpoint: "strata",
+            ...(model === undefined ? {} : { model }),
+          },
+        };
+        const [issue] = expectWarning(check({ aicoop: endpoints, roles }), "W-005");
+        expect(issue?.path).toBe("roles.researcher.model");
+      }
+    });
+
+    it("W-005 の拒否側：endpoint がなければ Claude の名前でも警告しない", () => {
+      const roles = { ...baseRoles, researcher: { name: "調査担当", model: "opus" } };
+      expect(codes(check({ aicoop: endpoints, roles }))).not.toContain("W-005");
+    });
+  });
+
   describe("E-013：値の誤り（ファイルをまたぐもの）", () => {
     it("daemon.home が、実際に読んでいる置き場所と違う", () => {
       const [issue] = expectError(check({ aicoop: { daemon: { home: "~/other" } } }), "E-013");

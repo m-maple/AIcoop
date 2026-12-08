@@ -5,12 +5,30 @@ import {
   CLAUDE_TOOL_NAMES,
   ceoAllowedClaudeTools,
   ceoDeniedClaudeTools,
+  claudeToolsForBrain,
   disabledClaudeToolGroups,
   disabledClaudeToolNames,
   isClaudeToolGroupEnabled,
   normalizeClaudeTools,
   readWithoutEditConflict,
 } from "./claude-tools.ts";
+
+describe("D-261 の4：頭が接続先のモデルの役職は、Web 検索をいつも外す", () => {
+  it("役職の設定で使えるにしていても、接続先なら WebSearch を外す（ほかのまとまりはそのまま）", () => {
+    for (const config of [{}, { web_search: true }, { bash: false }]) {
+      const local = claudeToolsForBrain(config, "endpoint");
+      expect(disabledClaudeToolNames(local)).toContain("WebSearch");
+      expect(isClaudeToolGroupEnabled(local, "bash")).toBe(
+        isClaudeToolGroupEnabled(config, "bash"),
+      );
+    }
+  });
+
+  it("頭が Claude なら、役職の設定のまま（既定は Web 検索を使える。D-242）", () => {
+    expect(disabledClaudeToolNames(claudeToolsForBrain({}, "claude"))).toEqual([]);
+    expect(claudeToolsForBrain({ web_search: false }, "claude")).toEqual({ web_search: false });
+  });
+});
 
 describe("D-241：Claude Code の組み込みの道具のまとまり", () => {
   it("まとまりは web_search・web_fetch・bash・read・edit・agent の6つ", () => {

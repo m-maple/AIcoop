@@ -115,3 +115,35 @@ function isBlockedIPv6(h: IPv6): boolean {
   if ((h0 & 0xff00) === 0xff00) return true;
   return false;
 }
+
+/**
+ * モデルの接続先に送ってよい、ローカルの網のアドレスか（D-262 の3）：ループバック（127/8・::1）、
+ * プライベート（10/8・172.16/12・192.168/16）、CGNAT（100.64/10。Tailscale など）、IPv6 の ULA（fc00::/7）。
+ * IPv4 射影（::ffff:a.b.c.d）は中の IPv4 で見る。リンクローカル（169.254/16。クラウドのメタデータ・fe80::/10）・
+ * インターネットのアドレス・読めない値は、送らない側（`false`）に倒す
+ */
+export function isLocalNetworkAddress(ip: string): boolean {
+  if (ip.includes("%")) return false;
+  const family = isIP(ip);
+  if (family === 4) {
+    const v4 = parseIPv4(ip);
+    return v4 !== null && isLocalIPv4(v4);
+  }
+  if (family === 6) {
+    const v6 = parseIPv6(ip);
+    if (v6 === null) return false;
+    const [h0 = 0, h1 = 0, h2 = 0, h3 = 0, h4 = 0, h5 = 0, h6 = 0, h7 = 0] = v6;
+    const firstFiveZero = h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0;
+    if (firstFiveZero && h5 === 0 && h6 === 0 && h7 === 1) return true; // ::1
+    if (firstFiveZero && h5 === 0xffff) return isLocalIPv4(embeddedIPv4(h6, h7));
+    return (h0 & 0xfe00) === 0xfc00; // fc00::/7 ULA
+  }
+  return false;
+}
+
+function isLocalIPv4([a, b]: IPv4): boolean {
+  if (a === 127 || a === 10) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  return a === 100 && b >= 64 && b <= 127;
+}

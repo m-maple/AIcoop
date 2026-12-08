@@ -6,6 +6,7 @@
  * 部署の境界）と、守られたもの、知らない項目・ファイルは承認側に倒す（P-3）。
  */
 import type { CeoOrgChangesMode } from "../api-org.ts";
+import { memberBrain } from "../brain.ts";
 import type { CompanyConfig } from "../config/company.ts";
 import { isNpmMcpServer, type MemberConfig, type RoleConfig } from "../config/schema.ts";
 import { rolePromptPath } from "./render.ts";
@@ -67,6 +68,8 @@ const FREE_ROLE_KEYS: ReadonlySet<string> = new Set([
   "skills",
   "plugins",
   "claude_tools",
+  // D-264 の1：頭（接続先）。守りを弱める向き（接続先 → Claude）だけを brainReasons で承認にする
+  "endpoint",
 ]);
 
 /** 新しい役職と比べる、承認なしで書けない項目の既定 */
@@ -284,6 +287,45 @@ function memberReasons(before: CompanyConfig, after: CompanyConfig, out: string[
   }
 }
 
+/** D-264 の1：理由の文に添える、承認が要るわけ */
+const BRAIN_NOTE =
+  "（ローカルのモデルだけが読んでいた作業フォルダ・記憶が Anthropic へ送られうる）";
+
+const isAi = (m: MemberConfig | undefined): m is Extract<MemberConfig, { kind: "ai" }> =>
+  m !== undefined && m.kind === "ai";
+
+/**
+ * D-264 の1：頭を接続先のモデルから Claude にする向きは承認。(a) 役職の endpoint を外す、(b) 頭が接続先だった
+ * AI の社員が Claude の頭になる、(c) AI の社員が1人以上いて全員の頭が接続先だった部署に、Claude の頭の社員がいる。
+ * 頭の分からない社員（役職がない）は Claude とみなす（承認側。P-3）
+ */
+function brainReasons(before: CompanyConfig, after: CompanyConfig, out: string[]): void {
+  for (const id of Object.keys(after.roles).sort()) {
+    const was = entry(before.roles, id)?.endpoint;
+    if (was !== undefined && entry(after.roles, id)?.endpoint === undefined) {
+      out.push(`役職「${id}」の頭を、接続先「${was}」のモデルから Claude に変える${BRAIN_NOTE}`);
+    }
+  }
+  for (const id of Object.keys(after.members).sort()) {
+    if (!isAi(entry(after.members, id))) continue;
+    if (memberBrain(before, id)?.kind !== "endpoint") continue;
+    if (memberBrain(after, id)?.kind === "endpoint") continue;
+    out.push(`社員「${id}」の頭を、接続先のモデルから Claude に変える${BRAIN_NOTE}`);
+  }
+  for (const group of Object.keys(after.groups).sort()) {
+    const ids = (config: CompanyConfig) =>
+      Object.entries(config.members)
+        .filter(([, m]) => isAi(m) && m.group === group)
+        .map(([memberId]) => memberId);
+    const was = ids(before);
+    if (was.length === 0 || was.some((m) => memberBrain(before, m)?.kind !== "endpoint")) continue;
+    if (ids(after).every((m) => memberBrain(after, m)?.kind === "endpoint")) continue;
+    out.push(
+      `接続先のモデルの社員だけだった部署「${group}」に、Claude の頭の社員を入れる${BRAIN_NOTE}`,
+    );
+  }
+}
+
 function fileReasons(input: CeoOrgApprovalInput, out: string[]): void {
   const guarded = protectedPaths([input.before, input.after]);
   for (const path of [...input.writes.keys()].sort()) {
@@ -306,6 +348,7 @@ export function ceoOrgApproval(input: CeoOrgApprovalInput): CeoOrgApproval {
   groupReasons(input.before, input.after, reasons);
   roleReasons(input.before, input.after, input.writes, reasons);
   memberReasons(input.before, input.after, reasons);
+  brainReasons(input.before, input.after, reasons);
   fileReasons(input, reasons);
   const unique = [...new Set(reasons)];
   return { ownerRequired: unique.length > 0, reasons: unique };

@@ -6,6 +6,7 @@
  * 3. ファイルどうしの参照と、6.10 のエラー・警告
  */
 import { isAbsolute } from "node:path";
+import { isClaudeModelName } from "../brain.ts";
 import { CEO_CLAUDE_TOOL_GROUPS, readWithoutEditConflict } from "../claude-tools.ts";
 import type { ConfigIssue } from "../config-issue.ts";
 import { effectivePermissions, type PermissionItem } from "../permission.ts";
@@ -547,6 +548,34 @@ class Checker {
           `${at}.claude_tools.edit`,
           "read（ファイルを読む・探す）を外すと、Claude Code では edit（ファイルを書く）も実質使えないおそれがあります（Read の禁止が Edit・Write も止めるため）。edit: false も書いてください（6.4、D-241）",
         );
+      }
+
+      // 5.4.9・D-260・D-265：社員の頭にする接続先
+      if (role.endpoint !== undefined) {
+        const endpoints = this.files["aicoop.yaml"].model_endpoints;
+        if (id === CEO) {
+          this.error(
+            "E-013",
+            src,
+            `${at}.endpoint`,
+            "役職 ceo（CEO）の頭は Claude だけです。endpoint を消してください（5.4.9、D-265）",
+          );
+        } else if (!Object.hasOwn(endpoints, role.endpoint)) {
+          this.error(
+            "E-001",
+            src,
+            `${at}.endpoint`,
+            `接続先「${role.endpoint}」は aicoop.yaml の model_endpoints にありません（${list(new Set(Object.keys(endpoints))) || "接続先はまだ1つもありません"}）。設定の画面の「モデルの接続先」で登録してください（5.4.9）`,
+          );
+        } else if (isClaudeModelName(role.model)) {
+          // W-005：既定の sonnet のまま、接続先でのモデルの名前を書き忘れている
+          this.warn(
+            "W-005",
+            src,
+            `${at}.model`,
+            `頭が接続先「${role.endpoint}」の役職の model が「${role.model}」（Claude の名前）のままです。接続先でのモデルの名前を書いてください（5.4.9、D-260）`,
+          );
+        }
       }
 
       role.tools.forEach((tool, i) => {

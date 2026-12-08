@@ -51,6 +51,8 @@ const ROLE_KEYS = [
   "skills",
   "plugins",
   "claude_tools",
+  // D-260：頭（接続先の ID。書いていなければ Claude）
+  "endpoint",
 ] as const;
 const TRIGGER_KEYS = [
   "type",
@@ -235,6 +237,16 @@ export function summarizeOrgChanges(input: SummarizeOrgInput): OrgChangeSummary 
     if (now.claude_tools.web_search === false) continue;
     alerts.push(
       `⚠ 役職「${c.role}」で、外していた Web 検索を使えるようにします。検索の言葉は、資格プロキシの判定と監査ログを通らずに外へ出ます`,
+    );
+  }
+  // D-264 の3：頭を接続先のモデルから Claude に戻す向き（その役職の社員が読むデータが Anthropic へ行く）
+  for (const c of changes) {
+    if (c.type !== "role_update") continue;
+    const was = Object.hasOwn(before.roles, c.role) ? before.roles[c.role] : undefined;
+    const now = Object.hasOwn(after.roles, c.role) ? after.roles[c.role] : undefined;
+    if (was?.endpoint === undefined || now === undefined || now.endpoint !== undefined) continue;
+    alerts.push(
+      `⚠ 役職「${c.role}」の頭を、接続先「${was.endpoint}」のモデルから Claude に変えます。この役職の社員が読む作業フォルダ・記憶は Anthropic へ送られます`,
     );
   }
   const had = new Set(input.beforeWarnings.map(issueKey));

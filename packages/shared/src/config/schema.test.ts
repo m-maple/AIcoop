@@ -43,10 +43,53 @@ describe("6.2 aicoop.yaml", () => {
       relay: { url: "" },
       humans: { daily_limit: 3 },
       runtimes: { local_llm: "" },
+      model_endpoints: {},
       notifications: { desktop: true },
       approver: { local_passkey: false },
       ceo: { org_changes: "auto_within_ceiling" },
     });
+  });
+
+  it("6.2・D-260：model_endpoints に接続先を書ける（format の既定は anthropic_messages）", () => {
+    const c = ok("aicoop.yaml", {
+      company: COMPANY,
+      model_endpoints: {
+        strata: {
+          name: "Strata",
+          url: "http://127.0.0.1:8080",
+          secret: "strata-key",
+          context_tokens: 32768,
+        },
+        lan: { url: "https://llm.home.arpa/anthropic" },
+      },
+    });
+    expect(c.model_endpoints.strata).toEqual({
+      name: "Strata",
+      url: "http://127.0.0.1:8080",
+      format: "anthropic_messages",
+      secret: "strata-key",
+      context_tokens: 32768,
+    });
+    expect(c.model_endpoints.lan?.format).toBe("anthropic_messages");
+    // 書いていない接続先 constructor を「ある」と取り違えない
+    expect(Object.hasOwn(c.model_endpoints, "constructor")).toBe(false);
+    expect(c.model_endpoints.constructor).toBeUndefined();
+  });
+
+  it.each([
+    ["model_endpoints.x.url", { url: "ftp://127.0.0.1/" }],
+    ["model_endpoints.x.url", { url: "http://user:pass@127.0.0.1:8080" }],
+    ["model_endpoints.x.url", { url: "http://127.0.0.1:8080/?key=abc" }],
+    ["model_endpoints.x.url", { url: "http://127.0.0.1:8080/#x" }],
+    ["model_endpoints.x.url", { url: "127.0.0.1:8080" }],
+    ["model_endpoints.x.format", { url: "http://127.0.0.1:8080", format: "openai" }],
+    ["model_endpoints.x.secret", { url: "http://127.0.0.1:8080", secret: "Key With Space" }],
+    ["model_endpoints.x.context_tokens", { url: "http://127.0.0.1:8080", context_tokens: 10 }],
+    ["model_endpoints.x", { url: "http://127.0.0.1:8080", api_key: "sk-123" }],
+    ["model_endpoints.X", { url: "http://127.0.0.1:8080" }],
+  ])("6.10 E-013・D-260：接続先の誤り（%s）は黙って無視しない", (path, entry) => {
+    const id = path.split(".")[1] as string;
+    expectE013("aicoop.yaml", { company: COMPANY, model_endpoints: { [id]: entry } }, path);
   });
 
   it("6.2・D-239：ceo.org_changes は既定 auto_within_ceiling（部署の上限の中は承認なし）。approve にすると、すべての案をオーナーが承認する", () => {
@@ -340,6 +383,22 @@ describe("6.4 roles.yaml", () => {
       claude_tools: {},
     });
   });
+
+  it("6.4・D-260：endpoint に接続先の ID を書ける（書かなければ頭は Claude で、キーもない）", () => {
+    const c = ok("roles.yaml", {
+      roles: { r: { name: "R", endpoint: "strata", model: "qwen3-coder-30b" }, c: { name: "C" } },
+    });
+    expect(c.roles.r?.endpoint).toBe("strata");
+    expect(c.roles.r?.model).toBe("qwen3-coder-30b");
+    expect(c.roles.c && "endpoint" in c.roles.c).toBe(false);
+  });
+
+  it.each([["Strata"], ["-x"], [""], [1]])(
+    "6.10 E-013・D-260：endpoint の形が違う（%s）",
+    (endpoint) => {
+      expectE013("roles.yaml", { roles: { r: { name: "R", endpoint } } }, "roles.r.endpoint");
+    },
+  );
 
   it("6.4・D-241：claude_tools にまとまりごとの true・false を書ける（書いたものだけが残る）", () => {
     const c = ok("roles.yaml", {
