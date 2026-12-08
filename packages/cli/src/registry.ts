@@ -417,8 +417,11 @@ export const COMMANDS: readonly CommandDef[] = [
     summary: "CEO・社員・部署の部屋と話す（返事を流して出す）",
     usage: [
       "chat [--json]",
-      "chat <社員ID|#部署ID> [--json]",
-      'chat <社員ID|#部署ID> "<発言>" [--new] [--json]',
+      "chat <社員ID|#部署ID|会話ID> [--json]",
+      'chat <社員ID|#部署ID|会話ID> "<発言>" [--json]',
+      'chat <社員ID|#部署ID> "<発言>" --new [--json]',
+      "chat <社員ID> --sessions [--json]",
+      'chat <社員ID> --fork <スレッド> "<発言>" [--json]',
     ],
     description: [
       "オーナーと AI の社員1人（CEO を含む）の会話と、部署の部屋で話します（設計書 5.17）。",
@@ -427,20 +430,38 @@ export const COMMANDS: readonly CommandDef[] = [
       "同じ会話では、社員は前の話の続きから返事をします。Ctrl+C で、そのターンを止めます。",
       "部署の部屋では、@社員ID で呼んだ社員だけが発言を受け取ります（呼ばなければ部署の受け手）。",
       "相手だけを書けば最近の発言を、何も書かなければ会話の一覧を出します。",
+      "相手の代わりに会話の ID（v_ で始まる。一覧と --sessions に出ます）を書けば、その会話の続きで話します。",
+      "--sessions は、その社員との1対1の会話と、仕事のセッション（トリガー・依頼票・手動の仕事の続き）の一覧です。",
+      "--fork は、仕事のセッションの続きから新しい会話を作って話します（元の仕事のセッションには書き込みません）。",
+      "会話を作るときは、最初の発言と一緒に送ります（断られたら会話は残りません）。",
     ],
     options: [
       {
         name: "new",
         type: "boolean",
-        description: "新しい会話を作って話す（前の話を引き継がない）",
+        description:
+          "新しい会話を作って話す（前の話を引き継がない。社員と話すときの題は発言の1行目）",
       },
-      json("会話の一覧・発言・返事"),
+      {
+        name: "sessions",
+        type: "boolean",
+        description: "その社員のセッション（1対1の会話と仕事のセッション）の一覧を出す",
+      },
+      {
+        name: "fork",
+        type: "string",
+        value: "<スレッド>",
+        description:
+          "その仕事のセッションの続きから、新しい会話として話す（元には書き込まない。スレッドは --sessions に出ます）",
+      },
+      json("会話の一覧・発言・返事・セッションの一覧"),
     ],
     positionals: [
       {
         name: "target",
         required: false,
-        description: "話す相手：社員 ID（例：ceo）か、# を付けた部署 ID（例：#dev。部署の部屋）",
+        description:
+          "話す相手：社員 ID（例：ceo）、# を付けた部署 ID（例：#dev。部署の部屋）、会話の ID（v_ で始まる）",
       },
       {
         name: "message",
@@ -456,6 +477,22 @@ export const COMMANDS: readonly CommandDef[] = [
       },
       { command: "chat ceo", note: "CEO との最近の発言" },
       { command: "chat", note: "会話の一覧" },
+      {
+        command: "chat dev-implementer --sessions",
+        note: "社員の過去のセッション（1対1の会話と仕事のセッション）",
+      },
+      {
+        command: 'chat v_01JD6V8X3S0Q5W7KQ9M2T4R6YB "続きをお願いします"',
+        note: "選んだ会話の続きで話す",
+      },
+      {
+        command: 'chat dev-implementer --fork issue-42 "テストも足してください"',
+        note: "仕事のセッションから分けて話す",
+      },
+      {
+        command: 'chat dev-implementer "見積もりを作ってください" --new',
+        note: "新しいチャット（題は発言の1行目）",
+      },
     ],
     related: ["ceo", "chat rm", "tasks", "logs"],
     load: () => import("./commands/chat.ts"),

@@ -512,6 +512,24 @@ export interface ForkConversationRequest {
   readonly message?: PostConversationMessageRequest;
 }
 
+/**
+ * 新しいチャットの題（5.8 の11の12・D-247 の2。CLI の `aicoop chat <社員ID> "<発言>" --new` も同じ。D-257 の5）：
+ * 最初の発言の、前後の空白を除いた1行目。改行・タブ以外の制御文字と見えない書式文字（向きを変える文字を含む）は
+ * 除き、タブは空白にする（制御サーバーは題に制御文字を受け取らない）。60文字（コードポイント）を超えたら
+ * 59文字と「…」。残りが空なら null（題を付けない）
+ */
+export function newChatTitle(text: string): string | null {
+  const first = text.trim().split(/\r\n|[\r\n\u2028\u2029]/u)[0] ?? "";
+  const clean = first
+    .replace(/\t/g, " ")
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "")
+    .trim();
+  if (clean === "") return null;
+  const chars = Array.from(clean);
+  const max = CONVERSATION_LIMITS.titleChars;
+  return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : clean;
+}
+
 /** `GET /conversations?limit=<1〜500、既定100>` */
 export interface ListConversationsResponse {
   readonly conversations: readonly ConversationView[];
