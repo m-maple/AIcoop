@@ -7,7 +7,7 @@ import { waitText } from "./StatusScreen.tsx";
 
 const PENDING = { "GET /holds": ok({ holds: [] }), "GET /grants": ok({ grants: [] }) };
 
-describe("5.6・9.2：稼働状況の部署間の依頼票", () => {
+describe("5.6・9.2・D-280：稼働状況の依頼票", () => {
   test("依頼票の状態（点と言葉。D-200）・部署・目的・依頼したタスクへのリンク・部長のコメント", async () => {
     renderApp({
       hash: "#/status",
@@ -43,7 +43,7 @@ describe("5.6・9.2：稼働状況の部署間の依頼票", () => {
         }),
       },
     });
-    const region = await screen.findByRole("region", { name: "部署間の依頼票" });
+    const region = await screen.findByRole("region", { name: "依頼票" });
     await waitFor(() => expect(region.textContent).toContain("リリースの告知文を2案"));
     expect(region.textContent).toContain("却下");
     expect(region.querySelector(".status-dot")).not.toBeNull();
@@ -103,7 +103,7 @@ describe("5.6・9.2：稼働状況の部署間の依頼票", () => {
         }),
       },
     });
-    const region = await screen.findByRole("region", { name: "部署間の依頼票" });
+    const region = await screen.findByRole("region", { name: "依頼票" });
     await waitFor(() => expect(region.textContent).toContain("直接頼んだ告知文"));
     const items = within(region).getAllByRole("listitem");
     expect(items[0]?.textContent).toContain("直接の依頼（部長のレビューなし）");
@@ -112,6 +112,67 @@ describe("5.6・9.2：稼働状況の部署間の依頼票", () => {
     expect(items[1]?.textContent).toContain(
       "依頼元の指定：社員 marketing-analyst・スレッド weekly",
     );
+  });
+
+  test("D-280：部署の中の依頼（依頼元と宛先が同じ部署）は「部署の中の依頼」と出し、「直接の依頼」の印は付けない", async () => {
+    const base = {
+      from_member: "sales-researcher",
+      from_task_id: id("t", 31),
+      from_thread: "weekly",
+      context: "",
+      done_when: "md",
+      reply_as: "file",
+      depth: 1,
+      manager_comment: null,
+      created_at: "2026-11-28T00:00:00.000Z",
+      done_at: null,
+      status: "accepted",
+      direct: true,
+      requested_thread: null,
+    };
+    renderApp({
+      hash: "#/status",
+      routes: {
+        ...PENDING,
+        "GET /status": ok(status()),
+        "GET /tasks": ok({ tasks: [] }),
+        "GET /tickets": ok({
+          tickets: [
+            {
+              ...base,
+              id: id("k", 7),
+              from_group: "sales",
+              to_group: "sales",
+              purpose: "仲間に頼んだ見積もり",
+              thread: `ticket-${id("k", 7)}`,
+              assigned_member: "sales-writer",
+              requested_member: "sales-writer",
+            },
+            {
+              ...base,
+              id: id("k", 8),
+              from_group: "sales",
+              to_group: "marketing",
+              purpose: "ほかの部署への直接の依頼",
+              thread: `ticket-${id("k", 8)}`,
+              assigned_member: "marketing-sns",
+              requested_member: "marketing-sns",
+            },
+          ],
+        }),
+      },
+    });
+    const region = await screen.findByRole("region", { name: "依頼票" });
+    await waitFor(() => expect(region.textContent).toContain("仲間に頼んだ見積もり"));
+    const items = within(region).getAllByRole("listitem");
+    expect(within(items[0] as HTMLElement).getByText("部署の中の依頼").className).toBe("tag");
+    expect(items[0]?.textContent).toContain("部署 sales の中");
+    expect(items[0]?.textContent).toContain("受け手 sales-writer");
+    expect(items[0]?.textContent).not.toContain("直接の依頼");
+    expect(items[0]?.textContent).not.toContain("→");
+    expect(items[1]?.textContent).not.toContain("部署の中の依頼");
+    expect(items[1]?.textContent).toContain("直接の依頼（部長のレビューなし）");
+    expect(items[1]?.textContent).toContain("部署 sales → marketing");
   });
 
   test("D-187：CEO に回した依頼票は「CEO が振り先を決めています」と出し、決まったあとも CEO に回したことが分かる。コメントは部長のものと書かない", async () => {
@@ -175,7 +236,7 @@ describe("5.6・9.2：稼働状況の部署間の依頼票", () => {
         }),
       },
     });
-    const region = await screen.findByRole("region", { name: "部署間の依頼票" });
+    const region = await screen.findByRole("region", { name: "依頼票" });
     await waitFor(() => expect(region.textContent).toContain("受け手のいない部署への依頼"));
     const items = within(region).getAllByRole("listitem");
     expect(items[0]?.textContent).toContain("CEO が振り先を決めています");

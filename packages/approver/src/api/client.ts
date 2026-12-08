@@ -116,6 +116,7 @@ import type {
   StopConversationRequest,
   StopConversationResponse,
   TaskLogResponse,
+  TicketLimitsView,
   UsageResponse,
 } from "@aicoop/shared/api";
 import type { TaskStatus } from "../lib/labels.ts";
@@ -420,7 +421,11 @@ export function createApiClient(options: ApiClientOptions = {}) {
       post<CreateConfigChangeResponse>("/model-endpoints/changes", req),
     checkModelEndpoint: (id: string) =>
       post<CheckModelEndpointResponse>(`/model-endpoints/${seg(id)}/check`, {}),
-    // 5.14 の4の9・D-298：同時に動かす数と順番待ち（変えるのは設定の変更）
+    // 5.14 の4の9・D-280：依頼の上限（aicoop.yaml の tickets。変えるのは設定の変更）
+    ticketLimits: () => get<TicketLimitsView>("/ticket-limits"),
+    createTicketLimitsChange: (req: TicketLimitsView) =>
+      post<CreateConfigChangeResponse>("/ticket-limits/changes", req),
+    // 5.14 の4の10・D-298：同時に動かす数と順番待ち（変えるのは設定の変更）
     queueSettings: () => get<QueueSettingsView>("/queue-settings"),
     createQueueSettingsChange: (req: QueueSettingsChangeRequest) =>
       post<CreateConfigChangeResponse>("/queue-settings/changes", req),

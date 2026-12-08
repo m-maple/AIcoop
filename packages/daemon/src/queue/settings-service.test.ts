@@ -1,5 +1,5 @@
 /**
- * 5.14 の4の9・D-298：設定の画面の「同時に動かす数と順番待ち」。`aicoop.yaml` の `daemon.max_concurrent_boxes` と
+ * 5.14 の4の10・D-298：設定の画面の「同時に動かす数と順番待ち」。`aicoop.yaml` の `daemon.max_concurrent_boxes` と
  * `queue` の3つのうち、書いたものだけを文字の範囲で書き換える設定の変更を作る。範囲の外・知らないキーは断る。
  */
 import { readFileSync } from "node:fs";
@@ -74,7 +74,7 @@ function failureOf(fn: () => unknown): ApprovalFailure {
   throw new Error("断られなかった");
 }
 
-describe("5.14 の4の9・D-298：同時に動かす数と順番待ちのいまの値", () => {
+describe("5.14 の4の10・D-298：同時に動かす数と順番待ちのいまの値", () => {
   it("読み込んだ設定の daemon.max_concurrent_boxes と queue の3つを返す（書いていないものは既定）", () => {
     expect(service().get()).toEqual({
       max_concurrent_boxes: 2,
@@ -85,7 +85,7 @@ describe("5.14 の4の9・D-298：同時に動かす数と順番待ちのいま�
   });
 });
 
-describe("5.14 の4の9・D-298：aicoop.yaml の書き換え", () => {
+describe("5.14 の4の10・D-298：aicoop.yaml の書き換え", () => {
   it("雛形で箱の数を変えると、daemon.max_concurrent_boxes の値の文字だけが変わり、ほかの行とコメントは残る", () => {
     const out = setQueueSettings(TEMPLATE, { max_concurrent_boxes: 5 });
     expect(changedLines(TEMPLATE, out)).toEqual({
@@ -178,7 +178,7 @@ describe("5.14 の4の9・D-298：aicoop.yaml の書き換え", () => {
   });
 });
 
-describe("5.14 の4の9・D-298：POST /queue-settings/changes の本文", () => {
+describe("5.14 の4の10・D-298：POST /queue-settings/changes の本文", () => {
   it("書いた値で aicoop.yaml の設定の変更を作る（いまのファイルの sha256 を土台にする）", () => {
     service().createChange({ review_wait_minutes: 60 });
     expect(proposed).toHaveLength(1);

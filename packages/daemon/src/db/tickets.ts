@@ -18,7 +18,7 @@
  * - 部長のコメントは `manager_comment`（版6。D-45）に残す（却下の理由を依頼元に届ける）
  */
 import { type AuditActor, isId, newId } from "@aicoop/shared";
-import { and, count, desc, eq, gte, inArray, type SQL } from "drizzle-orm";
+import { and, count, desc, eq, gte, inArray, ne, type SQL } from "drizzle-orm";
 import { appendAudit } from "./audit.ts";
 import { type StateDb, writeTransaction } from "./open.ts";
 import { tickets } from "./schema.ts";
@@ -237,13 +237,30 @@ export function listTickets(db: StateDb, opts: ListTicketsOptions = {}): Ticket[
     .all();
 }
 
-/** その部署が、ある時刻から出した依頼票の数（状態は問わない。5.6 の1 の daily_limit） */
-export function countTicketsFrom(db: StateDb, fromGroup: string, sinceIso: string): number {
+/**
+ * その部署が、ある時刻から出した依頼票の数（状態は問わない）。`other_groups` はほかの部署への依頼票
+ * （5.6 の1 の daily_limit）、`same_group` は部署の中の依頼（`to_group` が同じ。5.6 の10 の
+ * same_group_daily_limit、D-277 の3）
+ */
+export function countTicketsFrom(
+  db: StateDb,
+  fromGroup: string,
+  sinceIso: string,
+  scope: "other_groups" | "same_group" = "other_groups",
+): number {
   return (
     db.orm
       .select({ n: count() })
       .from(tickets)
-      .where(and(eq(tickets.fromGroup, fromGroup), gte(tickets.createdAt, sinceIso)))
+      .where(
+        and(
+          eq(tickets.fromGroup, fromGroup),
+          gte(tickets.createdAt, sinceIso),
+          scope === "same_group"
+            ? eq(tickets.toGroup, tickets.fromGroup)
+            : ne(tickets.toGroup, tickets.fromGroup),
+        ),
+      )
       .get()?.n ?? 0
   );
 }

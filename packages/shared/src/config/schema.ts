@@ -6,10 +6,10 @@
  * - 読んだあとの型は、YAML のキー名（snake_case）のままにする。
  * - ファイルどうしの参照（存在しない部署など）は、ここでは見ない（`validate.ts`）。
  */
-
 import { z } from "zod";
 import { CEO_ORG_CHANGES_MODES } from "../api-org.ts";
-import { MAX_PARALLEL } from "../api-queue.ts";
+import { MAX_PARALLEL, QUEUE_SETTING_LIMITS, type QueueSettingKey } from "../api-queue.ts";
+import { TICKET_LIMITS, type TicketLimitKey } from "../api-tickets.ts";
 import type { BoxKind } from "../box.ts";
 import type { ClaudeToolGroup } from "../claude-tools.ts";
 import type { ParseResult } from "../config-issue.ts";
@@ -70,6 +70,18 @@ const intIn = (min: number, max: number, fallback: number) =>
 export { MAX_PARALLEL };
 
 const parallelCount = z.number().int().min(1).max(MAX_PARALLEL).optional();
+
+/** `aicoop.yaml` の `daemon.max_concurrent_boxes` と `queue` の値（範囲と既定は api-queue.ts。D-295・D-298） */
+const queueSetting = (key: QueueSettingKey) =>
+  intIn(
+    QUEUE_SETTING_LIMITS[key].min,
+    QUEUE_SETTING_LIMITS[key].max,
+    QUEUE_SETTING_LIMITS[key].default,
+  );
+
+/** `aicoop.yaml` の `tickets` の値（範囲と既定は api-tickets.ts。D-280） */
+const ticketLimit = (key: TicketLimitKey) =>
+  intIn(TICKET_LIMITS[key].min, TICKET_LIMITS[key].max, TICKET_LIMITS[key].default);
 
 /**
  * ID をキーにした表を、プロトタイプを持たないオブジェクトにする。
@@ -226,7 +238,7 @@ export const aicoopFileSchema = z.strictObject({
       /** 書いていなければ、実際に読んでいる置き場所（validate.ts で埋める） */
       home: z.string().min(1).optional(),
       port: intIn(1, 65535, 7070),
-      max_concurrent_boxes: intIn(1, 16, 3),
+      max_concurrent_boxes: queueSetting("max_concurrent_boxes"),
     })
     .prefault({}),
   task: z
@@ -239,15 +251,21 @@ export const aicoopFileSchema = z.strictObject({
   holds: z.strictObject({ ttl_hours: intIn(1, 168, 72) }).prefault({}),
   grants: z.strictObject({ max_hours: intIn(1, 720, 168) }).prefault({}),
   tickets: z
-    .strictObject({ max_depth: intIn(1, 5, 2), daily_limit: intIn(0, 1000, 20) })
+    .strictObject({
+      max_depth: ticketLimit("max_depth"),
+      /** ほかの部署への依頼票の1日の数（5.6 の1） */
+      daily_limit: ticketLimit("daily_limit"),
+      /** 部署の中の依頼の1日の数（5.6 の10、D-277）。0 なら部署の中の依頼を使わない */
+      same_group_daily_limit: ticketLimit("same_group_daily_limit"),
+    })
     .prefault({}),
   sessions: z.strictObject({ max_idle_days: intIn(1, 365, 30) }).prefault({}),
   /** 5.11 の4・D-295：順番待ちが溜まったら CEO に構造の見直しを頼むしきい値（0 なら見ない） */
   queue: z
     .strictObject({
-      review_waiting: intIn(0, 1000, 5),
-      review_wait_minutes: intIn(0, 10080, 120),
-      review_cooldown_hours: intIn(1, 168, 24),
+      review_waiting: queueSetting("review_waiting"),
+      review_wait_minutes: queueSetting("review_wait_minutes"),
+      review_cooldown_hours: queueSetting("review_cooldown_hours"),
     })
     .prefault({}),
   audit: z.strictObject({ retention_days: intIn(30, 3650, 365) }).prefault({}),

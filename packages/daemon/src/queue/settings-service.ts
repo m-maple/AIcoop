@@ -1,5 +1,5 @@
 /**
- * 設定の画面の「同時に動かす数と順番待ち」（5.14 の4の9、D-298）の中身。道は `api/routes/queue-settings.ts`。
+ * 設定の画面の「同時に動かす数と順番待ち」（5.14 の4の10、D-298）の中身。道は `api/routes/queue-settings.ts`。
  *
  * - `get`：`aicoop.yaml` の `daemon.max_concurrent_boxes` と `queue` の3つの、読み込んだ設定の値
  * - `createChange`：本文に書いた値だけで `aicoop.yaml` を書き換える設定の変更（`config_change`。署名を待つ）を

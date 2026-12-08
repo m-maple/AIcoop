@@ -111,11 +111,14 @@ export function settleTicketForTask(deps: HoldDeps, taskId: string): boolean {
   }
   if (task.ticketId === null) return false;
   const ticket = getTicket(deps.db, task.ticketId);
+  // D-277 の2：受け手のタスクは、受け手の社員の、依頼票のスレッドのもの（自分のほかのスレッドへの
+  // 部署の中の依頼では、依頼元と受け手の社員・部署が同じなので、スレッドで見分ける）
   if (
     ticket === undefined ||
     ticket.status !== "accepted" ||
     task.groupId !== ticket.toGroup ||
     task.memberId !== ticket.assignedMember ||
+    task.thread !== ticket.thread ||
     task.triggerKind !== "ticket"
   ) {
     return false;

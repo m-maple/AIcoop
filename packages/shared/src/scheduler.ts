@@ -33,6 +33,13 @@ export const TRIGGER_PRIORITY: Readonly<Record<TriggerKind, number>> = {
   cron: 4,
 };
 
+/**
+ * D-277 の5：部署の中の依頼（5.6 の10）から作るタスク（受け手のタスクと返しのタスク）の優先度。トリガーは
+ * `ticket` のまま、`cron` と同じ値にする。同じ優先度は作られた順なので、先に順番待ちにあった `cron`・`github`
+ * のタスクを追い越さない（部署の中の往復で、部署の定期の仕事・外からの知らせを止めない）
+ */
+export const SAME_GROUP_TICKET_PRIORITY = TRIGGER_PRIORITY.cron;
+
 /** 順番待ち（queued）のタスク */
 export interface SchedulableTask {
   readonly id: string;

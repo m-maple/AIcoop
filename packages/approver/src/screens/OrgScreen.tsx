@@ -215,10 +215,11 @@ function OrgChart({ org, onForm }: { org: OrgResponse; onForm: (f: OrgForm) => v
                   {g.box}
                   {g.box === "vm" && `（${g.memory_mib} MiB・CPU ${g.cpus}）`}
                 </dd>
-                {g.id !== "ceo" && (
+                {/* D-298 の1：部署で同時に動かす数は、1でなければ出す */}
+                {g.id !== "ceo" && (g.max_runs ?? 1) !== 1 && (
                   <>
                     <dt>同時に動かす数</dt>
-                    <dd>同時に {g.max_runs ?? 1}</dd>
+                    <dd>同時に {g.max_runs}</dd>
                   </>
                 )}
                 <dt>受け手</dt>
@@ -359,7 +360,7 @@ function Roles({ org, onForm }: { org: OrgResponse; onForm: (f: OrgForm) => void
                 <br />
                 <span className="muted small">
                   ターン数の上限 {r.max_turns}
-                  {r.id !== "ceo" && `・同時に ${r.max_sessions ?? 1}`}
+                  {r.id !== "ceo" && (r.max_sessions ?? 1) !== 1 && `・同時に ${r.max_sessions}`}
                 </span>
               </td>
               <td className="small">

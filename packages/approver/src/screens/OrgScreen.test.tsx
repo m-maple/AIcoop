@@ -1235,3 +1235,92 @@ describe("5.15 の7の5・D-260・D-264・D-265：役職の頭（考えるモデ
     expect(form.textContent).toContain("設定の画面の「モデルの接続先」で登録します");
   });
 });
+
+describe("D-290・D-298 の1：部署と役職の同時に動かす数", () => {
+  function api(): FakeApi {
+    const a = base();
+    a.on("POST /org/changes", ok(CHANGE));
+    return a;
+  }
+
+  async function openRole(name: string, button = "変える…"): Promise<HTMLElement> {
+    const table = await screen.findByRole("table");
+    const row = within(table).getByText(name).closest("tr") as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: button }));
+    return screen.getByRole("region", { name: `役職「${name}」を変える` });
+  }
+
+  test("役職のフォーム：同時に動かせるセッションの数を変えると max_sessions だけを送る", async () => {
+    const a = api();
+    renderApp({ api: a, hash: "#/org" });
+    const form = await openRole("実装");
+    const input = within(form).getByLabelText(/^同時に動かせるセッションの数/) as HTMLInputElement;
+    expect(input.value).toBe("1");
+    fireEvent.change(input, { target: { value: "3" } });
+    fireEvent.click(within(form).getByRole("button", { name: "変更を作る" }));
+    await waitFor(() => expect(a.count("POST /org/changes")).toBe(1));
+    expect(a.calls.find((c) => c.path === "/org/changes")?.body).toEqual({
+      changes: [{ type: "role_update", role: "implementer", max_sessions: 3 }],
+    });
+  });
+
+  test("拒否：範囲の外（0・9）・整数でない値は送らない", async () => {
+    const a = api();
+    renderApp({ api: a, hash: "#/org" });
+    const form = await openRole("実装");
+    const input = within(form).getByLabelText(/^同時に動かせるセッションの数/);
+    for (const value of ["0", "9", "1.5"]) {
+      fireEvent.change(input, { target: { value } });
+      fireEvent.click(within(form).getByRole("button", { name: "変更を作る" }));
+      expect(
+        await within(form).findByText("同時に動かせるセッションの数は1〜8の整数にしてください"),
+      ).toBeTruthy();
+    }
+    expect(a.count("POST /org/changes")).toBe(0);
+  });
+
+  test("役職 CEO のフォームには出さない", async () => {
+    renderApp({ api: api(), hash: "#/org" });
+    const form = await openRole("CEO", "名前・モデル・道具を変える…");
+    expect(within(form).queryByLabelText(/同時に動かせるセッションの数/)).toBeNull();
+  });
+
+  test("部署のフォーム：部署で同時に動かす数を変えると max_runs だけを送り、承認になることを書く", async () => {
+    const a = api();
+    renderApp({ api: a, hash: "#/org" });
+    const dev = await group("開発部");
+    fireEvent.click(within(dev).getByRole("button", { name: "部署を変える…" }));
+    const form = screen.getByRole("region", { name: "部署「開発部」を変える" });
+    expect(form.textContent).toContain("変えるとオーナーの承認になります");
+    const input = within(form).getByLabelText(/^部署で同時に動かす数/) as HTMLInputElement;
+    expect(input.value).toBe("1");
+    fireEvent.change(input, { target: { value: "2" } });
+    fireEvent.click(within(form).getByRole("button", { name: "変更を作る" }));
+    await waitFor(() => expect(a.count("POST /org/changes")).toBe(1));
+    expect(a.calls.find((c) => c.path === "/org/changes")?.body).toEqual({
+      changes: [{ type: "group_update", group: "dev", max_runs: 2 }],
+    });
+  });
+
+  test("詳細には、1でなければ「同時に n」を出す", async () => {
+    const a = base();
+    a.on(
+      "GET /org",
+      ok({
+        ...ORG,
+        groups: ORG.groups.map((g) => (g.id === "dev" ? { ...g, max_runs: 3 } : g)),
+        roles: ORG.roles.map((r) => (r.id === "implementer" ? { ...r, max_sessions: 2 } : r)),
+      }),
+    );
+    renderApp({ api: a, hash: "#/org" });
+    const dev = await group("開発部");
+    expect(dev.textContent).toContain("同時に 3");
+    const executives = await group("役員室");
+    expect(executives.textContent).not.toContain("同時に");
+    const table = await screen.findByRole("table");
+    const impl = within(table).getByText("実装").closest("tr") as HTMLElement;
+    expect(impl.textContent).toContain("・同時に 2");
+    const reviewer = within(table).getByText("レビュー").closest("tr") as HTMLElement;
+    expect(reviewer.textContent).not.toContain("同時に");
+  });
+});

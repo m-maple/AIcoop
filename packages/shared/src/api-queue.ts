@@ -1,5 +1,5 @@
 /**
- * 順番待ち（5.5.4、D-294）と、同時に動かす数と順番待ちの設定（5.14 の4の9、D-298）の API の形（9.2）。
+ * 順番待ち（5.5.4、D-294）と、同時に動かす数と順番待ちの設定（5.14 の4の10、D-298）の API の形（9.2）。
  */
 
 /** 同時の数（役職の `max_sessions`・部署の `max_runs`）の上限（D-290。6.3・6.4） */
@@ -45,14 +45,14 @@ export const QUEUE_SETTING_KEYS = [
 
 export type QueueSettingKey = (typeof QUEUE_SETTING_KEYS)[number];
 
-/** 値の範囲（6.2。`aicoop.yaml` のスキーマと同じ） */
+/** 値の範囲と既定（6.2。`aicoop.yaml` のスキーマはこれを使う） */
 export const QUEUE_SETTING_LIMITS: Readonly<
-  Record<QueueSettingKey, { readonly min: number; readonly max: number }>
+  Record<QueueSettingKey, { readonly min: number; readonly max: number; readonly default: number }>
 > = {
-  max_concurrent_boxes: { min: 1, max: 16 },
-  review_waiting: { min: 0, max: 1000 },
-  review_wait_minutes: { min: 0, max: 10080 },
-  review_cooldown_hours: { min: 1, max: 168 },
+  max_concurrent_boxes: { min: 1, max: 16, default: 3 },
+  review_waiting: { min: 0, max: 1000, default: 5 },
+  review_wait_minutes: { min: 0, max: 10080, default: 120 },
+  review_cooldown_hours: { min: 1, max: 168, default: 24 },
 };
 
 /**

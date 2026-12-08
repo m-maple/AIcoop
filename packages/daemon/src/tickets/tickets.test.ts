@@ -79,7 +79,7 @@ function passMarketing(ticketId: string, assignTo = "marketing-sns") {
 }
 
 describe("5.3.1・5.3.3：request_department を見せる社員", () => {
-  it("can_request を持つ部署の社員にだけ見せる。to には、その部署の can_request だけが並ぶ", () => {
+  it("D-278：AI の社員に見せる。to には、自分の部署（先頭。部署の中の依頼）と、その部署の can_request が並ぶ", () => {
     const dev = taskFor("dev-implementer");
     const tools = ticketTools({
       deps: t.deps,
@@ -91,22 +91,33 @@ describe("5.3.1・5.3.3：request_department を見せる社員", () => {
     const [tool] = tools;
     if (tool === undefined) throw new Error("道具がありません");
     const to = (tool.inputSchema.properties as Record<string, { enum?: string[] }>).to;
-    expect(to?.enum).toEqual(["marketing", "solo"]);
+    expect(to?.enum).toEqual(["dev", "marketing", "solo"]);
     expect(ticketToolNamesFor(t.config, "dev-implementer")).toEqual([
       "request_department",
       "list_request_targets",
     ]);
   });
 
-  it("拒否：can_request が空の部署の社員・部長には見せない（道具ゲートの一覧に出ず、呼べない）", () => {
-    for (const member of ["sales-researcher", "mgr-marketing"]) {
-      const task = taskFor(member === "mgr-marketing" ? "sales-researcher" : member);
-      expect(
-        ticketTools({ deps: t.deps, memberId: member, task, active: () => true }),
-        member,
-      ).toEqual([]);
-      expect(ticketToolNamesFor(t.config, member)).toEqual([]);
-    }
+  it("拒否（D-278・D-281）：部長（役員室の社員）には見せない（道具ゲートの一覧に出ず、呼べない）", () => {
+    const task = taskFor("sales-researcher");
+    expect(
+      ticketTools({ deps: t.deps, memberId: "mgr-marketing", task, active: () => true }),
+    ).toEqual([]);
+    expect(ticketToolNamesFor(t.config, "mgr-marketing")).toEqual([]);
+  });
+
+  it("拒否（D-278 の1）：can_request が空で、部署の中の依頼を使わない設定（same_group_daily_limit: 0）の部署の社員には見せない", () => {
+    t.reload({ ...TICKET_FILES, aicoop: { tickets: { same_group_daily_limit: 0 } } });
+    const task = taskFor("sales-researcher");
+    expect(
+      ticketTools({ deps: t.deps, memberId: "sales-researcher", task, active: () => true }),
+    ).toEqual([]);
+    expect(ticketToolNamesFor(t.config, "sales-researcher")).toEqual([]);
+    // can_request のある部署の社員には、ほかの部署の分だけ見せる
+    expect(ticketToolNamesFor(t.config, "dev-implementer")).toEqual([
+      "request_department",
+      "list_request_targets",
+    ]);
   });
 
   it("拒否：Claude Code が動いていないあいだは呼べない（not_allowed）", async () => {
@@ -166,9 +177,9 @@ describe("5.6 の1：request_department の確かめ", () => {
     expect(listTickets(t.db, { limit: 100 })).toHaveLength(21);
   });
 
-  it("拒否：can_request にない部署・知らない部署・自分の部署・役員室は not_allowed で、依頼票もタスクも作らない", () => {
+  it("拒否：can_request にない部署・知らない部署・役員室は not_allowed で、依頼票もタスクも作らない（自分の部署は部署の中の依頼。D-281）", () => {
     const dev = taskFor("dev-implementer");
-    for (const to of ["design", "nowhere", "dev", "executives"]) {
+    for (const to of ["design", "nowhere", "executives"]) {
       expect(ask(dev, { to, ...basic }), to).toMatchObject({ ok: false, code: "not_allowed" });
     }
     expect(listTickets(t.db)).toEqual([]);

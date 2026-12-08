@@ -27,6 +27,7 @@ import { ModelEndpointsSettings } from "../components/ModelEndpointsSettings.tsx
 import { QueueSettings } from "../components/QueueSettings.tsx";
 import { ServicesSettings } from "../components/ServicesSettings.tsx";
 import { ServerControlSection } from "../components/StopServer.tsx";
+import { TicketLimitsSettings } from "../components/TicketLimitsSettings.tsx";
 import { SafeText } from "../components/text.tsx";
 import { LoadFailed, Loading, TimeText } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
@@ -216,7 +217,9 @@ export function SettingsScreen({ file }: { readonly file?: string }) {
       {repair === null && <ModelEndpointsSettings />}
       {/* 5.2.3・D-268〜D-274：サービス（HTTP の API。PC のブラウザだけ） */}
       {repair === null && <ServicesSettings />}
-      {/* 5.14 の4の9・D-298：同時に動かす数と順番待ち（PC のブラウザだけ） */}
+      {/* 5.14 の4の9・D-280：依頼の上限（PC のブラウザだけ） */}
+      {repair === null && <TicketLimitsSettings />}
+      {/* 5.14 の4の10・D-298：同時に動かす数と順番待ち（PC のブラウザだけ） */}
       {repair === null && <QueueSettings />}
       <BackgroundSettings />
       {/* 5.16 の2・D-67：制御サーバー（PC のブラウザだけ。スマホは中継から 404） */}

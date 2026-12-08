@@ -60,6 +60,7 @@ import type { RunHandle } from "../run/types.ts";
 import type { ServicesService } from "../services/service.ts";
 import type { Settings } from "../settings/service.ts";
 import type { Setup } from "../setup/service.ts";
+import type { TicketLimitsService } from "../tickets/limits-service.ts";
 import type { RunnableCheck } from "../triggers/runnable.ts";
 import { actorOf, authenticate, callerOf, requirePcOwner } from "./auth.ts";
 import {
@@ -109,6 +110,7 @@ import { queueSettingsRoutes } from "./routes/queue-settings.ts";
 import { servicesRoutes } from "./routes/services.ts";
 import { settingsRoutes } from "./routes/settings.ts";
 import { setupRoutes } from "./routes/setup.ts";
+import { ticketLimitsRoutes } from "./routes/ticket-limits.ts";
 import { formatTaskLog, sliceTaskLog } from "./task-log.ts";
 
 /** 本文の上限 */
@@ -201,7 +203,9 @@ export interface ApiControl {
   readonly modelEndpoints?: ModelEndpointsService;
   /** サービス（HTTP の API。5.2.3、D-268）。なければサービスの道は 404 */
   readonly services?: ServicesService;
-  /** 同時に動かす数と順番待ち（5.14 の4の9、D-298）。なければその道は 404 */
+  /** 依頼の上限（5.14 の4の9、D-280）。なければ依頼の上限の道は 404 */
+  readonly ticketLimits?: TicketLimitsService;
+  /** 同時に動かす数と順番待ち（5.14 の4の10、D-298）。なければその道は 404 */
   readonly queueSettings?: QueueSettingsService;
   /** 会話の SSE のコメントの行の間隔（ミリ秒。テストで短くする） */
   readonly conversationPingMs?: number;
@@ -1070,12 +1074,17 @@ function registerApiRoutes(api: Hono, control: ApiControl): void {
     api.route("/", modelEndpointsRoutes({ modelEndpoints: control.modelEndpoints, logger }));
   }
 
+  // 依頼の上限（5.14 の4の9、D-280）。PC のブラウザのセッションだけ（requireLocalSession）
+  if (control.ticketLimits !== undefined) {
+    api.route("/", ticketLimitsRoutes({ ticketLimits: control.ticketLimits, logger }));
+  }
+
   // サービス（HTTP の API。5.2.3、D-268）。PC のブラウザのセッションだけ（requireLocalSession）
   if (control.services !== undefined) {
     api.route("/", servicesRoutes({ services: control.services, logger }));
   }
 
-  // 同時に動かす数と順番待ち（5.14 の4の9、D-298）。PC のブラウザのセッションだけ（requireLocalSession）
+  // 同時に動かす数と順番待ち（5.14 の4の10、D-298）。PC のブラウザのセッションだけ（requireLocalSession）
   if (control.queueSettings !== undefined) {
     api.route("/", queueSettingsRoutes({ queueSettings: control.queueSettings, logger }));
   }

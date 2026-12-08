@@ -53,7 +53,7 @@ async function openForm() {
   return within(await screen.findByRole("region", { name: "同時に動かす数と順番待ちを変える" }));
 }
 
-describe("5.14 の4の9・D-298：設定の画面の「同時に動かす数と順番待ち」", () => {
+describe("5.14 の4の10・D-298：設定の画面の「同時に動かす数と順番待ち」", () => {
   test("箱の数と、見直しを頼むしきい値・間のいまの値を行で並べる（0 は「見ない」）", async () => {
     setup();
     const s = await section();
