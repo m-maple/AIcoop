@@ -88,6 +88,11 @@ describe("5.8 の11の6・D-116：会話の中の組織の提案のカード", (
       (li) => li.querySelector("code")?.textContent === "web.read",
     );
     expect(added?.querySelector(".tag")?.textContent).toBe("読む");
+    // D-254 の5：変更の表の上限の前後にも、変更の項目の access で読む・書くを添える
+    const ceiling = [...c.querySelectorAll(".org-fields tr")].find(
+      (tr) => tr.querySelector("th")?.textContent === "許可の上限",
+    );
+    expect(ceiling?.querySelectorAll("td")[1]?.textContent).toBe("web.read（読む・制限なし）");
     expect(within(c).getByText("承認待ち")).toBeTruthy();
     // 理由は外から来うる文章として囲む
     expect(

@@ -155,15 +155,18 @@ export function fieldLabel(key: string): string {
   return FIELD_LABELS[key] ?? key;
 }
 
-/** 前後の値を1行の文字にする（なければ「なし」。配列は「・」でつなぐ。許可の項目は書いた形で） */
-export function valueText(value: unknown): string {
+/**
+ * 前後の値を1行の文字にする（なければ「なし」。配列は「・」でつなぐ。許可の項目は書いた形で。
+ * 操作の読む・書くを渡せば、許可の項目に添える。D-254 の5）
+ */
+export function valueText(value: unknown, access?: OperationAccessMap): string {
   if (value === null || value === undefined) return "なし";
   if (typeof value === "boolean") return value ? "はい" : "いいえ";
   if (typeof value === "string" || typeof value === "number") return String(value);
   if (Array.isArray(value)) {
     if (value.length === 0) return "なし";
     return value
-      .map((v) => (isPermissionItem(v) ? permissionItemText(v) : valueText(v)))
+      .map((v) => (isPermissionItem(v) ? permissionItemText(v, access) : valueText(v, access)))
       .join("・");
   }
   try {
@@ -175,12 +178,13 @@ export function valueText(value: unknown): string {
 
 /**
  * 項目ごとの前後の値（「必ず部長を通す」はオン・オフ。D-182。Claude Code の道具は外したまとまり。D-244。
- * 役職 ceo の道具は Web 検索だけなので、その可否。D-243）。ほかは valueText
+ * 役職 ceo の道具は Web 検索だけなので、その可否。D-243）。ほかは valueText（上限・許可の項目には、
+ * 変更の項目の `access` で読む・書くを添える。D-254 の5）
  */
 export function fieldValueText(
   key: string,
   value: unknown,
-  options: { readonly ceo?: boolean } = {},
+  options: { readonly ceo?: boolean; readonly access?: OperationAccessMap } = {},
 ): string {
   if (key === "require_review" && typeof value === "boolean") return value ? "オン" : "オフ";
   if (key === "claude_tools") {
@@ -190,7 +194,7 @@ export function fieldValueText(
     }
     if (off !== null) return off.length === 0 ? "すべて使える" : `外す：${claudeToolsLabels(off)}`;
   }
-  return valueText(value);
+  return valueText(value, options.access);
 }
 
 /**
@@ -280,16 +284,25 @@ export function operationOptionText(o: OrgOperationView): string {
   return `${o.op}（${ACCESS_LABELS[o.access] ?? o.access}）`;
 }
 
+/** 操作の名前 → 読むか書くか（D-254。`GET /org` の選択肢、または要約の変更の項目の `access`） */
+export type OperationAccessMap = Readonly<Record<string, OrgOperationAccess>>;
+
+/** `GET /org` の選択肢の操作から、操作の名前 → 読むか書くか を作る（D-254） */
+export function accessMapOf(operations: readonly OrgOperationView[]): OperationAccessMap {
+  return Object.fromEntries(operations.map((o) => [o.op, o.access]));
+}
+
 /**
  * 書いた許可の項目：`github.repo.read（repo: acme/*）・承認が要る`。
- * 操作の一覧を渡せば、読む・書くを添える：`github.git.push（書く・repo: acme/*）`（D-254）
+ * 操作の読む・書くを渡せば添える：`github.git.push（書く・repo: acme/*）`（D-254）
  */
 export function permissionItemText(
   item: OrgPermissionItem,
-  operations?: readonly OrgOperationView[],
+  accessMap?: OperationAccessMap,
 ): string {
   const params = Object.entries(item.params ?? {});
-  const access = operations?.find((o) => o.op === item.op)?.access;
+  const access =
+    accessMap !== undefined && Object.hasOwn(accessMap, item.op) ? accessMap[item.op] : undefined;
   const parts = [
     ...(access !== undefined ? [ACCESS_LABELS[access] ?? access] : []),
     params.length === 0 ? "制限なし" : params.map(([k, v]) => `${k}: ${v.join(" / ")}`).join("、"),

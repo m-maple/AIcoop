@@ -177,15 +177,16 @@ describe("5.19・D-227：ブラウザのフォームの送信（web.send）を�
       }
     });
 
-    it("拒否側：web.read だけの社員の、メソッドを上書きするヘッダーのある GET は 403", async () => {
+    it("拒否側（D-259）：web.read だけの社員の、メソッドを上書きするヘッダーのある GET は 403（no_operation）", async () => {
       const onRequest = handlerFor(readOnly(), "research-browser");
       for (const name of ["x-http-method-override", "x-http-method", "x-method-override"]) {
         const denied = await onRequest(
           request({ host: "news.example.com", headers: { [name]: "DELETE" } }),
         );
-        expect(bodyOf(denied), name).toMatchObject({
-          operation: "web.send",
-          reason: "not_allowed",
+        expect(bodyOf(denied), name).toEqual({
+          aicoop: "deny",
+          operation: null,
+          reason: "no_operation",
         });
       }
     });
@@ -212,6 +213,54 @@ describe("5.19・D-227：ブラウザのフォームの送信（web.send）を�
           }),
         ),
       ).toEqual({ action: "forward" });
+      expect(decisions().at(-1)).toMatchObject({ operation: "web.send", decision: "allow" });
+    });
+  });
+
+  describe("D-259：メソッドを上書きするヘッダーの値が実際のメソッドと違うリクエストは、どの操作にも当てずに断る", () => {
+    const overridden = (headers: Record<string, string>, method = "POST") =>
+      request({ method, host: "forms.example.com", path: "/form", headers, bodyBytes: 3 });
+
+    it("拒否側：web.send を許したホストへの POST でも、X-HTTP-Method-Override: DELETE は 403（no_operation）で、監査ログに残る", async () => {
+      const onRequest = handlerFor(loadTestCompany(paths.home, files), "research-browser");
+      const denied = await onRequest(overridden({ "x-http-method-override": "DELETE" }));
+      expect(denied).toMatchObject({ status: 403, headers: { "X-Aicoop-Decision": "deny" } });
+      expect(bodyOf(denied)).toEqual({ aicoop: "deny", operation: null, reason: "no_operation" });
+      expect(decisions().at(-1)).toMatchObject({
+        member: "research-browser",
+        operation: null,
+        host: "forms.example.com",
+        decision: "deny",
+        reason: "no_operation",
+      });
+    });
+
+    it("拒否側：ヘッダーの名前の大文字・小文字、値の前後の空白を変えても断る", async () => {
+      const onRequest = handlerFor(loadTestCompany(paths.home, files), "research-browser");
+      const cases: Record<string, string>[] = [
+        { "X-HTTP-Method-Override": "DELETE" },
+        { "X-Http-Method": "PATCH" },
+        { "X-METHOD-OVERRIDE": "PUT" },
+        { "x-http-method-override": " DELETE " },
+        { "x-http-method-override": "" },
+      ];
+      for (const headers of cases) {
+        expect(bodyOf(await onRequest(overridden(headers))), JSON.stringify(headers)).toEqual({
+          aicoop: "deny",
+          operation: null,
+          reason: "no_operation",
+        });
+      }
+    });
+
+    it("値が実際のメソッドと同じなら、ヘッダーがないときと同じに判定する（web.send で通る）", async () => {
+      const onRequest = handlerFor(loadTestCompany(paths.home, files), "research-browser");
+      for (const value of ["POST", " post "]) {
+        expect(
+          await onRequest(overridden({ "x-http-method-override": value })),
+          JSON.stringify(value),
+        ).toEqual({ action: "forward" });
+      }
       expect(decisions().at(-1)).toMatchObject({ operation: "web.send", decision: "allow" });
     });
   });

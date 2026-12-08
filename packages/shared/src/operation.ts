@@ -13,7 +13,7 @@ export interface RequestTarget {
   readonly path: string;
 }
 
-/** メソッドを上書きするヘッダー（小文字。5.2.4 の8） */
+/** メソッドを上書きするヘッダー（小文字。5.2.4 の8、D-259） */
 export const METHOD_OVERRIDE_HEADERS: readonly string[] = Object.freeze([
   "x-http-method-override",
   "x-http-method",
@@ -24,27 +24,42 @@ export const METHOD_OVERRIDE_HEADERS: readonly string[] = Object.freeze([
 const BODYLESS_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD", "OPTIONS"]);
 
 /**
- * 5.2.4 の8（D-227 の5）：判定（操作の特定）に使うメソッド。`GET`・`HEAD`・`OPTIONS` でも、
- * 本文がある（`Content-Length` が 0 でない・読めない、`Transfer-Encoding` がある、`bodyBytes` が 0 より大きい）か、
- * メソッドを上書きするヘッダーがあれば `POST` とする（URL にしかデータを載せない読み取りとは言えない）
+ * 上書きのヘッダーの値が、実際のメソッドと同じか（D-259 の1・2）。前後の空白（SP・HTAB）を除き、
+ * ASCII の英字だけのときに大文字・小文字を問わずに比べる。空・ほかの文字（`poſt` など）は違うとみなす
+ */
+function sameMethod(value: string, method: string): boolean {
+  const v = value.replace(/^[ \t]+|[ \t]+$/g, "");
+  return /^[A-Za-z]+$/.test(v) && v.toUpperCase() === method.toUpperCase();
+}
+
+/**
+ * 5.2.4 の8（D-227 の5・D-259）：判定（操作の特定）に使うメソッド。
+ *
+ * - メソッドを上書きするヘッダー（名前の大文字・小文字を問わない）があり、その値が実際のメソッドと違えば `null`
+ *   （どの操作にも当てずに断る。上書きを読むサーバーと読まないサーバーがあり、どちらで動くか分からない。D-259）。
+ *   同じ値なら、ヘッダーがないものとして扱う
+ * - `GET`・`HEAD`・`OPTIONS` でも、本文がある（`Content-Length` が 0 でない・読めない、`Transfer-Encoding` がある、
+ *   `bodyBytes` が 0 より大きい）なら `POST` とする（URL にしかデータを載せない読み取りとは言えない）
  */
 export function judgedMethod(request: {
   readonly method: string;
   readonly headers: Readonly<Record<string, string>>;
   readonly bodyBytes?: number | null;
-}): string {
-  if (!BODYLESS_METHODS.has(request.method.toUpperCase())) return request.method;
+}): string | null {
   const headers = new Map<string, string>();
   for (const [name, value] of Object.entries(request.headers)) {
-    headers.set(name.toLowerCase(), value);
+    const lower = name.toLowerCase();
+    // 同じ名前が大文字・小文字を変えて2つあっても、どれか1つでも違えば断る（上書きで消さない）
+    if (METHOD_OVERRIDE_HEADERS.includes(lower) && !sameMethod(value, request.method)) return null;
+    headers.set(lower, value);
   }
+  if (!BODYLESS_METHODS.has(request.method.toUpperCase())) return request.method;
   const length = headers.get("content-length");
   const hasBody =
     (request.bodyBytes ?? 0) > 0 ||
     (length !== undefined && length.trim() !== "0") ||
     headers.has("transfer-encoding");
-  const overridden = METHOD_OVERRIDE_HEADERS.some((name) => headers.has(name));
-  return hasBody || overridden ? "POST" : request.method;
+  return hasBody ? "POST" : request.method;
 }
 
 export interface OperationMatch {

@@ -79,8 +79,12 @@ function movesGroup(item: OrgChangeSummaryItem): boolean {
 }
 
 function ChangeItem({ item }: { readonly item: OrgChangeSummaryItem }) {
-  // D-243：役職 ceo の Claude Code の道具は Web 検索だけなので、その可否で書く
-  const opts = { ceo: item.target_kind === "role" && item.target === "ceo" };
+  // D-243：役職 ceo の Claude Code の道具は Web 検索だけなので、その可否で書く。
+  // D-254 の5：上限・許可の前後には、変更の項目の access で読む・書くを添える（前の版の要約には無い）
+  const opts = {
+    ceo: item.target_kind === "role" && item.target === "ceo",
+    ...(item.access !== undefined && { access: item.access }),
+  };
   return (
     <li className="org-change">
       <p className="org-change-title">

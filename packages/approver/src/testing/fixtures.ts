@@ -409,9 +409,9 @@ export const DIRECTORY: ConversationDirectoryResponse = {
       message: null,
       setup_step: null,
       permissions: [
-        { op: "github.repo.read", mode: "allow" },
-        { op: "github.git.push", mode: "allow" },
-        { op: "github.pr.merge", mode: "hold" },
+        { op: "github.repo.read", mode: "allow", access: "read" },
+        { op: "github.git.push", mode: "allow", access: "write" },
+        { op: "github.pr.merge", mode: "hold", access: "write" },
       ],
       config_files: configFilesOf("dev-implementer", "implementer", "dev"),
     },
@@ -426,7 +426,7 @@ export const DIRECTORY: ConversationDirectoryResponse = {
       runnable: true,
       message: null,
       setup_step: null,
-      permissions: [{ op: "github.repo.read", mode: "allow" }],
+      permissions: [{ op: "github.repo.read", mode: "allow", access: "read" }],
       config_files: configFilesOf("dev-reviewer", "reviewer", "dev"),
     },
     {
@@ -440,7 +440,7 @@ export const DIRECTORY: ConversationDirectoryResponse = {
       runnable: true,
       message: null,
       setup_step: null,
-      permissions: [{ op: "web.read", mode: "allow" }],
+      permissions: [{ op: "web.read", mode: "allow", access: "read" }],
       config_files: configFilesOf("sales-researcher", "researcher", "sales"),
     },
   ],
@@ -577,6 +577,7 @@ export function orgProposal(overrides: Partial<OrgProposalView> = {}): OrgPropos
             { key: "name", before: null, after: "グロース部" },
             { key: "ceiling", before: null, after: [{ op: "web.read" }] },
           ],
+          access: { "web.read": "read" },
         },
         {
           type: "role_create",

@@ -293,6 +293,11 @@ export interface OrgChangeSummaryItem {
   readonly target_kind: "member" | "group" | "role" | "trigger";
   readonly target: string;
   readonly fields: readonly OrgFieldDelta[];
+  /**
+   * 部署の上限（`ceiling`）・役職の許可（`allow`）の前後に出る操作の、読むか書くか（操作の名前 → `read`・`write`。
+   * D-254 の5）。上限・許可の変わらない変更と、この版の前に残した要約には無い
+   */
+  readonly access?: Readonly<Record<string, OrgOperationAccess>>;
   /** 指示書・やり方の md の前後（全文。変えるときだけ） */
   readonly instructions?: {
     /** `prompts/` からの相対パス */

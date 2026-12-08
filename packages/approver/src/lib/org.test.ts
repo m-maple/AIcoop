@@ -4,6 +4,7 @@ import { orgProposal } from "../testing/fixtures.ts";
 import {
   ACCESS_DESCRIPTIONS,
   ACCESS_LABELS,
+  accessMapOf,
   changeTitle,
   claudeToolsFormOff,
   draftOf,
@@ -98,15 +99,34 @@ describe("5.15 の3・D-116：要約の読み方", () => {
     ).toBe("github.git.push（repo: acme/*）・承認が要る");
   });
 
-  test("D-254：操作の一覧を渡せば、許可の項目に読む・書くを言葉で添える（一覧にない操作には添えない）", () => {
+  test("D-254：操作の読む・書くを渡せば、許可の項目に言葉で添える（知らない操作には添えない）", () => {
+    const access = accessMapOf(OPS);
     expect(
       permissionItemText(
         { op: "github.git.push", mode: "hold", params: { repo: ["acme/*"] } },
-        OPS,
+        access,
       ),
     ).toBe("github.git.push（書く・repo: acme/*）・承認が要る");
-    expect(permissionItemText({ op: "web.read" }, OPS)).toBe("web.read（読む・制限なし）");
-    expect(permissionItemText({ op: "x.unknown" }, OPS)).toBe("x.unknown（制限なし）");
+    expect(permissionItemText({ op: "web.read" }, access)).toBe("web.read（読む・制限なし）");
+    expect(permissionItemText({ op: "x.unknown" }, access)).toBe("x.unknown（制限なし）");
+    // Object の持ち物の名前を、読む・書くと取り違えない
+    expect(permissionItemText({ op: "constructor" }, access)).toBe("constructor（制限なし）");
+  });
+
+  test("D-254 の5：要約の変更の表の上限・許可の前後も、変更の項目の access で読む・書くを添える", () => {
+    const access = { "github.pr.merge": "write", "github.repo.read": "read" } as const;
+    const allow = [
+      { op: "github.repo.read" },
+      { op: "github.pr.merge", mode: "hold", params: { repo: ["acme/*"] } },
+    ];
+    expect(fieldValueText("allow", allow, { access })).toBe(
+      "github.repo.read（読む・制限なし）・github.pr.merge（書く・repo: acme/*）・承認が要る",
+    );
+    expect(valueText(allow, access)).toBe(fieldValueText("allow", allow, { access }));
+    // この版の前に残した要約（access なし）は、今までの形のまま
+    expect(fieldValueText("allow", allow)).toBe(
+      "github.repo.read（制限なし）・github.pr.merge（repo: acme/*）・承認が要る",
+    );
   });
 
   test("D-254：操作を選ぶ欄の選択肢と、選んだ操作の説明は、記号ではなく言葉で読む・書くを出す", () => {

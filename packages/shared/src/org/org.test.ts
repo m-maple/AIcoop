@@ -511,6 +511,52 @@ describe("D-254：読む操作か書く操作か（access）の見せ方", () =>
       "⚠ B（dev-b）が新しく github.repo.read を使えるようになります",
     );
   });
+
+  it("D-254 の5：まだ社員のいない役職を作る案でも、変更の項目に、許可に出る操作の access を出す", () => {
+    const { summary } = summaryOf([
+      {
+        type: "role_create",
+        role: "merger",
+        name: "マージ担当",
+        allow: [{ op: "github.repo.read" }, { op: "github.pr.merge", mode: "hold" }],
+        instructions: "# マージ担当\n",
+      },
+    ]);
+    // 社員がいないので、許可の前後には出ない。オーナーが書く操作を見る所は変更の表だけ
+    expect(summary.permissions).toEqual([]);
+    expect(summary.changes[0]?.access).toEqual({
+      "github.repo.read": "read",
+      "github.pr.merge": "write",
+    });
+  });
+
+  it("D-254 の5：上限の前後の両方に出る操作を入れる。上限・許可の変わらない変更には access を書かない", () => {
+    const { summary } = summaryOf([
+      {
+        type: "group_update",
+        group: "dev",
+        ceiling: [{ op: "github.repo.read", params: { repo: ["me/*"] } }, { op: "web.read" }],
+      },
+      { type: "group_update", group: "executives", name: "役員会" },
+      { type: "role_update", role: "implementer", name: "実装" },
+    ]);
+    expect(summary.changes[0]?.access).toEqual({
+      "github.repo.read": "read",
+      "github.git.push": "write",
+      "web.read": "read",
+    });
+    expect(summary.changes[1]).not.toHaveProperty("access");
+    expect(summary.changes[2]).not.toHaveProperty("access");
+  });
+
+  it("D-254 の7：社員の有効な許可も上限・許可も変わらない案の要約は、access を足す前と同じ形（承認を待つ案が stale にならない）", () => {
+    const { summary } = summaryOf([
+      { type: "update", member: "dev-a", name: "A2" },
+      { type: "group_update", group: "dev", require_review: true },
+    ]);
+    expect(summary.permissions).toEqual([]);
+    expect(JSON.stringify(summary)).not.toContain('"access"');
+  });
 });
 
 function summaryOf(changes: OrgChange[], start: Texts = TEXTS) {

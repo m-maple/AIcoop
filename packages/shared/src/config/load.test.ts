@@ -182,6 +182,26 @@ describe("loadConfig（6.1）", () => {
       const result = load({ builtinServicesDir: dir });
       expect(result.ok && result.config.services.map((s) => s.id)).toEqual(["github", "web"]);
     });
+
+    it("拒否側（5.2.3 の8、D-252）：組み込みの定義でも、access のない操作があれば E-013 で、設定は読めない", () => {
+      const dir = join(userHome, "builtin");
+      mkdirSync(dir);
+      const github = readFileSync(join(builtinServicesDir(), "github.yaml"), "utf8");
+      const block = "  pr.merge:\n    access: write\n";
+      expect(github.replaceAll("\r\n", "\n")).toContain(block);
+      writeFileSync(
+        join(dir, "github.yaml"),
+        github.replaceAll("\r\n", "\n").replace(block, "  pr.merge:\n"),
+      );
+      writeFileSync(join(dir, "web.yaml"), readFileSync(join(builtinServicesDir(), "web.yaml")));
+      const result = load({ builtinServicesDir: dir });
+      expect(result.ok).toBe(false);
+      const issues = issuesOf(result);
+      expect(issues.map((i) => [i.code, i.source, i.path])).toEqual([
+        ["E-013", join(dir, "github.yaml"), "operations.pr.merge.access"],
+      ]);
+      expect(issues[0]?.message).toContain("access がありません");
+    });
   });
 
   describe("プロンプトとスキル", () => {
