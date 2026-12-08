@@ -334,6 +334,25 @@ describe("5.4.3 の2：使える道具とルール", () => {
     expect(text).toContain("`gmail.message.read`：Gmail のメールとスレッドを読む");
   });
 
+  it("D-255 の1：操作ごとに、読む操作か書く操作かを書く（書く操作は、タスクに要る分だけ使う）", () => {
+    const text = buildToolsAndRules({ catalog, effective: salesMailer, tools: [] });
+    const blockOf = (op: string) => {
+      const lines = text.split("\n");
+      const start = lines.findIndex((l) => l.startsWith(`- \`${op}\``));
+      const end = lines.findIndex((l, i) => i > start && !l.startsWith("  "));
+      return lines.slice(start, end).join("\n");
+    };
+    expect(blockOf("gmail.message.read")).toContain(
+      "  - 種類：読む（相手のサービスのものを読むだけ）",
+    );
+    expect(blockOf("gmail.message.read")).not.toContain("種類：書く");
+    for (const op of ["gmail.draft.create", "gmail.message.send"]) {
+      expect(blockOf(op)).toContain(
+        "  - 種類：書く（相手のサービスのものを作る・変える・消す・送る。取り消せないことがあるので、タスクに要る分だけ使ってください）",
+      );
+    }
+  });
+
   it("操作の HTTP の形（メソッド・ホスト・パス）も書く", () => {
     const text = buildToolsAndRules({ catalog, effective: salesMailer, tools: [] });
     expect(text).toContain("`POST gmail.googleapis.com/gmail/v1/users/me/messages/send`");
@@ -423,7 +442,9 @@ describe("5.4.3 の2：使える道具とルール", () => {
       id: "x",
       hosts: ["api.x.com"],
       secret: { env: "X_TOKEN", kind: "static_token", header: "authorization" },
-      operations: { "post.create": { match: [{ method: "POST", path: "/2/tweets" }] } },
+      operations: {
+        "post.create": { access: "write", match: [{ method: "POST", path: "/2/tweets" }] },
+      },
     });
     if (!x.ok) throw new Error("定義が読めない");
     const withX = createServiceCatalog([...builtins, x.value]);
@@ -960,6 +981,26 @@ describe("5.17 の3・D-92：会話のターンのタスク本文と、仕事の
         orgChanges: "auto_within_ceiling",
       });
       expect(explicit).toBe(text);
+    },
+  );
+
+  it.each([
+    ["auto_within_ceiling", undefined],
+    ["approve", "approve" as const],
+  ])(
+    "D-255 の2：組織の提案の決まりに、get_org の操作の access で読む・書くが分かり、書く操作は要る役職だけに足すと書く（%s）",
+    (_label, orgChanges) => {
+      const text = buildCeoToolsAndRules({
+        tools: ["assign_task", "get_org", "propose_org_change"],
+        workDir: "/w",
+        chat: true,
+        ...(orgChanges !== undefined && { orgChanges }),
+      });
+      const line = text.split("\n").find((l) => l.includes("`access`")) ?? "";
+      expect(line).toContain("`catalog.operations`");
+      expect(line).toContain("`read`");
+      expect(line).toContain("`write`");
+      expect(line).toContain("書く操作は、その仕事に要る役職だけに足してください");
     },
   );
 

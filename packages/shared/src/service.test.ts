@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  createServiceCatalog,
   isNamedHostGlob,
   overrideServices,
   parseServiceDefinition,
@@ -21,10 +22,12 @@ const gmailLike = {
   secret: { env: "GMAIL_ACCESS_TOKEN", kind: "google_oauth", header: "authorization" },
   operations: {
     "message.read": {
+      access: "read",
       match: [{ method: "GET", path: "/gmail/v1/users/me/messages/**" }],
       tags: ["reads_internal"],
     },
     "message.send": {
+      access: "write",
       match: [{ method: "POST", path: "/gmail/v1/users/me/messages/send" }],
       tags: ["sends_external"],
       summary: "gmail_message",
@@ -38,11 +41,14 @@ describe("parseServiceDefinition", () => {
     const def = service({
       id: "web",
       hosts: ["*"],
-      operations: { read: { match: [{ method: ["GET", "HEAD"], path: "/**" }] } },
+      operations: {
+        read: { access: "read", match: [{ method: ["GET", "HEAD"], path: "/**" }] },
+      },
     });
     expect(def.params).toEqual({});
     expect(def.secret).toBeNull();
     expect(def.operations.read?.tags).toEqual([]);
+    expect(def.operations.read?.access).toBe("read");
   });
 
   it("method は1つでも配列でも書け、読んだあとは配列にそろう", () => {
@@ -58,7 +64,9 @@ describe("parseServiceDefinition", () => {
   describe("形式の誤りは E-013 として返す", () => {
     const op = (over: Record<string, unknown>) => ({
       ...gmailLike,
-      operations: { "message.read": { match: [{ method: "GET", path: "/x" }], ...over } },
+      operations: {
+        "message.read": { access: "read", match: [{ method: "GET", path: "/x" }], ...over },
+      },
     });
 
     it.each([
@@ -91,10 +99,122 @@ describe("parseServiceDefinition", () => {
   });
 });
 
+// 5.2.3 の8：操作ごとに、読むか書くか（access）を必ず書く（D-252・D-253）
+describe("5.2.3 の8：操作の access（D-252・D-253）", () => {
+  const withOp = (operation: Record<string, unknown>) => ({
+    id: "x",
+    hosts: ["api.x.example"],
+    params: { repo: 2 },
+    operations: { "post.create": operation },
+  });
+  const issuesOf = (input: unknown) => {
+    const result = parseServiceDefinition(input, "services/x.yaml");
+    if (result.ok) throw new Error("読めてしまいました");
+    return result.issues;
+  };
+
+  it("access: read・write を読み、判定に使う形（CompiledOperation）にも入る", () => {
+    const def = service({
+      ...gmailLike,
+      operations: {
+        "message.read": gmailLike.operations["message.read"],
+        "message.send": gmailLike.operations["message.send"],
+      },
+    });
+    expect(def.operations["message.read"]?.access).toBe("read");
+    expect(def.operations["message.send"]?.access).toBe("write");
+    const catalog = createServiceCatalog([def]);
+    expect(catalog.getOperation("gmail.message.read")?.access).toBe("read");
+    expect(catalog.getOperation("gmail.message.send")?.access).toBe("write");
+  });
+
+  it("拒否側（D-252 の2）：access のない操作があれば読めず E-013。どの操作に何を書けばよいかを日本語で出す", () => {
+    const [issue, ...rest] = issuesOf(
+      withOp({ match: [{ method: "POST", path: "/2/tweets" }], tags: ["sends_external"] }),
+    );
+    expect(rest).toEqual([]);
+    expect(issue?.code).toBe("E-013");
+    expect(issue?.source).toBe("services/x.yaml");
+    expect(issue?.path).toBe("operations.post.create.access");
+    expect(issue?.message).toContain("services/x.yaml の operations.post.create.access");
+    expect(issue?.message).toContain("access: read");
+    expect(issue?.message).toContain("access: write");
+    expect(issue?.message).toContain("D-252");
+  });
+
+  it("拒否側（D-252 の2）：read・write のほかの値（readonly・大文字・真偽値）は E-013", () => {
+    for (const access of ["readonly", "READ", "Write", true, null, ""]) {
+      const [issue] = issuesOf(withOp({ access, match: [{ method: "GET", path: "/x" }] }));
+      expect(issue?.code, String(access)).toBe("E-013");
+      expect(issue?.path, String(access)).toBe("operations.post.create.access");
+    }
+  });
+
+  it("拒否側（D-253 の1）：github_permissions に write があるのに access: read は E-013", () => {
+    const [issue] = issuesOf(
+      withOp({
+        access: "read",
+        match: [{ method: "GET", path: "/repos/{repo}/x" }],
+        github_permissions: { metadata: "read", contents: "write" },
+      }),
+    );
+    expect(issue?.code).toBe("E-013");
+    expect(issue?.path).toBe("operations.post.create.access");
+    expect(issue?.message).toContain("contents");
+    expect(issue?.message).toContain("access: write");
+    expect(issue?.message).toContain("D-253");
+  });
+
+  it("拒否側（D-253 の2）：access: read の match に PUT・PATCH・DELETE があれば E-013（配列の中にあっても）", () => {
+    for (const method of ["PUT", "PATCH", "DELETE", ["GET", "DELETE"]]) {
+      const [issue] = issuesOf(
+        withOp({
+          access: "read",
+          match: [
+            { method: "GET", path: "/a" },
+            { method, path: "/b" },
+          ],
+        }),
+      );
+      expect(issue?.code, String(method)).toBe("E-013");
+      expect(issue?.path, String(method)).toBe("operations.post.create.match.1.method");
+      expect(issue?.message, String(method)).toContain("access: write");
+      expect(issue?.message, String(method)).toContain("D-253");
+    }
+  });
+
+  it("D-253 の3：sends_external と access: read（web.read）、read の POST（git fetch）、write の GET だけ、host_limited の read は読める", () => {
+    const ok = [
+      withOp({
+        access: "read",
+        match: [{ method: ["GET", "HEAD", "OPTIONS"], path: "/**" }],
+        tags: ["reads_external", "sends_external"],
+      }),
+      withOp({
+        access: "read",
+        match: [{ method: "POST", path: "/{repo}.git/git-upload-pack" }],
+        github_permissions: { contents: "read" },
+      }),
+      withOp({ access: "write", match: [{ method: "GET", path: "/api/delete" }] }),
+      withOp({ access: "read", match: [{ method: "GET", path: "/**" }], host_limited: true }),
+      withOp({
+        access: "write",
+        match: [{ method: "PUT", path: "/repos/{repo}/merge" }],
+        github_permissions: { contents: "write" },
+        summary: "github_pr_merge",
+      }),
+    ];
+    for (const input of ok) {
+      const result = parseServiceDefinition(input);
+      expect(result.ok, JSON.stringify(input)).toBe(true);
+    }
+  });
+});
+
 describe("parseServiceYaml", () => {
   it("YAML の文字列から読む", () => {
     const result = parseServiceYaml(
-      "id: web\nhosts: ['*']\nsecret: null\noperations:\n  read:\n    match: [{ method: GET, path: '/**' }]\n",
+      "id: web\nhosts: ['*']\nsecret: null\noperations:\n  read:\n    access: read\n    match: [{ method: GET, path: '/**' }]\n",
       "web.yaml",
     );
     expect(result.ok).toBe(true);
@@ -116,13 +236,15 @@ describe("overrideServices", () => {
   const builtinWeb = service({
     id: "web",
     hosts: ["*"],
-    operations: { read: { match: [{ method: "GET", path: "/**" }] } },
+    operations: { read: { access: "read", match: [{ method: "GET", path: "/**" }] } },
   });
 
   it("同じ id があれば、オーナーの定義が組み込みを丸ごと上書きする", () => {
     const ownerGmail = service({
       ...gmailLike,
-      operations: { "draft.create": { match: [{ method: "POST", path: "/drafts" }] } },
+      operations: {
+        "draft.create": { access: "write", match: [{ method: "POST", path: "/drafts" }] },
+      },
     });
     const merged = overrideServices([builtinGmail, builtinWeb], [ownerGmail]);
     expect(merged.map((s) => s.id)).toEqual(["gmail", "web"]);
@@ -134,7 +256,9 @@ describe("overrideServices", () => {
     const x = service({
       id: "x",
       hosts: ["api.x.com"],
-      operations: { "post.create": { match: [{ method: "POST", path: "/2/tweets" }] } },
+      operations: {
+        "post.create": { access: "write", match: [{ method: "POST", path: "/2/tweets" }] },
+      },
     });
     expect(overrideServices([builtinGmail], [x]).map((s) => s.id)).toEqual(["gmail", "x"]);
   });
@@ -151,7 +275,7 @@ describe("validateServiceCatalog", () => {
     const web = service({
       id: "web",
       hosts: ["*"],
-      operations: { read: { match: [{ method: "GET", path: "/**" }] } },
+      operations: { read: { access: "read", match: [{ method: "GET", path: "/**" }] } },
     });
     expect(validateServiceCatalog([web])).toEqual([]);
   });

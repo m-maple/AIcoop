@@ -157,6 +157,26 @@ describe("5.2.6 の2・3：再送", () => {
       expect(t.services.calls).toEqual([]);
     });
 
+    it("拒否側（D-259 の3）：保存したリクエストに、実際のメソッドと違うメソッドを上書きするヘッダーがあれば、送らずに replay_failed", async () => {
+      const cases: Record<string, string>[] = [
+        { "content-type": "application/json", "x-http-method-override": "DELETE" },
+        { "content-type": "application/json", "X-Method-Override": " PATCH " },
+      ];
+      for (const headers of cases) {
+        const after = await replayHold(t.deps, approved({ request: { headers } }).id);
+        expect(after, JSON.stringify(headers)).toMatchObject({
+          status: "replay_failed",
+          responseStatus: null,
+        });
+      }
+      expect(t.services.calls).toEqual([]);
+      // 値が実際のメソッド（POST）と同じなら、ヘッダーがないときと同じに送る
+      const same = approved({
+        request: { headers: { "content-type": "application/json", "x-http-method": "post" } },
+      });
+      expect((await replayHold(t.deps, same.id))?.status).toBe("replayed");
+    });
+
     it("保存した URL が保留の操作と食い違う・資格を使うサービスへ http・既定でないポートなら送らない", async () => {
       for (const url of [
         "https://gmail.googleapis.com/gmail/v1/users/me/drafts",

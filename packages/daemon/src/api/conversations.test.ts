@@ -172,6 +172,22 @@ describe("5.8 の10・D-103：会話の相手の一覧（GET /conversations/dire
     expect(res.json.ceo_member_id).toBe("ceo");
   });
 
+  it("D-254 の6：有効な許可の要約の操作ごとに、読むか書くか（access）をサービス定義から入れる", async () => {
+    const res = await t.api({ path: "/conversations/directory" });
+    expect(res.status, res.text).toBe(200);
+    const members = res.json.members as {
+      member_id: string;
+      permissions: { op: string; access?: string }[];
+    }[];
+    const all = members.flatMap((m) => m.permissions);
+    expect(all.length).toBeGreaterThan(0);
+    for (const p of all) expect(["read", "write"], p.op).toContain(p.access);
+    const access = Object.fromEntries(all.map((p) => [p.op, p.access]));
+    if ("github.repo.read" in access) expect(access["github.repo.read"]).toBe("read");
+    if ("github.git.push" in access) expect(access["github.git.push"]).toBe("write");
+    expect(Object.values(access)).toContain("write");
+  });
+
   it("5.8 の11の11・D-231：社員ごとに、効いている設定のファイル（個人・役職・部署・会社の md と yaml）を返す", async () => {
     const res = await t.api({ path: "/conversations/directory" });
     expect(res.status, res.text).toBe(200);

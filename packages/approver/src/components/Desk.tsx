@@ -17,6 +17,7 @@ import {
 } from "../lib/chat-data.tsx";
 import { useApp } from "../lib/context.tsx";
 import { statusLabel, TASK_STATUS_LABELS } from "../lib/labels.ts";
+import { ACCESS_LABELS } from "../lib/org.ts";
 import { usePending } from "../lib/pending.tsx";
 import { useResource } from "../lib/resource.ts";
 import { hrefOf, type Route, type TalkTarget } from "../lib/router.ts";
@@ -500,6 +501,10 @@ export function DetailsPane({ route }: { route: Route }) {
                 {m.permissions.map((p) => (
                   <li key={p.op}>
                     <code>{p.op}</code>
+                    {/* D-254 の6：読む操作か書く操作か（前の版の制御サーバーの要約には無い） */}
+                    {p.access !== undefined && (
+                      <span className="tag">{ACCESS_LABELS[p.access] ?? p.access}</span>
+                    )}
                     {p.mode === "hold" && <span className="tag tag-attention">承認が要る</span>}
                   </li>
                 ))}

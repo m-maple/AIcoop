@@ -1148,11 +1148,15 @@ export function createConversationService(
         if (member === undefined) continue;
         const ceo = member.role.id === "ceo";
         if (ceo && ceoId === null) ceoId = id;
-        // 有効な許可の要約：操作と重さだけ（一時権限・params の値は入れない。D-103）
+        // 有効な許可の要約：操作と重さと、読むか書くか（一時権限・params の値は入れない。D-103・D-254 の6）
         const seen = new Map<string, "allow" | "hold">();
         for (const p of effectivePermissionsFor(config, id, { now })) {
           if (seen.get(p.op) !== "allow") seen.set(p.op, p.mode);
         }
+        const permissionOf = ([op, mode]: [string, "allow" | "hold"]) => {
+          const access = config.catalog.getOperation(op)?.access;
+          return { op, mode, ...(access !== undefined && { access }) };
+        };
         members.push({
           member_id: id,
           name: member.member.name,
@@ -1162,7 +1166,7 @@ export function createConversationService(
           manages: member.member.manages ?? null,
           ceo,
           ...runState(id),
-          permissions: [...seen].map(([op, mode]) => ({ op, mode })),
+          permissions: [...seen].map(permissionOf),
           // D-231：会話の画面から開く、この社員に効いている設定のファイル
           config_files: memberConfigFilesFor(config, id) ?? [],
         });

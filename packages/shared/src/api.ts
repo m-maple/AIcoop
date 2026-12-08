@@ -15,7 +15,7 @@ import type { ConfigIssue } from "./config-issue.ts";
 
 export type { ConfigIssue } from "./config-issue.ts";
 
-import type { OrgChangeSummary, OrgProposalView } from "./api-org.ts";
+import type { OrgChangeSummary, OrgOperationAccess, OrgProposalView } from "./api-org.ts";
 
 export * from "./api-extensions.ts";
 export * from "./api-org.ts";
@@ -590,6 +590,8 @@ export interface DirectoryPermissionView {
   readonly op: string;
   /** `hold` は重い操作（オーナーの承認が要る。5.7.1） */
   readonly mode: "allow" | "hold";
+  /** 読む操作か書く操作か（D-254 の6）。サービス定義にない操作（ふつうは無い）には書かない */
+  readonly access?: OrgOperationAccess;
 }
 
 /**
