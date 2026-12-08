@@ -351,4 +351,20 @@ ALTER TABLE conversations ADD COLUMN source_forked_at TEXT;
 ALTER TABLE conversations ADD COLUMN source_group_id TEXT;
 ALTER TABLE conversations ADD COLUMN source_role_id TEXT;
 `,
+  // 版15（P5）：セッションの頭（`claude` か `endpoint:<ID>`。5.4.5 の8、7.2・D-263）。前からある行は Claude
+  `
+ALTER TABLE sessions ADD COLUMN brain TEXT NOT NULL DEFAULT 'claude';
+`,
+  // 版16（P5）：頭が接続先の社員が仕事をした部署と、その社員の ID の記録（5.11 の7、7.2・D-264 の5）。
+  // kind は group か member。オーナーの承認でも消さない
+  `
+CREATE TABLE local_brain_marks (
+  kind TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  endpoint_id TEXT NOT NULL,
+  first_at TEXT NOT NULL,
+  last_at TEXT NOT NULL,
+  PRIMARY KEY (kind, target_id)
+);
+`,
 ];

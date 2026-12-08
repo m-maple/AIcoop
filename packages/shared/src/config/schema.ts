@@ -11,6 +11,7 @@ import { CEO_ORG_CHANGES_MODES } from "../api-org.ts";
 import type { BoxKind } from "../box.ts";
 import type { ClaudeToolGroup } from "../claude-tools.ts";
 import type { ParseResult } from "../config-issue.ts";
+import { localDestinationOf } from "../local-destination.ts";
 import { permissionItemSchema } from "../permission.ts";
 import { configErrorMap, zodIssuesToConfigIssues } from "./messages.ts";
 import { isWindowsAbsolutePath } from "./windows-path.ts";
@@ -120,6 +121,52 @@ const urlSchema = (opts: { readonly https: boolean; readonly http: "any" | "loop
 
 const emptyOr = (schema: z.ZodType<string>) => z.union([z.literal(""), schema]);
 
+// ---- 6.2 model_endpoints（5.4.9、D-260） ----
+
+/** モデルの接続先の ID（`aicoop.yaml` の `model_endpoints` のキー。役職の `endpoint` で指す） */
+export const modelEndpointIdSchema = idSchema("接続先のID");
+
+/** 接続先と話す形（D-260 の1）。いまは Anthropic の Messages API の形だけ */
+export const MODEL_ENDPOINT_FORMATS = ["anthropic_messages"] as const;
+export type ModelEndpointFormat = (typeof MODEL_ENDPOINT_FORMATS)[number];
+
+/**
+ * 接続先のベース URL（D-260 の1）：`http`・`https`。利用者名・パスワード（鍵は資格保管庫に置く）・
+ * 問い合わせ（`?`）・断片（`#`）は書けない。パスは書いてよい（`<url>/v1/messages` に話す）。
+ * 宛先がループバック・LAN のアドレスかは、送るたびに名前を引いて確かめる（D-262 の3）
+ */
+export function isModelEndpointUrl(value: string): boolean {
+  const url = parseUrl(value);
+  if (url === undefined) return false;
+  if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+  // D-267 の5：ホストは IP アドレスか、英小文字・数字・ハイフンのラベルだけ（`*`・`_` は書けない）
+  if (localDestinationOf(value) === null) return false;
+  if (url.username !== "" || url.password !== "") return false;
+  if (url.search !== "" || url.hash !== "" || value.includes("?") || value.includes("#")) {
+    return false;
+  }
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: 制御文字・空白を弾くため
+  return !/[\s\u0000-\u001f\u007f]/.test(value);
+}
+
+const modelEndpointUrlSchema = z
+  .string()
+  .refine(
+    isModelEndpointUrl,
+    "http:// か https:// で始まる URL を書いてください（利用者名・パスワード・? ・# は書けません。ホストは IP アドレスか、英小文字・数字・ハイフンの名前です（* や _ は書けません）。鍵は secret に資格の ID で書きます）",
+  );
+
+export const modelEndpointSchema = z.strictObject({
+  name: displayNameSchema.pipe(z.string().max(60)).optional(),
+  url: modelEndpointUrlSchema,
+  format: z.enum(MODEL_ENDPOINT_FORMATS).default("anthropic_messages"),
+  /** 鍵（資格保管庫の `static_token` の資格の ID）。なければ鍵を付けない */
+  secret: secretIdSchema.optional(),
+  /** モデルの文脈の長さ（`CLAUDE_CODE_MAX_CONTEXT_TOKENS`） */
+  context_tokens: z.number().int().min(1000).max(10_000_000).optional(),
+});
+export type ModelEndpointConfig = z.output<typeof modelEndpointSchema>;
+
 /**
  * IANA形式のタイムゾーン（`Area/Location` か `UTC`）。
  * `JST`・`Japan`・`+09:00`・小文字のような、実行環境が受け付けても IANA の正式な名前でないものは許さない。
@@ -201,6 +248,11 @@ export const aicoopFileSchema = z.strictObject({
     .prefault({}),
   runtimes: z
     .strictObject({ local_llm: emptyOr(urlSchema({ https: true, http: "any" })).default("") })
+    .prefault({}),
+  /** 5.4.9・D-260：社員の頭にするモデルの接続先（オーナーだけが書く） */
+  model_endpoints: z
+    .record(modelEndpointIdSchema, modelEndpointSchema)
+    .transform(withoutPrototype)
     .prefault({}),
   /** 5.8 の8の2：制御サーバーが OS の通知を出すか（D-32） */
   notifications: z.strictObject({ desktop: z.boolean().default(true) }).prefault({}),
@@ -305,6 +357,8 @@ export const roleSchema = z.strictObject({
   can_request_humans: z.boolean().default(false),
   /** Claude Code の組み込みの道具の付け外し（D-241）。書かなければ全部使える */
   claude_tools: claudeToolsSchema.default({}),
+  /** 社員の頭にする接続先（`aicoop.yaml` の `model_endpoints` の ID。5.4.9、D-260）。なければ Claude */
+  endpoint: modelEndpointIdSchema.optional(),
 });
 export type RoleConfig = z.output<typeof roleSchema>;
 

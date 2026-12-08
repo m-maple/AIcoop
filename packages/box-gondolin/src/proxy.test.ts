@@ -406,6 +406,59 @@ describe("5.1.4：名前解決のあとのアドレスで、内部へは届か�
   });
 });
 
+describe("D-267：オーナーが登録した内向きの宛先（host:port）にだけ届く", () => {
+  const hooks = createProxyHooks({
+    network: {
+      onRequest: forward,
+      localDestinations: [
+        { host: "comfy.lan", port: 8188 },
+        { host: "127.0.0.1", port: 11434 },
+      ],
+    },
+    secrets: [],
+  });
+  const allowed = (hostname: string, ip: string, port: number) =>
+    hooks.httpHooks.isIpAllowed?.({
+      hostname,
+      ip,
+      family: ip.includes(":") ? 6 : 4,
+      port,
+      protocol: "http",
+    });
+
+  it("登録した host:port ちょうどなら、ローカルの網のアドレスへ届く", async () => {
+    expect(await allowed("comfy.lan", "192.168.1.5", 8188)).toBe(true);
+    expect(await allowed("127.0.0.1", "127.0.0.1", 11434)).toBe(true);
+  });
+
+  it.each<[string, string, string, number]>([
+    ["ポートが違う", "comfy.lan", "192.168.1.5", 8189],
+    ["登録していない名前", "other.lan", "192.168.1.5", 8188],
+    [
+      "登録した名前でも、リンクローカル（クラウドのメタデータ）",
+      "comfy.lan",
+      "169.254.169.254",
+      8188,
+    ],
+    ["登録した IP でも、ポートが違う（制御サーバーなど）", "127.0.0.1", "127.0.0.1", 7600],
+  ])("%s には届かない", async (_label, hostname, ip, port) => {
+    expect(await allowed(hostname, ip, port)).toBe(false);
+  });
+
+  it("登録がない箱は、いままでどおりどの内向きのアドレスにも届かない", async () => {
+    const { hooks: plain } = setup();
+    expect(
+      await plain.httpHooks.isIpAllowed?.({
+        hostname: "comfy.lan",
+        ip: "192.168.1.5",
+        family: 4,
+        port: 8188,
+        protocol: "http",
+      }),
+    ).toBe(false);
+  });
+});
+
 describe("資格の指定の誤りは作る前に止める", () => {
   const make = (secrets: readonly BoxSecret[]) => () =>
     createProxyHooks({ network: { onRequest: forward }, secrets });

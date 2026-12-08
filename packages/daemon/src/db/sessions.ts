@@ -1,6 +1,7 @@
 /**
  * セッション（7.2 の sessions、5.4.5）：（社員, スレッド）ごとに1つの Claude Code のセッション。
  */
+import { type BrainKey, isBrainKey } from "@aicoop/shared";
 import { and, asc, desc, eq } from "drizzle-orm";
 import { type StateDb, writeTransaction } from "./open.ts";
 import { sessions } from "./schema.ts";
@@ -20,27 +21,42 @@ export function getSession(db: StateDb, memberId: string, thread: string): Sessi
  * セッションを書く。
  * - 同じセッションIDなら、最後に使った時刻だけを進める
  * - 違うセッションID（新しいセッションに替えた。5.4.5 の5）なら、作った時刻も新しくする
+ * - 頭（`brain`。D-263 の3）は、渡したものに書き換える（なければ `claude`）
  */
 export function saveSession(
   db: StateDb,
-  input: { readonly memberId: string; readonly thread: string; readonly sessionId: string },
+  input: {
+    readonly memberId: string;
+    readonly thread: string;
+    readonly sessionId: string;
+    readonly brain?: BrainKey;
+  },
 ): Session {
   assertMemberId(input.memberId);
   assertThread(input.thread);
   assertSessionId(input.sessionId);
+  const brain = input.brain ?? "claude";
+  if (!isBrainKey(brain)) throw new TypeError("セッションの頭の形が不正です");
   return writeTransaction(db, () => {
     const now = db.now().toISOString();
     const existing = getSession(db, input.memberId, input.thread);
     if (existing === undefined) {
       db.orm
         .insert(sessions)
-        .values({ ...input, createdAt: now, lastUsedAt: now })
+        .values({
+          memberId: input.memberId,
+          thread: input.thread,
+          sessionId: input.sessionId,
+          brain,
+          createdAt: now,
+          lastUsedAt: now,
+        })
         .run();
     } else {
       const patch =
         existing.sessionId === input.sessionId
-          ? { lastUsedAt: now }
-          : { sessionId: input.sessionId, createdAt: now, lastUsedAt: now };
+          ? { lastUsedAt: now, brain }
+          : { sessionId: input.sessionId, brain, createdAt: now, lastUsedAt: now };
       db.orm
         .update(sessions)
         .set(patch)

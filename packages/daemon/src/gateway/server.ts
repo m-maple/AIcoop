@@ -15,6 +15,11 @@
  * - 呼び出しは監査ログ `gateway.call`（社員、道具名、引数の正規化JSONの SHA-256、成否）に書く（5.10）
  * - 組み込み道具のエラーは、`isError: true` と `{"error": "<コード>", "message": "..."}`（9.3）
  *
+ * - 接続先の役職の実行（D-262）では、`/model/v1/messages`・`/model/v1/messages/count_tokens` を接続先のモデルへ
+ *   中継する（model-relay.ts）。トークン・Host・Origin の確かめは `/mcp` と同じで、パスより先に行う。
+ *   接続先のない実行では `/model/` はいつも 404。同時に中継するのは `MODEL_RELAY_CONCURRENCY` 本までで、
+ *   超えたら 429（`rate_limit_error`。Claude Code は待って送り直す。D-262 の6）
+ *
  * セッションを持たない形（stateless）で動かす：POST ごとに MCP サーバーを作って答える。
  * Claude Code がつなぎ直しても、前の接続の状態に左右されない。
  */
@@ -22,7 +27,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { GATEWAY_HOST } from "@aicoop/box-gondolin";
-import { canonicalJson } from "@aicoop/shared";
+import { canonicalJson, reserveLoopbackPort } from "@aicoop/shared";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import {
@@ -33,6 +38,14 @@ import {
 import type { Logger } from "pino";
 import { appendAudit } from "../db/audit.ts";
 import type { StateDb } from "../db/open.ts";
+import {
+  assertModelRelayTarget,
+  MODEL_RELAY_CONCURRENCY,
+  type ModelRelayOptions,
+  modelRelayPath,
+  relayModelRequest,
+  respondModelError,
+} from "./model-relay.ts";
 import {
   REPORT_RESULT_INPUT_SCHEMA,
   type ReportResult,
@@ -87,6 +100,11 @@ export interface GatewayOptions {
   /** report_result のほかに見せる道具（その役職の社員に見せるものだけ）。一覧にないものは呼べない */
   readonly tools?: readonly GatewayTool[];
   readonly logger?: Logger;
+  /**
+   * 接続先の役職の実行だけ（D-262）：`/model/...` を中継する接続先。なければ `/model/` は 404。
+   * 鍵はここにだけ渡し、ログには書かない
+   */
+  readonly model?: Omit<ModelRelayOptions, "logger">;
 }
 
 export interface Gateway {
@@ -111,11 +129,14 @@ const MAX_TOOL_NAME = 128;
 export async function openGateway(input: GatewayOptions): Promise<Gateway> {
   // 道具の並びは、addTools で足せるように、この中の写しを使う
   const tools: GatewayTool[] = [...(input.tools ?? [])];
+  if (input.model !== undefined) assertModelRelayTarget(input.model);
   const options: GatewayOptions = { ...input, tools };
   let port = 0;
   const token = randomBytes(32).toString("base64url");
   const expected = digest(`Bearer ${token}`);
   const allowedHosts = () => [GATEWAY_HOST, `${GATEWAY_HOST}:80`, `127.0.0.1:${port}`];
+  /** いま中継している数（D-262 の6） */
+  let relaying = 0;
 
   const http = createServer((req, res) => {
     void handle(req, res).catch((error: unknown) => {
@@ -137,7 +158,41 @@ export async function openGateway(input: GatewayOptions): Promise<Gateway> {
       respondJson(res, 401, { error: "unauthorized" });
       return;
     }
-    const path = (req.url ?? "").split("?", 1)[0];
+    const path = (req.url ?? "").split("?", 1)[0] ?? "";
+    if (path === "/model" || path.startsWith("/model/")) {
+      const suffix = options.model === undefined ? null : modelRelayPath(path);
+      if (suffix === null || options.model === undefined) {
+        req.resume();
+        respondJson(res, 404, { error: "not_found" });
+        return;
+      }
+      if (req.method !== "POST") {
+        req.resume();
+        res.writeHead(405, { allow: "POST" }).end();
+        return;
+      }
+      if (relaying >= MODEL_RELAY_CONCURRENCY) {
+        req.resume();
+        options.logger?.warn({ relaying }, "接続先のモデルへの同時の中継が上限なので断りました");
+        respondModelError(
+          res,
+          429,
+          "rate_limit_error",
+          `接続先のモデルへ同時に送れるのは ${MODEL_RELAY_CONCURRENCY} 本までです。少し待って送り直してください`,
+          { "retry-after": "2" },
+        );
+        return;
+      }
+      relaying += 1;
+      res.once("close", () => {
+        relaying -= 1;
+      });
+      await relayModelRequest(req, res, suffix, {
+        ...options.model,
+        ...(options.logger !== undefined && { logger: options.logger }),
+      });
+      return;
+    }
     if (path !== "/mcp") {
       respondJson(res, 404, { error: "not_found" });
       return;
@@ -169,6 +224,8 @@ export async function openGateway(input: GatewayOptions): Promise<Gateway> {
     });
   });
   port = (http.address() as AddressInfo).port;
+  // D-267 の4：閉じるまで、このポートへは登録した宛先でも届かない
+  const releasePort = reserveLoopbackPort(port);
 
   let closing: Promise<void> | null = null;
   return {
@@ -184,7 +241,10 @@ export async function openGateway(input: GatewayOptions): Promise<Gateway> {
     },
     close() {
       closing ??= new Promise<void>((resolve) => {
-        http.close(() => resolve());
+        http.close(() => {
+          releasePort();
+          resolve();
+        });
         http.closeAllConnections();
       });
       return closing;

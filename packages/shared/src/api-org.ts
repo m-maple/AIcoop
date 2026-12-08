@@ -112,6 +112,11 @@ export interface OrgRoleFields {
    * 役職の `claude_tools` の全体を、この値にする（外すまとまりを `false` で書く。全部オンなら `{}`）
    */
   readonly claude_tools?: ClaudeToolsConfig;
+  /**
+   * 社員の頭にする接続先（`aicoop.yaml` の `model_endpoints` の ID。5.4.9、D-260）。null は外す
+   * （頭を Claude にする）。書かなければ変えない
+   */
+  readonly endpoint?: string | null;
   readonly instructions?: string;
 }
 
@@ -430,6 +435,8 @@ export interface OrgRoleView {
   readonly plugins: readonly string[];
   /** Claude Code の組み込みの道具の付け外し（D-241。書いていなければ `{}` で、全部使える） */
   readonly claude_tools: ClaudeToolsConfig;
+  /** 社員の頭にする接続先の ID（5.4.9、D-260）。頭が Claude なら null。前の版の制御サーバーは返さない */
+  readonly endpoint?: string | null;
   /** ceo・manager（消せない） */
   readonly protected: boolean;
   /** この役職の社員 */
@@ -539,4 +546,16 @@ export interface OrgResponse {
   readonly pending_proposals: number;
   /** CEO の組織の提案の効かせ方（aicoop.yaml の `ceo.org_changes`。D-239）。前の版の制御サーバーは返さない */
   readonly ceo_org_changes?: CeoOrgChangesMode;
+  /**
+   * 役職の頭に選べるモデルの接続先（5.4.9、D-260）。ID と表示名だけ（URL・鍵は出さない）。
+   * 前の版の制御サーバーは返さない
+   */
+  readonly model_endpoints?: readonly OrgModelEndpointChoice[];
+}
+
+/** 役職の頭に選べる接続先（D-260・D-264 の2） */
+export interface OrgModelEndpointChoice {
+  readonly id: string;
+  /** 表示名（`name` がなければ ID） */
+  readonly name: string;
 }

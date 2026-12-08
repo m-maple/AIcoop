@@ -1,9 +1,16 @@
 export {
   APPROVE_MODE_REASON,
+  brainExposureReason,
   type CeoOrgApproval,
   type CeoOrgApprovalInput,
   ceoOrgApproval,
 } from "./approval.ts";
+export {
+  type BrainExposure,
+  brainExposures,
+  type LocalBrainUsage,
+  NO_LOCAL_BRAIN_USAGE,
+} from "./brain-exposure.ts";
 export { checkOrgReason, type ParseOrgChangesResult, parseOrgChanges } from "./parse.ts";
 export {
   memberPromptPath,

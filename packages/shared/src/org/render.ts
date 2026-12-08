@@ -58,6 +58,7 @@ const ROLE_KEYS = [
   "skills",
   "plugins",
   "claude_tools",
+  "endpoint",
 ] as const satisfies readonly (keyof OrgRoleFields)[];
 
 /** 役職のやり方の md（`prompts/` からの相対パス） */
@@ -94,7 +95,8 @@ function rolePatch(c: OrgRoleFields & { readonly role: string }): YamlPatch {
       patch[key] = Object.keys(normalized).length === 0 ? DELETE_KEY : (normalized as YamlValue);
       continue;
     }
-    patch[key] = v as YamlValue;
+    // D-260：endpoint の null は行を消す（頭を Claude に戻す）
+    patch[key] = v === null ? DELETE_KEY : (v as YamlValue);
   }
   return patch;
 }

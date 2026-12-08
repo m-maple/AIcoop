@@ -188,5 +188,22 @@ describe("5.5.4：順番待ちから、いま始めるタスクを選ぶ", () =>
       const t = task("dev");
       expect(pick([t], [], { usage: { status, resetsAt: null } })).toEqual([t.id]);
     });
+
+    it("D-263 の2：止まっているあいだも、頭が接続先のモデルの社員のタスク（usesClaude: false）は始める", () => {
+      const usage = rejected(null);
+      const claude = task("dev");
+      const local = task("dev", { usesClaude: false });
+      const other = task("local", { usesClaude: false });
+      // 先に並んだ Claude のタスクは待ち、同じ部署の接続先のタスクの邪魔をしない
+      expect(pick([claude, local, other], [], { usage })).toEqual([local.id, other.id]);
+      // 部署の箱が動いていれば、接続先のタスクも待つ（5.1.3）・上限も同じ（5.1.5）
+      expect(pick([local], [running("dev")], { usage })).toEqual([]);
+      expect(pick([local, other], [], { usage, max: 1 })).toEqual([local.id]);
+    });
+
+    it("D-263 の2 の拒否側：usesClaude を書いていない・true のタスクは、止まっているあいだは始めない", () => {
+      const usage = rejected("2026-11-28T10:00:00.000Z");
+      expect(pick([task("dev"), task("dev2", { usesClaude: true })], [], { usage })).toEqual([]);
+    });
   });
 });

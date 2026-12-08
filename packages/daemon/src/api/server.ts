@@ -22,6 +22,7 @@ import {
   isTaskStatus,
   isTerminalTaskStatus,
   type ResolvedMember,
+  reserveLoopbackPort,
   resolveMember,
   TASK_STATUSES,
   type TaskStatus,
@@ -44,6 +45,7 @@ import { getUsageState, type UsageState } from "../db/usage.ts";
 import type { ExtensionsService } from "../extensions/service.ts";
 import type { HostToolInfo, HostToolManager } from "../host-tools/manager.ts";
 import { MemoryHistory } from "../memory/history.ts";
+import type { ModelEndpointsService } from "../model/service.ts";
 import type { OrgService } from "../org/service.ts";
 import type { AicoopPaths } from "../paths.ts";
 import { RelayError, type RelayService } from "../relay/service.ts";
@@ -93,6 +95,7 @@ import { registerConversationRoutes } from "./routes/conversations.ts";
 import { extensionsRoutes } from "./routes/extensions.ts";
 import { registerHoldRoutes } from "./routes/holds.ts";
 import { registerMemoryRoutes } from "./routes/memory.ts";
+import { modelEndpointsRoutes } from "./routes/model-endpoints.ts";
 import { orgRoutes } from "./routes/org.ts";
 import { settingsRoutes } from "./routes/settings.ts";
 import { setupRoutes } from "./routes/setup.ts";
@@ -184,6 +187,8 @@ export interface ApiControl {
   readonly backgrounds?: BackgroundService;
   /** 手元の MCP サーバーとプラグイン（5.3.10、D-220）。なければ拡張の道は 404 */
   readonly extensions?: ExtensionsService;
+  /** モデルの接続先（5.4.9、D-260・D-266）。なければ接続先の道は 404 */
+  readonly modelEndpoints?: ModelEndpointsService;
   /** 会話の SSE のコメントの行の間隔（ミリ秒。テストで短くする） */
   readonly conversationPingMs?: number;
 }
@@ -1039,6 +1044,11 @@ function registerApiRoutes(api: Hono, control: ApiControl): void {
     api.route("/", extensionsRoutes({ extensions: control.extensions, logger }));
   }
 
+  // モデルの接続先（5.4.9、D-260・D-266）。PC のブラウザのセッションだけ（requireLocalSession）
+  if (control.modelEndpoints !== undefined) {
+    api.route("/", modelEndpointsRoutes({ modelEndpoints: control.modelEndpoints, logger }));
+  }
+
   // 部署の背景（5.18、D-197）。見た目だけなので、CLI の Bearer・PC のブラウザ・中継（スマホ）から受ける
   if (control.backgrounds !== undefined) {
     registerBackgroundRoutes(api, { backgrounds: control.backgrounds, readJson });
@@ -1058,7 +1068,10 @@ export function createApiServer(app: Pick<Hono, "fetch">): Server {
   return createAdaptorServer({ fetch: app.fetch }) as Server;
 }
 
-/** 4.3 の2：`127.0.0.1` だけで待ち受ける。待ち受けたポートを返す（`port` が 0 なら空いているポート） */
+/**
+ * 4.3 の2：`127.0.0.1` だけで待ち受ける。待ち受けたポートを返す（`port` が 0 なら空いているポート）。
+ * D-267 の4：閉じるまで、そのポートを aicoop の待ち受けとして記録する（登録した宛先でも届かない）
+ */
 export function listenApi(server: Server, port: number): Promise<number> {
   return new Promise((resolve, reject) => {
     const onError = (error: unknown) => {
@@ -1068,7 +1081,9 @@ export function listenApi(server: Server, port: number): Promise<number> {
     const onListening = () => {
       server.off("error", onError);
       const address = server.address();
-      resolve(typeof address === "object" && address !== null ? address.port : port);
+      const listened = typeof address === "object" && address !== null ? address.port : port;
+      server.once("close", reserveLoopbackPort(listened));
+      resolve(listened);
     };
     server.once("error", onError);
     server.once("listening", onListening);

@@ -1,7 +1,7 @@
 /**
  * 保留・一時権限の仕事（`holds/`）が使うもの。daemon（`daemon/start.ts`）と1件の実行（`run/execute.ts`）が渡す。
  */
-import type { CompanyConfig } from "@aicoop/shared";
+import type { CompanyConfig, LocalDestination } from "@aicoop/shared";
 import type { Logger } from "pino";
 import type { StateDb } from "../db/open.ts";
 import type { AicoopPaths } from "../paths.ts";
@@ -33,4 +33,12 @@ export interface HoldDeps {
    * テストでは差し替えて、本物の DNS を引かない
    */
   readonly lookup?: HostLookup;
+  /**
+   * D-267：その社員（役職）が使ってよい、オーナーが登録した内向きの宛先（host:port）。再送の直前の宛先の確かめを、
+   * 箱の網と同じ判定（`isBlockedAddressFor`）で照らす。なければ空（内向きのアドレスへは送らない）
+   */
+  readonly localDestinations?: (
+    config: CompanyConfig,
+    memberId: string,
+  ) => readonly LocalDestination[];
 }

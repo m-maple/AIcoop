@@ -8,6 +8,7 @@
 import type { CeoOrgChangesMode } from "../api-org.ts";
 import type { CompanyConfig } from "../config/company.ts";
 import { isNpmMcpServer, type MemberConfig, type RoleConfig } from "../config/schema.ts";
+import { type BrainExposure, brainExposures, type LocalBrainUsage } from "./brain-exposure.ts";
 import { rolePromptPath } from "./render.ts";
 import {
   CEO_GROUP,
@@ -25,6 +26,8 @@ export interface CeoOrgApprovalInput {
   readonly after: CompanyConfig;
   /** 書くファイル（ホームからの相対パス → 中身。null は消す） */
   readonly writes: ReadonlyMap<string, string | null>;
+  /** 頭が接続先の社員が仕事をした部署と社員 ID の記録（D-264 の5）。省くと記録なし */
+  readonly localBrainUsage?: LocalBrainUsage;
 }
 
 export interface CeoOrgApproval {
@@ -67,6 +70,8 @@ const FREE_ROLE_KEYS: ReadonlySet<string> = new Set([
   "skills",
   "plugins",
   "claude_tools",
+  // D-264 の1：頭（接続先）。守りを弱める向き（接続先 → Claude）だけを brainReasons で承認にする
+  "endpoint",
 ]);
 
 /** 新しい役職と比べる、承認なしで書けない項目の既定 */
@@ -284,6 +289,38 @@ function memberReasons(before: CompanyConfig, after: CompanyConfig, out: string[
   }
 }
 
+/** D-264 の1：理由の文に添える、承認が要るわけ */
+const BRAIN_NOTE =
+  "（ローカルのモデルだけが読んでいた作業フォルダ・記憶が Anthropic へ送られうる）";
+
+/** D-264 の1・5：ローカルのモデルだけが読んでいたデータが Claude の頭へ渡りうる変更の、承認の理由 */
+export function brainExposureReason(e: BrainExposure): string {
+  switch (e.kind) {
+    case "role":
+      return `役職「${e.role}」の頭を、接続先「${e.endpoint}」のモデルから Claude に変える${BRAIN_NOTE}`;
+    case "member":
+      return `社員「${e.member}」の頭を、接続先のモデルから Claude に変える${BRAIN_NOTE}`;
+    case "member_id":
+      return `接続先のモデルの社員が使った ID「${e.member}」で、Claude の頭の社員を置く${BRAIN_NOTE}`;
+    case "group":
+      return e.reason === "local_only"
+        ? `接続先のモデルの社員だけだった部署「${e.group}」に、Claude の頭の社員を入れる${BRAIN_NOTE}`
+        : `接続先のモデルの社員が仕事をした部署「${e.group}」に、Claude の頭の社員（${e.members.join("・")}）を入れる${BRAIN_NOTE}`;
+  }
+}
+
+/**
+ * D-264 の1・5：頭を接続先のモデルから Claude にする向きは承認。(a) 役職の endpoint を外す、(b) 頭が接続先だった
+ * AI の社員が Claude の頭になる、(c) AI の社員が1人以上いて全員の頭が接続先だった部署に、Claude の頭の社員が入る、
+ * (d) 頭が接続先の社員が使った ID（記録）で Claude の頭の社員を置く、(e) 頭が接続先の社員が仕事をした部署（記録）に
+ * Claude の頭の社員が入る。頭の分からない社員（役職がない）は Claude とみなす（承認側。P-3）
+ */
+function brainReasons(input: CeoOrgApprovalInput, out: string[]): void {
+  for (const e of brainExposures(input.before, input.after, input.localBrainUsage)) {
+    out.push(brainExposureReason(e));
+  }
+}
+
 function fileReasons(input: CeoOrgApprovalInput, out: string[]): void {
   const guarded = protectedPaths([input.before, input.after]);
   for (const path of [...input.writes.keys()].sort()) {
@@ -306,6 +343,7 @@ export function ceoOrgApproval(input: CeoOrgApprovalInput): CeoOrgApproval {
   groupReasons(input.before, input.after, reasons);
   roleReasons(input.before, input.after, input.writes, reasons);
   memberReasons(input.before, input.after, reasons);
+  brainReasons(input, reasons);
   fileReasons(input, reasons);
   const unique = [...new Set(reasons)];
   return { ownerRequired: unique.length > 0, reasons: unique };

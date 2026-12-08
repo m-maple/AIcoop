@@ -41,6 +41,11 @@ export interface SchedulableTask {
   readonly boxKind: BoxKind;
   readonly priority: number;
   readonly createdAt: string;
+  /**
+   * Claude の利用枠を使うか（D-263 の2）。頭が接続先のモデルの社員のタスクは false。
+   * 書かなければ使うとみなす（利用枠で止まっているあいだは始めない）
+   */
+  readonly usesClaude?: boolean;
 }
 
 /** 動いている実行（starting・running のタスク）の箱 */
@@ -77,7 +82,8 @@ export function isUsageBlocked(usage: UsageGate | null | undefined, now: Date): 
  * 2. 先頭から順に見て、次の両方を満たすタスクを選ぶ。満たさなければ飛ばして次を見る
  *    - その部署の箱で、ほかの実行が動いていない（5.1.3。`none` の部署も1つずつ）
  *    - `none` 以外なら、起動中の箱の数が上限未満（5.1.5。`none` は数えない）
- * 3. 利用枠で止まっているあいだは、何も選ばない
+ * 3. 利用枠で止まっているあいだは、Claude の利用枠を使うタスクを選ばない（頭が接続先のモデルの社員のタスクは
+ *    選んでよい。D-263 の2）
  */
 export function pickTasksToStart(input: {
   readonly queued: readonly SchedulableTask[];
@@ -90,13 +96,14 @@ export function pickTasksToStart(input: {
   if (!Number.isInteger(max) || max < 1) {
     throw new RangeError(`daemon.max_concurrent_boxes は1以上の整数にしてください: ${max}`);
   }
-  if (isUsageBlocked(input.usage, input.now)) return [];
+  const blocked = isUsageBlocked(input.usage, input.now);
 
   const busyGroups = new Set(input.active.map((b) => b.groupId));
   let boxes = input.active.filter((b) => b.boxKind !== "none").length;
 
   const picked: SchedulableTask[] = [];
   for (const task of [...input.queued].sort(compareTasks)) {
+    if (blocked && task.usesClaude !== false) continue;
     if (busyGroups.has(task.groupId)) continue;
     const counts = task.boxKind !== "none";
     if (counts && boxes >= max) continue;

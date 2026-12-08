@@ -161,6 +161,8 @@ const roleFields = {
   plugins: z.array(pluginSchema).max(50).optional(),
   // D-244：Claude Code の組み込みの道具の付け外し（roles.yaml と同じ形。知らないまとまりは誤り）
   claude_tools: claudeToolsSchema.optional(),
+  // D-260：社員の頭にする接続先（aicoop.yaml の model_endpoints の ID）。null は外す（頭を Claude にする）
+  endpoint: idOf("接続先（endpoint）").nullable().optional(),
   instructions: instructionsSchema.optional(),
 };
 

@@ -133,10 +133,15 @@ beforeAll(async () => {
     company: {
       // このファイルは、承認を待つ案の流れ（署名・stale・却下・期限切れ）を確かめる。
       // 承認なしで効く案（D-236〜D-238）は org-auto-acceptance.test.ts
-      transform: (target, text) =>
-        withLaterPhaseMembers(target, text)
+      transform: (target, text) => {
+        const base = withLaterPhaseMembers(target, text)
           .replace(/^ {4}packages: .*\n/m, "")
-          .replace("org_changes: auto_within_ceiling", "org_changes: approve"),
+          .replace("org_changes: auto_within_ceiling", "org_changes: approve");
+        // D-264 の2：get_org に出す接続先（ID と名前だけ）を確かめるため、1つ登録しておく
+        return target === "aicoop.yaml"
+          ? `${base}\nmodel_endpoints:\n  strata: { name: "Strata", url: "http://192.168.1.20:8080/strata-path", secret: "strata-key" }\n`
+          : base;
+      },
     },
     startRun: createStartRun({ stopWaitMs: 2000 }),
     daemon: {
@@ -173,6 +178,10 @@ describe("D-99：CEO の get_org", () => {
     );
     expect(value.catalog.operations.some((o: { op: string }) => o.op === "web.read")).toBe(true);
     expect(JSON.stringify(value)).not.toMatch(/GITHUB_TOKEN|secrets\.json|ghp_/);
+    // D-264 の2：モデルの接続先は ID と名前だけ（URL・鍵の資格の ID は返さない）。役職の頭は endpoint
+    expect(value.model_endpoints).toEqual([{ id: "strata", name: "Strata" }]);
+    expect(JSON.stringify(value)).not.toMatch(/192\.168\.1\.20|strata-path|strata-key/);
+    expect(value.roles.find((r: { id: string }) => r.id === "implementer").endpoint).toBeNull();
   }, 30_000);
 });
 

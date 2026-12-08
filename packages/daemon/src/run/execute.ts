@@ -20,29 +20,35 @@
  */
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { IMAGE_METADATA_FILE, imageDir } from "@aicoop/box-gondolin";
+import { GATEWAY_HOST, IMAGE_METADATA_FILE, imageDir } from "@aicoop/box-gondolin";
 import {
   type Box,
   type BoxKind,
   type BoxSpec,
   BROWSER_TOOL,
+  type Brain,
   type BrowserPromptInfo,
   boxPassthroughHosts,
+  brainKey,
   buildCeoToolsAndRules,
   buildChatPrompt,
   buildClaudeMd,
   buildTaskPrompt,
   buildToolsAndRules,
+  CLAUDE_BRAIN,
   type CompanyConfig,
+  claudeToolsForBrain,
   disabledClaudeToolNames,
   type EffectivePermission,
   effectivePermissionsFor,
   excerptMemoryIndex,
   isClaudeLoginFailure,
   isTerminalTaskStatus,
+  type ModelEndpointConfig,
   promptFilesFor,
   type ResolvedMember,
   resolveMember,
+  roleBrain,
   type TaskStatus,
   USAGE_RETRY_DELAY_MS,
 } from "@aicoop/shared";
@@ -72,6 +78,7 @@ import {
   markConversationForked,
 } from "../db/conversations.ts";
 import { activeGrantsFor } from "../db/grants.ts";
+import { markLocalBrainRun } from "../db/local-brain-marks.ts";
 import { writeTransaction } from "../db/open.ts";
 import { createRun, finishRun, setRunSessionId } from "../db/runs.ts";
 import type { RunEndReason } from "../db/schema.ts";
@@ -107,6 +114,7 @@ import {
 import type { HoldDeps } from "../holds/deps.ts";
 import { holdResultsForRun } from "../holds/results.ts";
 import { ensureMemoryDir, MemoryDirError, readMemoryIndex } from "../memory/store.ts";
+import { type EndpointKey, modelEndpointEnv, readEndpointKey } from "../model/endpoint.ts";
 import { createProxyHandler } from "../proxy/decide.ts";
 import { CredentialError, prepareBoxSecrets } from "../secrets/issue.ts";
 import { deliverStagedInbox } from "../tickets/inbox.ts";
@@ -241,6 +249,10 @@ class RunExecution {
   #onStop: (() => void) | null = null;
   #reported = false;
   #redact: Redactor = createRedactor([]);
+  /** 社員の頭（5.4.9、D-260）。社員を確かめたあとで決まる */
+  #brain: Brain = CLAUDE_BRAIN;
+  /** 接続先の鍵（D-262 の2）。箱には渡さないが、ログ・エラーでは伏せる */
+  #endpointSecrets: readonly string[] = [];
 
   #gateway: Gateway | null = null;
   #upstream: UpstreamTools | null = null;
@@ -378,6 +390,9 @@ class RunExecution {
         `社員「${member.id}」の部署が、タスクを作ったとき（${this.#task.groupId}）から ${member.group.id} に変わっています。もう一度頼み直してください`,
       );
     }
+    // 5.4.9・D-260：役職の頭（Claude か、登録した接続先のモデル）
+    const brain = roleBrain(this.#config, member.role);
+    this.#brain = brain;
     // D-248 の7：まだ分けていない、分けた会話のターンは、箱を起こす前に元を確かめ直す（違えば分けず、
     // 新しいセッションでも始めずに失敗にする）
     const forkSource = this.#forkSource(member);
@@ -388,6 +403,7 @@ class RunExecution {
         `箱なし（none）の部署「${this.#groupId}」で動けるのは CEO（役職 ceo）だけです。社員「${member.id}」を箱のある部署に移してください`,
       );
     }
+    const endpoint = this.#endpointOf(brain, member, kind);
     this.#kind = kind;
     const driver = Object.hasOwn(this.#env.drivers, kind) ? this.#env.drivers[kind] : undefined;
     if (driver === undefined) {
@@ -399,10 +415,14 @@ class RunExecution {
             : "この PC では vm の箱を動かせません（vm の箱のドライバーがありません）。Gondolin は Linux（KVM が使えること）と macOS で動きます。Windows では WSL2 の中で aicoop daemon を動かしてください",
       );
     }
-    // 5.4.1・D-77：オーナーが公式の Claude Code にログインしているか（中身は開かない）
-    const login = checkClaudeLogin(this.#env.claudeLogin);
-    if (!login.ok) throw new RunFailure(`${login.message}。${login.hint}`);
-    this.#redact = createRedactor([]);
+    // 5.4.1・D-77：オーナーが公式の Claude Code にログインしているか（中身は開かない）。
+    // 頭が接続先なら、ログインを使わないので確かめない（D-261 の2）
+    if (endpoint === null) {
+      const login = checkClaudeLogin(this.#env.claudeLogin);
+      if (!login.ok) throw new RunFailure(`${login.message}。${login.hint}`);
+    }
+    this.#endpointSecrets = endpoint?.key === undefined ? [] : [endpoint.key];
+    this.#redact = createRedactor([...this.#endpointSecrets]);
     const image = kind === "vm" ? this.#image(member) : undefined;
     const prompts = this.#prompts();
     this.#checkStop();
@@ -435,7 +455,9 @@ class RunExecution {
             logger: this.#log,
           });
     const upstream = this.#upstream;
-    if (upstream !== null) this.#redact = createRedactor([...upstream.secrets]);
+    if (upstream !== null) {
+      this.#redact = createRedactor([...upstream.secrets, ...this.#endpointSecrets]);
+    }
     this.#checkStop();
 
     // 道具ゲートを開いてから実行を作る（実行にはゲートのポートを書く）
@@ -503,6 +525,17 @@ class RunExecution {
         }),
         ...(upstream?.tools ?? []),
       ],
+      // D-262：頭が接続先なら、道具ゲートの /model/… から接続先へ中継する（鍵はここで付け、箱には入れない）
+      ...(endpoint !== null && {
+        model: {
+          endpointId: endpoint.id,
+          url: endpoint.config.url,
+          // D-262 の5：本文の model がこれと違えば送らない
+          model: member.role.model,
+          ...(endpoint.key !== undefined && { key: endpoint.key }),
+          ...(this.#env.lookup !== undefined && { lookup: this.#env.lookup }),
+        },
+      }),
       logger: this.#log,
     });
     // D-248：まだ分けていない会話のターンは、元の仕事のセッションの続きを新しい ID で始める（分けるのは1回だけ。
@@ -526,6 +559,16 @@ class RunExecution {
     this.#logPath = run.logPath;
     this.#log = this.#log.child({ run: run.id });
     this.#log.info({ resume: resume !== null, fork: fork !== null }, "実行を始めます");
+    // D-264 の5：頭が接続先なら、この部署と社員 ID を記録する（箱を起こす前。CEO の案で、Claude の頭の社員が
+    // この部署に入る・この ID で置かれるときに、オーナーの承認を求めるため）
+    if (endpoint !== null) {
+      markLocalBrainRun(db, {
+        groupId: this.#groupId,
+        memberId: member.id,
+        endpointId: endpoint.id,
+        at: this.#now().toISOString(),
+      });
+    }
     this.#checkStop();
 
     // 5.4.4：掃除（箱を起こす前に、ホスト側で）
@@ -580,6 +623,7 @@ class RunExecution {
     this.#redact = createRedactor([
       ...prepared.realValues,
       ...(upstream?.secrets ?? []),
+      ...this.#endpointSecrets,
       this.#gateway.token,
     ]);
     for (const service of prepared.missing) {
@@ -647,8 +691,25 @@ class RunExecution {
     const hostHome = this.#env.paths.memberHome(member.id);
     // 5.19（D-225・D-229）：役職の tools に browser がある社員だけ、箱の中のブラウザを渡す
     const browser = this.#browser(kind, member, image, hostWork, run.id);
-    // D-241：役職の claude_tools で外した Claude Code の道具（起動の引数と管理設定・--settings の両方に並べる）
-    const disallowedTools = disabledClaudeToolNames(member.role.claude_tools);
+    // D-241：役職の claude_tools で外した Claude Code の道具（起動の引数と管理設定・--settings の両方に並べる）。
+    // D-261 の4：頭が接続先なら、Web 検索をいつも外す
+    const claudeTools = claudeToolsForBrain(member.role.claude_tools, brain.kind);
+    const disallowedTools = disabledClaudeToolNames(claudeTools);
+    // D-261 の1：頭が接続先なら、話す相手を道具ゲートの /model に替える（実行の環境変数と設定の env の両方）
+    const modelEnv =
+      endpoint === null
+        ? undefined
+        : modelEndpointEnv({
+            baseUrl:
+              kind === "srt"
+                ? `http://127.0.0.1:${this.#gateway.port}/model`
+                : `http://${GATEWAY_HOST}/model`,
+            token: this.#gateway.token,
+            model: member.role.model,
+            ...(endpoint.config.context_tokens !== undefined && {
+              contextTokens: endpoint.config.context_tokens,
+            }),
+          });
     const toolsAndRules =
       kind === "none"
         ? buildCeoToolsAndRules({
@@ -675,7 +736,7 @@ class RunExecution {
             memoryDir: kind === "srt" ? memoryDir : GUEST_PATHS.memory,
             chat: this.#isChat(),
             ...(browser !== undefined && { browser: browser.prompt }),
-            claudeTools: member.role.claude_tools,
+            claudeTools,
           }) + missingSecretsNote(prepared.missing);
     writeHomeClaudeFiles(
       hostHome,
@@ -684,12 +745,19 @@ class RunExecution {
     // D-78・D-89：AI 社員専用のログインのファイルを、社員のホームの .claude にハードリンクで見せる（写さない）。
     // 箱の中では名前を付け替えさせない（BoxSpec.pinnedFiles。D-90）。実行が終わったら消す（#teardown）
     const claudeDir = join(hostHome, ".claude");
-    const linked = linkClaudeLogin(this.#env.claudeLogin, claudeDir);
-    if (!linked.ok) throw new RunFailure(linked.message);
-    this.#loginLinkDir = claudeDir;
-    // D-90：CEO（箱なし）は名前の付け替えで保存できてしまうので、見張って共有の場所へ戻す
-    if (kind === "none") {
-      this.#loginWatcher = watchClaudeLogin(this.#env.claudeLogin, claudeDir, linked);
+    // D-261 の2：頭が接続先なら、ログインを渡さない（前の実行の残りがあれば消す）
+    let loginPath: string | null = null;
+    if (endpoint === null) {
+      const linked = linkClaudeLogin(this.#env.claudeLogin, claudeDir);
+      if (!linked.ok) throw new RunFailure(linked.message);
+      this.#loginLinkDir = claudeDir;
+      loginPath = linked.path;
+      // D-90：CEO（箱なし）は名前の付け替えで保存できてしまうので、見張って共有の場所へ戻す
+      if (kind === "none") {
+        this.#loginWatcher = watchClaudeLogin(this.#env.claudeLogin, claudeDir, linked);
+      }
+    } else {
+      removeClaudeLoginLink(claudeDir);
     }
     let ceoFiles: { mcpConfigPath: string; settingsPath: string } | null = null;
     let pluginDirs: string[] = [];
@@ -712,6 +780,7 @@ class RunExecution {
           homeDir: hostHome,
           ...(browser?.run !== undefined && { browser: browser.run }),
           disallowedTools,
+          ...(modelEnv !== undefined && { modelEnv }),
         });
         srtFiles = files;
         skills = files;
@@ -720,6 +789,7 @@ class RunExecution {
           gatewayToken: this.#gateway.token,
           ...(browser?.run !== undefined && { browser: browser.run }),
           disallowedTools,
+          ...(modelEnv !== undefined && { modelEnv }),
         });
       }
       for (const skill of skills.missing) {
@@ -737,8 +807,10 @@ class RunExecution {
 
     // 5.2：資格プロキシの判定（vm・srt の箱で同じ。D-54）
     const gatewayPort = this.#gateway.port;
-    // D-90：ログインのトークンの更新先（platform.claude.com）を、素通しの宛先にいつも足す
-    const passthroughHosts = boxPassthroughHosts(this.#config.aicoop.anthropic_passthrough_hosts);
+    // D-90：ログインのトークンの更新先（platform.claude.com）を、素通しの宛先にいつも足す。
+    // D-261 の3：頭が接続先なら、素通しの宛先を空にする（Anthropic のホストへは資格プロキシがすべて断る）
+    const passthroughHosts =
+      endpoint === null ? boxPassthroughHosts(this.#config.aicoop.anthropic_passthrough_hosts) : [];
     const proxyNetwork = () => ({
       passthroughHosts: [...passthroughHosts],
       gatewayPort,
@@ -807,8 +879,9 @@ class RunExecution {
                   readOnly: true,
                 })),
               ],
-              // D-90：ログインのハードリンクは、中身は書けるが名前を付け替えられなくする（その場で書かせる）
-              pinnedFiles: [linked.path],
+              // D-90：ログインのハードリンクは、中身は書けるが名前を付け替えられなくする（その場で書かせる）。
+              // 頭が接続先なら、ログインを渡さないので無い（D-261 の2）
+              pinnedFiles: loginPath === null ? [] : [loginPath],
               env: {},
               secrets: prepared.secrets,
               network: proxyNetwork(),
@@ -826,7 +899,7 @@ class RunExecution {
                 groupId: this.#groupId,
                 memberId: member.id,
               }),
-              pinnedFiles: [GUEST_PATHS.credentials],
+              pinnedFiles: loginPath === null ? [] : [GUEST_PATHS.credentials],
               env: { ...BOX_ENV },
               secrets: prepared.secrets,
               network: proxyNetwork(),
@@ -911,12 +984,14 @@ class RunExecution {
               pluginDirs,
               disallowedTools,
             });
-    const execEnv =
-      kind === "none"
+    const execEnv = {
+      ...(kind === "none"
         ? ceoExecEnv(hostHome)
         : kind === "srt"
           ? srtExecEnv(hostHome)
-          : claudeExecEnv();
+          : claudeExecEnv()),
+      ...modelEnv,
+    };
     this.#execCwd = kind === "vm" ? GUEST_PATHS.work : hostWork;
     if (fork !== null) {
       // D-248 の5：--fork-session が効かずに元の記録に書き足されたら戻せるよう、起動する前の長さを覚える
@@ -967,9 +1042,13 @@ class RunExecution {
     return this.#forkRefused || this.#forkReleased;
   }
 
-  /** D-90：報告せずに、ログインの失敗（期限切れ・取り消し・ログインなし）の文言で終わったか */
+  /**
+   * D-90：報告せずに、ログインの失敗（期限切れ・取り消し・ログインなし）の文言で終わったか。
+   * 頭が接続先ならログインを渡していないので、やり直さない（D-261 の2）
+   */
   #loginFailed(): boolean {
     return (
+      this.#brain.kind === "claude" &&
       !this.#reported &&
       this.#cancel === null &&
       !this.#timedOut &&
@@ -1152,8 +1231,12 @@ class RunExecution {
     }
   }
 
-  /** 5.4.6 の2：利用枠のために止まったなら waiting_limit */
+  /**
+   * 5.4.6 の2：利用枠のために止まったなら waiting_limit。
+   * 頭が接続先なら、Claude の利用枠ではないので読まない（ふつうの失敗にする。D-263 の1）
+   */
   #usageLimit(): Outcome | null {
+    if (this.#brain.kind !== "claude") return null;
     const rate = this.#lastRateLimit;
     const result = this.#lastResult;
     let resetsAt: string | null;
@@ -1258,6 +1341,8 @@ class RunExecution {
           this.#onInit(event.sessionId);
           break;
         case "rate_limit":
+          // D-263 の1：頭が接続先の実行の行は、Claude の利用枠の状態にしない（箱から偽って出されても）
+          if (this.#brain.kind !== "claude") break;
           this.#lastRateLimit = event;
           setUsageState(this.#env.db, {
             status: event.status,
@@ -1311,7 +1396,13 @@ class RunExecution {
       if (forked !== null && source !== null && !markConversationForked(db, forked, source)) {
         return false;
       }
-      saveSession(db, { memberId: this.#task.memberId, thread: this.#task.thread, sessionId });
+      saveSession(db, {
+        memberId: this.#task.memberId,
+        thread: this.#task.thread,
+        sessionId,
+        // D-263 の3：このセッションの頭（違う頭では続きから始めない）
+        brain: brainKey(this.#brain),
+      });
       return true;
     });
     if (!saved) {
@@ -1416,6 +1507,36 @@ class RunExecution {
     return { run, prompt: { available: true, outputDir } };
   }
 
+  /**
+   * 5.4.9・D-260〜D-262：頭が接続先なら、その接続先と鍵（Claude なら null）。
+   * 箱なし（CEO。D-265）・登録していない接続先・読めない鍵なら RunFailure（鍵の中身はメッセージに入れない）
+   */
+  #endpointOf(
+    brain: Brain,
+    member: ResolvedMember,
+    kind: BoxKind,
+  ): {
+    readonly id: string;
+    readonly config: ModelEndpointConfig;
+    readonly key: string | undefined;
+  } | null {
+    if (brain.kind === "claude") return null;
+    if (kind === "none") {
+      throw new RunFailure(
+        `CEO（箱なし）の頭は Claude だけです。役職「${member.role.id}」の endpoint を外してください`,
+      );
+    }
+    const config = brain.endpoint;
+    if (config === undefined) {
+      throw new RunFailure(
+        `役職「${member.role.id}」の頭の接続先「${brain.id}」が、aicoop.yaml の model_endpoints にありません。設定を直して aicoop reload してから、頼み直してください`,
+      );
+    }
+    const key = readEndpointKey(this.#env.paths.secrets, config);
+    if (!key.ok) throw new RunFailure(endpointKeyText(brain.id, config.secret ?? "", key.reason));
+    return { id: brain.id, config, key: key.key };
+  }
+
   #prompts(): { company: string; group: string | null; role: string; member: string | null } {
     const files = promptFilesFor(this.#config, this.#task.memberId);
     const read = (path: string | undefined) =>
@@ -1430,10 +1551,20 @@ class RunExecution {
     return { company, group: read(files.group), role, member: read(files.member) };
   }
 
-  /** 5.4.5：同じ（社員, スレッド）のセッションがあり、max_idle_days を過ぎていなければ、その ID */
+  /**
+   * 5.4.5：同じ（社員, スレッド）のセッションがあり、max_idle_days を過ぎていなければ、その ID。
+   * D-263 の3：セッションの頭がいまの頭と違えば続けない（新しいセッションで始め、init で行を置き換える）
+   */
   #resumeSessionId(): string | null {
     const session = getSession(this.#env.db, this.#task.memberId, this.#task.thread);
     if (session === undefined || !isSafeSessionId(session.sessionId)) return null;
+    if (session.brain !== brainKey(this.#brain)) {
+      this.#log.info(
+        { before: session.brain, now: brainKey(this.#brain) },
+        "前のセッションと頭が違うので、新しいセッションで始めます",
+      );
+      return null;
+    }
     const idle = this.#now().getTime() - Date.parse(session.lastUsedAt);
     const maxIdle = this.#config.aicoop.sessions.max_idle_days * DAY_MS;
     return Number.isFinite(idle) && idle <= maxIdle ? session.sessionId : null;
@@ -1461,9 +1592,12 @@ class RunExecution {
     const source = conversation.sourceSessionId;
     if (source === null || !isSafeSessionId(source)) throw new RunFailure(FORK_RELEASED_TEXT);
     // L2：分けたあとに、元のスレッドが新しいセッションに替わった・片付けられた
-    if (getSession(db, member.id, thread)?.sessionId !== source) {
+    const sourceSession = getSession(db, member.id, thread);
+    if (sourceSession?.sessionId !== source) {
       throw new RunFailure(FORK_REPLACED_TEXT);
     }
+    // D-263 の3：元のセッションの頭が、いまの頭と違う（ローカルのモデルだけが読んだ会話を Claude に渡さない。逆も）
+    if (sourceSession.brain !== brainKey(this.#brain)) throw new RunFailure(FORK_BRAIN_TEXT);
     // D-65：元のタスクがこの社員のもので、その部署と、分けたときの部署がいまの部署と同じ
     const task =
       conversation.sourceTaskId === null ? undefined : getTask(db, conversation.sourceTaskId);
@@ -1804,6 +1938,23 @@ const forkMovedText = (from: string, to: string) =>
 const forkRoleChangedText = (from: string, to: string) =>
   `この社員の役職が、分けたとき（${from}）からいま（${to}）に変わったので、元の仕事のセッションからは分けませんでした（前の役職の会話を持ち込まない）。新しいチャットで始めてください`;
 /** L-b・D-248 の5：元の記録がハードリンク（ほかの名前がある）なので、起動しない */
+/** D-262 の2：接続先の鍵を読めない（鍵の中身は書かない） */
+function endpointKeyText(
+  id: string,
+  secret: string,
+  reason: Extract<EndpointKey, { ok: false }>["reason"],
+): string {
+  const head = `接続先「${id}」の鍵（資格「${secret}」）`;
+  return reason === "missing"
+    ? `${head}が登録されていません。aicoop secret set ${secret} --kind static_token で登録してください`
+    : reason === "wrong_kind"
+      ? `${head}の種類が static_token ではありません。aicoop secret set ${secret} --kind static_token で登録し直してください`
+      : `${head}の形が不正です（空白・改行などの、見出しに入れられない文字がある）。aicoop secret set ${secret} --kind static_token で登録し直してください`;
+}
+
+/** D-263 の3：元のセッションの頭（Claude・接続先）が、いまの役職の頭と違う */
+const FORK_BRAIN_TEXT =
+  "元の仕事のセッションと、いまの役職の頭（Claude か接続先のモデルか、どの接続先か）が違うので、元の仕事のセッションからは分けませんでした（片方のモデルだけが読んだ会話を、もう片方に渡さない）。新しいチャットで始めてください";
 const FORK_LINKED_TEXT =
   "元の仕事のセッションの記録が、ほかのファイルとつながっている（ハードリンク）ので、分けませんでした（--fork-session が効かずに書き足されたら、つながったファイルごと戻せないため）。新しいチャットで始めてください";
 

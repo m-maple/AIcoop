@@ -102,7 +102,7 @@ const items = (list: readonly PermissionItem[]): OrgPermissionItem[] =>
     ...(i.params !== undefined && { params: i.params }),
   }));
 
-/** その社員にかかわる警告（W-001 は役職と社員、W-002・W-003 は部署、W-004 は役職） */
+/** その社員にかかわる警告（W-001 は役職と社員、W-002・W-003 は部署、W-004・W-005 は役職） */
 export function warningsForMember(
   warnings: readonly ConfigIssue[],
   memberId: string,
@@ -113,7 +113,7 @@ export function warningsForMember(
     const path = w.path ?? "";
     if (w.code === "W-001")
       return path.startsWith(`roles.${roleId}.`) && w.message.includes(memberId);
-    if (w.code === "W-004") return path.startsWith(`roles.${roleId}.`);
+    if (w.code === "W-004" || w.code === "W-005") return path.startsWith(`roles.${roleId}.`);
     if (w.code === "W-002") return path === `groups.${groupId}`;
     if (w.code === "W-003") return path.startsWith(`groups.${groupId}.`);
     return false;
@@ -197,6 +197,8 @@ export function buildOrgView(config: CompanyConfig, opts: OrgViewOptions): OrgRe
       plugins: [...r.plugins],
       // D-244：意味の変わらない true を落とした形
       claude_tools: normalizeClaudeTools(r.claude_tools, { ceo: id === "ceo" }),
+      // D-260：頭を接続先のモデルにした役職だけ（Claude なら null）
+      endpoint: r.endpoint ?? null,
       protected: PROTECTED_ROLES.has(id),
       members: Object.entries(config.members)
         .filter(([, m]) => m.kind === "ai" && m.role === id)
@@ -258,5 +260,9 @@ export function buildOrgView(config: CompanyConfig, opts: OrgViewOptions): OrgRe
     triggers: config.triggers.map((t) => triggerView(t, config.aicoop.timezone, opts.now)),
     catalog: orgCatalog(config, opts.skills),
     pending_proposals: opts.pendingProposals,
+    // D-260：役職のフォームで選べる接続先（ID と名前だけ。URL・鍵は出さない。D-264 の2）
+    model_endpoints: Object.entries(config.aicoop.model_endpoints)
+      .map(([id, e]) => ({ id, name: e.name ?? id }))
+      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
   };
 }

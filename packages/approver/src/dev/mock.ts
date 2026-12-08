@@ -34,6 +34,7 @@ import {
 import { createMockControl } from "./mock-control.ts";
 import { createMockExtensions } from "./mock-extensions.ts";
 import { createMockLog } from "./mock-log.ts";
+import { createMockModelEndpoints } from "./mock-model-endpoints.ts";
 import { createMockPairing } from "./mock-pairing.ts";
 import { createMockRepair } from "./mock-repair.ts";
 
@@ -57,6 +58,8 @@ export function mockFetch(): typeof fetch {
   const repair = createMockRepair(mode === "repair", changes);
   // 5.3.10・D-220：手元の MCP サーバーとプラグイン
   const extensions = createMockExtensions(changes);
+  // 5.4.9・D-260・D-266：モデルの接続先
+  const modelEndpoints = createMockModelEndpoints(changes);
   /** 箱のイメージを作る進み具合（D-150） */
   let imageBuild: unknown = null;
   const holds = [
@@ -89,6 +92,8 @@ export function mockFetch(): typeof fetch {
     if (bg !== null) return bg;
     const ext = extensions.handle(method, path, JSON.parse(String(init?.body ?? "{}")));
     if (ext !== null) return ext;
+    const endpoint = modelEndpoints.handle(method, path, JSON.parse(String(init?.body ?? "{}")));
+    if (endpoint !== null) return endpoint;
     // 5.17・5.8 の10・11：会話
     const chat = mockChatFetch(method, path, url, JSON.parse(String(init?.body ?? "{}")));
     if (chat !== null && mode === "nologin") return withoutLogin(path, await chat);
@@ -165,6 +170,7 @@ export function mockFetch(): typeof fetch {
         };
         if (body.payload?.type === "config_change" && body.payload.decision === "approve") {
           extensions.settle(String(body.payload.id));
+          modelEndpoints.settle(String(body.payload.id));
         }
         const orgStatus =
           body.payload?.type === "org_change"

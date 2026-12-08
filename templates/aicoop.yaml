@@ -108,7 +108,21 @@ tickets:
 runtimes:
   # [P5] 補助の機能に使うローカルLLM（Ollama）の URL。例 "http://127.0.0.1:11434"。空なら使いません。
   # AI社員の仕事そのものには使いません（Claude の利用枠に達したら、待ちます）。
+  # AI社員の頭（考えるモデル）にするなら、下の model_endpoints に登録します。
   local_llm: ""
+
+# モデルの接続先（5.4.9）。この PC や LAN で動かしているモデル（Anthropic の Messages API の形で
+# 話すもの。<url>/v1/messages）を登録すると、roles.yaml の役職の endpoint に ID を書いて、
+# その役職の社員の頭（考えるモデル）にできます。役職の model は、その接続先でのモデルの名前にします。
+# 承認アプリの設定の画面の「モデルの接続先」からも登録できます。CEO の頭は Claude だけです。
+# ▼ モデルの接続先の例
+# model_endpoints:
+#   strata:
+#     name: "Strata"                       # 画面に出す名前（任意）
+#     url: "http://192.168.1.20:8080"      # ベースの URL（この PC か LAN のアドレス）
+#     secret: "strata-key"                 # 鍵（任意。aicoop secret set strata-key --kind static_token）
+#     context_tokens: 131072               # モデルの文脈の長さ（任意）
+# ▲
 
 # ▼ [P6] 人宛ての依頼（ほかの会社の人に頼む・頼まれる）。members.yaml の CEO と一緒に使います
 # humans:

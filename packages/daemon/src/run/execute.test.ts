@@ -1607,6 +1607,26 @@ describe("5.4.5 の7・D-248：仕事のセッションから分けた会話の�
     expect(execCalls()).toEqual([]);
   });
 
+  it("拒否・D-263 の3：元のセッションの頭（接続先のモデル）が、いまの役職の頭（Claude）と違うなら、分けずに failed", async () => {
+    const c = forked();
+    // 元の仕事のセッションは、役職の頭が接続先だったころのもの（同じ ID のまま頭だけを書く）
+    saveSession(t.db, {
+      memberId: "dev-implementer",
+      thread: "issue-42",
+      sessionId: SOURCE,
+      brain: "endpoint:strata",
+    });
+    const task = turn(c.id);
+    t.driver.claude = answers("sess-forked");
+    expect((await start(task.id).done).status).toBe("failed");
+    const error = getTask(t.db, task.id)?.error ?? "";
+    expect(error).toContain("頭");
+    expect(error).toContain("新しいチャット");
+    expect(execCalls()).toEqual([]);
+    expect(getSession(t.db, "dev-implementer", `chat-${c.id}`)).toBeUndefined();
+    expect(getConversation(t.db, c.id)?.sourceForkedAt).toBeNull();
+  });
+
   it("拒否・L-c・D-248 の7：役職だけを変えた（設定の生の編集・aicoop reload では後始末が走らない）・分けたときの部署と違うなら、Claude Code を動かさずに failed", async () => {
     // 分けたときは reviewer だった（いまは implementer）
     const role = forked("dev-implementer", "dev", { roleId: "reviewer" });

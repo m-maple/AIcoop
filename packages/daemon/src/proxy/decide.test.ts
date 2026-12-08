@@ -342,6 +342,39 @@ describe("5.19・D-227：ブラウザのフォームの送信（web.send）を�
       expect(holdFiles_()).toEqual([]);
     });
 
+    it("D-267：その役職に登録した内向きの宛先（host:port ちょうど）なら、LAN のアドレスでも保留にする。ポート・名前が違えば断る", async () => {
+      resolveTo = () => ["192.168.1.30"];
+      const config = loadTestCompany(paths.home, holdFiles);
+      const onRequest = createProxyHandler({
+        db,
+        paths,
+        config,
+        runId: newId("run"),
+        taskId: newId("task"),
+        memberId: "research-browser",
+        thread: "task-x",
+        active: () => true,
+        lookup: async (host) => {
+          lookups.push(host);
+          return resolveTo(host);
+        },
+        localDestinations: [{ host: "forms.corp.example", port: 443 }],
+      });
+      const held = await onRequest(submit("forms.corp.example"));
+      expect(held).toMatchObject({ status: 428, headers: { "X-Aicoop-Decision": "hold" } });
+      expect(holdFiles_()).toHaveLength(1);
+      // 登録していない名前は、同じ LAN のアドレスでも断る（ポートの違いは shared の判定のテスト）
+      expect(bodyOf(await onRequest(submit("intra.corp.example")))).toMatchObject({
+        reason: "blocked_address",
+      });
+      // 登録した名前でも、メタデータに引けたら断る
+      resolveTo = () => ["169.254.169.254"];
+      expect(bodyOf(await onRequest(submit("forms.corp.example")))).toMatchObject({
+        reason: "blocked_address",
+      });
+      expect(holdFiles_()).toHaveLength(1);
+    });
+
     it("外の公開アドレスに引ければ、今までどおり保留にする（428）", async () => {
       const onRequest = handlerFor(loadTestCompany(paths.home, holdFiles), "research-browser");
       const held = await onRequest(submit("forms.corp.example"));

@@ -190,6 +190,37 @@ describe("5.4.6・5.5.3：利用枠", () => {
     expect(fake.running()).toEqual([t.id]);
   });
 
+  it("D-263 の2：利用枠で止まっているあいだも、頭が接続先の社員のタスクは始める（頭が Claude の社員のタスクは待つ）", async () => {
+    // m2 の役職だけ、頭を接続先 strata にする
+    const researcher = config.roles.researcher as CompanyConfig["roles"][string];
+    const m2 = config.members.m2 as Extract<CompanyConfig["members"][string], { kind: "ai" }>;
+    const withLocal: CompanyConfig = {
+      ...config,
+      aicoop: {
+        ...config.aicoop,
+        model_endpoints: {
+          strata: { url: "http://127.0.0.1:8080", format: "anthropic_messages" },
+        },
+      },
+      roles: { ...config.roles, local: { ...researcher, endpoint: "strata", model: "qwen3" } },
+      members: { ...config.members, m2: { ...m2, role: "local" } },
+    };
+    const fake = fakeStartRun();
+    const s = scheduler(fake.startRun, () => withLocal);
+    s.start();
+    setUsageState(db, { status: "rejected", resetsAt: "2026-11-28T01:00:00.000Z" });
+    const claudeTask = task("m1");
+    const localTask = task("m2");
+    s.kick();
+    await flushMicrotasks();
+    expect(fake.running()).toEqual([localTask.id]);
+    expect(statusOf(claudeTask.id)).toBe("queued");
+
+    clock.advanceTo("2026-11-28T01:01:05.000Z");
+    await flushMicrotasks();
+    expect(fake.running()).toEqual([localTask.id, claudeTask.id]);
+  });
+
   it("5.5.3：waiting_limit のタスクは、retry_at を過ぎたら queued に戻り、また始まる（過ぎる前は戻さない）", async () => {
     const fake = fakeStartRun();
     const s = scheduler(fake.startRun);

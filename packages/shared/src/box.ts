@@ -4,6 +4,7 @@
  * 箱の実装は、このインターフェースを通してだけ使う。Gondolin や srt を直接呼ぶのは、
  * それぞれのドライバー（`packages/box-*`、`packages/daemon/src/box/host.ts`）の中だけにする。
  */
+import type { LocalDestination } from "./local-destination.ts";
 
 export type BoxKind = "vm" | "srt" | "none";
 
@@ -75,6 +76,12 @@ export interface NetworkPolicy {
   readonly gatewayPort: number | null;
   /** 資格プロキシ（vm・srt。D-54）。箱から外へ出る HTTP/HTTPS のリクエストごとに呼ばれる */
   readonly onRequest: (req: ProxiedRequest) => Promise<ProxyDecision>;
+  /**
+   * D-267：オーナーが登録した、ループバック・LAN にある宛先（host:port）で、この箱（役職）が使ってよいもの。
+   * その host:port ちょうどにだけ、名前解決のあとのアドレスがローカルの網なら届く（`isBlockedAddressFor`）。
+   * 書かなければ空（内向きのアドレスへはどこへも届かない。5.1.4）
+   */
+  readonly localDestinations?: readonly LocalDestination[];
 }
 
 /** 箱から外へ出ようとしている HTTP/HTTPS のリクエスト */

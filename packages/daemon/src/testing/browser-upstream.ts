@@ -43,6 +43,9 @@ y4Wz8gm/ScT6NHPdmqXYFtVzC67cxQvgZ3/bFSYAXHijLoIWcWU/QrCg
 -----END PRIVATE KEY-----
 `;
 
+/** ほかの偽の HTTPS のサーバー（接続先のモデルなど）でも使う、`*.aicoop.test` の証明書と鍵（テストだけ） */
+export const TEST_UPSTREAM_TLS = { cert: LEAF_CERT, key: LEAF_KEY } as const;
+
 export interface SeenBrowserRequest {
   readonly host: string;
   readonly method: string;

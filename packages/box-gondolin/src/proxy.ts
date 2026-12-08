@@ -1,12 +1,13 @@
 import {
   type BoxSecret,
+  isBlockedAddressFor,
   isUnpassedAnthropicHost,
   type NetworkPolicy,
+  normalizeDestinationHost,
   type ProxiedRequest,
   type ProxyDecision,
 } from "@aicoop/shared";
 import { createHttpHooks, type HttpHooks, type SecretDefinition } from "@earendil-works/gondolin";
-import { isBlockedAddress } from "./address.ts";
 
 /**
  * 資格プロキシのフック（5.2）。箱ごと（＝実行ごと）に作る（5.2.2 の1）。
@@ -22,6 +23,11 @@ import { isBlockedAddress } from "./address.ts";
  *
  * 素通しでない Anthropic のホスト（claude.ai など。更新先の platform.claude.com は D-90 で素通しに足す）は、判定に渡さず、本文を読まずに断る（D-79）。
  * Gondolin は素通しでない宛先の TLS を箱の外で終わらせる作りなので、暗号を解く前には断れない。
+ *
+ * 名前解決のあとのアドレスは `isBlockedAddressFor` で照らす（5.1.4）。オーナーが登録した内向きの宛先
+ * （`network.localDestinations`。D-267）だけは、その host:port ちょうどにローカルの網のアドレスでも届く。
+ * Gondolin の内向きの範囲の判定（`blockInternalRanges`）は名前でしか外せないので、登録した名前を
+ * `allowedInternalHosts` に渡し、ポートとアドレスはこちらの判定で照らす。
  */
 export interface ProxyHooks {
   /** Gondolin の VM に渡すフック */
@@ -34,7 +40,7 @@ export interface ProxyHooks {
 
 export interface ProxyHooksInput {
   readonly network: Pick<NetworkPolicy, "onRequest"> &
-    Partial<Pick<NetworkPolicy, "passthroughHosts">>;
+    Partial<Pick<NetworkPolicy, "passthroughHosts" | "localDestinations">>;
   readonly secrets: readonly BoxSecret[];
   /** 判定が例外を投げたときに呼ぶ（ログ用） */
   readonly onError?: (error: unknown) => void;
@@ -53,6 +59,7 @@ export function createProxyHooks(input: ProxyHooksInput): ProxyHooks {
   }
 
   const passthrough = [...(input.network.passthroughHosts ?? [])];
+  const localDestinations = [...(input.network.localDestinations ?? [])];
   // createHttpHooks の結果（仮の札）が決まってから埋める
   const pairs: { readonly real: string; readonly placeholder: string }[] = [];
 
@@ -79,7 +86,11 @@ export function createProxyHooks(input: ProxyHooksInput): ProxyHooks {
     secretPlaceholderMode: "unique",
     replaceSecretsInQuery: false,
     blockInternalRanges: true,
-    isIpAllowed: (info) => !isBlockedAddress(info.ip),
+    allowedInternalHosts: [
+      ...new Set(localDestinations.map((d) => normalizeDestinationHost(d.host))),
+    ],
+    isIpAllowed: (info) =>
+      !isBlockedAddressFor(info.ip, { host: info.hostname, port: info.port }, localDestinations),
     onRequest,
   });
 

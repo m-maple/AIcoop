@@ -47,6 +47,8 @@ export function srtClaudeSettings(
   gatewayPort: number,
   browserCommand?: readonly string[],
   disallowedTools: readonly string[] = [],
+  /** 接続先の役職の実行だけ（D-261）。vm の管理設定と同じく env に足し、skipWebFetchPreflight を書く */
+  modelEnv?: Readonly<Record<string, string>>,
 ): Record<string, unknown> {
   if (!Number.isInteger(gatewayPort) || gatewayPort < 1 || gatewayPort > 65535) {
     throw new RangeError("道具ゲートのポートが不正です");
@@ -69,7 +71,9 @@ export function srtClaudeSettings(
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
       DISABLE_TELEMETRY: "1",
       DISABLE_ERROR_REPORTING: "1",
+      ...modelEnv,
     },
+    ...(modelEnv !== undefined && { skipWebFetchPreflight: true }),
   };
 }
 

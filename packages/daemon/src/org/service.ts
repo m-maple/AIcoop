@@ -31,6 +31,7 @@ import {
   checkCronSchedule,
   checkOrgReason,
   checkOrgScope,
+  type LocalBrainUsage,
   newId,
   nextCronRuns,
   type OrgActor,
@@ -65,6 +66,7 @@ import { appendAudit } from "../db/audit.ts";
 import { getConversationTurn, releasePendingForkSources } from "../db/conversations.ts";
 import { activeGrantsFor, listGrants, transitionGrant } from "../db/grants.ts";
 import { listHolds, transitionHold } from "../db/holds.ts";
+import { readLocalBrainUsage } from "../db/local-brain-marks.ts";
 import { type StateDb, writeTransaction } from "../db/open.ts";
 import {
   type AppliedOrgFile,
@@ -215,6 +217,8 @@ type Prepared =
       readonly warnings: readonly ConfigIssue[];
       /** 部長が変わる部署（書いたあとで回し直す。D-129） */
       readonly reroute: readonly RerouteTarget[];
+      /** 頭が接続先の社員が仕事をした部署と社員 ID（要約の ⚠ と承認で同じものを見る。D-264 の5） */
+      readonly localBrainUsage: LocalBrainUsage;
     }
   | {
       readonly ok: false;
@@ -339,6 +343,7 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
         issues: after.issues,
       };
     }
+    const localBrainUsage = readLocalBrainUsage(db);
     const summary = summarizeOrgChanges({
       before,
       beforeWarnings: current.warnings,
@@ -346,6 +351,7 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
       afterWarnings: after.warnings,
       changes,
       groupRooms,
+      localBrainUsage,
     });
     return {
       ok: true,
@@ -356,6 +362,7 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
       summary,
       warnings: after.warnings,
       reroute: rerouteTargets(before, changes),
+      localBrainUsage,
     };
   };
 
@@ -768,6 +775,8 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
         before: prepared.before,
         after: prepared.after,
         writes: prepared.writes,
+        // D-264 の5：頭が接続先の社員が仕事をした部署・社員 ID に Claude の頭の社員を置く案は承認
+        localBrainUsage: prepared.localBrainUsage,
       });
       // 承認を待つ案は会社で5件まで（承認なしで効く案は数えない。D-237 の2）
       if (approval.ownerRequired && pendingFull) {

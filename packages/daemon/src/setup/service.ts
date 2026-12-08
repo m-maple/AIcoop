@@ -40,6 +40,7 @@ import {
   LEGACY_ANTHROPIC_SECRET_ID,
   placeholderLocations,
   type ReadinessHost,
+  type ReadinessOptions,
 } from "./readiness.ts";
 import { replacePlaceholderRepositories, setCompanyName, YamlEditError } from "./yaml-edit.ts";
 
@@ -55,6 +56,11 @@ export interface SetupDeps {
   readonly images: ImageBuilds;
   /** ログインの窓（D-105・D-106）。既定は開かない（NO_LOGIN_TERMINAL） */
   readonly loginTerminal: LoginTerminal;
+  /**
+   * 役職が頭にしているモデルの接続先が答えるかも「そのほか」の項目に出す（5.14 の4の7、D-266 の3）。
+   * なければ確かめない。lookup・ca はテスト用
+   */
+  readonly modelEndpoints?: ReadinessOptions["modelEndpoints"];
 }
 
 export interface Setup {
@@ -156,7 +162,10 @@ export function createSetup(deps: SetupDeps): Setup {
       const config = deps.config();
       const items: SetupItem[] = [
         companyNameItem(config.aicoop.company.name),
-        ...(await checkHostReadiness(deps.host, deps.home, config, { acceptStaticToken: true })),
+        ...(await checkHostReadiness(deps.host, deps.home, config, {
+          acceptStaticToken: true,
+          ...(deps.modelEndpoints !== undefined && { modelEndpoints: deps.modelEndpoints }),
+        })),
       ];
       const steps: SetupStep[] = (["company", "claude", "github", "image"] as const).map((id) => {
         const mine = items.filter((i) => stepOf(i.id) === id);

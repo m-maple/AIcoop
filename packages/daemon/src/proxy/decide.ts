@@ -29,6 +29,7 @@
  */
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import {
+  blockedAddressCheck,
   type CompanyConfig,
   denyResponse,
   denyResponseFor,
@@ -36,6 +37,7 @@ import {
   evaluateRequest,
   holdResponse,
   judgedMethod,
+  type LocalDestination,
   newId,
   type ProxiedRequest,
   type ProxyDecision,
@@ -100,6 +102,11 @@ export interface ProxyContext {
   readonly ghCli?: GhCli;
   /** 保留にする前に宛先の名前を引く（D-226 の8）。なければホストの DNS */
   readonly lookup?: HostLookup;
+  /**
+   * D-267：この実行（役職）が使ってよい、オーナーが登録した内向きの宛先（host:port）。箱の網に渡す
+   * `NetworkPolicy.localDestinations` と同じもの。保留にする前の宛先の確かめも、これで照らす。なければ空
+   */
+  readonly localDestinations?: readonly LocalDestination[];
   /**
    * 手元の MCP サーバーの箱（D-217 の2）：届いてよいホストか（`services` のサービスの hosts。`web` の `*` は、
    * ほかのサービスの hosts に名前で書いたホストを含まない。6.7）。小文字のホストで呼ぶ。届かないホストは判定に
@@ -223,7 +230,11 @@ export function createProxyHandler(
       return denyResponse(op.id, "too_large_to_hold");
     }
     // D-226 の8：保留の再送はホストの網から送るので、保留にする前に宛先のアドレスを確かめる
-    const destination = await checkDestination(req.host, ctx.lookup);
+    const destination = await checkDestination(
+      req.host,
+      ctx.lookup,
+      blockedAddressCheck(req, ctx.localDestinations ?? []),
+    );
     if (!destination.ok) {
       const reason = destination.reason === "blocked_address" ? "blocked_address" : "hold_failed";
       audit("deny", op.id, reason, req.bodyBytes);

@@ -18,6 +18,8 @@ export type { ConfigIssue } from "./config-issue.ts";
 import type { OrgChangeSummary, OrgOperationAccess, OrgProposalView } from "./api-org.ts";
 
 export * from "./api-extensions.ts";
+// モデルの接続先の画面（5.4.9、D-260・D-266）
+export * from "./api-model.ts";
 export * from "./api-org.ts";
 // 部署の背景（5.18、D-196・D-197）。承認アプリも同じ一覧と既定の決まりを使う
 export * from "./backgrounds.ts";

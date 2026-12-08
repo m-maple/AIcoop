@@ -247,6 +247,30 @@ describe("5.2.6 の2・3：再送", () => {
       expect(t.services.sent()).toHaveLength(0);
     });
 
+    it("D-267：その社員に登録した内向きの宛先（host:port ちょうど）なら、LAN のアドレスでも送る。ほかのポートの登録・メタデータでは送らない", async () => {
+      t.resolve = () => ["192.168.1.40"];
+      const seenFor: string[] = [];
+      const allow = {
+        ...t.deps,
+        localDestinations: (_config: unknown, memberId: string) => {
+          seenFor.push(memberId);
+          return [{ host: "gmail.googleapis.com", port: 443 }];
+        },
+      };
+      const hold = approved();
+      expect((await replayHold(allow, hold.id))?.status).toBe("replayed");
+      expect(seenFor).toEqual([hold.memberId]);
+
+      const otherPort = {
+        ...t.deps,
+        localDestinations: () => [{ host: "gmail.googleapis.com", port: 8443 }],
+      };
+      expect((await replayHold(otherPort, approved().id))?.status).toBe("replay_failed");
+      t.resolve = () => ["169.254.169.254"];
+      expect((await replayHold(allow, approved().id))?.status).toBe("replay_failed");
+      expect(t.services.sent()).toHaveLength(1);
+    });
+
     it("拒否側：名前が引けなければ送らない（replay_failed）", async () => {
       t.resolve = () => {
         throw new Error("getaddrinfo ENOTFOUND");

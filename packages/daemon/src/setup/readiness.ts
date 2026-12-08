@@ -34,7 +34,9 @@ import { PLACEHOLDER_GITHUB_OWNER, type SetupItem } from "@aicoop/shared/api";
 import { type HostBrowserResult, locateHostBrowser, playwrightVersion } from "../browser/host.ts";
 import { imageHasBrowser } from "../browser/image.ts";
 import { type WindowsHost, windowsHostProblems } from "../host-tools/windows.ts";
+import { modelEndpointReadinessItems } from "../model/service.ts";
 import { aicoopPaths } from "../paths.ts";
+import type { HostLookup } from "../proxy/address.ts";
 import { broadGhScopes, type GhCli, type GhStatus } from "../secrets/gh-cli.ts";
 import { GH_HOSTNAME } from "../secrets/issue.ts";
 import { listSecrets, SecretStoreError } from "../secrets/store.ts";
@@ -78,6 +80,11 @@ export interface ReadinessOptions {
    * `aicoop check` は今までどおり、サービスの種類と違えば知らせる
    */
   readonly acceptStaticToken?: boolean;
+  /**
+   * D-266 の3：役職が頭にしている、モデルの接続先が答えるかを確かめる（`GET <url>/v1/models` を1回ずつ）。
+   * `aicoop check` と準備の画面（`GET /setup`。5.14 の4の7）が渡す。lookup・ca はテスト用
+   */
+  readonly modelEndpoints?: { readonly lookup?: HostLookup; readonly ca?: readonly string[] };
 }
 
 const SERVICE_LABEL: Readonly<Record<string, string>> = {
@@ -750,6 +757,11 @@ export async function checkHostReadiness(
   items.push(...osItems(host, boxUse(config)));
   if (config !== undefined) items.push(...browserItems(host, home, config));
   if (config?.hostTools.comfyui?.runs_on === "windows") items.push(windowsComfyuiItem(host));
+  if (config !== undefined && options.modelEndpoints !== undefined) {
+    items.push(
+      ...(await modelEndpointReadinessItems(config, paths.secrets, options.modelEndpoints)),
+    );
+  }
   return items;
 }
 

@@ -42,6 +42,7 @@ import {
   permissionItemText,
   proposalStatusAt,
   proposalStatusLabel,
+  roleBrainText,
   TRIGGER_TYPE_LABELS,
 } from "../lib/org.ts";
 import { usePending } from "../lib/pending.tsx";
@@ -114,6 +115,12 @@ function MemberRow({
           )}
         </summary>
         {note !== null && <p className="muted small">{note}</p>}
+        {m.kind === "ai" && role !== undefined && (
+          <p className="small">
+            頭：
+            <SafeText text={roleBrainText(org, role)} />
+          </p>
+        )}
         {m.kind === "ai" && (
           <>
             <h4>有効な許可（{m.permissions.length}件）</h4>
@@ -323,7 +330,7 @@ function Roles({ org, onForm }: { org: OrgResponse; onForm: (f: OrgForm) => void
         <thead>
           <tr>
             <th scope="col">役職</th>
-            <th scope="col">モデル・ターン</th>
+            <th scope="col">頭・ターン</th>
             <th scope="col">許可</th>
             <th scope="col">道具・スキル</th>
             <th scope="col">社員</th>
@@ -341,7 +348,10 @@ function Roles({ org, onForm }: { org: OrgResponse; onForm: (f: OrgForm) => void
                 <span className="muted small">{r.id}</span>
               </th>
               <td>
-                {r.model}・{r.max_turns}
+                頭：
+                <SafeText text={roleBrainText(org, r)} />
+                <br />
+                <span className="muted small">ターン数の上限 {r.max_turns}</span>
               </td>
               <td className="small">
                 {r.allow.length === 0
