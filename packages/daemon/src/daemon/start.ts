@@ -83,6 +83,7 @@ import { aicoopPaths, memberSlotHomes } from "../paths.ts";
 import { type DistroTerminator, NO_DISTRO_TERMINATOR } from "../power/wsl-terminate.ts";
 import type { HostLookup } from "../proxy/address.ts";
 import { reviewQueues } from "../queue/queue.ts";
+import { createQueueSettingsService } from "../queue/settings-service.ts";
 import { createRelayService, type RelayService } from "../relay/service.ts";
 import { removeStaleRuntimeDirs } from "../run/runtime-files.ts";
 import type { BoxDrivers, RunEnvironment, StartRun } from "../run/types.ts";
@@ -1144,6 +1145,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
           settings,
           logger,
         }),
+        // 5.14 の4の9・D-298：同時に動かす数と順番待ち（aicoop.yaml の値を変える設定の変更）
+        queueSettings: createQueueSettingsService({ home, config: cfg, settings }),
         ...(options.conversationPingMs !== undefined && {
           conversationPingMs: options.conversationPingMs,
         }),

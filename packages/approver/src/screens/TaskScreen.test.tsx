@@ -235,3 +235,34 @@ describe("5.16 の4・D-69・D-144：タスクの詳細の実行の記録", () =
     expect(await screen.findByText("記録を読めませんでした（中のエラー）")).toBeTruthy();
   });
 });
+
+describe("D-294 の4・D-298 の4：タスクの順番待ち", () => {
+  test("順番待ちのタスクは「順番待ち（n番目）」と出す", async () => {
+    renderApp({
+      hash: `#/tasks/${T}`,
+      routes: {
+        ...PENDING,
+        [`GET /tasks/${T}`]: ok({
+          task: task({ status: "queued", queue_position: 3, result_summary: null }),
+          runs: [],
+        }),
+      },
+    });
+    expect(await screen.findByText("順番待ち（3番目）")).toBeTruthy();
+  });
+
+  test("順番の分からない順番待ち（queue_position なし）は「順番待ち」だけ", async () => {
+    renderApp({
+      hash: `#/tasks/${T}`,
+      routes: {
+        ...PENDING,
+        [`GET /tasks/${T}`]: ok({
+          task: task({ status: "queued", result_summary: null }),
+          runs: [],
+        }),
+      },
+    });
+    expect(await screen.findByText("順番待ち")).toBeTruthy();
+    expect(screen.queryByText(/番目/)).toBeNull();
+  });
+});

@@ -108,7 +108,14 @@ export function TaskScreen({ id }: { readonly id: string }) {
         </div>
       </header>
       <p className="status-line">
-        <Badge status={statusLabel(TASK_STATUS_LABELS, task.status)} />
+        {/* D-294 の4・D-298 の4：順番待ちなら、部署の中で何番目か */}
+        <Badge
+          status={
+            task.status === "queued" && task.queue_position !== undefined
+              ? { label: `順番待ち（${task.queue_position}番目）`, tone: "muted" }
+              : statusLabel(TASK_STATUS_LABELS, task.status)
+          }
+        />
         <span className="mono small muted">{task.id}</span>
       </p>
       <StaleNote since={res.staleSince} />

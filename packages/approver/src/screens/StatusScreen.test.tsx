@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest";
 import { ok } from "../testing/fake-api.ts";
 import { id, status, task } from "../testing/fixtures.ts";
 import { renderApp } from "../testing/render.tsx";
+import { waitText } from "./StatusScreen.tsx";
 
 const PENDING = { "GET /holds": ok({ holds: [] }), "GET /grants": ok({ grants: [] }) };
 
@@ -346,5 +347,64 @@ describe("D-202・D-203：稼働状況のタスクの一覧（まとめた絞り
     expect(links).toHaveLength(1);
     expect(links[0]?.getAttribute("href")).toBe("#/settings?file=groups.yaml");
     expect(warn.textContent).toContain("資格の権限が広すぎます");
+  });
+});
+
+describe("D-294 の3・D-298 の3：稼働状況の順番待ち", () => {
+  test("待ちか動いているもののある部署を行にし、待ち・動いている数と同時の数・いちばん古い待ちと、待ちのある社員を出す（記号は使わない）", async () => {
+    renderApp({
+      hash: "#/status",
+      routes: {
+        ...PENDING,
+        "GET /status": ok(status()),
+        "GET /tasks": ok({ tasks: [] }),
+        "GET /tickets": ok({ tickets: [] }),
+      },
+    });
+    const region = await screen.findByRole("region", { name: "順番待ち" });
+    const rows = within(region).getAllByRole("listitem");
+    expect(rows).toHaveLength(1);
+    const text = rows[0]?.textContent ?? "";
+    expect(text).toContain("待ち 2 件");
+    expect(text).toContain("部署 dev");
+    expect(text).toContain("動いている 1 / 同時に 1・いちばん古い待ち 14 分");
+    expect(text).toContain(
+      "社員 dev-implementer：待ち 1 件（いちばん古い 3 分）・動いている 1 / 同時に 1",
+    );
+    expect(text).toContain(
+      "社員 dev-reviewer：待ち 1 件（いちばん古い 14 分）・動いている 0 / 同時に 1",
+    );
+    expect(region.querySelector(".status-dot")).not.toBeNull();
+    // 待ちも動いているものもない部署（sales）は出さない
+    expect(region.textContent).not.toContain("部署 sales");
+    expect(region.textContent).not.toMatch(/[✕✓▶◷●]/u);
+  });
+
+  test("待ちも動いているものもなければ「順番待ちはありません」", async () => {
+    renderApp({
+      hash: "#/status",
+      routes: {
+        ...PENDING,
+        "GET /status": ok({
+          ...status(),
+          queue: {
+            groups: [
+              { group_id: "dev", waiting: 0, oldest_wait_minutes: null, running: 0, max_runs: 2 },
+            ],
+            members: [],
+          },
+        }),
+        "GET /tasks": ok({ tasks: [] }),
+        "GET /tickets": ok({ tickets: [] }),
+      },
+    });
+    const region = await screen.findByRole("region", { name: "順番待ち" });
+    expect(region.textContent).toContain("順番待ちはありません。");
+  });
+
+  test("長い待ちは時間と分で出す", () => {
+    expect(waitText(59)).toBe("59 分");
+    expect(waitText(60)).toBe("1 時間");
+    expect(waitText(135)).toBe("2 時間 15 分");
   });
 });

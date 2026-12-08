@@ -60,3 +60,6 @@ export const QUEUE_SETTING_LIMITS: Readonly<
  * `POST /queue-settings/changes` の本文は、このうち変えるものだけ（応答は `POST /config/changes` と同じ）
  */
 export type QueueSettingsView = Readonly<Record<QueueSettingKey, number>>;
+
+/** `POST /queue-settings/changes` の本文：変える値だけ（1つ以上） */
+export type QueueSettingsChangeRequest = Readonly<Partial<Record<QueueSettingKey, number>>>;

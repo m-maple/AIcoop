@@ -54,6 +54,7 @@ import {
   toQueueView,
   withQueuePosition,
 } from "../queue/queue.ts";
+import type { QueueSettingsService } from "../queue/settings-service.ts";
 import { RelayError, type RelayService } from "../relay/service.ts";
 import type { RunHandle } from "../run/types.ts";
 import type { ServicesService } from "../services/service.ts";
@@ -104,6 +105,7 @@ import { registerHoldRoutes } from "./routes/holds.ts";
 import { registerMemoryRoutes } from "./routes/memory.ts";
 import { modelEndpointsRoutes } from "./routes/model-endpoints.ts";
 import { orgRoutes } from "./routes/org.ts";
+import { queueSettingsRoutes } from "./routes/queue-settings.ts";
 import { servicesRoutes } from "./routes/services.ts";
 import { settingsRoutes } from "./routes/settings.ts";
 import { setupRoutes } from "./routes/setup.ts";
@@ -199,6 +201,8 @@ export interface ApiControl {
   readonly modelEndpoints?: ModelEndpointsService;
   /** サービス（HTTP の API。5.2.3、D-268）。なければサービスの道は 404 */
   readonly services?: ServicesService;
+  /** 同時に動かす数と順番待ち（5.14 の4の9、D-298）。なければその道は 404 */
+  readonly queueSettings?: QueueSettingsService;
   /** 会話の SSE のコメントの行の間隔（ミリ秒。テストで短くする） */
   readonly conversationPingMs?: number;
 }
@@ -1069,6 +1073,11 @@ function registerApiRoutes(api: Hono, control: ApiControl): void {
   // サービス（HTTP の API。5.2.3、D-268）。PC のブラウザのセッションだけ（requireLocalSession）
   if (control.services !== undefined) {
     api.route("/", servicesRoutes({ services: control.services, logger }));
+  }
+
+  // 同時に動かす数と順番待ち（5.14 の4の9、D-298）。PC のブラウザのセッションだけ（requireLocalSession）
+  if (control.queueSettings !== undefined) {
+    api.route("/", queueSettingsRoutes({ queueSettings: control.queueSettings, logger }));
   }
 
   // 部署の背景（5.18、D-197）。見た目だけなので、CLI の Bearer・PC のブラウザ・中継（スマホ）から受ける

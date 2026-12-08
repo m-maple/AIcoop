@@ -5,8 +5,9 @@
  * 見た目は D-200・D-201：状態は点と言葉、一覧はカーソルで背景の出る行（カードを重ねない）。
  * D-202：絞り込みに、まとめた「終わっていないもの」「うまく終わらなかったもの」（aicoop tasks --status a,b）。
  * D-203：うまく終わらなかった行に「やり直す」、設定の警告からそのファイルを開いた設定の画面へ。
+ * D-298 の3：順番待ち（部署・社員ごとの待ちの数・いちばん古い待ち・動いている数と上限）を Row の一覧で。
  */
-import { CONFIG_FILE_PATH_PATTERN } from "@aicoop/shared/api";
+import { CONFIG_FILE_PATH_PATTERN, type QueueView } from "@aicoop/shared/api";
 import { useState } from "react";
 import { Icon } from "../components/icons.tsx";
 import { Row } from "../components/Row.tsx";
@@ -123,6 +124,62 @@ function TaskList({ filter }: { readonly filter: Filter }) {
           </Row>
         </li>
       ))}
+    </ul>
+  );
+}
+
+/** 待ち時間（分）の言葉 */
+export function waitText(minutes: number): string {
+  if (minutes < 60) return `${minutes} 分`;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return m === 0 ? `${h} 時間` : `${h} 時間 ${m} 分`;
+}
+
+/**
+ * D-294 の3・D-298 の3：順番待ち。待ちか動いているもののある部署を行にし、その中に待ちのある社員を並べる。
+ * 上限は、部署は `max_runs`（部署で同時に動かす数）、社員は役職の `max_sessions`
+ */
+function QueueList({ queue }: { readonly queue: QueueView }) {
+  const groups = queue.groups.filter((g) => g.waiting > 0 || g.running > 0);
+  if (groups.length === 0) return <p className="empty">順番待ちはありません。</p>;
+  return (
+    <ul className="rows">
+      {groups.map((g) => {
+        const members = queue.members.filter((m) => m.group_id === g.group_id && m.waiting > 0);
+        return (
+          <li key={g.group_id}>
+            <Row
+              kind={
+                <StatusText
+                  status={
+                    g.waiting > 0
+                      ? { label: `待ち ${g.waiting} 件`, tone: "attention" }
+                      : { label: "待ちなし", tone: "ok" }
+                  }
+                />
+              }
+              title={<>部署 {g.group_id}</>}
+              sub={
+                <>
+                  動いている {g.running} / 同時に {g.max_runs}
+                  {g.oldest_wait_minutes !== null &&
+                    `・いちばん古い待ち ${waitText(g.oldest_wait_minutes)}`}
+                </>
+              }
+            >
+              {members.map((m) => (
+                <span key={m.member_id} className="row-sub">
+                  社員 {m.member_id}：待ち {m.waiting} 件
+                  {m.oldest_wait_minutes !== null &&
+                    `（いちばん古い ${waitText(m.oldest_wait_minutes)}）`}
+                  ・動いている {m.running} / 同時に {m.max_sessions}
+                </span>
+              ))}
+            </Row>
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -327,6 +384,15 @@ export function StatusScreen() {
                 ))}
               </ul>
             )}
+          </section>
+
+          <section aria-labelledby="queue-heading" className="section">
+            <h2 id="queue-heading">順番待ち</h2>
+            <p className="section-note">
+              空きがなくても指示は断らずに待ちます。待ちが溜まった部署は、CEO
+              が構造（同時のセッション数・社員・役職）を見直します。
+            </p>
+            <QueueList queue={s.queue} />
           </section>
         </>
       )}
