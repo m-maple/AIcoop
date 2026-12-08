@@ -109,6 +109,8 @@ export async function checkReadiness(
     },
     home,
     config,
+    // D-266 の3：役職が頭にしている、モデルの接続先が答えるかも確かめる（答えなくても警告だけ）
+    { modelEndpoints: {} },
   );
   items.push(...(await daemonItems(ctx, home)));
   return items;

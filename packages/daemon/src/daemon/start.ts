@@ -74,6 +74,7 @@ import { createHostToolManager, type HostToolManager } from "../host-tools/manag
 import type { WindowsHost } from "../host-tools/windows.ts";
 import { createDaemonLogger, type LineStream, pruneOldLogs } from "../log.ts";
 import { MemoryHistory } from "../memory/history.ts";
+import { createModelEndpointsService } from "../model/service.ts";
 import { type DesktopNotifier, NO_DESKTOP_NOTIFIER } from "../notify/desktop.ts";
 import { startDesktopNotifications } from "../notify/watch.ts";
 import { createOrgService, type OrgService } from "../org/service.ts";
@@ -1097,6 +1098,16 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
           config: cfg,
           settings,
           ...(options.extensionRunner !== undefined && { run: options.extensionRunner }),
+        }),
+        // 5.4.9・D-260・D-266：モデルの接続先（足す・変える・消す・確かめる）
+        modelEndpoints: createModelEndpointsService({
+          home,
+          secretsPath: paths.secrets,
+          config: cfg,
+          settings,
+          now,
+          logger,
+          ...(options.lookup !== undefined && { lookup: options.lookup }),
         }),
         ...(options.conversationPingMs !== undefined && {
           conversationPingMs: options.conversationPingMs,

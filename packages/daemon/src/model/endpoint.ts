@@ -18,6 +18,7 @@ import {
   localDestinationOf,
   type ModelEndpointConfig,
 } from "@aicoop/shared";
+import type { ModelEndpointCheckView } from "@aicoop/shared/api";
 import { checkDestination, defaultLookup, type HostLookup } from "../proxy/address.ts";
 import { readSecret } from "../secrets/store.ts";
 
@@ -164,21 +165,8 @@ export function modelEndpointEnv(input: {
 
 // ---- 答えるかの確かめ（D-266） ----
 
-export type ModelEndpointCheck =
-  /** 答える。`missing` は、役職の `model` のうち一覧にないもの */
-  | {
-      readonly state: "ok";
-      readonly models: readonly string[];
-      readonly missing: readonly string[];
-    }
-  /** 鍵が違う（401・403） */
-  | { readonly state: "unauthorized"; readonly status: number }
-  /** 鍵が登録されていない（資格がない・static_token でない・形が不正） */
-  | { readonly state: "no_key" }
-  /** ループバック・LAN のアドレスではない */
-  | { readonly state: "not_local" }
-  /** 届かない・答えない・読めない答え（`status` は答えたときだけ） */
-  | { readonly state: "unreachable"; readonly status?: number };
+/** 確かめの結果（D-266 の2。承認アプリの画面と同じ形） */
+export type ModelEndpointCheck = ModelEndpointCheckView;
 
 const PROBE_TIMEOUT_MS = 5_000;
 const MAX_PROBE_BYTES = 1024 * 1024;
