@@ -1,7 +1,14 @@
 /**
  * 操作の特定（5.2.4 の1）：リクエストに一致する操作を、すべてのサービス定義から求める。
  */
-import type { CompiledOperation, CompiledService, ServiceCatalog } from "./service.ts";
+import {
+  allowsPlainHttpSecret,
+  type CompiledOperation,
+  type CompiledService,
+  defaultPortOf,
+  type ServiceCatalog,
+  type ServiceScheme,
+} from "./service.ts";
 
 /** 箱から外へ出ようとしているリクエストの宛先 */
 export interface RequestTarget {
@@ -11,6 +18,13 @@ export interface RequestTarget {
   readonly host: string;
   /** パス。クエリ文字列が付いていてもよい（照合には使わない） */
   readonly path: string;
+  /**
+   * 宛先の scheme とポート（5.2.4 の1、D-269）。資格プロキシ・再送は必ず渡す。
+   * 渡さなければ、`port`・`scheme` を書いていないサービスにだけ当たる（宛先の分からないリクエストを、
+   * ポートを決めたサービスに当てない）
+   */
+  readonly scheme?: ServiceScheme;
+  readonly port?: number;
 }
 
 /** メソッドを上書きするヘッダー（小文字。5.2.4 の8、D-259） */
@@ -86,6 +100,7 @@ export function identifyOperations(
 
   for (const service of catalog.services) {
     if (!servesHost(catalog, service, host)) continue;
+    if (!servesOrigin(service, request)) continue;
 
     for (const operation of service.operations) {
       for (const matcher of operation.matchers) {
@@ -100,6 +115,23 @@ export function identifyOperations(
   }
 
   return matches;
+}
+
+/**
+ * 5.2.4 の1（D-269 の2・D-272）：リクエストの scheme とポートが、サービスの宛先に合うか。
+ * - `scheme` を書いたサービスは、その scheme だけ。資格のあるサービスは、`network: local` で
+ *   `scheme: http` を書いたもののほかは https だけ
+ * - ポートは `port`、書いていなければ scheme の既定のポート（https は 443・http は 80）だけ
+ */
+function servesOrigin(service: CompiledService, request: RequestTarget): boolean {
+  if (request.scheme === undefined || request.port === undefined) {
+    return service.port === undefined && service.scheme === undefined;
+  }
+  if (service.scheme !== undefined && service.scheme !== request.scheme) return false;
+  if (service.secret !== null && request.scheme === "http" && !allowsPlainHttpSecret(service)) {
+    return false;
+  }
+  return request.port === (service.port ?? defaultPortOf(request.scheme));
 }
 
 function servesHost(catalog: ServiceCatalog, service: CompiledService, host: string): boolean {

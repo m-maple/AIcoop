@@ -14,6 +14,7 @@ import {
   boxKindOf,
   type CompanyConfig,
   effectivePermissionsFor,
+  localDestinationsFor,
   managerOf,
   memberConfigFilesFor,
   membersOfGroup,
@@ -92,6 +93,94 @@ describe("effectivePermissionsFor（5.2.4 の2）", () => {
     const config = load({ members, aicoop: { humans: { intake_member: "dev-implementer" } } });
     expect(() => effectivePermissionsFor(config, "nobody", { now: NOW })).toThrow(/nobody/);
     expect(() => effectivePermissionsFor(config, "a-san", { now: NOW })).toThrow(/a-san/);
+  });
+});
+
+// D-270：ローカルの網のサービスの宛先は、使ってよい社員の実行にだけ渡す
+describe("localDestinationsFor（D-270）", () => {
+  const comfyui = {
+    id: "comfyui",
+    hosts: ["127.0.0.1", "localhost"],
+    port: 8188,
+    scheme: "http",
+    network: "local",
+    operations: {
+      "prompt.queue": { access: "write", match: [{ method: "POST", path: "/prompt" }] },
+      "history.read": { access: "read", match: [{ method: "GET", path: "/history/**" }] },
+    },
+  };
+  const internet = {
+    id: "acme",
+    hosts: ["api.acme.example"],
+    port: 8443,
+    operations: { "x.read": { access: "read", match: [{ method: "GET", path: "/x" }] } },
+  };
+  const parts = (allow: RoleInput["allow"]): CompanyParts => ({
+    groups: {
+      ...baseGroups,
+      design: {
+        name: "デザイン部",
+        box: "srt",
+        intake_member: "design-image",
+        ceiling: [
+          { op: "comfyui.history.read" },
+          { op: "comfyui.prompt.queue" },
+          { op: "acme.x.read" },
+        ],
+      },
+    },
+    roles: { ...baseRoles, designer: { name: "画像担当", allow } },
+    members: {
+      ...baseMembers,
+      "design-image": { name: "画像AI", group: "design", role: "designer" },
+    } as Record<string, MemberInput>,
+    ownerServices: { "services/comfyui.yaml": comfyui, "services/acme.yaml": internet },
+  });
+
+  it("E(m) にサービスの操作が1つでもあれば、そのサービスの hosts と port の組をすべて返す", () => {
+    const config = load(parts([{ op: "comfyui.history.read" }]));
+    expect(localDestinationsFor(config, "design-image", { now: NOW })).toEqual([
+      { host: "127.0.0.1", port: 8188 },
+      { host: "localhost", port: 8188 },
+    ]);
+  });
+
+  it("拒否側：E(m) にそのサービスの操作がない社員には渡さない（ほかの部署・上限にない操作・インターネットのサービス）", () => {
+    const config = load(parts([{ op: "acme.x.read" }]));
+    expect(localDestinationsFor(config, "design-image", { now: NOW })).toEqual([]);
+    expect(localDestinationsFor(config, "dev-implementer", { now: NOW })).toEqual([]);
+    expect(localDestinationsFor(config, "sales-researcher", { now: NOW })).toEqual([]);
+  });
+
+  it("拒否側：役職の allow にあっても、部署の ceiling になければ渡さない", () => {
+    const p = parts([{ op: "comfyui.history.read" }]);
+    const roles = {
+      ...p.roles,
+      researcher: { name: "調査担当", allow: [{ op: "web.read" }, { op: "comfyui.history.read" }] },
+    };
+    const config = load({ ...p, roles });
+    expect(localDestinationsFor(config, "sales-researcher", { now: NOW })).toEqual([]);
+  });
+
+  it("その時点で効いている一時権限の操作のサービスも入る（期限の外は入らない）", () => {
+    const config = load(parts([{ op: "acme.x.read" }]));
+    const grant: GrantInput = {
+      id: "g_02",
+      op: "comfyui.prompt.queue",
+      mode: "hold",
+      status: "active",
+      startsAt: "2026-11-27T00:00:00.000Z",
+      expiresAt: "2026-11-29T00:00:00.000Z",
+    };
+    expect(
+      localDestinationsFor(config, "design-image", { grants: [grant], now: NOW }),
+    ).toHaveLength(2);
+    expect(
+      localDestinationsFor(config, "design-image", {
+        grants: [grant],
+        now: new Date("2026-11-30T00:00:00.000Z"),
+      }),
+    ).toEqual([]);
   });
 });
 

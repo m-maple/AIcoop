@@ -119,6 +119,19 @@ export function isNamedHostGlob(glob: string): boolean {
   return getPublicSuffix(base, { allowPrivateDomains: true, extractHostname: false }) !== base;
 }
 
+/** 5.2.3 の9（D-269）：宛先の scheme */
+export const serviceSchemeSchema = z.enum(["http", "https"]);
+export type ServiceScheme = z.infer<typeof serviceSchemeSchema>;
+
+/** 5.2.3 の9（D-269・D-270）：宛先がインターネットか、この PC・LAN か */
+export const serviceNetworkSchema = z.enum(["internet", "local"]);
+export type ServiceNetwork = z.infer<typeof serviceNetworkSchema>;
+
+/** scheme の既定のポート */
+export function defaultPortOf(scheme: ServiceScheme): number {
+  return scheme === "https" ? 443 : 80;
+}
+
 const secretSchema = z.strictObject({
   env: z.string().regex(ENV_NAME, "環境変数の名前は英大文字・数字・_ で書いてください"),
   kind: serviceSecretKindSchema,
@@ -131,7 +144,20 @@ const secretSchema = z.strictObject({
 export const serviceDefinitionSchema = z
   .strictObject({
     id: z.string().regex(ID, "サービスの名前は英小文字・数字・ハイフンで書いてください"),
+    /** 5.2.3 の9（D-268）：表示名（承認アプリの設定の画面に出す） */
+    name: z
+      .string()
+      .trim()
+      .min(1, "name を空にはできません（書かないなら name の行を消してください）")
+      .max(60, "name は60文字までにしてください")
+      .optional(),
     hosts: z.array(hostSchema).min(1, "hosts を1つ以上書いてください"),
+    /** 5.2.3 の9（D-269）：宛先のポート。書かなければ https は 443・http は 80 だけ */
+    port: z.number().int().min(1).max(65535).optional(),
+    /** 5.2.3 の9（D-269）：宛先の scheme。書かなければどちらも（資格のあるサービスは https だけ） */
+    scheme: serviceSchemeSchema.optional(),
+    /** 5.2.3 の9（D-269・D-270）：`local` はこの PC・LAN の宛先 */
+    network: serviceNetworkSchema.default("internet"),
     params: z.record(z.string().regex(PARAM_NAME), z.number().int().min(1)).default({}),
     secret: secretSchema.nullable().default(null),
     operations: z.record(
@@ -142,6 +168,7 @@ export const serviceDefinitionSchema = z
     ),
   })
   .superRefine((service, ctx) => {
+    checkDestination(service, ctx);
     if (Object.hasOwn(service.params, HOST_PARAM)) {
       ctx.addIssue({
         code: "custom",
@@ -189,7 +216,65 @@ export const serviceDefinitionSchema = z
     }
   });
 
+/** 5.2.3 の9（D-269・D-272）：宛先の形の組み合わせを確かめる（E-013） */
+function checkDestination(
+  service: {
+    readonly hosts: readonly string[];
+    readonly port?: number | undefined;
+    readonly scheme?: ServiceScheme | undefined;
+    readonly network: ServiceNetwork;
+    readonly secret: { readonly kind: string } | null;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  const wildcard = service.hosts.includes("*");
+  if (wildcard && service.port !== undefined) {
+    ctx.addIssue({
+      code: "custom",
+      message: "hosts に * があるサービスには port を書けません（* は既定のポートだけです。D-269）",
+      path: ["port"],
+    });
+  }
+  if (service.network === "local") {
+    if (wildcard) {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          "network: local のサービスの hosts に * は書けません。この PC・LAN の宛先のホストを名前か IP アドレスで書いてください（D-269）",
+        path: ["network"],
+      });
+    }
+    if (service.port === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          "network: local のサービスには port を書いてください（例：ComfyUI なら 8188。登録した host:port ちょうどにだけ届きます。D-269・D-267）",
+        path: ["port"],
+      });
+    }
+  }
+  if (service.secret !== null && service.scheme === "http" && service.network !== "local") {
+    ctx.addIssue({
+      code: "custom",
+      message:
+        "資格を使うサービスに scheme: http を書けるのは network: local のときだけです（鍵が暗号なしでインターネットへ出ないように。D-272）",
+      path: ["scheme"],
+    });
+  }
+}
+
 export type ServiceDefinition = z.output<typeof serviceDefinitionSchema>;
+
+/**
+ * 5.2.1 の5（D-272）：資格のあるサービスでも http で送り、仮の札を http のヘッダーで置き換えてよいか。
+ * `network: local` で `scheme: http` を書いたサービスだけ（宛先はローカルの網のアドレスに限られる。D-271）
+ */
+export function allowsPlainHttpSecret(service: {
+  readonly network: ServiceNetwork;
+  readonly scheme?: ServiceScheme | undefined;
+}): boolean {
+  return service.network === "local" && service.scheme === "http";
+}
 export type OperationDefinition = ServiceDefinition["operations"][string];
 
 export function parseServiceDefinition(
@@ -247,19 +332,24 @@ export function validateServiceCatalog(services: readonly ServiceDefinition[]): 
     }
   }
 
-  const withSecret = services.filter((s) => s.secret !== null);
-  for (let i = 0; i < withSecret.length; i++) {
-    for (let j = i + 1; j < withSecret.length; j++) {
-      const a = withSecret[i] as ServiceDefinition;
-      const b = withSecret[j] as ServiceDefinition;
+  // E-011（D-269 の4）：仮の札はホスト名で置き換わる（ポートを見ない）。資格を使うサービスのホスト名は、
+  // ほかのどのサービス（資格のないもの・ポートの違うものも）の hosts にも書けない。web の * は除く
+  for (let i = 0; i < services.length; i++) {
+    for (let j = i + 1; j < services.length; j++) {
+      const a = services[i] as ServiceDefinition;
+      const b = services[j] as ServiceDefinition;
+      if (a.secret === null && b.secret === null) continue;
       const shared = a.hosts.filter((h) => h !== "*" && b.hosts.includes(h));
-      if (shared.length > 0) {
-        issues.push({
-          code: "E-011",
-          message: `資格を使うサービス ${a.id} と ${b.id} の hosts が重なっています: ${shared.join(", ")}`,
-          path: `${b.id}.hosts`,
-        });
-      }
+      if (shared.length === 0) continue;
+      const keyed = [a, b].filter((s) => s.secret !== null).map((s) => s.id);
+      issues.push({
+        code: "E-011",
+        message:
+          keyed.length === 2
+            ? `資格を使うサービス ${a.id} と ${b.id} の hosts が重なっています: ${shared.join(", ")}`
+            : `資格を使うサービス ${keyed[0]} のホスト ${shared.join(", ")} が、サービス ${a.secret === null ? a.id : b.id} の hosts にもあります。仮の札はホスト名で置き換わるので、資格がそちらへ届きます。片方を別の名前（例：127.0.0.1 と localhost）で書いてください（D-269）`,
+        path: `${b.id}.hosts`,
+      });
     }
   }
 
@@ -294,6 +384,12 @@ export interface CompiledService {
   readonly hosts: ReadonlySet<string>;
   /** hosts に * がある（web） */
   readonly wildcard: boolean;
+  /** 5.2.3 の9（D-269）：宛先のポート。なければ scheme の既定のポートだけ */
+  readonly port: number | undefined;
+  /** 5.2.3 の9（D-269）：宛先の scheme。なければどちらも（資格のあるサービスは https だけ） */
+  readonly scheme: ServiceScheme | undefined;
+  /** 5.2.3 の9（D-270）：`local` はこの PC・LAN の宛先 */
+  readonly network: ServiceNetwork;
   readonly secret: ServiceDefinition["secret"];
   readonly operations: readonly CompiledOperation[];
 }
@@ -310,6 +406,9 @@ export function createServiceCatalog(definitions: readonly ServiceDefinition[]):
     id: def.id,
     hosts: new Set(def.hosts.filter((h) => h !== "*")),
     wildcard: def.hosts.includes("*"),
+    port: def.port,
+    scheme: def.scheme,
+    network: def.network,
     secret: def.secret,
     operations: Object.entries(def.operations).map(([name, op]) => ({
       id: `${def.id}.${name}`,

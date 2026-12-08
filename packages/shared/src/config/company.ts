@@ -3,6 +3,7 @@
  */
 import type { MemberConfigFile, MemberConfigFileKind } from "../api.ts";
 import type { BoxKind } from "../box.ts";
+import type { LocalDestination } from "../local-destination.ts";
 import { type EffectivePermission, effectivePermissions, type GrantInput } from "../permission.ts";
 import type { ServiceCatalog, ServiceDefinition } from "../service.ts";
 import type {
@@ -43,6 +44,8 @@ export interface CompanyConfig {
   /** 組み込みにオーナーの定義を重ねたもの（5.2.3 の1） */
   readonly services: readonly ServiceDefinition[];
   readonly catalog: ServiceCatalog;
+  /** サービスの定義がどこから来たか（サービスの ID → 出どころ。設定の画面の「サービス」が使う。D-268） */
+  readonly serviceOrigins: Readonly<Record<string, ServiceOrigin>>;
   /** `prompts/` の下の md（`prompts/` からの相対パス、`/` 区切り → 中身） */
   readonly prompts: ReadonlyMap<string, string>;
   /**
@@ -50,6 +53,14 @@ export interface CompanyConfig {
    * キーは home からの相対パス（`/` 区切り）。組み込みのサービス定義は `builtin:services/<file>`
    */
   readonly fileHashes: Readonly<Record<string, string>>;
+}
+
+/** サービスの定義の出どころ（5.2.3 の1、D-268 の3） */
+export interface ServiceOrigin {
+  /** 組み込みの定義があるか（オーナーが上書きしていても true） */
+  readonly builtin: boolean;
+  /** 効いているオーナーの定義のファイル（home からの相対パス、`/` 区切り）。組み込みのままなら null */
+  readonly file: string | null;
 }
 
 /** 社員と、その社員が動く部署・役職 */
@@ -100,6 +111,46 @@ export function effectivePermissionsFor(
     ...(opts.grants !== undefined && { grants: opts.grants }),
     now: opts.now,
   });
+}
+
+/**
+ * D-270：有効な許可 E(m) に操作のある `network: local` のサービスの宛先（`hosts` のそれぞれと `port` の組）。
+ * 設定の順、重なりなし。E(m) にないサービスの宛先は入れない（使わない社員の箱から LAN に届かせない）
+ */
+export function localDestinationsOf(
+  config: CompanyConfig,
+  effective: readonly EffectivePermission[],
+): LocalDestination[] {
+  const used = new Set<string>();
+  for (const p of effective) {
+    const op = config.catalog.getOperation(p.op);
+    if (op !== undefined) used.add(op.service);
+  }
+  const result: LocalDestination[] = [];
+  const seen = new Set<string>();
+  for (const service of config.catalog.services) {
+    if (!used.has(service.id) || service.network !== "local" || service.port === undefined)
+      continue;
+    for (const host of service.hosts) {
+      const key = `${host}:${service.port}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push({ host, port: service.port });
+    }
+  }
+  return result;
+}
+
+/**
+ * D-270 の2：社員の実行に渡す、登録した内向きの宛先。役職の allow・部署の ceiling と、その時点で
+ * 効いている一時権限から求める（`effectivePermissionsFor` と同じく、設定にいない社員は例外）
+ */
+export function localDestinationsFor(
+  config: CompanyConfig,
+  memberId: string,
+  opts: { readonly grants?: readonly GrantInput[]; readonly now: Date },
+): LocalDestination[] {
+  return localDestinationsOf(config, effectivePermissionsFor(config, memberId, opts));
 }
 
 /** 部署に所属する AI の社員（members.yaml の順） */

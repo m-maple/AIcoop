@@ -358,6 +358,28 @@ describe("5.4.3 の2：使える道具とルール", () => {
     expect(text).toContain("`POST gmail.googleapis.com/gmail/v1/users/me/messages/send`");
   });
 
+  it("D-269 の6：scheme・port を書いたサービスの形には、<scheme>:// と :<port> を付ける", () => {
+    const parsed = parseServiceDefinition({
+      id: "comfyui",
+      hosts: ["127.0.0.1"],
+      port: 8188,
+      scheme: "http",
+      network: "local",
+      operations: {
+        "prompt.queue": { access: "write", match: [{ method: "POST", path: "/prompt" }] },
+      },
+    });
+    if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues));
+    const local = createServiceCatalog([...builtins, parsed.value]);
+    const effective = effectivePermissions({
+      allow: [{ op: "comfyui.prompt.queue" }],
+      ceiling: [{ op: "comfyui.prompt.queue" }],
+      now: NOW,
+    });
+    const text = buildToolsAndRules({ catalog: local, effective, tools: [] });
+    expect(text).toContain("`POST http://127.0.0.1:8188/prompt`");
+  });
+
   it("パラメーターの制限は、実際に効く範囲で書く（役職 myorg/app × 上限 myorg/* → myorg/app）", () => {
     const effective = effectivePermissions({
       allow: [{ op: "github.git.push", params: { repo: ["myorg/app", "other/x"] } }],

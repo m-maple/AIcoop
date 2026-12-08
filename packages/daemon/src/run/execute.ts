@@ -44,6 +44,7 @@ import {
   excerptMemoryIndex,
   isClaudeLoginFailure,
   isTerminalTaskStatus,
+  localDestinationsOf,
   type ModelEndpointConfig,
   promptFilesFor,
   type ResolvedMember,
@@ -811,9 +812,12 @@ class RunExecution {
     // D-261 の3：頭が接続先なら、素通しの宛先を空にする（Anthropic のホストへは資格プロキシがすべて断る）
     const passthroughHosts =
       endpoint === null ? boxPassthroughHosts(this.#config.aicoop.anthropic_passthrough_hosts) : [];
+    // D-270：E(m) に操作のある network: local のサービスの宛先（実行の始まりの E(m)。CEO の none には渡さない）
+    const localDestinations = kind === "none" ? [] : localDestinationsOf(this.#config, effective);
     const proxyNetwork = () => ({
       passthroughHosts: [...passthroughHosts],
       gatewayPort,
+      localDestinations: [...localDestinations],
       onRequest: createProxyHandler({
         db,
         paths: this.#env.paths,
@@ -833,6 +837,8 @@ class RunExecution {
         // 5.2.4 の6（D-82）：gh のログインから資格を取ったサービス
         repoBoundServices: new Set(prepared.ghServices),
         ...(this.#env.ghCli !== undefined && { ghCli: this.#env.ghCli }),
+        // D-270：保留にする前の宛先の確かめも、箱の網と同じ登録した宛先で照らす
+        localDestinations: [...localDestinations],
       }),
     });
 

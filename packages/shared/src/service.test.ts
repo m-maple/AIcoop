@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  allowsPlainHttpSecret,
   createServiceCatalog,
   isNamedHostGlob,
   overrideServices,
@@ -34,6 +35,20 @@ const gmailLike = {
     },
   },
 };
+
+/** この PC・LAN の API（5.2.3 の9、D-269） */
+const localApi = {
+  id: "llm",
+  hosts: ["127.0.0.1"],
+  port: 8080,
+  scheme: "http",
+  network: "local",
+  operations: {
+    "models.read": { access: "read", match: [{ method: "GET", path: "/v1/models" }] },
+  },
+};
+
+const localSecret = { env: "LLM_API_KEY", kind: "static_token", header: "authorization" };
 
 // サービス定義の形式（5.2.3 の2）
 describe("parseServiceDefinition", () => {
@@ -286,10 +301,102 @@ describe("validateServiceCatalog", () => {
     expect(validateServiceCatalog([a, b]).map((i) => i.code)).toEqual(["E-011"]);
   });
 
-  it("secret を持たないサービスとの重なりはエラーにしない", () => {
+  it("E-011（D-269 の4）：secret を持つサービスのホスト名は、secret を持たないサービスの hosts にも書けない", () => {
     const a = service(gmailLike);
     const b = service({ ...gmailLike, id: "gmail-public", secret: null });
-    expect(validateServiceCatalog([a, b])).toEqual([]);
+    const issues = validateServiceCatalog([a, b]);
+    expect(issues.map((i) => i.code)).toEqual(["E-011"]);
+    expect(issues[0]?.message).toContain("gmail.googleapis.com");
+  });
+
+  it("E-011（D-269 の4）：ポートが違っても、secret を持つサービスのホスト名はほかのサービスに書けない", () => {
+    const keyed = service({ ...localApi, id: "llm", secret: localSecret });
+    const comfy = service({ ...localApi, id: "comfy", port: 8188 });
+    expect(validateServiceCatalog([keyed, comfy]).map((i) => i.code)).toEqual(["E-011"]);
+  });
+
+  it("secret を持たないサービスどうしは、同じホストでポートが違えば並べられる", () => {
+    const llm = service({ ...localApi, id: "llm" });
+    const comfy = service({ ...localApi, id: "comfy", port: 8188 });
+    expect(validateServiceCatalog([llm, comfy])).toEqual([]);
+  });
+
+  it("web の * は、secret を持つサービスと重なっているとみなさない", () => {
+    const web = service({
+      id: "web",
+      hosts: ["*"],
+      operations: { read: { access: "read", match: [{ method: "GET", path: "/**" }] } },
+    });
+    expect(validateServiceCatalog([service(gmailLike), web])).toEqual([]);
+  });
+});
+
+// 5.2.3 の9（D-269・D-272）：宛先のポート・scheme・ローカルの網
+describe("5.2.3 の9：サービスの宛先の port・scheme・network（D-269・D-272）", () => {
+  it("name・port・scheme・network を読み、書かなければ network は internet", () => {
+    const def = service({ ...localApi, name: "ComfyUI" });
+    expect(def.name).toBe("ComfyUI");
+    expect(def.port).toBe(8080);
+    expect(def.scheme).toBe("http");
+    expect(def.network).toBe("local");
+    const plain = service(gmailLike);
+    expect(plain.network).toBe("internet");
+    expect(plain.port).toBeUndefined();
+    expect(plain.scheme).toBeUndefined();
+    expect(plain.name).toBeUndefined();
+  });
+
+  it("createServiceCatalog は port・scheme・network を引き継ぐ", () => {
+    const [compiled] = createServiceCatalog([service(localApi)]).services;
+    expect(compiled?.port).toBe(8080);
+    expect(compiled?.scheme).toBe("http");
+    expect(compiled?.network).toBe("local");
+  });
+
+  const rejected: [string, unknown, string][] = [
+    ["network: local で port がない", { ...localApi, port: undefined }, "port"],
+    [
+      "hosts に * があって port がある",
+      { id: "web", hosts: ["*"], port: 8080, operations: localApi.operations },
+      "port",
+    ],
+    [
+      "hosts に * があって network: local",
+      { id: "web", hosts: ["*"], network: "local", port: 80, operations: localApi.operations },
+      "network",
+    ],
+    [
+      "資格があって network: local でないのに scheme: http",
+      { ...gmailLike, scheme: "http" },
+      "scheme",
+    ],
+    ["port が範囲の外", { ...localApi, port: 70000 }, "port"],
+    ["port が 0", { ...localApi, port: 0 }, "port"],
+    ["scheme が http・https のどちらでもない", { ...localApi, scheme: "ftp" }, "scheme"],
+    ["network が知らない値", { ...localApi, network: "lan" }, "network"],
+    ["name が 61 文字", { ...localApi, name: "あ".repeat(61) }, "name"],
+    ["name が空", { ...localApi, name: "" }, "name"],
+  ];
+  for (const [what, input, path] of rejected) {
+    it(`E-013：${what}`, () => {
+      const result = parseServiceDefinition(input);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.issues.every((i) => i.code === "E-013")).toBe(true);
+      expect(result.issues.some((i) => i.path?.startsWith(path))).toBe(true);
+    });
+  }
+
+  it("資格があっても network: local なら scheme: http を書ける（D-272）", () => {
+    const def = service({ ...localApi, secret: localSecret });
+    expect(def.scheme).toBe("http");
+    expect(allowsPlainHttpSecret(def)).toBe(true);
+  });
+
+  it("allowsPlainHttpSecret は network: local と scheme: http の組のときだけ真", () => {
+    expect(allowsPlainHttpSecret(service(gmailLike))).toBe(false);
+    expect(allowsPlainHttpSecret(service({ ...localApi, scheme: "https" }))).toBe(false);
+    expect(allowsPlainHttpSecret(service({ ...localApi, scheme: undefined }))).toBe(false);
   });
 });
 

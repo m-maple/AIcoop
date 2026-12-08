@@ -64,6 +64,11 @@ export interface BoxSecret {
   readonly hosts: readonly string[];
   /** 本物の値。ログ・エラーメッセージに出してはならない（5.2.8、11.5） */
   readonly value: string;
+  /**
+   * 平文の HTTP のヘッダーでも置き換えてよいか（D-272）。`network: local` で `scheme: http` のサービスだけ
+   * `true`。それ以外（書かない・`false`）は、今までどおり HTTPS のときだけ置き換える
+   */
+  readonly allowHttp?: boolean;
 }
 
 export interface NetworkPolicy {

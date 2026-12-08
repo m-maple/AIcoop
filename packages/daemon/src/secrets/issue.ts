@@ -23,7 +23,7 @@ import type {
   EffectivePermission,
   ServiceDefinition,
 } from "@aicoop/shared";
-import { matchesGlob } from "@aicoop/shared";
+import { allowsPlainHttpSecret, matchesGlob } from "@aicoop/shared";
 import type { GhCli, GhTokenResult } from "./gh-cli.ts";
 import { readSecret, type StoredSecret } from "./store.ts";
 
@@ -144,6 +144,8 @@ export async function prepareBoxSecrets(input: PrepareSecretsInput): Promise<Pre
       env: secretDef.env,
       hosts: service.hosts.filter((h) => h !== "*"),
       value,
+      // D-272：network: local で scheme: http のサービスだけ、平文の HTTP でも置き換える
+      ...(allowsPlainHttpSecret(service) && { allowHttp: true }),
     });
   }
   return { secrets, missing, realValues, ghServices, ghFailures };

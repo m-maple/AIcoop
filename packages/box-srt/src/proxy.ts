@@ -104,6 +104,8 @@ interface SecretEntry {
   readonly real: string;
   readonly placeholder: string;
   readonly hosts: ReadonlySet<string>;
+  /** 平文の HTTP でも置き換える（D-272） */
+  readonly allowHttp: boolean;
 }
 
 export async function startSrtProxy(options: SrtProxyOptions): Promise<SrtProxy> {
@@ -209,7 +211,7 @@ export async function startSrtProxy(options: SrtProxyOptions): Promise<SrtProxy>
       return;
     }
 
-    if (target.protocol === "https") swapPlaceholders(headers, entries, target.host, revoked);
+    swapPlaceholders(headers, entries, target, revoked);
     let address: string;
     try {
       const found = await checkedAddress(target.host, resolve, blockedFor(target));
@@ -436,6 +438,7 @@ function prepareSecrets(secrets: readonly BoxSecret[]): Map<string, SecretEntry>
       // vm と同じ形にする（11.5 の伏せ字・保留の保存がそのまま効く）
       placeholder: `GONDOLIN_SECRET_${randomBytes(24).toString("hex")}`,
       hosts,
+      allowHttp: secret.allowHttp === true,
     });
   }
   return entries;
@@ -489,14 +492,19 @@ function maskRealSecrets(headers: HeaderMap, entries: ReadonlyMap<string, Secret
   );
 }
 
-/** 宛先がその資格の hosts のときだけ、仮の札を本物に置き換える（無効にした札は空文字にする） */
+/**
+ * 宛先がその資格の hosts のときだけ、仮の札を本物に置き換える（無効にした札は空文字にする）。
+ * 平文の HTTP では、`allowHttp` の資格だけ（D-272）
+ */
 function swapPlaceholders(
   headers: HeaderMap,
   entries: ReadonlyMap<string, SecretEntry>,
-  host: string,
+  target: Target,
   revoked: boolean,
 ): void {
-  const list = [...entries.values()].filter((e) => e.hosts.has(host));
+  const list = [...entries.values()].filter(
+    (e) => e.hosts.has(target.host) && (target.protocol === "https" || e.allowHttp),
+  );
   if (list.length === 0) return;
   rewriteHeaders(headers, (v) =>
     replaceIn(

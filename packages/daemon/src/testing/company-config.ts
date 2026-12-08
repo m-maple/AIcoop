@@ -34,6 +34,11 @@ export interface CompanyFiles {
   readonly plugins?: Record<string, Yaml>;
   /** スキル名 → （スキルのフォルダからの相対パス → 中身） */
   readonly skills?: Record<string, Record<string, string>>;
+  /**
+   * オーナーのサービス定義（ファイル名の ID → 中身。`services/<ID>.yaml`）。書けば services/ をこれだけに置き換え、
+   * 書かなければ services/ に触らない（テストが自分で置いたファイルを残す）
+   */
+  readonly services?: Record<string, Yaml>;
 }
 
 export const DEFAULT_GROUPS: Record<string, Yaml> = {
@@ -76,6 +81,70 @@ export const DEFAULT_MEMBERS: Record<string, Yaml> = {
   "dev-implementer": { name: "実装AI", group: "dev", role: "implementer" },
   "dev-reviewer": { name: "レビューAI", group: "dev", role: "reviewer" },
   "sales-researcher": { name: "調査AI", group: "sales", role: "researcher" },
+};
+
+/** ComfyUI の API をサービスとして登録したもの（5.2.3 の9、D-269・D-273） */
+export const COMFYUI_SERVICE: Yaml = {
+  id: "comfyui",
+  name: "ComfyUI",
+  hosts: ["127.0.0.1"],
+  port: 8188,
+  scheme: "http",
+  network: "local",
+  operations: {
+    "prompt.queue": { access: "write", match: [{ method: "POST", path: "/prompt" }] },
+    "history.read": { access: "read", match: [{ method: "GET", path: "/history/**" }] },
+  },
+};
+
+/** 鍵のある LAN の推論の API（D-272） */
+export const LAN_LLM_SERVICE: Yaml = {
+  id: "lanllm",
+  hosts: ["llm.lan"],
+  port: 8080,
+  scheme: "http",
+  network: "local",
+  secret: { env: "LANLLM_KEY", kind: "static_token", header: "authorization" },
+  operations: {
+    "models.read": { access: "read", match: [{ method: "GET", path: "/v1/models" }] },
+  },
+};
+
+/**
+ * ローカルの網の API を使う会社（D-268〜D-272）：既定の小さな会社に、デザイン部 design（srt）を足したもの。
+ * - design-image（designer）：comfyui.history.read・comfyui.prompt.queue（hold）・lanllm.models.read
+ * - 開発部・営業部の社員は、ComfyUI の操作を持たない
+ */
+export const LOCAL_API_FILES: CompanyFiles = {
+  groups: {
+    ...DEFAULT_GROUPS,
+    design: {
+      name: "デザイン部",
+      box: "srt",
+      intake_member: "design-image",
+      ceiling: [
+        { op: "comfyui.history.read" },
+        { op: "comfyui.prompt.queue", mode: "hold" },
+        { op: "lanllm.models.read" },
+      ],
+    },
+  },
+  roles: {
+    ...DEFAULT_ROLES,
+    designer: {
+      name: "画像担当",
+      allow: [
+        { op: "comfyui.history.read" },
+        { op: "comfyui.prompt.queue" },
+        { op: "lanllm.models.read" },
+      ],
+    },
+  },
+  members: {
+    ...DEFAULT_MEMBERS,
+    "design-image": { name: "画像AI", group: "design", role: "designer" },
+  },
+  services: { comfyui: COMFYUI_SERVICE, lanllm: LAN_LLM_SERVICE },
 };
 
 /**
@@ -282,6 +351,12 @@ export function writeCompanyFiles(home: string, files: CompanyFiles = {}): void 
     writeText(join(home, "plugins.yaml"), stringify({ plugins: files.plugins }));
   } else {
     rmSync(join(home, "plugins.yaml"), { force: true });
+  }
+  if (files.services !== undefined) {
+    rmSync(join(home, "services"), { recursive: true, force: true });
+    for (const [id, content] of Object.entries(files.services)) {
+      writeText(join(home, "services", `${id}.yaml`), stringify(content));
+    }
   }
 
   const prompts: Record<string, string> = {

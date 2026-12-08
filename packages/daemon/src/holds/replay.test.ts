@@ -3,10 +3,15 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { listAuditLog } from "../db/audit.ts";
 import { claimHoldReplay, getHold, type Hold, transitionHold } from "../db/holds.ts";
 import { listTasks } from "../db/tasks.ts";
-import { P2_FILES } from "../testing/company-config.ts";
+import { LOCAL_API_FILES, P2_FILES } from "../testing/company-config.ts";
 import { createHoldTestEnv, type HoldTestEnv } from "../testing/holds.ts";
 import { PUBLIC_TEST_ADDRESS } from "../testing/lookup.ts";
-import { MAX_RESPONSE_BYTES, recoverReplays, replayHold } from "./replay.ts";
+import {
+  MAX_RESPONSE_BYTES,
+  memberLocalDestinations,
+  recoverReplays,
+  replayHold,
+} from "./replay.ts";
 
 const OWNER = "owner:d_01JD6V8X3S0Q5W7KQ9M2T4R6YB" as const;
 
@@ -269,6 +274,78 @@ describe("5.2.6 の2・3：再送", () => {
       t.resolve = () => ["169.254.169.254"];
       expect((await replayHold(allow, approved().id))?.status).toBe("replay_failed");
       expect(t.services.sent()).toHaveLength(1);
+    });
+
+    describe("D-269 の5・D-270：ローカルの網のサービスの保留", () => {
+      let local: HoldTestEnv;
+      beforeEach(() => {
+        local = createHoldTestEnv(LOCAL_API_FILES);
+        local.resolve = () => ["127.0.0.1"];
+      });
+      afterEach(() => local.cleanup());
+
+      const comfyHold = (url = "http://127.0.0.1:8188/prompt") => {
+        const hold = local.hold({
+          memberId: "design-image",
+          groupId: "design",
+          service: "comfyui",
+          operation: "prompt.queue",
+          summary: {
+            kind: "default",
+            operation: "comfyui.prompt.queue",
+            member_id: "design-image",
+          },
+          status: "pending_owner",
+          request: { url, auth: null, body: new TextEncoder().encode("{}") },
+        });
+        return transitionHold(local.db, hold.id, {
+          from: ["pending_owner"],
+          to: "approved",
+          by: OWNER,
+          actor: OWNER,
+          decide: true,
+        });
+      };
+      // 制御サーバーが渡すもの（daemon/start.ts）と同じ
+      const withDestinations = () => ({
+        ...local.deps,
+        localDestinations: memberLocalDestinations(local.db, local.db.now),
+      });
+
+      it("保存した URL のポートと scheme のまま、登録した宛先へ送る", async () => {
+        await replayHold(withDestinations(), comfyHold().id);
+        expect(local.services.calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+          "POST http://127.0.0.1:8188/prompt",
+        ]);
+      });
+
+      it("拒否側：保存した URL のポート・scheme が、サービスの宛先と違えば送らない", async () => {
+        for (const url of [
+          "http://127.0.0.1:8189/prompt",
+          "http://127.0.0.1/prompt",
+          "https://127.0.0.1:8188/prompt",
+        ]) {
+          const after = await replayHold(withDestinations(), comfyHold(url).id);
+          expect(after?.status, url).toBe("replay_failed");
+        }
+        expect(local.services.calls).toEqual([]);
+      });
+
+      it("拒否側：登録した宛先が渡されなければ、ループバックへは送らない", async () => {
+        const after = await replayHold(local.deps, comfyHold().id);
+        expect(after?.status).toBe("replay_failed");
+        expect(local.services.calls).toEqual([]);
+      });
+
+      it("memberLocalDestinations：いまの設定・一時権限で、その社員の宛先を求める。使えなくなった社員・いない社員は空", () => {
+        const of = memberLocalDestinations(local.db, local.db.now);
+        expect(of(local.config, "design-image")).toEqual([
+          { host: "127.0.0.1", port: 8188 },
+          { host: "llm.lan", port: 8080 },
+        ]);
+        expect(of(local.config, "sales-researcher")).toEqual([]);
+        expect(of(local.config, "nobody")).toEqual([]);
+      });
     });
 
     it("拒否側：名前が引けなければ送らない（replay_failed）", async () => {

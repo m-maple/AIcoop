@@ -19,11 +19,16 @@
  */
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import {
+  allowsPlainHttpSecret,
   blockedAddressCheck,
+  type CompanyConfig,
+  defaultPortOf,
   effectivePermissionsFor,
   evaluateRequest,
   judgedMethod,
+  type LocalDestination,
   localDestinationOf,
+  localDestinationsFor,
   resolveMember,
 } from "@aicoop/shared";
 import { activeGrantsFor } from "../db/grants.ts";
@@ -36,7 +41,7 @@ import {
   listHolds,
   transitionHold,
 } from "../db/holds.ts";
-import { writeTransaction } from "../db/open.ts";
+import { type StateDb, writeTransaction } from "../db/open.ts";
 import { checkDestination, pinnedDispatcher } from "../proxy/address.ts";
 import { PLACEHOLDER_MASK } from "../run/redact.ts";
 import { issueForOperation } from "./credentials.ts";
@@ -207,6 +212,23 @@ export async function replayHold(
   }
 }
 
+/**
+ * D-270 の2：再送の直前に、いまの設定と一時権限で、その社員が使ってよい登録した内向きの宛先を求める
+ * （`HoldDeps.localDestinations` に渡すもの）。設定にいない社員は空（内向きのアドレスへは送らない）
+ */
+export function memberLocalDestinations(
+  db: StateDb,
+  now: () => Date,
+): (config: CompanyConfig, memberId: string) => readonly LocalDestination[] {
+  return (config, memberId) => {
+    if (resolveMember(config, memberId) === undefined) return [];
+    return localDestinationsFor(config, memberId, {
+      grants: activeGrantsFor(db, memberId),
+      now: now(),
+    });
+  };
+}
+
 /** 送る直前の確かめ。送ってはいけない理由（日本語）か、null */
 function checkStillAllowed(deps: HoldDeps, hold: Hold, saved: SavedHoldRequest): string | null {
   const config = deps.config();
@@ -219,11 +241,14 @@ function checkStillAllowed(deps: HoldDeps, hold: Hold, saved: SavedHoldRequest):
   } catch {
     return "保存した URL が読めません";
   }
-  const service = config.services.find((s) => s.id === hold.service);
-  if (url.port !== "" || (url.protocol !== "https:" && (service?.secret ?? null) !== null)) {
-    return "資格を使うサービスへは、https の既定のポートでしか送りません";
-  }
   if (url.protocol !== "https:" && url.protocol !== "http:") return "知らない scheme です";
+  const scheme = url.protocol === "https:" ? "https" : "http";
+  const port = url.port === "" ? defaultPortOf(scheme) : Number(url.port);
+  const service = config.services.find((s) => s.id === hold.service);
+  // 操作の特定（下の evaluateRequest）でも外れるが、重ねて断る（本物の資格を平文で流さない。D-272）
+  if (scheme !== "https" && service?.secret != null && !allowsPlainHttpSecret(service)) {
+    return "資格を使うサービスへは、https でしか送りません";
+  }
   const effective = effectivePermissionsFor(config, hold.memberId, {
     grants: activeGrantsFor(deps.db, hold.memberId),
     now: deps.now(),
@@ -238,10 +263,13 @@ function checkStillAllowed(deps: HoldDeps, hold: Hold, saved: SavedHoldRequest):
     // D-259 の3：上書きのヘッダーの値が実際のメソッドと違う（どちらで動くか分からない）
     return "保存したリクエストに、実際のメソッドと違うメソッドを上書きするヘッダーがあります";
   }
+  // D-269 の5：保存した URL の scheme とポートでも照らす（サービスの宛先に合わなければ、どの操作にも当たらない）
   const result = evaluateRequest(config.catalog, effective, {
     method,
     host: url.hostname.replace(/^\[|\]$/g, ""),
     path: `${url.pathname}${url.search}`,
+    scheme,
+    port,
   });
   if (result.decision === "deny") {
     return `いまの設定では、社員 ${hold.memberId} はこの操作を使えません（${result.reason}）`;

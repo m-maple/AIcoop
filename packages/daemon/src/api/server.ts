@@ -50,6 +50,7 @@ import type { OrgService } from "../org/service.ts";
 import type { AicoopPaths } from "../paths.ts";
 import { RelayError, type RelayService } from "../relay/service.ts";
 import type { RunHandle } from "../run/types.ts";
+import type { ServicesService } from "../services/service.ts";
 import type { Settings } from "../settings/service.ts";
 import type { Setup } from "../setup/service.ts";
 import type { RunnableCheck } from "../triggers/runnable.ts";
@@ -97,6 +98,7 @@ import { registerHoldRoutes } from "./routes/holds.ts";
 import { registerMemoryRoutes } from "./routes/memory.ts";
 import { modelEndpointsRoutes } from "./routes/model-endpoints.ts";
 import { orgRoutes } from "./routes/org.ts";
+import { servicesRoutes } from "./routes/services.ts";
 import { settingsRoutes } from "./routes/settings.ts";
 import { setupRoutes } from "./routes/setup.ts";
 import { formatTaskLog, sliceTaskLog } from "./task-log.ts";
@@ -189,6 +191,8 @@ export interface ApiControl {
   readonly extensions?: ExtensionsService;
   /** モデルの接続先（5.4.9、D-260・D-266）。なければ接続先の道は 404 */
   readonly modelEndpoints?: ModelEndpointsService;
+  /** サービス（HTTP の API。5.2.3、D-268）。なければサービスの道は 404 */
+  readonly services?: ServicesService;
   /** 会話の SSE のコメントの行の間隔（ミリ秒。テストで短くする） */
   readonly conversationPingMs?: number;
 }
@@ -1047,6 +1051,11 @@ function registerApiRoutes(api: Hono, control: ApiControl): void {
   // モデルの接続先（5.4.9、D-260・D-266）。PC のブラウザのセッションだけ（requireLocalSession）
   if (control.modelEndpoints !== undefined) {
     api.route("/", modelEndpointsRoutes({ modelEndpoints: control.modelEndpoints, logger }));
+  }
+
+  // サービス（HTTP の API。5.2.3、D-268）。PC のブラウザのセッションだけ（requireLocalSession）
+  if (control.services !== undefined) {
+    api.route("/", servicesRoutes({ services: control.services, logger }));
   }
 
   // 部署の背景（5.18、D-197）。見た目だけなので、CLI の Bearer・PC のブラウザ・中継（スマホ）から受ける

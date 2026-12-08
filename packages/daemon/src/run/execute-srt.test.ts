@@ -4,7 +4,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { listAuditLog } from "../db/audit.ts";
 import { listRunsForTask } from "../db/runs.ts";
 import { getTask, type Task } from "../db/tasks.ts";
-import { DEFAULT_GROUPS, DEFAULT_MEMBERS, DEFAULT_ROLES } from "../testing/company-config.ts";
+import {
+  DEFAULT_GROUPS,
+  DEFAULT_MEMBERS,
+  DEFAULT_ROLES,
+  LOCAL_API_FILES,
+} from "../testing/company-config.ts";
 import { FakeBoxDriver, type FakeClaude, fakeEvents } from "../testing/fake-box.ts";
 import { createTestRunEnv, TEST_ANTHROPIC_TOKEN, type TestRunEnv } from "../testing/run-env.ts";
 import { createStartRun } from "./execute.ts";
@@ -238,6 +243,55 @@ describe("5.1.2・R-6 を外す：srt の部署の社員を srt の箱で動か�
     expect(decisions[0]).toEqual({ action: "forward" });
     expect(decisions[1]).toMatchObject({ action: "respond", status: 403 });
     expect(t.driver.boxes).toHaveLength(0);
+  });
+
+  it("D-270：network: local のサービスの操作を持つ社員の箱の網と資格プロキシに、そのサービスの host:port を渡す", async () => {
+    const config = t.reloadConfig(LOCAL_API_FILES);
+    let held: unknown;
+    srt.claude = async (claude) => {
+      claude.emit(fakeEvents.init("srt-sess"));
+      // 資格プロキシの文脈にも渡っているので、ループバックの ComfyUI への送信を保留にできる（D-226 の8）
+      held = await claude.box.spec.network.onRequest({
+        method: "POST",
+        protocol: "http",
+        host: "127.0.0.1",
+        port: 8188,
+        path: "/prompt",
+        headers: { "content-type": "application/json" },
+        bodyBytes: 2,
+        readBody: async () => new TextEncoder().encode("{}"),
+      });
+      await claude.reportResult("送りました");
+      claude.emit(fakeEvents.result());
+      return 0;
+    };
+    const queued = t.queueTask({ memberId: "design-image", purpose: "絵を描く" });
+    const outcome = await startRun(t.env, { taskId: queued.id, config }).done;
+    expect(outcome.status).toBe("done");
+    expect(srt.lastBox.spec.network.localDestinations).toEqual([
+      { host: "127.0.0.1", port: 8188 },
+      { host: "llm.lan", port: 8080 },
+    ]);
+    expect(held).toMatchObject({ action: "respond", status: 428 });
+  });
+
+  it("D-272：network: local・scheme: http のサービスの資格は、allowHttp を付けて箱に渡す", async () => {
+    const config = t.reloadConfig(LOCAL_API_FILES);
+    t.setSecret("lanllm", "static_token", { token: "lan-REALKEY-0123456789" });
+    srt.claude = reporting;
+    const queued = t.queueTask({ memberId: "design-image", purpose: "モデルを調べる" });
+    expect((await startRun(t.env, { taskId: queued.id, config }).done).status).toBe("done");
+    expect(srt.lastBox.spec.secrets).toEqual([
+      { env: "LANLLM_KEY", hosts: ["llm.lan"], value: "lan-REALKEY-0123456789", allowHttp: true },
+    ]);
+  });
+
+  it("拒否側（D-270）：network: local のサービスの操作を持たない社員の箱には、宛先を渡さない", async () => {
+    const config = t.reloadConfig(LOCAL_API_FILES);
+    t.driver.claude = reporting;
+    const queued = t.queueTask({ memberId: "sales-researcher", purpose: "調べる" });
+    expect((await startRun(t.env, { taskId: queued.id, config }).done).status).toBe("done");
+    expect(t.driver.lastBox.spec.network.localDestinations ?? []).toEqual([]);
   });
 
   it("srt の箱を起動できなければ、理由をつけて failed", async () => {

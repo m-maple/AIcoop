@@ -770,7 +770,12 @@ function shapesOf(service: CompiledService, op: CompiledOperation): string {
     const methods = [...m.methods].join("・");
     const hosts =
       m.host !== undefined ? [m.host] : service.wildcard ? ["<任意のホスト>"] : [...service.hosts];
-    for (const host of hosts) shapes.push(code(`${methods} ${host}${m.pattern.source}`));
+    // D-269 の6：scheme・port を書いたサービスは、宛先の形にも書く
+    const scheme = service.scheme !== undefined ? `${service.scheme}://` : "";
+    const port = service.port !== undefined ? `:${service.port}` : "";
+    for (const host of hosts) {
+      shapes.push(code(`${methods} ${scheme}${host}${port}${m.pattern.source}`));
+    }
   }
   return [...new Set(shapes)].join("、");
 }

@@ -797,6 +797,58 @@ describe("6.10 設定の検証", () => {
       expect(issue?.source).toBe("services/x.yaml");
     });
 
+    it("E-011（D-269 の4）：資格のないサービスの hosts が、組み込みの github のホスト名と重なる", () => {
+      const [issue] = expectError(
+        check({
+          ownerServices: {
+            "services/x.yaml": xService({ hosts: ["github.com"], secret: null, port: 8443 }),
+          },
+        }),
+        "E-011",
+      );
+      expect(issue?.source).toBe("services/x.yaml");
+    });
+
+    const comfyui = (over: Record<string, unknown> = {}) => ({
+      id: "comfyui",
+      hosts: ["127.0.0.1"],
+      port: 8188,
+      scheme: "http",
+      network: "local",
+      operations: {
+        "prompt.queue": { access: "write", match: [{ method: "POST", path: "/prompt" }] },
+      },
+      ...over,
+    });
+
+    it("D-269：network: local のサービスを足せる", () => {
+      expectClean(check({ ownerServices: { "services/comfyui.yaml": comfyui() } }));
+    });
+
+    it("E-013・D-269 の3：ループバックの network: local のサービスの port が daemon.port", () => {
+      for (const host of ["127.0.0.1", "localhost", "app.localhost"]) {
+        const [issue] = expectError(
+          check({
+            ownerServices: { "services/comfyui.yaml": comfyui({ hosts: [host], port: 7070 }) },
+          }),
+          "E-013",
+        );
+        expect(issue?.source, host).toBe("services/comfyui.yaml");
+        expect(issue?.path).toBe("port");
+        expect(issue?.message).toContain("daemon.port");
+      }
+    });
+
+    it("E-013・D-269 の3 の拒否側：LAN の機械の daemon.port と同じ番号・network: internet は、エラーにしない", () => {
+      expectClean(
+        check({
+          ownerServices: {
+            "services/comfyui.yaml": comfyui({ hosts: ["192.168.1.20"], port: 7070 }),
+          },
+        }),
+      );
+    });
+
     it("同じ id で組み込みを丸ごと上書きできる（上書きした組み込みの hosts とは重ならない）", () => {
       const ownGithub = xService({ id: "github", hosts: ["api.github.com"] });
       const groups = {
@@ -810,6 +862,30 @@ describe("6.10 設定の検証", () => {
       const result = check({ groups, roles, ownerServices: { "services/github.yaml": ownGithub } });
       expectClean(result);
       if (result.ok) expect(result.config.catalog.getOperation("github.repo.read")).toBeUndefined();
+      // D-268 の3：上書きした組み込みは、組み込みでオーナーのファイルから来たもの
+      if (result.ok) {
+        expect(result.config.serviceOrigins.github).toEqual({
+          builtin: true,
+          file: "services/github.yaml",
+        });
+      }
+    });
+
+    it("D-268 の3：サービスの出どころ（組み込みのまま・オーナーのファイル。ファイルの名前は ID と違ってよい）", () => {
+      const result = check({ ownerServices: { "services/image.yaml": comfyui() } });
+      expectClean(result);
+      if (!result.ok) return;
+      expect(result.config.serviceOrigins.comfyui).toEqual({
+        builtin: false,
+        file: "services/image.yaml",
+      });
+      expect(result.config.serviceOrigins.web).toEqual({ builtin: true, file: null });
+      expect(Object.keys(result.config.serviceOrigins).sort()).toEqual([
+        "comfyui",
+        "github",
+        "gmail",
+        "web",
+      ]);
     });
 
     it("サービス定義の形の誤りは E-013（どのファイルかを書く）", () => {

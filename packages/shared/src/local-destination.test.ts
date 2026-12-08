@@ -50,9 +50,18 @@ describe("D-267：登録した内向きの宛先（host:port）の例外", () =>
     expect(isBlockedAddressFor("192.168.1.20", { host: "strata.lan", port: 8080 }, [])).toBe(true);
   });
 
-  it("インターネットのアドレスは、登録のあるなしにかかわらず、ふだんの判定（届いてよい）", () => {
-    expect(isBlockedAddressFor("8.8.8.8", { host: "strata.lan", port: 8080 }, LIST)).toBe(false);
+  it("拒否側（D-271）：登録した host:port の名前がインターネットのアドレスに引けたら断る", () => {
+    expect(isBlockedAddressFor("8.8.8.8", { host: "strata.lan", port: 8080 }, LIST)).toBe(true);
+    expect(isBlockedAddressFor("2001:4860::8888", { host: "strata.lan", port: 8080 }, LIST)).toBe(
+      true,
+    );
+  });
+
+  it("D-271：登録していない宛先なら、インターネットのアドレスはふだんの判定（届いてよい）", () => {
     expect(isBlockedAddressFor("8.8.8.8", { host: "example.com", port: 443 }, [])).toBe(false);
+    expect(isBlockedAddressFor("8.8.8.8", { host: "example.com", port: 443 }, LIST)).toBe(false);
+    // 同じ名前でもポートが違えば登録した宛先ではない
+    expect(isBlockedAddressFor("8.8.8.8", { host: "strata.lan", port: 443 }, LIST)).toBe(false);
   });
 
   it("blockedAddressCheck は、宛先ごとの判定の関数を返す", () => {

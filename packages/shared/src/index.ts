@@ -178,10 +178,12 @@ export {
   type UsageGate,
 } from "./scheduler.ts";
 export {
+  allowsPlainHttpSecret,
   type CompiledMatcher,
   type CompiledOperation,
   type CompiledService,
   createServiceCatalog,
+  defaultPortOf,
   HOST_PARAM,
   type HttpMethod,
   httpMethodSchema,
@@ -197,14 +199,26 @@ export {
   type SecretKind,
   type ServiceCatalog,
   type ServiceDefinition,
+  type ServiceNetwork,
+  type ServiceScheme,
   type ServiceSecretKind,
   type SummaryKind,
   secretKindSchema,
   serviceDefinitionSchema,
+  serviceNetworkSchema,
+  serviceSchemeSchema,
   serviceSecretKindSchema,
   summaryKindSchema,
   validateServiceCatalog,
 } from "./service.ts";
+// 設定の画面の「サービス（HTTP の API）」のフォーム（5.2.3、D-268）
+export {
+  type ParsedServiceEntry,
+  parseServiceEntry,
+  serviceEntryOf,
+  serviceFormUnsupported,
+  serviceYamlFrom,
+} from "./service-form.ts";
 export {
   canTransitionTask,
   isTaskStatus,

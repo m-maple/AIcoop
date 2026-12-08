@@ -67,7 +67,7 @@ import { createToolPinTarget } from "../gateway/tool-pin-approvals.ts";
 import type { HoldDeps } from "../holds/deps.ts";
 import { expireDue } from "../holds/expire.ts";
 import { pruneResolvedHoldFiles } from "../holds/prune.ts";
-import { recoverReplays } from "../holds/replay.ts";
+import { memberLocalDestinations, recoverReplays } from "../holds/replay.ts";
 import { createHoldTargets } from "../holds/targets.ts";
 import { handleBlockedTask, requeueBlocked } from "../host-tools/blocked.ts";
 import { createHostToolManager, type HostToolManager } from "../host-tools/manager.ts";
@@ -87,6 +87,7 @@ import type { BoxDrivers, RunEnvironment, StartRun } from "../run/types.ts";
 import { createTaskScheduler, type TaskScheduler } from "../scheduler/scheduler.ts";
 import type { GhCli } from "../secrets/gh-cli.ts";
 import { readSecret } from "../secrets/store.ts";
+import { createServicesService } from "../services/service.ts";
 import { createSettings } from "../settings/service.ts";
 import { defaultReadinessHost } from "../setup/host.ts";
 import { createImageBuilds, type ImageBuildRunner } from "../setup/image-build.ts";
@@ -911,6 +912,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         canRun: (c, memberId) => checkRunnableMember(c, memberId, drivers).ok,
         groupBusy,
         ...(options.ghCli !== undefined && { ghCli: options.ghCli }),
+        // D-270：再送の直前に、いまの設定・一時権限でその社員の登録した内向きの宛先を求める
+        localDestinations: memberLocalDestinations(db, now),
       };
       const tasks = createTaskScheduler({
         db,
@@ -1110,6 +1113,13 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
           now,
           logger,
           ...(options.lookup !== undefined && { lookup: options.lookup }),
+        }),
+        // 5.2.3・D-268：サービス（HTTP の API。足す・変える・消す）
+        services: createServicesService({
+          config: cfg,
+          secretsPath: paths.secrets,
+          settings,
+          logger,
         }),
         ...(options.conversationPingMs !== undefined && {
           conversationPingMs: options.conversationPingMs,

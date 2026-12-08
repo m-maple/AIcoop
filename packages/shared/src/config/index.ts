@@ -6,6 +6,8 @@ export {
   boxKindOf,
   type CompanyConfig,
   effectivePermissionsFor,
+  localDestinationsFor,
+  localDestinationsOf,
   managerOf,
   memberConfigFilesFor,
   membersOfGroup,
@@ -13,6 +15,7 @@ export {
   promptFilesFor,
   type ResolvedMember,
   resolveMember,
+  type ServiceOrigin,
   timeoutMinutesFor,
 } from "./company.ts";
 export { checkCronSchedule, nextCronRun } from "./cron.ts";
