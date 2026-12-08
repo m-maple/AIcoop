@@ -13,6 +13,9 @@
  *   `--disallowedTools` と重ねて止める。外していなければ空で、WebSearch も使える（D-242。前は T-3 で
  *   いつも止めていた）。ブラウザを使う実行では `mcp__browser__browser_run_code_unsafe` も足す
  *   （起動の台が一覧から除くのと重ねて。D-225 の3）
+ * - 接続先の役職の実行（D-261）だけ：`env` に話す相手を替える環境変数を足し（作業フォルダの設定で
+ *   上書きさせないため、管理設定にも書く）、`skipWebFetchPreflight: true` を書く（WebFetch の宛先の確かめが
+ *   `api.anthropic.com` へ行くのを止める）
  *
  * vm の箱では、実行ごとに `runtime/<run_id>/managed/managed-settings.json` に書き、
  * 箱の `/etc/claude-code/managed-settings.json` に読み取り専用でマウントする。
@@ -30,11 +33,13 @@ export const GATEWAY_SERVER_NAME = "aicoop";
 /**
  * `browserCommand`：ブラウザ（5.19、D-225）を使う実行だけ、その stdio の MCP サーバーのコマンドと引数ちょうどを
  * 許可に足す（`serverCommand` は引数まで完全に一致したものだけを許す）。
- * `disallowedTools`：役職の `claude_tools` で外した道具の名前（D-241。起動の引数の `--disallowedTools` と同じもの）
+ * `disallowedTools`：役職の `claude_tools` で外した道具の名前（D-241。起動の引数の `--disallowedTools` と同じもの）。
+ * `modelEnv`：接続先の役職の実行だけ（D-261）。話す相手を替える環境変数
  */
 export function managedSettings(
   browserCommand?: readonly string[],
   disallowedTools: readonly string[] = [],
+  modelEnv?: Readonly<Record<string, string>>,
 ): Record<string, unknown> {
   const denied = checkedToolNames(disallowedTools);
   return {
@@ -52,7 +57,9 @@ export function managedSettings(
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
       DISABLE_TELEMETRY: "1",
       DISABLE_ERROR_REPORTING: "1",
+      ...modelEnv,
     },
+    ...(modelEnv !== undefined && { skipWebFetchPreflight: true }),
   };
 }
 

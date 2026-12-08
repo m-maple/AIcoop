@@ -14,6 +14,7 @@ import {
   effectivePermissionsFor,
   isId,
   isTerminalTaskStatus,
+  memberBrain,
   memberConfigFilesFor,
   type ResolvedMember,
   resolveMember,
@@ -493,12 +494,18 @@ export function createConversationService(
     return conversation;
   };
 
-  /** 一覧・参加者に出す「動かせるか」（箱のドライバー、それから Claude へのログイン。D-154） */
+  /**
+   * 一覧・参加者に出す「動かせるか」（箱のドライバー、それから Claude へのログイン。D-154）。
+   * 頭が接続先の社員は、Claude のログインを使わない（D-261 の2）
+   */
   const runState = (
     memberId: string,
   ): { runnable: boolean; message: string | null; setup_step: "claude" | null } => {
     const check = options.canRun(memberId);
     if (!check.ok) return { runnable: false, message: check.message, setup_step: null };
+    if (memberBrain(options.config(), memberId)?.kind === "endpoint") {
+      return { runnable: true, message: null, setup_step: null };
+    }
     const login = options.claudeLogin?.() ?? { ok: true };
     if (!login.ok) return { runnable: false, message: login.message, setup_step: "claude" };
     return { runnable: true, message: null, setup_step: null };

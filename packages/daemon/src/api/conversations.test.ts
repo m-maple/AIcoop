@@ -225,12 +225,30 @@ describe("5.8 の10・D-103：会話の相手の一覧（GET /conversations/dire
   });
 });
 
+/** 頭が接続先 strata の役職 local と、その社員 dev-local（開発部）を足す（5.4.9、D-260） */
+function withLocalBrainMember(target: string, text: string): string {
+  const base = withLaterPhaseMembers(target, text);
+  if (target === "aicoop.yaml") {
+    return `${base}\nmodel_endpoints:\n  strata: { name: "Strata", url: "http://127.0.0.1:8080" }\n`;
+  }
+  if (target === "roles.yaml") {
+    return `${base}\n  local: { name: "ローカル担当", model: "qwen3", endpoint: "strata", allow: [] }\n`;
+  }
+  if (target === "members.yaml") {
+    return `${base}\n  dev-local: { name: "ローカルAI", group: "dev", role: "local" }\n`;
+  }
+  return base;
+}
+
 describe("5.8 の10・D-154：Claude へのログインがないときは、動かせないと返す", () => {
   let noLogin: TestDaemon;
   beforeAll(async () => {
     noLogin = await startTestDaemon({
       fake: fakeStartRun(),
-      company: { transform: withLaterPhaseMembers },
+      company: {
+        transform: withLocalBrainMember,
+        files: { "prompts/roles/local.md": "役職 local のやり方" },
+      },
       daemon: {
         drivers: { vm: unusedVmDriver, none: unusedNoneDriver },
         // ログインのファイルのない場所（AI 社員専用のログインをしていない）
@@ -267,6 +285,17 @@ describe("5.8 の10・D-154：Claude へのログインがないときは、動�
     expect(conv.status, conv.text).toBe(201);
     const detail = await noLogin.api({ path: `/conversations/${conv.json.conversation.id}` });
     expect(detail.json.participants[0]).toMatchObject({ runnable: false, setup_step: "claude" });
+  });
+
+  it("D-261 の2：頭が接続先の社員は、Claude のログインがなくても runnable が true", async () => {
+    const res = await noLogin.api({ path: "/conversations/directory" });
+    expect(res.status, res.text).toBe(200);
+    const members = res.json.members as { member_id: string }[];
+    expect(members.find((m) => m.member_id === "dev-local")).toMatchObject({
+      runnable: true,
+      message: null,
+      setup_step: null,
+    });
   });
 
   it("ログインがあれば runnable は true で、setup_step は null", async () => {

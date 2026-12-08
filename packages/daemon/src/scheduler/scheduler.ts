@@ -16,6 +16,7 @@ import {
   type CompanyConfig,
   pickTasksToStart,
   type SchedulableTask,
+  usesClaudeQuota,
 } from "@aicoop/shared";
 import type { Logger } from "pino";
 import type { StateDb } from "../db/open.ts";
@@ -148,6 +149,8 @@ export function createTaskScheduler(opts: SchedulerOptions): TaskScheduler {
         boxKind: boxOf(t.groupId),
         priority: t.priority,
         createdAt: t.createdAt,
+        // D-263 の2：頭が接続先の社員のタスクは、Claude の利用枠で止まっているあいだも始めてよい
+        usesClaude: usesClaudeQuota(config, t.memberId),
       }));
     if (queued.length === 0) return;
 

@@ -54,6 +54,8 @@ export interface RuntimeDirOptions {
   readonly browser?: BrowserRun;
   /** 役職の `claude_tools` で外した道具の名前（D-241）。管理設定の `permissions.deny` に並べる */
   readonly disallowedTools?: readonly string[];
+  /** 接続先の役職の実行だけ（D-261）。管理設定の `env` に足す、話す相手を替える環境変数 */
+  readonly modelEnv?: Readonly<Record<string, string>>;
 }
 
 /** `etc/browser.json`（起動の台の設定。D-225 の3）。オーナーだけが読める */
@@ -90,7 +92,11 @@ export function prepareRuntimeDir(
   );
   writeFileSync(
     join(managed, "managed-settings.json"),
-    `${JSON.stringify(managedSettings(browser?.command, options.disallowedTools), null, 2)}\n`,
+    `${JSON.stringify(
+      managedSettings(browser?.command, options.disallowedTools, options.modelEnv),
+      null,
+      2,
+    )}\n`,
   );
   writeBrowserConfig(etc, browser);
 
@@ -132,6 +138,8 @@ export function prepareSrtRuntimeDir(
     readonly browser?: BrowserRun;
     /** 役職の `claude_tools` で外した道具の名前（D-241）。`settings.json` の `permissions.deny` に並べる */
     readonly disallowedTools?: readonly string[];
+    /** 接続先の役職の実行だけ（D-261）。`settings.json` の `env` に足す */
+    readonly modelEnv?: Readonly<Record<string, string>>;
   },
 ): RuntimeDirResult & { readonly mcpConfigPath: string; readonly settingsPath: string } {
   const etc = paths.runEtc(runId);
@@ -147,7 +155,12 @@ export function prepareSrtRuntimeDir(
   writeFileSync(
     settingsPath,
     `${JSON.stringify(
-      srtClaudeSettings(options.gatewayPort, browser?.command, options.disallowedTools),
+      srtClaudeSettings(
+        options.gatewayPort,
+        browser?.command,
+        options.disallowedTools,
+        options.modelEnv,
+      ),
       null,
       2,
     )}\n`,
