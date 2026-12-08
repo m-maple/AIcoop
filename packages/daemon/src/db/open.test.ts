@@ -60,7 +60,7 @@ const DESIGN_TABLES: Record<string, string[]> = {
     "last_used_at",
     // 版15（D-263：セッションの頭）
     "brain",
-    // 版19（D-292・D-299：セッションの枠）
+    // 版17（D-292・D-299：セッションの枠）
     "slot",
   ],
   holds: [
@@ -502,7 +502,9 @@ describe("7.1・11.4：openStateDb", () => {
   it("7.2・D-299：セッションの枠（sessions.slot）を足す版は、前の行を枠1にして残す", () => {
     const path = join(dir.path, "state.db");
     const raw = new Database(path);
-    const before = STATE_DB_VERSION - 1;
+    // slot の移行の位置で切る（並行の PR の移行があとに足されても、その前の版から上げる）
+    const before = MIGRATIONS.findIndex((sql) => sql.includes("ADD COLUMN slot"));
+    expect(before).toBeGreaterThanOrEqual(16);
     for (const sql of MIGRATIONS.slice(0, before)) raw.exec(sql);
     raw.pragma(`user_version = ${before}`);
     raw

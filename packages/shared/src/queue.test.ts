@@ -5,6 +5,7 @@ import {
   queueReviewReason,
   queueReviewThread,
   queueStats,
+  threadHeads,
 } from "./queue.ts";
 
 const NOW = new Date("2026-12-08T12:00:00Z");
@@ -21,10 +22,13 @@ function task(
     priority: over.priority ?? 2,
     createdAt: over.createdAt ?? minutesAgo(over.minutes ?? 0),
     retryAt: over.retryAt ?? null,
+    ...(over.thread !== undefined && { thread: over.thread }),
   };
 }
 
-const stats = (queued: QueueTaskInput[], running: { groupId: string; memberId: string }[] = []) =>
+type Running = { groupId: string; memberId: string; thread?: string };
+
+const stats = (queued: QueueTaskInput[], running: Running[] = []) =>
   queueStats({
     queued,
     running,
@@ -50,14 +54,29 @@ describe("D-294 の3：部署・社員ごとの待ちの数と、いちばん古
       [{ groupId: "dev", memberId: "dev-a" }],
     );
     expect(s.groups).toEqual([
-      { groupId: "dev", waiting: 3, oldestWaitMinutes: 90, running: 1, maxRuns: 2 },
-      { groupId: "sales", waiting: 0, oldestWaitMinutes: null, running: 0, maxRuns: 1 },
+      {
+        groupId: "dev",
+        waiting: 3,
+        waitingThreads: 3,
+        oldestWaitMinutes: 90,
+        running: 1,
+        maxRuns: 2,
+      },
+      {
+        groupId: "sales",
+        waiting: 0,
+        waitingThreads: 0,
+        oldestWaitMinutes: null,
+        running: 0,
+        maxRuns: 1,
+      },
     ]);
     expect(s.members).toEqual([
       {
         memberId: "dev-a",
         groupId: "dev",
         waiting: 2,
+        waitingThreads: 2,
         oldestWaitMinutes: 30,
         running: 1,
         maxSessions: 3,
@@ -66,6 +85,7 @@ describe("D-294 の3：部署・社員ごとの待ちの数と、いちばん古
         memberId: "dev-b",
         groupId: "dev",
         waiting: 1,
+        waitingThreads: 1,
         oldestWaitMinutes: 90,
         running: 0,
         maxSessions: 1,
@@ -74,6 +94,7 @@ describe("D-294 の3：部署・社員ごとの待ちの数と、いちばん古
         memberId: "sales-a",
         groupId: "sales",
         waiting: 0,
+        waitingThreads: 0,
         oldestWaitMinutes: null,
         running: 0,
         maxSessions: 1,
@@ -90,11 +111,32 @@ describe("D-294 の3：部署・社員ごとの待ちの数と、いちばん古
     expect(s.members.find((m) => m.memberId === "dev-b")?.oldestWaitMinutes).toBe(0);
   });
 
+  it("D-295 の4：別のスレッドの待ちの数は、同じ（社員, スレッド）の2つ目以降と、動いている実行と同じスレッドの待ちを数えない", () => {
+    const s = stats(
+      [
+        task("t_1", { minutes: 30, thread: "issue-1" }),
+        task("t_2", { minutes: 20, thread: "issue-1" }),
+        task("t_3", { minutes: 10, thread: "issue-2" }),
+        task("t_4", { minutes: 5, thread: "issue-3" }),
+        // 別の社員の同じ名前のスレッドは別のスレッド
+        task("t_5", { minutes: 5, thread: "issue-1", memberId: "dev-b" }),
+      ],
+      [{ groupId: "dev", memberId: "dev-a", thread: "issue-3" }],
+    );
+    expect(s.groups[0]).toMatchObject({ groupId: "dev", waiting: 5, waitingThreads: 3 });
+    expect(s.members.find((m) => m.memberId === "dev-a")).toMatchObject({
+      waiting: 4,
+      waitingThreads: 2,
+    });
+    expect(s.members.find((m) => m.memberId === "dev-b")).toMatchObject({ waitingThreads: 1 });
+  });
+
   it("設定にない社員・部署のタスク（設定を変えたあとに残ったもの）も数える。読めない時刻は待ち時間に入れない", () => {
     const s = stats([task("t_1", { groupId: "old", memberId: "old-a", createdAt: "きのう" })]);
     expect(s.groups.find((g) => g.groupId === "old")).toEqual({
       groupId: "old",
       waiting: 1,
+      waitingThreads: 1,
       oldestWaitMinutes: null,
       running: 0,
       maxRuns: 1,
@@ -125,52 +167,98 @@ describe("D-295 の2：構造の見直しを頼むほど溜まっているか", 
   const th = { reviewWaiting: 5, reviewWaitMinutes: 120 };
   const many = (n: number, minutes = 1, memberId = "dev-a") =>
     Array.from({ length: n }, (_, i) => task(`t_${memberId}_${i}`, { minutes, memberId }));
+  const reason = (
+    queued: QueueTaskInput[],
+    opts: {
+      groupId?: string;
+      running?: Running[];
+      waitFloor?: Date | null;
+      thresholds?: { reviewWaiting: number; reviewWaitMinutes: number };
+    } = {},
+  ) =>
+    queueReviewReason({
+      groupId: opts.groupId ?? "dev",
+      queued,
+      running: opts.running ?? [],
+      thresholds: opts.thresholds ?? th,
+      waitFloor: opts.waitFloor ?? null,
+      now: NOW,
+    });
 
-  it("部署の待ちの数がしきい値以上なら、理由（待ちの数・いちばん古い待ち）を返す", () => {
-    const s = stats([...many(3), ...many(2, 1, "dev-b")]);
-    const dev = s.groups[0];
-    if (dev === undefined) throw new Error("部署がない");
-    expect(queueReviewReason(dev, s.members, th)).toEqual({ waiting: 5, oldestWaitMinutes: 1 });
+  it("部署の別のスレッドの待ちの数がしきい値以上なら、理由（数・いちばん古い待ち）を返す", () => {
+    expect(reason([...many(3), ...many(2, 1, "dev-b")])).toEqual({
+      waitingThreads: 5,
+      oldestWaitMinutes: 1,
+    });
   });
 
   it("いちばん古い待ちがしきい値（分）以上なら、待ちが1件でも返す", () => {
-    const s = stats([task("t_1", { minutes: 120 })]);
-    expect(queueReviewReason(s.groups[0] as never, s.members, th)).toEqual({
-      waiting: 1,
+    expect(reason([task("t_1", { minutes: 120 })])).toEqual({
+      waitingThreads: 1,
       oldestWaitMinutes: 120,
     });
   });
 
   it("拒否側：しきい値の手前（待ち4件・119分）なら頼まない", () => {
-    const s = stats(many(4, 119));
-    expect(queueReviewReason(s.groups[0] as never, s.members, th)).toBeNull();
+    expect(reason(many(4, 119))).toBeNull();
   });
 
   it("拒否側：しきい値を 0 にした項目は見ない。待ちがなければ頼まない", () => {
-    const s = stats(many(50, 5000));
     expect(
-      queueReviewReason(s.groups[0] as never, s.members, {
-        reviewWaiting: 0,
-        reviewWaitMinutes: 0,
-      }),
+      reason(many(50, 5000), { thresholds: { reviewWaiting: 0, reviewWaitMinutes: 0 } }),
     ).toBeNull();
-    const none = stats([]);
-    expect(
-      queueReviewReason(none.groups[0] as never, none.members, {
-        reviewWaiting: 1,
-        reviewWaitMinutes: 1,
-      }),
-    ).toBeNull();
+    expect(reason([], { thresholds: { reviewWaiting: 1, reviewWaitMinutes: 1 } })).toBeNull();
   });
 
   it("ほかの部署の社員の待ちは、この部署の理由にしない", () => {
-    const s = stats(
-      Array.from({ length: 6 }, (_, i) =>
-        task(`t_s${i}`, { groupId: "sales", memberId: "sales-a" }),
-      ),
+    const sales = Array.from({ length: 6 }, (_, i) =>
+      task(`t_s${i}`, { groupId: "sales", memberId: "sales-a" }),
     );
-    expect(queueReviewReason(s.groups[0] as never, s.members, th)).toBeNull();
-    expect(queueReviewReason(s.groups[1] as never, s.members, th)).not.toBeNull();
+    expect(reason(sales)).toBeNull();
+    expect(reason(sales, { groupId: "sales" })).not.toBeNull();
+  });
+
+  it("拒否側：同じ（社員, スレッド）で並んでいるだけの待ちは数えない（6件でも別のスレッドは1つ）", () => {
+    const same = Array.from({ length: 6 }, (_, i) =>
+      task(`t_${i}`, { minutes: 300 - i, thread: "chat-c1" }),
+    );
+    // 先頭の1件はいちばん古いので、時間では頼む。数では頼まない
+    expect(reason(same, { thresholds: { reviewWaiting: 5, reviewWaitMinutes: 0 } })).toBeNull();
+    // 動いている実行と同じスレッドの待ちは、先頭でも数えない（構造を変えても先に始まらない）
+    expect(
+      reason(same, { running: [{ groupId: "dev", memberId: "dev-a", thread: "chat-c1" }] }),
+    ).toBeNull();
+  });
+
+  it("拒否側：再起動・利用枠が明けた時刻（waitFloor）より前から待っている分は、数でも時間でもすぐには頼まない", () => {
+    const backlog = many(10, 600);
+    const floor = new Date(NOW.getTime() - 5 * 60_000);
+    expect(reason(backlog, { waitFloor: floor })).toBeNull();
+    // 下限から数えて時間のしきい値を超えれば頼む（待ちが減らずに続いた）
+    const later = new Date(NOW.getTime() - 120 * 60_000);
+    expect(reason(backlog, { waitFloor: later })).toEqual({
+      waitingThreads: 10,
+      oldestWaitMinutes: 120,
+    });
+    // 下限のあとに来た待ちは、数のしきい値で頼む
+    const fresh = Array.from({ length: 5 }, (_, i) => task(`t_new_${i}`, { minutes: 1 }));
+    expect(reason([...backlog, ...fresh], { waitFloor: floor })).toEqual({
+      waitingThreads: 15,
+      oldestWaitMinutes: 5,
+    });
+  });
+
+  it("threadHeads：順番待ちを始める順で、同じ（社員, スレッド）の先頭だけを残す（スレッドのないタスクはそれぞれ別）", () => {
+    const heads = threadHeads(
+      [
+        task("t_b", { minutes: 1, thread: "x" }),
+        task("t_a", { minutes: 5, thread: "x" }),
+        task("t_c", { minutes: 3 }),
+        task("t_d", { minutes: 2 }),
+      ],
+      [],
+    );
+    expect(heads.map((t) => t.id)).toEqual(["t_a", "t_c", "t_d"]);
   });
 
   it("見直しのスレッドは部署ごとに queue-review-<部署ID>", () => {

@@ -1,6 +1,7 @@
 import type { CompanyConfig, TriggerKind } from "@aicoop/shared";
 import { pino } from "pino";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createConversation, markConversationForked } from "../db/conversations.ts";
 import { openStateDb, type StateDb } from "../db/open.ts";
 import { saveSession } from "../db/sessions.ts";
 import { createTask, getTask, transitionTask } from "../db/tasks.ts";
@@ -12,7 +13,13 @@ import { createTestCompany, manyGroupsFiles } from "../testing/company.ts";
 import { fakeStartRun, flushMicrotasks } from "../testing/fake-start-run.ts";
 import { type ManualClock, manualClock } from "../testing/manual-clock.ts";
 import { type TempDir, tempDir } from "../testing/state-db.ts";
-import { createTaskScheduler, type TaskScheduler } from "./scheduler.ts";
+import {
+  concurrentRunsOf,
+  createTaskScheduler,
+  othersBusyInGroup,
+  sessionSlotFor,
+  type TaskScheduler,
+} from "./scheduler.ts";
 
 let dir: TempDir;
 let clock: ManualClock;
@@ -446,5 +453,161 @@ describe("D-290〜D-293：同じ部署・同じ社員を同時に動かす（順
     expect(fake.running()).toEqual([other.id, a.id]);
     // g2 は動いているので、空いていない
     expect(seen.at(-1)).toEqual({ g1: true, g2: false });
+  });
+
+  it("D-295 の2：最後の見直しで届けもので止めた部署（held）を heldGroups で返す", async () => {
+    config = parallel(2, 1);
+    const fake = fakeStartRun();
+    let held = new Set(["g1"]);
+    const s = createTaskScheduler({
+      db,
+      env,
+      startRun: fake.startRun,
+      config: () => config,
+      timers: clock,
+      now: clock.now,
+      logger: env.logger,
+      drain: () => held,
+    });
+    schedulers.push(s);
+    expect([...s.heldGroups()]).toEqual([]);
+    threadTask("m1", "g1", "a");
+    s.runPass();
+    expect([...s.heldGroups()]).toEqual(["g1"]);
+    held = new Set();
+    s.runPass();
+    expect([...s.heldGroups()]).toEqual([]);
+  });
+
+  it("D-292 の5：実行を外した直後（次の見直しの前）に onRunEnded を呼び、残っている実行を渡す", async () => {
+    config = parallel(2, 2);
+    const fake = fakeStartRun();
+    const ended: Array<{ task: string; still: string[] }> = [];
+    const s = createTaskScheduler({
+      db,
+      env,
+      startRun: fake.startRun,
+      config: () => config,
+      timers: clock,
+      now: clock.now,
+      logger: env.logger,
+      onRunEnded: (handle, stillActive) => {
+        ended.push({ task: handle.taskId, still: stillActive.map((h) => h.taskId) });
+      },
+    });
+    schedulers.push(s);
+    const a = threadTask("m1", "g1", "a");
+    const b = threadTask("m1", "g1", "b");
+    s.kick();
+    await flushMicrotasks();
+    expect(fake.running()).toEqual([a.id, b.id]);
+    await fake.finish(a.id);
+    expect(ended).toEqual([{ task: a.id, still: [b.id] }]);
+    await fake.finish(b.id);
+    expect(ended.at(-1)).toEqual({ task: b.id, still: [] });
+  });
+
+  it("D-292 の5：止めるとき（stop）は、実行がもう終わっていても onRunEnded の片付けが終わるまで待つ", async () => {
+    const fake = fakeStartRun();
+    let release: () => void = () => {};
+    const recorded = new Promise<void>((r) => {
+      release = r;
+    });
+    let recordDone = false;
+    const s = createTaskScheduler({
+      db,
+      env,
+      startRun: fake.startRun,
+      config: () => config,
+      timers: clock,
+      now: clock.now,
+      logger: env.logger,
+      onRunEnded: () =>
+        recorded.then(() => {
+          recordDone = true;
+        }),
+    });
+    schedulers.push(s);
+    const a = threadTask("m1", "g1", "a");
+    s.kick();
+    await flushMicrotasks();
+    await fake.finish(a.id);
+    expect(s.active()).toEqual([]);
+    let stopped = false;
+    const stopping = s.stop().then(() => {
+      stopped = true;
+    });
+    await flushMicrotasks();
+    expect(stopped).toBe(false);
+    release();
+    await stopping;
+    expect(recordDone).toBe(true);
+  });
+
+  it("D-292 の2：仕事のセッションから分けた会話の、まだ分けていないターンは元のセッションの枠で動く。分けたあと・ほかの社員の会話は空いている枠", () => {
+    saveSession(db, { memberId: "m1", thread: "issue-7", sessionId: "s-7", slot: 2 });
+    const conversation = createConversation(db, {
+      kind: "direct",
+      memberId: "m1",
+      title: "分けた会話",
+      source: {
+        thread: "issue-7",
+        sessionId: "s-7",
+        taskId: null,
+        groupId: "g1",
+        roleId: "researcher",
+      },
+    });
+    const turn = {
+      memberId: "m1",
+      thread: `chat-${conversation.id}`,
+      triggerKind: "chat" as const,
+    };
+    expect(sessionSlotFor(db, turn)).toBe(2);
+    // 拒否側：会話のターンでないタスク・ほかの社員のタスクは、元の枠に結びつけない
+    expect(sessionSlotFor(db, { ...turn, triggerKind: "manual" })).toBeNull();
+    expect(sessionSlotFor(db, { ...turn, memberId: "m1b" })).toBeNull();
+    // 分けたあと（init で会話のスレッドのセッションができるまで）は、元の枠に結びつけない
+    expect(markConversationForked(db, conversation.id, "s-7")).toBe(true);
+    expect(sessionSlotFor(db, turn)).toBeNull();
+    // 会話のスレッドのセッションができれば、その枠
+    saveSession(db, { memberId: "m1", thread: turn.thread, sessionId: "s-c", slot: 3 });
+    expect(sessionSlotFor(db, turn)).toBe(3);
+  });
+});
+
+describe("D-292・D-293・SEC-3：動いている実行の数え方（start.ts が実行と依頼票に渡す）", () => {
+  const h = (taskId: string, groupId: string, memberId: string, boxKind: "vm" | "none" = "vm") => ({
+    taskId,
+    groupId,
+    memberId,
+    boxKind,
+  });
+
+  it("concurrentRunsOf：自分を除いた、同じ部署・同じ社員の実行の数（CEO の none も数える）", () => {
+    const active = [
+      h("t1", "g1", "m1"),
+      h("t2", "g1", "m1"),
+      h("t3", "g1", "m2"),
+      h("t4", "g2", "m1"),
+    ];
+    expect(concurrentRunsOf(active, { taskId: "t1", groupId: "g1", memberId: "m1" })).toEqual({
+      sameGroup: 2,
+      sameMember: 2,
+    });
+    expect(
+      concurrentRunsOf([h("t1", "g1", "m1")], { taskId: "t1", groupId: "g1", memberId: "m1" }),
+    ).toEqual({
+      sameGroup: 0,
+      sameMember: 0,
+    });
+  });
+
+  it("othersBusyInGroup：終わったタスクのほかに同じ部署の箱が動いていれば true（none は数えない）。タスクが分からなければ true（拒否側）", () => {
+    expect(othersBusyInGroup([h("t1", "g1", "m1"), h("t2", "g1", "m2")], "t1", "g1")).toBe(true);
+    expect(othersBusyInGroup([h("t1", "g1", "m1"), h("t2", "g2", "m2")], "t1", "g1")).toBe(false);
+    expect(othersBusyInGroup([h("t1", "g1", "m1")], "t1", "g1")).toBe(false);
+    expect(othersBusyInGroup([h("t2", "ceo", "ceo", "none")], "t1", "ceo")).toBe(false);
+    expect(othersBusyInGroup([], "t1", undefined)).toBe(true);
   });
 });

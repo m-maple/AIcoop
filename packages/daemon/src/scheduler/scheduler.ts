@@ -52,6 +52,45 @@ export interface SchedulerOptions {
    * 知らせ。SEC-2・SEC-3）を済ませ、まだ残っている部署を返す。返した部署では新しい実行を始めない
    */
   readonly drain?: (idle: (groupId: string) => boolean) => ReadonlySet<string>;
+  /**
+   * D-292 の5：実行を動いている実行から外した直後（次の見直しの前）に呼ぶ。`stillActive` は外したあとに
+   * 残っている実行。返した Promise は、止めるとき（`stop`）に待つ
+   */
+  readonly onRunEnded?: (
+    handle: RunHandle,
+    stillActive: readonly RunHandle[],
+  ) => Promise<void> | void;
+}
+
+/** 実行を数えるときに見るもの（RunHandle の一部） */
+type CountedRun = Pick<RunHandle, "taskId" | "groupId" | "memberId" | "boxKind">;
+
+/**
+ * D-292・D-293：その実行のほかに、同じ部署・同じ社員で動いている実行の数（CEO の none も数える）。
+ * 実行（`run/execute.ts`）の `concurrentRuns` に渡す
+ */
+export function concurrentRunsOf(
+  active: readonly CountedRun[],
+  self: { readonly taskId: string; readonly groupId: string; readonly memberId: string },
+): { readonly sameGroup: number; readonly sameMember: number } {
+  const others = active.filter((h) => h.taskId !== self.taskId);
+  return {
+    sameGroup: others.filter((h) => h.groupId === self.groupId).length,
+    sameMember: others.filter((h) => h.memberId === self.memberId).length,
+  };
+}
+
+/**
+ * SEC-3・D-293：そのタスクのほかに、同じ部署の箱（CEO の none は数えない）が動いているか。終わったタスクの
+ * 依頼票を終える（受け手の作業フォルダを読む）前に見る。分からない（タスクがない）ときは動いているとみなす
+ */
+export function othersBusyInGroup(
+  active: readonly CountedRun[],
+  taskId: string,
+  groupId: string | undefined,
+): boolean {
+  if (groupId === undefined) return true;
+  return active.some((h) => h.taskId !== taskId && h.groupId === groupId && h.boxKind !== "none");
 }
 
 /** D-290：その部署の max_runs（設定にない部署は1） */
@@ -101,6 +140,11 @@ export interface TaskScheduler {
   runPass(): void;
   /** いま動いている実行（箱を数えるもの） */
   active(): readonly RunHandle[];
+  /**
+   * D-293 の4：最後の見直しで、届ける・終える仕事が残っていて新しい実行を始めなかった部署（構造の見直し
+   * （D-295 の2）で、その部署の待ちを数えないため）
+   */
+  heldGroups(): ReadonlySet<string>;
   handleFor(taskId: string): RunHandle | undefined;
   /** 新しいタスクを始めず、動いている実行をすべて取り消して待つ。何度呼んでもよい */
   stop(opts?: { readonly timeoutMs?: number }): Promise<void>;
@@ -112,10 +156,13 @@ export function createTaskScheduler(opts: SchedulerOptions): TaskScheduler {
   const active = new Map<string, RunHandle>();
   /** 実行ごとの「終わって、数えるのをやめた」 */
   const settled = new Map<string, Promise<void>>();
+  /** D-292 の5：onRunEnded が返した、まだ終わっていない片付け（止めるときに待つ） */
+  const ending = new Set<Promise<void>>();
   let stopping = false;
   let kicked = false;
   let tick: TimerHandle | undefined;
   let stopPromise: Promise<void> | undefined;
+  let lastHeld: ReadonlySet<string> = new Set();
 
   const requeueDue = (at: Date) => {
     for (const task of listTasks(db, { status: "waiting_limit" })) {
@@ -183,7 +230,25 @@ export function createTaskScheduler(opts: SchedulerOptions): TaskScheduler {
       .finally(() => {
         active.delete(taskId);
         settled.delete(taskId);
+        // D-292 の5：次の見直し（kick）より前に呼ぶ（同じ社員の次の実行が始まる前に、記憶の記録を並べる）
+        let ended: Promise<void> | undefined;
+        try {
+          ended = opts.onRunEnded?.(handle, [...active.values()]) ?? undefined;
+        } catch (error) {
+          logger.error({ task_id: taskId, err: error }, "実行が終わったあとの片付けに失敗しました");
+        }
         kick();
+        if (ended === undefined) return;
+        const tracked: Promise<void> = ended
+          .catch((error: unknown) =>
+            logger.error(
+              { task_id: taskId, err: error },
+              "実行が終わったあとの片付けに失敗しました",
+            ),
+          )
+          .finally(() => ending.delete(tracked));
+        ending.add(tracked);
+        return tracked;
       });
     settled.set(taskId, finished);
   };
@@ -206,6 +271,7 @@ export function createTaskScheduler(opts: SchedulerOptions): TaskScheduler {
         logger.error({ err: error }, "部署に届ける仕事を済ませられませんでした");
       }
     }
+    lastHeld = held;
 
     const queued: SchedulableTask[] = listTasks(db, { status: "queued" })
       .filter((t) => !active.has(t.id))
@@ -293,6 +359,7 @@ export function createTaskScheduler(opts: SchedulerOptions): TaskScheduler {
     kick,
     runPass,
     active: () => [...active.values()],
+    heldGroups: () => lastHeld,
     handleFor: (taskId) => active.get(taskId),
     stop(stopOpts = {}) {
       stopPromise ??= (async () => {
@@ -300,9 +367,10 @@ export function createTaskScheduler(opts: SchedulerOptions): TaskScheduler {
         if (tick !== undefined) timers.clearTimeout(tick);
         tick = undefined;
         const handles = [...active.values()];
-        if (handles.length === 0) return;
+        if (handles.length === 0 && ending.size === 0) return;
         const waits = [...settled.values()];
-        logger.info({ count: handles.length }, "動いている実行を止めます");
+        if (handles.length > 0) logger.info({ count: handles.length }, "動いている実行を止めます");
+        // 実行を止めてから、実行が終わったあとの片付け（D-292 の5 の記憶の記録）も待つ
         const all = Promise.allSettled(
           handles.map(async (h) => {
             try {
@@ -311,7 +379,9 @@ export function createTaskScheduler(opts: SchedulerOptions): TaskScheduler {
               logger.error({ task_id: h.taskId, err: error }, "実行を止められませんでした");
             }
           }),
-        ).then(() => Promise.allSettled(waits));
+        )
+          .then(() => Promise.allSettled(waits))
+          .then(() => Promise.allSettled([...ending]));
         const timeoutMs = stopOpts.timeoutMs ?? STOP_TIMEOUT_MS;
         let timer: ReturnType<typeof setTimeout> | undefined;
         const timeout = new Promise<"timeout">((resolve) => {

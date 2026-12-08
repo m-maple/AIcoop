@@ -102,6 +102,33 @@ describe("5.11 の7・D-237 の3：propose_org_change の答えで、効いた�
   });
 });
 
+describe("D-296 の6：CEO の propose_org_change で、役職の max_sessions・部署の max_runs を書ける", () => {
+  const tool = proposeOrgChangeTool({} as CeoToolsContext);
+  // biome-ignore lint/suspicious/noExplicitAny: 道具の入力の形（JSON Schema）を読むため
+  const schema = tool.inputSchema as any;
+
+  it("変更の項目に max_sessions・max_runs（1〜8 の整数）があり、説明に role_* と group_* の項目として書いてある", () => {
+    const props = schema.properties.changes.items.properties;
+    for (const key of ["max_sessions", "max_runs"]) {
+      expect(props[key]).toMatchObject({ type: "integer", minimum: 1, maximum: 8 });
+      expect(props[key].description).toContain("1〜8");
+    }
+    expect(props.max_sessions.description).toContain("max_runs を超えた分は同時に動かない");
+    expect(props.max_runs.description).toContain("オーナーの承認を待つ");
+    const described = schema.properties.changes.description;
+    expect(described).toMatch(/group_create \{[^}]*max_runs\?[^}]*\}/);
+    expect(described).toMatch(/role_create \{[^}]*max_sessions\?[^}]*\}/);
+  });
+
+  it("道具の説明に、max_runs を変える案は承認を待ち、max_sessions は承認なしで効く（max_runs を超えた分は効かない）と書く", () => {
+    expect(tool.description).toContain("max_runs（部署で同時に動かす数）を変える");
+    expect(tool.description).toContain(
+      "役職の max_sessions（同時に動かせるセッションの数）も承認なしで効きます",
+    );
+    expect(tool.description).toContain("部署の max_runs を超えた分は同時に動きません");
+  });
+});
+
 describe("D-244：CEO の propose_org_change で、役職の claude_tools（Claude Code の道具の付け外し）を書ける", () => {
   const tool = proposeOrgChangeTool({} as CeoToolsContext);
   // biome-ignore lint/suspicious/noExplicitAny: 道具の入力の形（JSON Schema）を読むため

@@ -23,6 +23,7 @@ import {
   isTaskStatus,
   MEMORY_INDEX_FILE,
   MEMORY_INDEX_MAX_BYTES,
+  QUEUE_REVIEW_THREAD_PREFIX,
   type ResolvedMember,
   resolveMember,
   TASK_STATUSES,
@@ -370,6 +371,12 @@ function assignTaskTool(ctx: CeoToolsContext): GatewayTool {
       if (a.thread !== undefined) {
         if (typeof a.thread !== "string" || !THREAD.test(a.thread)) {
           return invalid("thread は1〜200文字で、改行や制御文字を含めないでください");
+        }
+        // D-295 の3：構造の見直しのスレッドは制御サーバーだけが作る（前の見直しの時刻をずらさない）
+        if (a.thread.startsWith(QUEUE_REVIEW_THREAD_PREFIX)) {
+          return invalid(
+            `thread は ${QUEUE_REVIEW_THREAD_PREFIX} で始められません（構造の見直しのスレッドは制御サーバーが作ります）`,
+          );
         }
         thread = a.thread;
       }

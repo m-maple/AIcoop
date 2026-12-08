@@ -15,6 +15,7 @@ import type { StateDb } from "../db/open.ts";
 import type { Task } from "../db/tasks.ts";
 import type { HostToolManager } from "../host-tools/manager.ts";
 import type { MemoryHistory } from "../memory/history.ts";
+import type { MemoryRecordQueue } from "../memory/pending.ts";
 import type { OrgService } from "../org/service.ts";
 import type { AicoopPaths } from "../paths.ts";
 import type { HostLookup } from "../proxy/address.ts";
@@ -63,13 +64,19 @@ export interface RunEnvironment {
   readonly groupBusy?: (groupId: string) => boolean;
   /**
    * D-292・D-293：この実行のほかに、同じ部署・同じ社員で動いている実行の数（CEO の none も数える）。
-   * 渡されなければ 0（順番待ちが部署で1件ずつ動かす今までの動き）
+   * 渡されなければ、ほかの実行が動いているものとして扱う（拒否側。D-293 の6：掃除の隔離は箱から見えない所へ、
+   * 記憶の記録・届けもの・ブラウザの置き場所はホストで行わない）
    */
   readonly concurrentRuns?: (self: {
     readonly taskId: string;
     readonly groupId: string;
     readonly memberId: string;
   }) => { readonly sameGroup: number; readonly sameMember: number };
+  /**
+   * D-292 の5：記憶の「実行のあと」の記録を、その社員の実行がすべて終わってから1回する所（daemon では順番待ちが
+   * 実行を外したときに記録する）。なければ、実行の終わりにその場で記録する（ほかの実行が動いていれば記録しない）
+   */
+  readonly memoryRecords?: MemoryRecordQueue;
   /** ホストの道具（5.12）。なければ generate_image は動いていないものとして扱う */
   readonly hostTools?: HostToolManager;
   /**

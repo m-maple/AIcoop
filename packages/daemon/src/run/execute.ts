@@ -335,14 +335,17 @@ class RunExecution {
     });
   }
 
-  /** D-292・D-293：この実行のほかに、同じ部署・同じ社員で動いている実行の数 */
+  /**
+   * D-292・D-293：この実行のほかに、同じ部署・同じ社員で動いている実行の数。数を渡されなければ、ほかの実行が
+   * 動いているものとして扱う（D-293 の6。拒否側）
+   */
   #concurrent(): { readonly sameGroup: number; readonly sameMember: number } {
     return (
       this.#env.concurrentRuns?.({
         taskId: this.#task.id,
         groupId: this.#groupId,
         memberId: this.#task.memberId,
-      }) ?? { sameGroup: 0, sameMember: 0 }
+      }) ?? { sameGroup: 1, sameMember: 1 }
     );
   }
 
@@ -431,6 +434,12 @@ class RunExecution {
     if (kind === "none" && member.role.id !== "ceo") {
       throw new RunFailure(
         `箱なし（none）の部署「${this.#groupId}」で動けるのは CEO（役職 ceo）だけです。社員「${member.id}」を箱のある部署に移してください`,
+      );
+    }
+    // D-292 の7：CEO はいつも枠1（ホームのログインの見張り（D-90）を1つの実行で持つ）
+    if (member.role.id === "ceo" && this.#slot !== 1) {
+      throw new RunFailure(
+        `CEO は枠1 でだけ動きます（枠 ${this.#slot} で始めようとしました）。もう一度頼み直してください`,
       );
     }
     const endpoint = this.#endpointOf(brain, member, kind);
@@ -647,7 +656,11 @@ class RunExecution {
       throw error;
     }
     this.#memoryMember = member.id;
-    await this.#recordMemory(member.id, `実行の前（タスク ${this.#task.id}・実行 ${run.id}）`);
+    await this.#recordMemory(
+      member.id,
+      `実行の前（タスク ${this.#task.id}・実行 ${run.id}）`,
+      "before",
+    );
 
     // 5.2.8：資格を用意する（CEO は外のサービスを使わないので、資格を渡さない。5.11）
     const effective =
@@ -1568,7 +1581,13 @@ class RunExecution {
       outputDir = browserOutputDir(hostWork, taskId);
     }
     // D-228：ダウンロードの置き場所（作業フォルダの browser/<task_id>/）を、箱を起こす前に作る。
-    // 作業フォルダは箱の中の者も書けるので、リンクを辿らない（リンク・ファイルがあれば、この実行では渡さない）
+    // 作業フォルダは箱の中の者も書けるので、リンクを辿らない（リンク・ファイルがあれば、この実行では渡さない）。
+    // D-293 の2：同じ部署のほかの実行が動いているあいだは、ホストでは作らない（動いている箱が書いている
+    // 作業フォルダの中を、制御サーバーが辿らない）。箱の中の Playwright MCP が、保存するときに作る
+    if (this.#concurrent().sameGroup > 0) {
+      this.#log.info("同じ部署のほかの実行が動いているので、ブラウザの置き場所は箱の中で作ります");
+      return { run, prompt: { available: true, outputDir } };
+    }
     if (ensureOwnDir(hostWork, ["browser", taskId]) === null) {
       return unavailable(
         `作業フォルダの browser/${taskId} を作れない（リンクかファイルが置かれている。中身を確かめてから消すと、次の実行で使える）`,
@@ -1628,6 +1647,9 @@ class RunExecution {
   #resumeSessionId(): string | null {
     const session = getSession(this.#env.db, this.#task.memberId, this.#task.thread);
     if (session === undefined || !isSafeSessionId(session.sessionId)) return null;
+    // D-292 の2：セッションはその枠のホームにある。ほかの枠のホームで続けない（拒否側）
+    if (session.slot !== this.#slot)
+      throw new RunFailure(slotMismatchText(session.slot, this.#slot));
     if (session.brain !== brainKey(this.#brain)) {
       this.#log.info(
         { before: session.brain, now: brainKey(this.#brain) },
@@ -1665,6 +1687,10 @@ class RunExecution {
     const sourceSession = getSession(db, member.id, thread);
     if (sourceSession?.sessionId !== source) {
       throw new RunFailure(FORK_REPLACED_TEXT);
+    }
+    // D-292 の2：元のセッションの記録は、その枠のホームにある（ほかの枠のホームで分けない。拒否側）
+    if (sourceSession.slot !== this.#slot) {
+      throw new RunFailure(slotMismatchText(sourceSession.slot, this.#slot));
     }
     // D-263 の3：元のセッションの頭が、いまの頭と違う（ローカルのモデルだけが読んだ会話を Claude に渡さない。逆も）
     if (sourceSession.brain !== brainKey(this.#brain)) throw new RunFailure(FORK_BRAIN_TEXT);
@@ -1810,7 +1836,8 @@ class RunExecution {
       // D-87：箱を壊したあとで、この実行で変わった記憶を記録する
       await this.#recordMemory(
         this.#memoryMember,
-        `実行のあと（タスク ${this.#task.id}・実行 ${this.runId ?? "-"}）`,
+        `タスク ${this.#task.id}・実行 ${this.runId ?? "-"}`,
+        "after",
       );
     }
     this.#memoryMember = null;
@@ -1901,16 +1928,22 @@ class RunExecution {
 
   /**
    * D-87：記憶のフォルダを記録する。記録できなくても実行は止めない（ログに書く）。
-   * D-292 の5：その社員のほかの実行が動いているあいだは記録しない（動いている箱が書けるフォルダを読まない。
-   * 重なった実行の変更は、最後に終わる実行が1つの記録にする）
+   * D-292 の5：その社員のほかの実行が動いているあいだは記録しない（動いている箱が書けるフォルダを読まない）。
+   * 「実行のあと」は、記録待ちの所（`memoryRecords`）があればそこに印を付け、順番待ちがその社員の実行を
+   * すべて外したときに1回記録する（近い時刻に終わった実行の記録が、どちらも飛ばないように）
    */
-  async #recordMemory(memberId: string, message: string): Promise<void> {
+  async #recordMemory(memberId: string, label: string, when: "before" | "after"): Promise<void> {
     const history = this.#env.memoryHistory;
     if (history === undefined) return;
+    if (when === "after" && this.#env.memoryRecords !== undefined) {
+      this.#env.memoryRecords.defer(memberId, label);
+      return;
+    }
     if (this.#concurrent().sameMember > 0) {
       this.#log.info("同じ社員のほかの実行が動いているので、記憶の記録はあとに回します");
       return;
     }
+    const message = when === "after" ? `実行のあと（${label}）` : label;
     try {
       const r = await history.record(memberId, message);
       if (r.status === "recorded") this.#log.info({ commit: r.commit }, "社員の記憶を記録しました");
@@ -2015,6 +2048,9 @@ const forkMovedText = (from: string, to: string) =>
 /** L-c・D-248 の7：分けたときの役職が、いまの役職と違う */
 const forkRoleChangedText = (from: string, to: string) =>
   `この社員の役職が、分けたとき（${from}）からいま（${to}）に変わったので、元の仕事のセッションからは分けませんでした（前の役職の会話を持ち込まない）。新しいチャットで始めてください`;
+/** D-292 の2：続き・分ける元のセッションの枠が、この実行の枠と違う（ほかの枠のホームで続けない） */
+const slotMismatchText = (session: number, run: number) =>
+  `このスレッドのセッションは枠 ${session} のホームにありますが、この実行は枠 ${run} で始まったので、続けませんでした。もう一度頼み直してください`;
 /** L-b・D-248 の5：元の記録がハードリンク（ほかの名前がある）なので、起動しない */
 /** D-262 の2：接続先の鍵を読めない（鍵の中身は書かない） */
 function endpointKeyText(

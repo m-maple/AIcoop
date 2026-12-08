@@ -367,8 +367,8 @@ CREATE TABLE local_brain_marks (
   PRIMARY KEY (kind, target_id)
 );
 `,
-  // 版19（P5。並行の PR の版17・18 のあと）：セッションの枠（同じ社員が同時に動くときのホーム。5.4.5 の9、
-  // 7.2・D-292・D-299）。前からある行は枠1（`home/`）
+  // 版17（P5）：セッションの枠（同じ社員が同時に動くときのホーム。5.4.5 の9、7.2・D-292・D-299）。前からある行は
+  // 枠1（`home/`）。いつも MIGRATIONS の最後に足す（並行の PR の版が先に入れば、その次の番号になる）
   `
 ALTER TABLE sessions ADD COLUMN slot INTEGER NOT NULL DEFAULT 1 CHECK (slot >= 1);
 `,

@@ -1455,15 +1455,26 @@ export function createConversationService(
         }
         for (const s of records.sessions) {
           if (options.memberHome === undefined) break;
-          try {
-            const homes = options.memberHomes?.(s.memberId) ?? [options.memberHome(s.memberId)];
-            for (const home of homes) removeSessionFiles(home, s.sessionId);
-          } catch (error) {
-            // 行は消えている。ファイルが残っても、続きには使われない（ログに残す）
+          // 行は消えている。ファイルが残っても、続きには使われない（ログに残す）
+          const warn = (error: unknown) =>
             logger.warn(
               { err: error, conversation: conversation.id, member: s.memberId },
               "会話のセッションのファイルを消せませんでした",
             );
+          let homes: string[];
+          try {
+            homes = options.memberHomes?.(s.memberId) ?? [options.memberHome(s.memberId)];
+          } catch (error) {
+            warn(error);
+            continue;
+          }
+          // D-292 の6：枠のホームごとに消す（1つのホームで失敗しても、残りの枠のホームを見る）
+          for (const home of homes) {
+            try {
+              removeSessionFiles(home, s.sessionId);
+            } catch (error) {
+              warn(error);
+            }
           }
         }
       }

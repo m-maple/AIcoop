@@ -1076,7 +1076,7 @@ describe("組み立てた CLAUDE.md の全体（P1 の典型）", () => {
 });
 
 describe("D-297 の3：CEO の「順番待ちと構造の見直し」", () => {
-  it("get_status を持つ CEO には、目的・(a)〜(d)・承認の線引き・同じ部署を変えない間（設定の時間）・行ったり来たりさせないことを書く", () => {
+  it("get_status を持つ CEO には、目的・選べる手・承認の線引き・同じ部署を変えない間（設定の時間）・行ったり来たりさせないことを書く", () => {
     const text = buildCeoToolsAndRules({
       tools: ["assign_task", "get_status", "propose_org_change"],
       workDir: "/w",
@@ -1086,7 +1086,14 @@ describe("D-297 の3：CEO の「順番待ちと構造の見直し」", () => {
     expect(rules).toContain("会社全体の構造の安定と、目的の達成");
     expect(rules).toContain("断られずに順番待ちで待ちます");
     expect(rules).toContain("`queue-review-<部署ID>`");
-    for (const option of ["(a)", "(b)", "(c)", "(d)"]) expect(rules).toContain(option);
+    for (const option of ["(a)", "(b)", "(c)", "(d)", "(e)"]) expect(rules).toContain(option);
+    // D-295 の5：max_runs が1の部署では、承認なしの手は効かないので案にしない
+    expect(rules).toContain("`max_runs` が1（既定）なら、同時に動くのは部署で1つだけです");
+    expect(rules).toContain(
+      "(a) 部署の `max_runs` を上げる案（オーナーの承認待ち）、(b) 部署を分ける案（承認待ち）、(c) 何もしない、の3つです",
+    );
+    expect(rules).toContain("効かない手は案にしないでください");
+    expect(rules).toContain("`waiting_threads`");
     expect(rules).toContain("`max_sessions` の変更は承認なしで効きます");
     expect(rules).toContain("`max_runs` の変更はオーナーの承認を待ちます");
     expect(rules).toContain("前の見直しから 48 時間");
@@ -1288,10 +1295,15 @@ describe("5.17 の3・D-92：会話のターンのタスク本文と、仕事の
         "`box`",
         "`require_review`",
         "`can_request`",
+        // D-296 の6：部署の max_runs も承認を待つ
+        "`max_runs`（部署で同時に動かす数）を変える",
         "リモートの上流 MCP",
       ]) {
         expect(text).toContain(s);
       }
+      // D-296 の6：役職の max_sessions は承認なしで効くが、部署の max_runs を超えた分は効かない
+      expect(text).toContain("`claude_tools`・`max_sessions`・やり方の md");
+      expect(text).toContain("部署の `max_runs` を超えた分は効きません");
       expect(text).toContain("オーナーが元に戻すことがあります");
       expect(text).toContain("`status`");
       const explicit = buildCeoToolsAndRules({

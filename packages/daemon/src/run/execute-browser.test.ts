@@ -177,6 +177,23 @@ describe("5.19・D-225：srt の箱のブラウザ", () => {
     expect(seen.claudeMd).not.toContain("mcp__browser__");
   });
 
+  it("D-293 の2：同じ部署のほかの実行が動いているときは、browser/<task_id> をホストで作らない（ブラウザは渡し、箱の中で作る）", async () => {
+    setup();
+    t.env = { ...t.env, concurrentRuns: () => ({ sameGroup: 1, sameMember: 0 }) };
+    const { seen, task } = await run(srt, "research-browser");
+    expect(existsSync(join(t.paths.groupWork("research"), "browser", task.id))).toBe(false);
+    expect(seen.mcp.mcpServers.browser).toBeDefined();
+    expect(seen.claudeMd).toContain("mcp__browser__browser_navigate");
+  });
+
+  it("D-293 の6 の拒否側：ほかに動いている実行の数を渡されないときも、ホストでは作らない", async () => {
+    setup();
+    const { concurrentRuns: _, ...env } = t.env;
+    t.env = env;
+    const { task } = await run(srt, "research-browser");
+    expect(existsSync(join(t.paths.groupWork("research"), "browser", task.id))).toBe(false);
+  });
+
   it("D-229 の2：ホストに Chromium がなければ、ブラウザを渡さずに、使えない理由をプロンプトに書く", async () => {
     setup(() => ({
       ok: false,
