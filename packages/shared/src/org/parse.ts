@@ -15,6 +15,7 @@ import {
   claudeToolsSchema,
   githubEventSchema,
   ID_PATTERN,
+  MAX_PARALLEL,
   RESERVED_MEMBER_IDS,
   TOOL_PATTERN,
 } from "../config/schema.ts";
@@ -148,12 +149,16 @@ const groupFields = {
   can_request: z.array(idOf("can_request の部署ID")).max(50).optional(),
   require_review: z.boolean("require_review は true か false にしてください").optional(),
   ceiling: permissionListSchema.optional(),
+  // D-290・D-296 の2：部署で同時に動かす実行の数
+  max_runs: z.number().int().min(1).max(MAX_PARALLEL).optional(),
 };
 
 const roleFields = {
   name: nameSchema.optional(),
   model: modelSchema.optional(),
   max_turns: z.number().int().min(1).max(500).optional(),
+  // D-290・D-296 の1：同じ社員が同時に動かせるセッションの数
+  max_sessions: z.number().int().min(1).max(MAX_PARALLEL).optional(),
   allow: permissionListSchema.optional(),
   tools: z.array(toolSchema).max(50).optional(),
   skills: z.array(skillSchema).max(50).optional(),

@@ -3,7 +3,7 @@
  */
 import { join } from "node:path";
 import { type BoxKind, isId, newId } from "@aicoop/shared";
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull, isNull } from "drizzle-orm";
 import { type StateDb, writeTransaction } from "./open.ts";
 import { type RunEndReason, runs } from "./schema.ts";
 import { getTask, TaskNotFoundError } from "./tasks.ts";
@@ -86,6 +86,21 @@ export function listRunsForTask(db: StateDb, taskId: string): Run[] {
     .where(eq(runs.taskId, taskId))
     .orderBy(asc(runs.startedAt), asc(runs.id))
     .all();
+}
+
+/**
+ * D-295 の4：その社員の終わった実行の、新しいものから `limit` 件の時間（分。小数）。読めない時刻のものは入れない
+ */
+export function recentRunMinutes(db: StateDb, memberId: string, limit = 10): number[] {
+  return db.orm
+    .select({ startedAt: runs.startedAt, endedAt: runs.endedAt })
+    .from(runs)
+    .where(and(eq(runs.memberId, memberId), isNotNull(runs.endedAt)))
+    .orderBy(desc(runs.endedAt), desc(runs.id))
+    .limit(limit)
+    .all()
+    .map((r) => (Date.parse(r.endedAt ?? "") - Date.parse(r.startedAt)) / 60_000)
+    .filter((m) => Number.isFinite(m) && m >= 0);
 }
 
 /** 終わっていない実行（ended_at が null） */

@@ -53,6 +53,8 @@ const GROUP_KEY_LABELS: Readonly<Record<string, string>> = {
   packages: "箱に入れるパッケージ（packages）",
   require_review: "必ず部長を通す（require_review）",
   can_request: "依頼を出せる先（can_request）",
+  // D-296 の2：部署の同時の数は、利用枠とメモリをどこまで使うかの上限
+  max_runs: "部署の同時に動かす数（max_runs）",
 };
 
 /**
@@ -65,6 +67,8 @@ const FREE_ROLE_KEYS: ReadonlySet<string> = new Set([
   "name",
   "model",
   "max_turns",
+  // D-296 の1：同時のセッション数。部署の max_runs と全体の max_concurrent_boxes で頭打ちになる
+  "max_sessions",
   "allow",
   "tools",
   "skills",

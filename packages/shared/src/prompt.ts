@@ -241,7 +241,16 @@ export interface ToolsAndRulesInput {
    * `network: local` のサービスの宛先の形に、ループバックの名前を書かない（届く宛先がなければそう書く）
    */
   readonly loopbackIsBox?: boolean;
+  /**
+   * D-293 の5：その部署の `max_runs` が2以上（同じ部署のほかの社員・この社員のほかのセッションが同時に動きうる）。
+   * 「記憶と共有の資料」に、同じファイルを同時に書き換えないことを足す
+   */
+  readonly parallelWork?: boolean;
 }
+
+/** D-293 の5：同じ部署で同時に動く実行があるときの「記憶と共有の資料」の1行 */
+export const PARALLEL_WORK_NOTE =
+  "- 同じ部署のほかの社員・あなたのほかのセッションが同時に動いていることがあります。同じファイルを同時に書き換えないでください。リポジトリで作業するときは、スレッドごとに `git worktree` で分けてください。記憶の索引は、書く直前に読み直してから足してください。";
 
 export type BrowserPromptInfo =
   | { readonly available: true; readonly outputDir: string }
@@ -297,7 +306,8 @@ const BUILTIN_TOOL_TEXT: Readonly<Record<string, (workDir: string) => string>> =
     "保留・一時権限の申請・依頼票のレビュー結果を返します（`item_id`・`decision`（`pass` か `reject`）・`comment`・`assign_to`）。`pass` は承認ではなく、オーナーの承認に進めることです。",
   assign_task: () =>
     "部署にタスクを作ります（`group`・`purpose`・`context`・`done_when`・`member`・`thread`）。",
-  get_status: () => "箱・タスク・保留・利用枠・ホストの道具の状態を見ます。",
+  get_status: () =>
+    "箱・タスク・保留・利用枠・ホストの道具・順番待ち（`queue`：部署と社員ごとの待ちの数と時間・同時に動かす数）の状態を見ます。",
   read_task_result: () =>
     "タスクの要約と、結果のファイルのうちテキストのものを合計20KBまで読みます（`task_id`）。",
   request_human: () =>
@@ -430,7 +440,11 @@ export function buildToolsAndRules(input: ToolsAndRulesInput): string {
           "- 作ったファイルは、作業ディレクトリ以下のパスで `files` に入れます。",
         ]),
     "",
-    ...memoryAndNotes(workDir, (input.memoryDir ?? "/memory").replace(/\/+$/, "") || "/"),
+    ...memoryAndNotes(
+      workDir,
+      (input.memoryDir ?? "/memory").replace(/\/+$/, "") || "/",
+      input.parallelWork === true,
+    ),
     "",
     ...externalTextRules(),
   );
@@ -492,7 +506,7 @@ function claudeToolRules(config: ClaudeToolsConfig): string[] {
 }
 
 /** D-86 の6：「記憶と共有の資料」の節（箱の中の社員） */
-function memoryAndNotes(workDir: string, memoryDir: string): string[] {
+function memoryAndNotes(workDir: string, memoryDir: string, parallel: boolean): string[] {
   const dir = memoryDir === "/" ? "" : memoryDir;
   const notes = `${workDir === "/" ? "" : workDir}/notes/`;
   return [
@@ -503,6 +517,7 @@ function memoryAndNotes(workDir: string, memoryDir: string): string[] {
     "- 記憶はあなただけのもので、ほかの社員には見えません。オーナーは中身と変化を読めて、元に戻せます。資格・トークン・パスワードは書かないでください。",
     `- 部署で共有する資料（調べて分かったこと、決めたこと、ほかの社員への引き継ぎ）は、${code(notes)} にファイルで書いてください。作業ディレクトリは、同じ部署の社員と共有です。`,
     "- 会話の記録は、古い部分から要約されて薄れます。残したいことは、記憶か共有の資料に書いてください。",
+    ...(parallel ? [PARALLEL_WORK_NOTE] : []),
   ];
 }
 
@@ -599,6 +614,26 @@ export interface CeoToolsAndRulesInput {
   readonly orgChanges?: CeoOrgChangesMode;
   /** 役職 ceo の `claude_tools`（D-243）。CEO で効くのは `web_search` だけ。書かなければ使える */
   readonly claudeTools?: ClaudeToolsConfig;
+  /** `aicoop.yaml` の `queue.review_cooldown_hours`（D-297 の3）。書かなければ既定の24 */
+  readonly queueReviewCooldownHours?: number;
+}
+
+/** D-297 の3：CEO の「順番待ちと構造の見直し」の節 */
+function ceoQueueRules(cooldownHours: number, chat: boolean): string[] {
+  return [
+    "## 順番待ちと構造の見直し",
+    "",
+    "- あなたの目的は、会社全体の構造の安定と、目的の達成です。何より優先してください。",
+    "- 箱やセッションに空きがなくても、指示は断られずに順番待ちで待ちます。振った仕事がすぐ始まらなくても、同じ仕事を振り直さないでください。",
+    "- 部署の順番待ちが溜まると、「順番待ちが溜まっています」というタスク（スレッド `queue-review-<部署ID>`）が来ます。`mcp__aicoop__get_status` の `queue` で、部署と社員ごとの待ちの数・いちばん古い待ち・動いている数・上限（`max_runs`・`max_sessions`）・終わった実行の時間を確かめてください。",
+    "- 次から選びます。(a) 同じ社員の仕事が溜まり、別々のスレッドの仕事なら、役職の `max_sessions`（同時に動かせるセッションの数）を上げる。部署の `max_runs` が上限なので、それより上げても同時には動きません。(b) 1人では足りない仕事が続くなら、同じ役職の社員を足して分ける。(c) 性質の違う仕事が1つの役職に混ざっているなら、役職を分ける。(d) 一時的な待ち・急ぎでない仕事・Claude の利用枠で止まっているとき（構造では直らない）は、何もしない。",
+    "- 役職の `max_sessions` の変更は承認なしで効きます。部署の `max_runs` の変更はオーナーの承認を待ちます。この PC で同時に動かす箱の数（`max_concurrent_boxes`）は、オーナーだけが変えられます。要ると思えば、オーナーに頼むことを書いてください。",
+    `- 構造は、順番待ちが続くときだけ変えてください。同じ部署は、前の見直しから ${cooldownHours} 時間のあいだ、急ぎでなければ変えないでください。上げた数を下げる・足した社員を外すなど、行ったり来たりさせないでください。`,
+    chat
+      ? "- 決めたこと（(a)〜(d) のどれか）と理由を、返事に書いてください。"
+      : "- 決めたこと（(a)〜(d) のどれか）と理由を、`mcp__aicoop__report_result` の `summary` に書いてください。同じ部署の次の見直しは同じスレッドで続くので、前に何を決めたかを覚えておけます。",
+    "",
+  ];
 }
 
 /**
@@ -658,6 +693,9 @@ export function buildCeoToolsAndRules(input: CeoToolsAndRulesInput): string {
       : []),
     ...(input.tools.includes("propose_org_change")
       ? orgProposalRules(input.chat === true, input.orgChanges ?? "auto_within_ceiling")
+      : []),
+    ...(input.tools.includes("get_status")
+      ? ceoQueueRules(input.queueReviewCooldownHours ?? 24, input.chat === true)
       : []),
     "## 社員の報告・タスクの結果",
     "",

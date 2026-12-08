@@ -6,8 +6,10 @@
  * - 読んだあとの型は、YAML のキー名（snake_case）のままにする。
  * - ファイルどうしの参照（存在しない部署など）は、ここでは見ない（`validate.ts`）。
  */
+
 import { z } from "zod";
 import { CEO_ORG_CHANGES_MODES } from "../api-org.ts";
+import { MAX_PARALLEL } from "../api-queue.ts";
 import type { BoxKind } from "../box.ts";
 import type { ClaudeToolGroup } from "../claude-tools.ts";
 import type { ParseResult } from "../config-issue.ts";
@@ -65,7 +67,8 @@ const intIn = (min: number, max: number, fallback: number) =>
   z.number().int().min(min).max(max).default(fallback);
 
 /** D-290：同時に動かす数（部署の `max_runs`・役職の `max_sessions`）の範囲。書かなければ1 */
-export const MAX_PARALLEL = 8;
+export { MAX_PARALLEL };
+
 const parallelCount = z.number().int().min(1).max(MAX_PARALLEL).optional();
 
 /**

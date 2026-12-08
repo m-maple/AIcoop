@@ -42,6 +42,7 @@ import {
   type EffectivePermission,
   effectivePermissionsFor,
   excerptMemoryIndex,
+  groupMaxRuns,
   isClaudeLoginFailure,
   isTerminalTaskStatus,
   localDestinationsOf,
@@ -760,6 +761,8 @@ class RunExecution {
             // D-237 の7：組織の提案の節は、実行のときの設定で書き分ける
             orgChanges: this.#config.aicoop.ceo.org_changes,
             claudeTools: member.role.claude_tools,
+            // D-297 の3：順番待ちと構造の見直し（同じ部署を変えない間）
+            queueReviewCooldownHours: this.#config.aicoop.queue.review_cooldown_hours,
           })
         : buildToolsAndRules({
             catalog: this.#config.catalog,
@@ -779,6 +782,8 @@ class RunExecution {
             chat: this.#isChat(),
             ...(browser !== undefined && { browser: browser.prompt }),
             claudeTools,
+            // D-293 の5：部署の max_runs が2以上なら、同時に動く実行と作業フォルダを共有すると書く
+            parallelWork: groupMaxRuns(member.group) >= 2,
           }) + missingSecretsNote(prepared.missing);
     writeHomeClaudeFiles(
       hostHome,

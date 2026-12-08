@@ -76,6 +76,8 @@ export interface OrgGroupFields {
    */
   readonly require_review?: boolean;
   readonly ceiling?: readonly OrgPermissionItem[];
+  /** 部署で同時に動かす実行の数（1〜8。D-290）。変える案はオーナーの承認を待つ（D-296 の2）。ceo は1だけ */
+  readonly max_runs?: number;
 }
 
 export interface OrgGroupCreateChange extends OrgGroupFields {
@@ -100,6 +102,8 @@ export interface OrgRoleFields {
   readonly name?: string;
   readonly model?: string;
   readonly max_turns?: number;
+  /** 同じ社員が同時に動かせるセッションの数（1〜8。D-290）。承認なしで変えてよい（D-296 の1）。ceo は1だけ */
+  readonly max_sessions?: number;
   readonly allow?: readonly OrgPermissionItem[];
   /** `generate_image`、`<上流のID>.<道具名>`、`<上流のID>.*` */
   readonly tools?: readonly string[];
@@ -410,6 +414,8 @@ export interface OrgGroupView {
   /** 必ず部長を通す（D-175。部長がいなければ効かない。D-182） */
   readonly require_review: boolean;
   readonly ceiling: readonly OrgPermissionItem[];
+  /** 部署で同時に動かす実行の数（書いていなければ1。D-290）。前の版の制御サーバーは返さない */
+  readonly max_runs?: number;
   /** 担当の部長 */
   readonly manager: string | null;
   /** 所属する AI の社員 */
@@ -425,6 +431,8 @@ export interface OrgRoleView {
   readonly name: string;
   readonly model: string;
   readonly max_turns: number;
+  /** 同じ社員が同時に動かせるセッションの数（書いていなければ1。D-290）。前の版の制御サーバーは返さない */
+  readonly max_sessions?: number;
   /** やり方の md（`prompts/` からの相対パス） */
   readonly prompt: string;
   readonly has_instructions: boolean;

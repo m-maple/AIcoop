@@ -203,7 +203,11 @@ function chooseSlot(
   return null;
 }
 
-function compareTasks(a: SchedulableTask, b: SchedulableTask): number {
+/** 5.5.4 の1：順番待ちの並べ方（優先度の小さい順、同じなら作られた順、同じ時刻なら ID の順） */
+export function compareTasks(
+  a: Pick<SchedulableTask, "id" | "priority" | "createdAt">,
+  b: Pick<SchedulableTask, "id" | "priority" | "createdAt">,
+): number {
   if (a.priority !== b.priority) return a.priority - b.priority;
   const ta = timeOf(a.createdAt);
   const tb = timeOf(b.createdAt);

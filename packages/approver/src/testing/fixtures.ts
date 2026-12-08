@@ -329,6 +329,39 @@ export function status(overrides: Partial<StatusResponse> = {}): StatusResponse 
     host_tools: [],
     mode: "normal",
     config_errors: [],
+    // D-294 の3：順番待ち（開発部に2件。実装AIが動いていて、レビューAIの仕事が待っている）
+    queue: {
+      groups: [
+        { group_id: "dev", waiting: 2, oldest_wait_minutes: 14, running: 1, max_runs: 1 },
+        { group_id: "sales", waiting: 0, oldest_wait_minutes: null, running: 0, max_runs: 1 },
+      ],
+      members: [
+        {
+          member_id: "dev-implementer",
+          group_id: "dev",
+          waiting: 1,
+          oldest_wait_minutes: 3,
+          running: 1,
+          max_sessions: 1,
+        },
+        {
+          member_id: "dev-reviewer",
+          group_id: "dev",
+          waiting: 1,
+          oldest_wait_minutes: 14,
+          running: 0,
+          max_sessions: 1,
+        },
+        {
+          member_id: "sales-researcher",
+          group_id: "sales",
+          waiting: 0,
+          oldest_wait_minutes: null,
+          running: 0,
+          max_sessions: 1,
+        },
+      ],
+    },
     ...overrides,
   };
 }

@@ -188,6 +188,26 @@ describe("D-99：aicoop init の既定は CEO だけの会社", () => {
     expect([...company].length + [...ceo].length).toBeLessThanOrEqual(1000);
   });
 
+  it("D-297 の2：雛形の ceo.md に、CEO の目的（構造の安定と目的の達成）と、構造を行ったり来たりさせないことが書いてある", async () => {
+    await cli.run(["init"]);
+    const md = readFileSync(join(cli.home, "prompts", "roles", "ceo.md"), "utf8");
+    expect(md).toContain("会社全体の構造の安定と、目的の達成を何より優先する");
+    expect(md).toContain(
+      "構造（同時のセッション数・社員・役職）は順番待ちが続くときだけ変え、変えた部署は急ぎでなければしばらく変えない。行ったり来たりさせない。",
+    );
+  });
+
+  it("6.2・D-295：雛形の aicoop.yaml に queue（見直しのしきい値と間）と説明があり、既定の値", async () => {
+    await cli.run(["init"]);
+    const text = readFileSync(join(cli.home, "aicoop.yaml"), "utf8");
+    expect(parseYaml(text).queue).toEqual({
+      review_waiting: 5,
+      review_wait_minutes: 120,
+      review_cooldown_hours: 24,
+    });
+    expect(text).toContain("同時に動かす数と順番待ち");
+  });
+
   it("D-183：雛形の ceo.md に、部署の require_review（必ず部長を通す）の考え方が書いてある", async () => {
     await cli.run(["init"]);
     const md = readFileSync(join(cli.home, "prompts", "roles", "ceo.md"), "utf8");

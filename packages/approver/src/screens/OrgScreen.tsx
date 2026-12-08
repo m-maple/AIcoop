@@ -215,6 +215,12 @@ function OrgChart({ org, onForm }: { org: OrgResponse; onForm: (f: OrgForm) => v
                   {g.box}
                   {g.box === "vm" && `（${g.memory_mib} MiB・CPU ${g.cpus}）`}
                 </dd>
+                {g.id !== "ceo" && (
+                  <>
+                    <dt>同時に動かす数</dt>
+                    <dd>同時に {g.max_runs ?? 1}</dd>
+                  </>
+                )}
                 <dt>受け手</dt>
                 <dd>{intake !== undefined ? <SafeText text={intake.name} /> : "なし"}</dd>
                 <dt>部長</dt>
@@ -351,7 +357,10 @@ function Roles({ org, onForm }: { org: OrgResponse; onForm: (f: OrgForm) => void
                 頭：
                 <SafeText text={roleBrainText(org, r)} />
                 <br />
-                <span className="muted small">ターン数の上限 {r.max_turns}</span>
+                <span className="muted small">
+                  ターン数の上限 {r.max_turns}
+                  {r.id !== "ceo" && `・同時に ${r.max_sessions ?? 1}`}
+                </span>
               </td>
               <td className="small">
                 {r.allow.length === 0

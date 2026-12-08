@@ -24,13 +24,15 @@ export const PROTECTED_ROLES: ReadonlySet<string> = new Set([CEO_ROLE, MANAGER_R
 /** 守られた部署・役職で、オーナーが変えてよい項目（5.15 の7の5） */
 const OWNER_PROTECTED_GROUP_KEYS: Readonly<Record<string, readonly string[]>> = {
   ceo: ["name"],
-  executives: ["name", "memory_mib", "cpus"],
+  executives: ["name", "memory_mib", "cpus", "max_runs"],
 };
 /** D-244：`claude_tools` も変えられる（役職 ceo に書けるのは web_search だけ。ほかは検証の E-013。D-243） */
 const OWNER_PROTECTED_ROLE_KEYS = [
   "name",
   "model",
   "max_turns",
+  // D-298 の1：部長の役職の同時のセッション数（役職 ceo は1だけ。検証の E-013）
+  "max_sessions",
   "instructions",
   "claude_tools",
   // D-264 の4：部長の頭も変えられる（CEO の頭は D-265 で Claude だけ。検証の E-013）

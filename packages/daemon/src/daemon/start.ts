@@ -82,6 +82,7 @@ import { createOrgService, type OrgService } from "../org/service.ts";
 import { aicoopPaths, memberSlotHomes } from "../paths.ts";
 import { type DistroTerminator, NO_DISTRO_TERMINATOR } from "../power/wsl-terminate.ts";
 import type { HostLookup } from "../proxy/address.ts";
+import { reviewQueues } from "../queue/queue.ts";
 import { createRelayService, type RelayService } from "../relay/service.ts";
 import { removeStaleRuntimeDirs } from "../run/runtime-files.ts";
 import type { BoxDrivers, RunEnvironment, StartRun } from "../run/types.ts";
@@ -1191,6 +1192,19 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
             org.expireOverdue();
           } catch (error) {
             logger.error({ err: error }, "組織の提案の期限を確かめられませんでした");
+          }
+          // D-295：順番待ちが溜まった部署について、CEO に構造の見直しを頼む
+          try {
+            reviewQueues({
+              db,
+              config: cfg,
+              now,
+              canRun: holdDeps.canRun,
+              logger,
+              onTaskCreated: () => tasks.kick(),
+            });
+          } catch (error) {
+            logger.error({ err: error }, "順番待ちを見直せませんでした");
           }
           holdTimer = timers.setTimeout(checkHoldExpiry, HOLD_EXPIRY_INTERVAL_MS);
         };

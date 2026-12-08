@@ -5,8 +5,9 @@
  * 道具ゲートの一覧にないので not_allowed になる（5.3.1）。
  */
 import { type CompanyConfig, resolveMember } from "@aicoop/shared";
-import type { Task } from "../db/tasks.ts";
+import { listTasksForTicket, type Task } from "../db/tasks.ts";
 import type { HoldDeps } from "../holds/deps.ts";
+import { taskQueuePositions } from "../queue/queue.ts";
 import {
   canRequestDepartment,
   REQUEST_DEPARTMENT_INPUT_SCHEMA,
@@ -25,6 +26,15 @@ export interface TicketToolsContext {
 }
 
 /** その社員に見せる依頼票の道具の名前 */
+/** 依頼票の受け手のタスクが順番待ちなら、その部署の順番待ちの中で何番目か。まだなければ null（D-294 の4） */
+function receiverQueuePosition(deps: Pick<HoldDeps, "db">, ticketId: string): number | null {
+  const waiting = listTasksForTicket(deps.db, ticketId).filter((x) => x.status === "queued");
+  if (waiting.length === 0) return null;
+  const positions = taskQueuePositions(deps.db);
+  const found = waiting.map((x) => positions.get(x.id)).filter((n) => n !== undefined);
+  return found.length === 0 ? null : Math.min(...found);
+}
+
 export function ticketToolNamesFor(config: CompanyConfig, memberId: string): string[] {
   return canRequestDepartment(config, memberId)
     ? ["request_department", "list_request_targets"]
@@ -83,6 +93,8 @@ export function ticketTools(ctx: TicketToolsContext): GatewayTool[] {
             depth: t.depth,
             direct: t.direct,
             assigned_member: t.assignedMember,
+            // D-294 の4：受け手のタスクができていれば、その部署の順番待ちの中で何番目か（1 が次。目安）
+            queue_position: receiverQueuePosition(ctx.deps, t.id),
             message: `${
               outcome.reviewed
                 ? "依頼票を出しました。受け手の部署の部長のレビューを待っています。"

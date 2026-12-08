@@ -10,6 +10,7 @@ import {
   EXTERNAL_TEXT_BEGIN,
   EXTERNAL_TEXT_END,
   fenceExternalText,
+  PARALLEL_WORK_NOTE,
   sanitizeExternalText,
 } from "./prompt.ts";
 import { createServiceCatalog, parseServiceDefinition } from "./service.ts";
@@ -602,6 +603,21 @@ describe("5.4.3 の2：使える道具とルール", () => {
     expect(text).not.toContain("## 長く残したい知識");
   });
 
+  it("D-293 の5：部署の max_runs が2以上のときだけ、同時に動く実行と同じファイルを書き換えないことを書く", () => {
+    const one = sectionOf(
+      buildToolsAndRules({ catalog, effective: [], tools: [] }),
+      "## 記憶と共有の資料",
+    );
+    expect(one).not.toContain("同時に動いていることがあります");
+    const two = sectionOf(
+      buildToolsAndRules({ catalog, effective: [], tools: [], parallelWork: true }),
+      "## 記憶と共有の資料",
+    );
+    expect(two).toContain(PARALLEL_WORK_NOTE);
+    expect(two).toContain("`git worktree`");
+    expect(two).toContain("書く直前に読み直して");
+  });
+
   it("D-86 の2：srt の箱では、記憶のフォルダもホスト側のパスで書く", () => {
     const text = buildToolsAndRules({
       catalog,
@@ -848,6 +864,39 @@ describe("組み立てた CLAUDE.md の全体（P1 の典型）", () => {
     expect(md).not.toContain("`github.pr.merge`");
     expect(md).toContain("`X-Aicoop-Decision: deny`");
     expect(md.endsWith("\n")).toBe(true);
+  });
+});
+
+describe("D-297 の3：CEO の「順番待ちと構造の見直し」", () => {
+  it("get_status を持つ CEO には、目的・(a)〜(d)・承認の線引き・同じ部署を変えない間（設定の時間）・行ったり来たりさせないことを書く", () => {
+    const text = buildCeoToolsAndRules({
+      tools: ["assign_task", "get_status", "propose_org_change"],
+      workDir: "/w",
+      queueReviewCooldownHours: 48,
+    });
+    const rules = sectionOf(text, "## 順番待ちと構造の見直し");
+    expect(rules).toContain("会社全体の構造の安定と、目的の達成");
+    expect(rules).toContain("断られずに順番待ちで待ちます");
+    expect(rules).toContain("`queue-review-<部署ID>`");
+    for (const option of ["(a)", "(b)", "(c)", "(d)"]) expect(rules).toContain(option);
+    expect(rules).toContain("`max_sessions` の変更は承認なしで効きます");
+    expect(rules).toContain("`max_runs` の変更はオーナーの承認を待ちます");
+    expect(rules).toContain("前の見直しから 48 時間");
+    expect(rules).toContain("行ったり来たりさせないで");
+    expect(rules).toContain("`mcp__aicoop__report_result`");
+  });
+
+  it("既定の間は24時間。会話のターンでは返事に書くと書く", () => {
+    const text = buildCeoToolsAndRules({ tools: ["get_status"], workDir: "/w", chat: true });
+    const rules = sectionOf(text, "## 順番待ちと構造の見直し");
+    expect(rules).toContain("前の見直しから 24 時間");
+    expect(rules).toContain("返事に書いてください");
+  });
+
+  it("get_status を持たないときは書かない", () => {
+    expect(buildCeoToolsAndRules({ tools: ["assign_task"], workDir: "/w" })).not.toContain(
+      "## 順番待ちと構造の見直し",
+    );
   });
 });
 

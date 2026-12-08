@@ -1252,7 +1252,8 @@ describe("6.10 設定の検証", () => {
 
     it("D-290 の6：ほかの部署・役職は 2 以上でよい（部署の数が役職の数より小さくても警告しない）", () => {
       const parts = withCeo();
-      const groups = { ...parts.groups, dev: { ...parts.groups.dev, max_runs: 2 } as GroupInput };
+      const dev = (parts.groups as Record<string, GroupInput | undefined>).dev;
+      const groups = { ...parts.groups, dev: { ...dev, max_runs: 2 } as GroupInput };
       const roles = Object.fromEntries(
         Object.entries(parts.roles).map(([id, r]) => [
           id,

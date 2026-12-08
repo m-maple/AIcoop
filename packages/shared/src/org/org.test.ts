@@ -961,6 +961,27 @@ describe("D-172：社員ID「rm」では雇えない（拒否側）", () => {
   });
 });
 
+describe("D-290・D-296：同時の数（max_sessions・max_runs）は1〜8だけ（拒否側）", () => {
+  it.each<[string, unknown]>([
+    ["役職の max_sessions が 9", { type: "role_update", role: "implementer", max_sessions: 9 }],
+    ["役職の max_sessions が 0", { type: "role_update", role: "implementer", max_sessions: 0 }],
+    ["役職の max_sessions が 1.5", { type: "role_update", role: "implementer", max_sessions: 1.5 }],
+    ["部署の max_runs が 9", { type: "group_update", group: "dev", max_runs: 9 }],
+    ["部署の max_runs が文字", { type: "group_update", group: "dev", max_runs: "2" }],
+  ])("%s の案は読めない", (_label, change) => {
+    expect(parseOrgChanges([change]).ok).toBe(false);
+  });
+
+  it("1〜8 は読める", () => {
+    expect(
+      parseOrgChanges([
+        { type: "role_update", role: "implementer", max_sessions: 8 },
+        { type: "group_update", group: "dev", max_runs: 1 },
+      ]).ok,
+    ).toBe(true);
+  });
+});
+
 describe("D-240 の9：許可項目の params の大きさの上限（拒否側）", () => {
   const roleWith = (params: Record<string, string[]>) => [
     { type: "role_update", role: "implementer", allow: [{ op: "github.repo.read", params }] },

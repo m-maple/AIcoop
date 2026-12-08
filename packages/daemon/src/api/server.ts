@@ -48,6 +48,12 @@ import { MemoryHistory } from "../memory/history.ts";
 import type { ModelEndpointsService } from "../model/service.ts";
 import type { OrgService } from "../org/service.ts";
 import type { AicoopPaths } from "../paths.ts";
+import {
+  queueSnapshot,
+  taskQueuePositions,
+  toQueueView,
+  withQueuePosition,
+} from "../queue/queue.ts";
 import { RelayError, type RelayService } from "../relay/service.ts";
 import type { RunHandle } from "../run/types.ts";
 import type { ServicesService } from "../services/service.ts";
@@ -665,6 +671,7 @@ function registerApiRoutes(api: Hono, control: ApiControl): void {
       host_tools: control.hostTools.list().map(toHostToolView),
       mode: "normal",
       config_errors: [],
+      queue: toQueueView(queueSnapshot(db, config, db.now())),
     };
     return c.json(body);
   });
@@ -728,7 +735,11 @@ function registerApiRoutes(api: Hono, control: ApiControl): void {
       .orderBy(desc(tasks.createdAt), desc(tasks.id))
       .limit(limit)
       .all();
-    const body: ListTasksResponse = { tasks: rows.map(toTaskView) };
+    // D-294 の4：順番待ちのタスクには、その部署の順番待ちの中で何番目かを足す
+    const positions = taskQueuePositions(db);
+    const body: ListTasksResponse = {
+      tasks: rows.map((t) => withQueuePosition(toTaskView(t), positions)),
+    };
     return c.json(body);
   });
 
@@ -771,7 +782,9 @@ function registerApiRoutes(api: Hono, control: ApiControl): void {
     );
     logger.info({ task_id: task.id, member: task.memberId }, "手動のタスクを作りました");
     control.taskCreated();
-    const body: CreateTaskResponse = { task: toTaskView(task) };
+    const body: CreateTaskResponse = {
+      task: withQueuePosition(toTaskView(task), taskQueuePositions(db)),
+    };
     return c.json(body, 201);
   });
 
@@ -867,7 +880,7 @@ function registerApiRoutes(api: Hono, control: ApiControl): void {
     const task = getTask(db, id);
     if (task === undefined) throw new ApiFailure(404, "not_found", "そのタスクはありません");
     const body: GetTaskResponse = {
-      task: toTaskView(task),
+      task: withQueuePosition(toTaskView(task), taskQueuePositions(db)),
       runs: listRunsForTask(db, id).map(toRunView),
     };
     return c.json(body);
