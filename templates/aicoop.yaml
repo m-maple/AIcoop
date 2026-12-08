@@ -111,10 +111,11 @@ runtimes:
   # AI社員の頭（考えるモデル）にするなら、下の model_endpoints に登録します。
   local_llm: ""
 
-# ▼ モデルの接続先（5.4.9）。この PC や LAN で動かしているモデル（Anthropic の Messages API の形で
-#   話すもの。<url>/v1/messages）を登録すると、roles.yaml の役職の endpoint に ID を書いて、
-#   その役職の社員の頭（考えるモデル）にできます。役職の model は、その接続先でのモデルの名前にします。
-#   承認アプリの設定の画面の「モデルの接続先」からも登録できます。CEO の頭は Claude だけです。
+# モデルの接続先（5.4.9）。この PC や LAN で動かしているモデル（Anthropic の Messages API の形で
+# 話すもの。<url>/v1/messages）を登録すると、roles.yaml の役職の endpoint に ID を書いて、
+# その役職の社員の頭（考えるモデル）にできます。役職の model は、その接続先でのモデルの名前にします。
+# 承認アプリの設定の画面の「モデルの接続先」からも登録できます。CEO の頭は Claude だけです。
+# ▼ モデルの接続先の例
 # model_endpoints:
 #   strata:
 #     name: "Strata"                       # 画面に出す名前（任意）
