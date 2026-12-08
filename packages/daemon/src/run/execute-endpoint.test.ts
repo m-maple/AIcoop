@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { readLocalBrainUsage } from "../db/local-brain-marks.ts";
 import { listRunsForTask } from "../db/runs.ts";
 import { getSession } from "../db/sessions.ts";
 import { getTask, type Task } from "../db/tasks.ts";
@@ -263,6 +264,32 @@ describe("5.4.9・D-261・D-262：頭が接続先の役職の実行（vm の箱�
     expect(managed).not.toHaveProperty("skipWebFetchPreflight");
     expect(managed.env).not.toHaveProperty("ANTHROPIC_BASE_URL");
     expect(fake.seen).toEqual([]);
+  });
+
+  it("D-264 の5：頭が接続先の実行は、部署と社員 ID を local_brain_marks に記録する（頭が Claude の実行は記録しない）", async () => {
+    t.cleanup();
+    setup(true);
+    expect((await run("dev-implementer", reporting())).outcome.status).toBe("done");
+    expect(readLocalBrainUsage(t.db)).toEqual({ groups: new Set(), members: new Set() });
+
+    expect((await run("dev-local", reporting())).outcome.status).toBe("done");
+    expect((await run("design-local", reporting())).outcome.status).toBe("done");
+    expect(readLocalBrainUsage(t.db)).toEqual({
+      groups: new Set(["dev", "design"]),
+      members: new Set(["dev-local", "design-local"]),
+    });
+    expect(
+      t.db.sqlite
+        .prepare(
+          "SELECT kind, target_id, endpoint_id FROM local_brain_marks ORDER BY kind, target_id",
+        )
+        .all(),
+    ).toEqual([
+      { kind: "group", target_id: "design", endpoint_id: "strata" },
+      { kind: "group", target_id: "dev", endpoint_id: "strata" },
+      { kind: "member", target_id: "design-local", endpoint_id: "strata" },
+      { kind: "member", target_id: "dev-local", endpoint_id: "strata" },
+    ]);
   });
 
   it("拒否・D-262 の2：接続先の鍵が登録されていない・static_token でないなら、箱を起こさずに failed（鍵の資格の ID と登録のしかたを書く）", async () => {

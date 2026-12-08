@@ -252,6 +252,8 @@ const DESIGN_TABLES: Record<string, string[]> = {
     "ceo_background",
     "ceo_set_at",
   ],
+  // 版16（5.11 の7・D-264 の5）
+  local_brain_marks: ["kind", "target_id", "endpoint_id", "first_at", "last_at"],
   audit_log: ["seq", "ts", "actor", "kind", "subject", "data", "prev_hash", "hash"],
 };
 
@@ -275,6 +277,7 @@ const DRIZZLE_TABLES: SQLiteTable[] = [
   schema.conversationAssignments,
   schema.orgProposals,
   schema.groupBackgrounds,
+  schema.localBrainMarks,
   schema.auditLog,
 ];
 
@@ -464,9 +467,32 @@ describe("7.1・11.4：openStateDb", () => {
 
     const db = openStateDb(path);
     expect(db.sqlite.pragma("user_version", { simple: true })).toBe(STATE_DB_VERSION);
-    expect(STATE_DB_VERSION).toBe(15);
+    expect(STATE_DB_VERSION).toBeGreaterThanOrEqual(15);
     expect(db.sqlite.prepare("SELECT session_id, brain FROM sessions").all()).toEqual([
       { session_id: "sess-1", brain: "claude" },
+    ]);
+    db.close();
+  });
+
+  it("7.2・D-264 の5 の版16：版15 の state.db を開くと、空の local_brain_marks ができ、前の行は残る", () => {
+    const path = join(dir.path, "state.db");
+    const raw = new Database(path);
+    for (const sql of MIGRATIONS.slice(0, 15)) raw.exec(sql);
+    raw.pragma("user_version = 15");
+    raw
+      .prepare(
+        `INSERT INTO sessions (member_id, thread, session_id, created_at, last_used_at, brain)
+         VALUES ('qa-l', 'main', 'sess-1', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', 'endpoint:strata')`,
+      )
+      .run();
+    raw.close();
+
+    const db = openStateDb(path);
+    expect(db.sqlite.pragma("user_version", { simple: true })).toBe(STATE_DB_VERSION);
+    expect(STATE_DB_VERSION).toBe(16);
+    expect(db.sqlite.prepare("SELECT * FROM local_brain_marks").all()).toEqual([]);
+    expect(db.sqlite.prepare("SELECT session_id, brain FROM sessions").all()).toEqual([
+      { session_id: "sess-1", brain: "endpoint:strata" },
     ]);
     db.close();
   });

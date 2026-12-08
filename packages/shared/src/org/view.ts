@@ -260,7 +260,7 @@ export function buildOrgView(config: CompanyConfig, opts: OrgViewOptions): OrgRe
     triggers: config.triggers.map((t) => triggerView(t, config.aicoop.timezone, opts.now)),
     catalog: orgCatalog(config, opts.skills),
     pending_proposals: opts.pendingProposals,
-    // D-260：役職のフォームで選べる接続先（ID と名前だけ。URL・鍵は出さない。D-264 の5）
+    // D-260：役職のフォームで選べる接続先（ID と名前だけ。URL・鍵は出さない。D-264 の2）
     model_endpoints: Object.entries(config.aicoop.model_endpoints)
       .map(([id, e]) => ({ id, name: e.name ?? id }))
       .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),

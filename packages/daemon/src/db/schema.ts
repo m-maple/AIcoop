@@ -418,6 +418,23 @@ export const groupBackgrounds = sqliteTable("group_backgrounds", {
   ceoSetAt: text("ceo_set_at"),
 });
 
+/**
+ * 頭が接続先の社員が仕事をした部署と、その社員の ID（版16。5.11 の7・D-264 の5）。CEO の案で、Claude の頭の
+ * 社員がこの部署に入る・この ID で置かれるなら、オーナーの承認が要る。オーナーの承認でも消さない
+ */
+export const localBrainMarks = sqliteTable(
+  "local_brain_marks",
+  {
+    kind: text("kind").$type<"group" | "member">().notNull(),
+    targetId: text("target_id").notNull(),
+    /** 最後に使った接続先の ID */
+    endpointId: text("endpoint_id").notNull(),
+    firstAt: text("first_at").notNull(),
+    lastAt: text("last_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.kind, t.targetId] })],
+);
+
 export const auditLog = sqliteTable(
   "audit_log",
   {

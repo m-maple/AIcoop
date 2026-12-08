@@ -6,9 +6,9 @@
  * 部署の境界）と、守られたもの、知らない項目・ファイルは承認側に倒す（P-3）。
  */
 import type { CeoOrgChangesMode } from "../api-org.ts";
-import { memberBrain } from "../brain.ts";
 import type { CompanyConfig } from "../config/company.ts";
 import { isNpmMcpServer, type MemberConfig, type RoleConfig } from "../config/schema.ts";
+import { type BrainExposure, brainExposures, type LocalBrainUsage } from "./brain-exposure.ts";
 import { rolePromptPath } from "./render.ts";
 import {
   CEO_GROUP,
@@ -26,6 +26,8 @@ export interface CeoOrgApprovalInput {
   readonly after: CompanyConfig;
   /** 書くファイル（ホームからの相対パス → 中身。null は消す） */
   readonly writes: ReadonlyMap<string, string | null>;
+  /** 頭が接続先の社員が仕事をした部署と社員 ID の記録（D-264 の5）。省くと記録なし */
+  readonly localBrainUsage?: LocalBrainUsage;
 }
 
 export interface CeoOrgApproval {
@@ -291,38 +293,31 @@ function memberReasons(before: CompanyConfig, after: CompanyConfig, out: string[
 const BRAIN_NOTE =
   "（ローカルのモデルだけが読んでいた作業フォルダ・記憶が Anthropic へ送られうる）";
 
-const isAi = (m: MemberConfig | undefined): m is Extract<MemberConfig, { kind: "ai" }> =>
-  m !== undefined && m.kind === "ai";
+/** D-264 の1・5：ローカルのモデルだけが読んでいたデータが Claude の頭へ渡りうる変更の、承認の理由 */
+export function brainExposureReason(e: BrainExposure): string {
+  switch (e.kind) {
+    case "role":
+      return `役職「${e.role}」の頭を、接続先「${e.endpoint}」のモデルから Claude に変える${BRAIN_NOTE}`;
+    case "member":
+      return `社員「${e.member}」の頭を、接続先のモデルから Claude に変える${BRAIN_NOTE}`;
+    case "member_id":
+      return `接続先のモデルの社員が使った ID「${e.member}」で、Claude の頭の社員を置く${BRAIN_NOTE}`;
+    case "group":
+      return e.reason === "local_only"
+        ? `接続先のモデルの社員だけだった部署「${e.group}」に、Claude の頭の社員を入れる${BRAIN_NOTE}`
+        : `接続先のモデルの社員が仕事をした部署「${e.group}」に、Claude の頭の社員（${e.members.join("・")}）を入れる${BRAIN_NOTE}`;
+  }
+}
 
 /**
- * D-264 の1：頭を接続先のモデルから Claude にする向きは承認。(a) 役職の endpoint を外す、(b) 頭が接続先だった
- * AI の社員が Claude の頭になる、(c) AI の社員が1人以上いて全員の頭が接続先だった部署に、Claude の頭の社員がいる。
- * 頭の分からない社員（役職がない）は Claude とみなす（承認側。P-3）
+ * D-264 の1・5：頭を接続先のモデルから Claude にする向きは承認。(a) 役職の endpoint を外す、(b) 頭が接続先だった
+ * AI の社員が Claude の頭になる、(c) AI の社員が1人以上いて全員の頭が接続先だった部署に、Claude の頭の社員が入る、
+ * (d) 頭が接続先の社員が使った ID（記録）で Claude の頭の社員を置く、(e) 頭が接続先の社員が仕事をした部署（記録）に
+ * Claude の頭の社員が入る。頭の分からない社員（役職がない）は Claude とみなす（承認側。P-3）
  */
-function brainReasons(before: CompanyConfig, after: CompanyConfig, out: string[]): void {
-  for (const id of Object.keys(after.roles).sort()) {
-    const was = entry(before.roles, id)?.endpoint;
-    if (was !== undefined && entry(after.roles, id)?.endpoint === undefined) {
-      out.push(`役職「${id}」の頭を、接続先「${was}」のモデルから Claude に変える${BRAIN_NOTE}`);
-    }
-  }
-  for (const id of Object.keys(after.members).sort()) {
-    if (!isAi(entry(after.members, id))) continue;
-    if (memberBrain(before, id)?.kind !== "endpoint") continue;
-    if (memberBrain(after, id)?.kind === "endpoint") continue;
-    out.push(`社員「${id}」の頭を、接続先のモデルから Claude に変える${BRAIN_NOTE}`);
-  }
-  for (const group of Object.keys(after.groups).sort()) {
-    const ids = (config: CompanyConfig) =>
-      Object.entries(config.members)
-        .filter(([, m]) => isAi(m) && m.group === group)
-        .map(([memberId]) => memberId);
-    const was = ids(before);
-    if (was.length === 0 || was.some((m) => memberBrain(before, m)?.kind !== "endpoint")) continue;
-    if (ids(after).every((m) => memberBrain(after, m)?.kind === "endpoint")) continue;
-    out.push(
-      `接続先のモデルの社員だけだった部署「${group}」に、Claude の頭の社員を入れる${BRAIN_NOTE}`,
-    );
+function brainReasons(input: CeoOrgApprovalInput, out: string[]): void {
+  for (const e of brainExposures(input.before, input.after, input.localBrainUsage)) {
+    out.push(brainExposureReason(e));
   }
 }
 
@@ -348,7 +343,7 @@ export function ceoOrgApproval(input: CeoOrgApprovalInput): CeoOrgApproval {
   groupReasons(input.before, input.after, reasons);
   roleReasons(input.before, input.after, input.writes, reasons);
   memberReasons(input.before, input.after, reasons);
-  brainReasons(input.before, input.after, reasons);
+  brainReasons(input, reasons);
   fileReasons(input, reasons);
   const unique = [...new Set(reasons)];
   return { ownerRequired: unique.length > 0, reasons: unique };

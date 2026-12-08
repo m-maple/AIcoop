@@ -5,6 +5,7 @@ import type { CompanyConfig } from "../config/company.ts";
 import { type ConfigResult, validateConfig } from "../config/validate.ts";
 import { builtinServiceSources, COMPANY, HOME, USER_HOME } from "../testing/config-fixtures.ts";
 import { APPROVE_MODE_REASON, ceoOrgApproval } from "./approval.ts";
+import type { LocalBrainUsage } from "./brain-exposure.ts";
 import { renderOrgChanges } from "./render.ts";
 
 const TEXTS = {
@@ -873,5 +874,151 @@ describe("5.11 の7・D-264：頭を接続先から Claude にする向きは承
       ownerRequired: false,
       reasons: [],
     });
+  });
+});
+
+/** 案を1つ重ねた後の設定のファイルと指示書（2つ目の案の「前」にする） */
+function stepLocal(
+  texts: Record<string, string>,
+  prompts: Record<string, string>,
+  changes: readonly OrgChange[],
+) {
+  const before = mustLoad(texts, prompts);
+  const writes = renderOrgChanges(before, texts as never, changes);
+  const nextTexts = { ...texts };
+  const nextPrompts = { ...prompts };
+  for (const [path, content] of writes) {
+    if (path.startsWith("prompts/")) {
+      const key = path.slice("prompts/".length);
+      if (content === null) delete nextPrompts[key];
+      else nextPrompts[key] = content;
+    } else if (content !== null) {
+      nextTexts[path] = content;
+    }
+  }
+  return { before, writes, texts: nextTexts, prompts: nextPrompts };
+}
+
+/**
+ * 案を2つに分けて出す（1つ目は承認なしで効いたとする）。2つ目の判定を返す。`usage` は、品質部で頭が接続先の
+ * 社員 qa-l が仕事をした記録（D-264 の5。state.db の local_brain_marks）
+ */
+function judgeSecond(
+  first: readonly OrgChange[],
+  second: readonly OrgChange[],
+  usage: LocalBrainUsage = { groups: new Set(["qa"]), members: new Set(["qa-l"]) },
+) {
+  const one = stepLocal(LOCAL, { ...PROMPTS, ...LOCAL_PROMPT }, first);
+  expect(
+    ceoOrgApproval({
+      mode: "auto_within_ceiling",
+      before: one.before,
+      after: mustLoad(one.texts, one.prompts),
+      writes: one.writes,
+      localBrainUsage: usage,
+    }),
+  ).toEqual({ ownerRequired: false, reasons: [] });
+  const two = stepLocal(one.texts, one.prompts, second);
+  return ceoOrgApproval({
+    mode: "auto_within_ceiling",
+    before: two.before,
+    after: mustLoad(two.texts, two.prompts),
+    writes: two.writes,
+    localBrainUsage: usage,
+  });
+}
+
+const NOTE = "（ローカルのモデルだけが読んでいた作業フォルダ・記憶が Anthropic へ送られうる）";
+
+describe("5.11 の7・D-264 の5：案を分けても、頭が接続先の社員が使った部署・ID に Claude の頭を置く案は承認（拒否される側）", () => {
+  it("(1) qa-l を解雇 → 空になった品質部に Claude の役職で qa-z を雇う案は承認を待つ", () => {
+    const r = judgeSecond(
+      [{ type: "fire", member: "qa-l" }],
+      [{ type: "hire", member: "qa-z", name: "Z", group: "qa", role: "implementer" }],
+    );
+    expect(r).toEqual({
+      ownerRequired: true,
+      reasons: [
+        `接続先のモデルの社員が仕事をした部署「qa」に、Claude の頭の社員（qa-z）を入れる${NOTE}`,
+      ],
+    });
+  });
+
+  it("(2) qa-l を解雇 → 同じ ID の qa-l を Claude の役職で雇い直す案は、ID と部署の両方で承認を待つ", () => {
+    const r = judgeSecond(
+      [{ type: "fire", member: "qa-l" }],
+      [{ type: "hire", member: "qa-l", name: "L", group: "qa", role: "implementer" }],
+    );
+    expect(r).toEqual({
+      ownerRequired: true,
+      reasons: [
+        `接続先のモデルの社員が使った ID「qa-l」で、Claude の頭の社員を置く${NOTE}`,
+        `接続先のモデルの社員が仕事をした部署「qa」に、Claude の頭の社員（qa-l）を入れる${NOTE}`,
+      ],
+    });
+  });
+
+  it("(2') 解雇した qa-l の ID で、別の部署に Claude の頭の社員を雇う案も承認を待つ（記憶が残るため）", () => {
+    const r = judgeSecond(
+      [{ type: "fire", member: "qa-l" }],
+      [{ type: "hire", member: "qa-l", name: "L", group: "dev", role: "implementer" }],
+    );
+    expect(r).toEqual({
+      ownerRequired: true,
+      reasons: [`接続先のモデルの社員が使った ID「qa-l」で、Claude の頭の社員を置く${NOTE}`],
+    });
+  });
+
+  it("(3) qa-l を開発部へ異動 → Claude の dev-c を空の品質部へ異動させる案は承認を待つ", () => {
+    const r = judgeSecond(
+      [{ type: "update", member: "qa-l", group: "dev" }],
+      [{ type: "update", member: "dev-c", group: "qa" }],
+    );
+    expect(r).toEqual({
+      ownerRequired: true,
+      reasons: [
+        `接続先のモデルの社員が仕事をした部署「qa」に、Claude の頭の社員（dev-c）を入れる${NOTE}`,
+      ],
+    });
+  });
+
+  it("記録がなければ（頭が接続先の社員が一度も動いていない）、空の部署に Claude の社員を入れる案は今までどおり承認なし", () => {
+    const empty: LocalBrainUsage = { groups: new Set(), members: new Set() };
+    expect(
+      judgeSecond(
+        [{ type: "fire", member: "qa-l" }],
+        [{ type: "hire", member: "qa-z", name: "Z", group: "qa", role: "implementer" }],
+        empty,
+      ),
+    ).toEqual({ ownerRequired: false, reasons: [] });
+  });
+
+  it("記録のある部署でも、頭が接続先の社員を入れる案は承認なし（強める向き）", () => {
+    expect(
+      judgeSecond(
+        [{ type: "fire", member: "qa-l" }],
+        [{ type: "hire", member: "qa-m", name: "M", group: "qa", role: "local" }],
+      ),
+    ).toEqual({ ownerRequired: false, reasons: [] });
+  });
+
+  it("記録のある部署にもとからいる Claude の社員の、名前・指示書を変える案は承認なし（入ってくる社員がいない）", () => {
+    // 品質部に Claude の社員 qa-c を置いてから（記録があり、混ざった部署）、qa-c の名前を変える
+    const usage: LocalBrainUsage = { groups: new Set(["qa"]), members: new Set(["qa-l"]) };
+    const withClaude = stepLocal(LOCAL, { ...PROMPTS, ...LOCAL_PROMPT }, [
+      { type: "hire", member: "qa-c", name: "C", group: "qa", role: "implementer" },
+    ]);
+    const two = stepLocal(withClaude.texts, withClaude.prompts, [
+      { type: "update", member: "qa-c", name: "C2" },
+    ]);
+    expect(
+      ceoOrgApproval({
+        mode: "auto_within_ceiling",
+        before: two.before,
+        after: mustLoad(two.texts, two.prompts),
+        writes: two.writes,
+        localBrainUsage: usage,
+      }),
+    ).toEqual({ ownerRequired: false, reasons: [] });
   });
 });

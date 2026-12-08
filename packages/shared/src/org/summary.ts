@@ -7,7 +7,8 @@
  * - 社員ごとの有効な許可（5.2.4 の E(m)。一時権限は含めない）の前後：増える・変わる・減る操作
  * - ⚠ の文（`alerts`）：増える操作（制限のないもの・外へ送るものは強く。書く操作には「書く操作」と添える。D-254）、制限がなくなる操作、
  *   上限・許可に足す制限のない項目、新しく出る W-002、中継のない github のトリガー（D-127 の6）、
- *   「必ず部長を通す」（require_review）をやめる部署（D-184）、外していた Web 検索を付け直す役職（D-251）
+ *   「必ず部長を通す」（require_review）をやめる部署（D-184）、外していた Web 検索を付け直す役職（D-251）、
+ *   ローカルのモデルだけが読んでいたデータが Claude の頭へ渡りうる変更（D-264 の3・5）
  * - トリガーの変更（D-127）は、変える項目の前後。部長の `manages` の前後（D-128 の6）
  * - `image_rebuild`：箱のイメージを作り直す部署（D-133。なければ書かない）
  */
@@ -31,6 +32,7 @@ import {
 } from "../config/company.ts";
 import type { ConfigIssue } from "../config-issue.ts";
 import type { EffectivePermission, PermissionItem } from "../permission.ts";
+import { type BrainExposure, brainExposures, type LocalBrainUsage } from "./brain-exposure.ts";
 import { memberPromptPath, rolePromptPath } from "./render.ts";
 
 const GROUP_KEYS = [
@@ -76,6 +78,24 @@ export interface SummarizeOrgInput {
   readonly changes: readonly OrgChange[];
   /** 部署の部屋の会話の数（部署を消すときに、残ることを案内する。D-130）。なければ0 */
   readonly groupRooms?: (groupId: string) => number;
+  /** 頭が接続先の社員が仕事をした部署と社員 ID の記録（D-264 の5）。省くと記録なし */
+  readonly localBrainUsage?: LocalBrainUsage;
+}
+
+/** D-264 の3・5：頭を接続先のモデルから Claude にする向きの ⚠ の文（何が Anthropic へ行くかを添える） */
+function brainAlert(e: BrainExposure): string {
+  switch (e.kind) {
+    case "role":
+      return `⚠ 役職「${e.role}」の頭を、接続先「${e.endpoint}」のモデルから Claude に変えます。この役職の社員が読む作業フォルダ・記憶は Anthropic へ送られます`;
+    case "member":
+      return `⚠ 社員「${e.member}」の頭を、接続先のモデルから Claude に変えます。この社員が読む作業フォルダ・記憶は Anthropic へ送られます`;
+    case "member_id":
+      return `⚠ 社員「${e.member}」を Claude の頭で置きます。この ID は前に接続先のモデルの社員が使っていたので、残っている記憶・ホーム（data/members/${e.member}/）は Anthropic へ送られます`;
+    case "group":
+      return e.reason === "local_only"
+        ? `⚠ 接続先のモデルの社員だけだった部署「${e.group}」に、Claude の頭の社員（${e.members.join("・")}）が入ります。部署の作業フォルダは Anthropic へ送られます`
+        : `⚠ 接続先のモデルの社員が仕事をした部署「${e.group}」に、Claude の頭の社員（${e.members.join("・")}）が入ります。その社員が作業フォルダに残したものは Anthropic へ送られます`;
+  }
 }
 
 const json = (v: unknown): unknown => (v === undefined ? null : JSON.parse(JSON.stringify(v)));
@@ -246,15 +266,9 @@ export function summarizeOrgChanges(input: SummarizeOrgInput): OrgChangeSummary 
       `⚠ 役職「${c.role}」で、外していた Web 検索を使えるようにします。検索の言葉は、資格プロキシの判定と監査ログを通らずに外へ出ます`,
     );
   }
-  // D-264 の3：頭を接続先のモデルから Claude に戻す向き（その役職の社員が読むデータが Anthropic へ行く）
-  for (const c of changes) {
-    if (c.type !== "role_update") continue;
-    const was = Object.hasOwn(before.roles, c.role) ? before.roles[c.role] : undefined;
-    const now = Object.hasOwn(after.roles, c.role) ? after.roles[c.role] : undefined;
-    if (was?.endpoint === undefined || now === undefined || now.endpoint !== undefined) continue;
-    alerts.push(
-      `⚠ 役職「${c.role}」の頭を、接続先「${was.endpoint}」のモデルから Claude に変えます。この役職の社員が読む作業フォルダ・記憶は Anthropic へ送られます`,
-    );
+  // D-264 の3・5：ローカルのモデルだけが読んでいたデータが Claude の頭へ渡りうる変更（承認の理由と同じ判定）
+  for (const e of brainExposures(before, after, input.localBrainUsage)) {
+    alerts.push(brainAlert(e));
   }
   const had = new Set(input.beforeWarnings.map(issueKey));
   const newWarnings = input.afterWarnings.filter((w) => !had.has(issueKey(w)));

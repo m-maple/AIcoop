@@ -4,6 +4,7 @@ import { ORG_LIMITS, type OrgChange } from "../api-org.ts";
 import type { CompanyConfig } from "../config/company.ts";
 import { type ConfigResult, validateConfig } from "../config/validate.ts";
 import { builtinServiceSources, COMPANY, HOME, USER_HOME } from "../testing/config-fixtures.ts";
+import type { LocalBrainUsage } from "./brain-exposure.ts";
 import { checkOrgReason, parseOrgChanges } from "./parse.ts";
 import { renderOrgChanges } from "./render.ts";
 import { checkOrgScope, type OrgActor } from "./scope.ts";
@@ -559,7 +560,7 @@ describe("D-254：読む操作か書く操作か（access）の見せ方", () =>
   });
 });
 
-function summaryOf(changes: OrgChange[], start: Texts = TEXTS) {
+function summaryOf(changes: OrgChange[], start: Texts = TEXTS, localBrainUsage?: LocalBrainUsage) {
   const { before, after, writes } = overlay(changes, start);
   if (!after.ok) throw new Error(JSON.stringify(after.issues));
   const summary = summarizeOrgChanges({
@@ -568,6 +569,7 @@ function summaryOf(changes: OrgChange[], start: Texts = TEXTS) {
     after: after.config,
     afterWarnings: after.warnings,
     changes,
+    ...(localBrainUsage !== undefined && { localBrainUsage }),
   });
   return { summary, writes, after };
 }
@@ -1612,7 +1614,7 @@ describe("D-251：役職の Web 検索を付け直す変更は、要約の ⚠ �
   });
 });
 
-describe("D-264 の3：役職の頭を接続先から Claude に戻す変更は、要約の ⚠ に出す", () => {
+describe("D-264 の3・5：頭を接続先から Claude にする向きの変更は、要約の ⚠ に出す", () => {
   const alert = (role: string, endpoint: string) =>
     `⚠ 役職「${role}」の頭を、接続先「${endpoint}」のモデルから Claude に変えます。この役職の社員が読む作業フォルダ・記憶は Anthropic へ送られます`;
   /** 接続先 strata を登録し、implementer の頭を strata にした設定 */
@@ -1625,7 +1627,7 @@ describe("D-264 の3：役職の頭を接続先から Claude に戻す変更は�
     ),
   };
 
-  it("endpoint: null（Claude に戻す）は、変更の欄に出し、alerts に ⚠ で出す", () => {
+  it("endpoint: null（Claude に戻す）は、変更の欄に出し、alerts に役職・その社員・接続先だけだった部署の ⚠ を出す（D-264 の5）", () => {
     const { summary, writes } = summaryOf(
       [{ type: "role_update", role: "implementer", endpoint: null, model: "sonnet" }],
       LOCAL,
@@ -1635,8 +1637,31 @@ describe("D-264 の3：役職の頭を接続先から Claude に戻す変更は�
       before: "strata",
       after: null,
     });
-    expect(summary.alerts).toEqual([alert("implementer", "strata")]);
+    expect(summary.alerts).toEqual([
+      alert("implementer", "strata"),
+      "⚠ 社員「dev-a」の頭を、接続先のモデルから Claude に変えます。この社員が読む作業フォルダ・記憶は Anthropic へ送られます",
+      "⚠ 接続先のモデルの社員だけだった部署「dev」に、Claude の頭の社員（dev-a）が入ります。部署の作業フォルダは Anthropic へ送られます",
+    ]);
     expect(writes.get("roles.yaml")).not.toContain("endpoint");
+  });
+
+  it("D-264 の5：頭が接続先の社員が使った ID・仕事をした部署（記録）に Claude の頭の社員を置く案は、⚠ と理由を出す", () => {
+    const hire: OrgChange = {
+      type: "hire",
+      member: "dev-z",
+      name: "Z",
+      group: "dev",
+      role: "implementer",
+    };
+    // 記録がなければ（全員 Claude の会社に雇うだけ）頭の ⚠ は出ない（許可が増える ⚠ だけ）
+    const plain = summaryOf([hire]).summary.alerts;
+    expect(plain.every((a) => a.includes("新しく"))).toBe(true);
+    const usage: LocalBrainUsage = { groups: new Set(["dev"]), members: new Set(["dev-z"]) };
+    expect(summaryOf([hire], TEXTS, usage).summary.alerts).toEqual([
+      ...plain,
+      "⚠ 社員「dev-z」を Claude の頭で置きます。この ID は前に接続先のモデルの社員が使っていたので、残っている記憶・ホーム（data/members/dev-z/）は Anthropic へ送られます",
+      "⚠ 接続先のモデルの社員が仕事をした部署「dev」に、Claude の頭の社員（dev-z）が入ります。その社員が作業フォルダに残したものは Anthropic へ送られます",
+    ]);
   });
 
   it.each<[string, OrgChange, typeof TEXTS]>([

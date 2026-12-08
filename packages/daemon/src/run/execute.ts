@@ -78,6 +78,7 @@ import {
   markConversationForked,
 } from "../db/conversations.ts";
 import { activeGrantsFor } from "../db/grants.ts";
+import { markLocalBrainRun } from "../db/local-brain-marks.ts";
 import { writeTransaction } from "../db/open.ts";
 import { createRun, finishRun, setRunSessionId } from "../db/runs.ts";
 import type { RunEndReason } from "../db/schema.ts";
@@ -558,6 +559,16 @@ class RunExecution {
     this.#logPath = run.logPath;
     this.#log = this.#log.child({ run: run.id });
     this.#log.info({ resume: resume !== null, fork: fork !== null }, "実行を始めます");
+    // D-264 の5：頭が接続先なら、この部署と社員 ID を記録する（箱を起こす前。CEO の案で、Claude の頭の社員が
+    // この部署に入る・この ID で置かれるときに、オーナーの承認を求めるため）
+    if (endpoint !== null) {
+      markLocalBrainRun(db, {
+        groupId: this.#groupId,
+        memberId: member.id,
+        endpointId: endpoint.id,
+        at: this.#now().toISOString(),
+      });
+    }
     this.#checkStop();
 
     // 5.4.4：掃除（箱を起こす前に、ホスト側で）

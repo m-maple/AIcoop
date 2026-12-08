@@ -16,6 +16,7 @@ import {
   getConversation,
   markConversationForked,
 } from "../db/conversations.ts";
+import { markLocalBrainRun } from "../db/local-brain-marks.ts";
 import { openStateDb } from "../db/open.ts";
 import { getSession, saveSession } from "../db/sessions.ts";
 import { aicoopPaths } from "../paths.ts";
@@ -506,6 +507,37 @@ describe("5.11 の7・D-236：承認が要る案は、今までどおり承認�
     },
     60_000,
   );
+
+  it("D-264 の5：頭が接続先の社員が仕事をした部署（state.db の記録）に Claude の頭の社員を雇う案は、承認を待ち、要約に ⚠ が出る", async () => {
+    const db = openStateDb(aicoopPaths(t.company.home).stateDb);
+    try {
+      markLocalBrainRun(db, {
+        groupId: "sales",
+        memberId: "sales-gone",
+        endpointId: "strata",
+        at: "2026-12-01T00:00:00.000Z",
+      });
+      const before = snapshot();
+      const { result } = await propose("営業に人を足す", [
+        { type: "hire", member: "sales-new", name: "新AI", group: "sales", role: "researcher" },
+      ]);
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      expect(result).toMatchObject({ status: "pending_owner", approval: "owner" });
+      expect(result.approval_reasons).toEqual([
+        "接続先のモデルの社員が仕事をした部署「sales」に、Claude の頭の社員（sales-new）を入れる（ローカルのモデルだけが読んでいた作業フォルダ・記憶が Anthropic へ送られうる）",
+      ]);
+      expect(snapshot()).toEqual(before);
+      expect(result.alerts).toContain(
+        "⚠ 接続先のモデルの社員が仕事をした部署「sales」に、Claude の頭の社員（sales-new）が入ります。その社員が作業フォルダに残したものは Anthropic へ送られます",
+      );
+      await rejectIfPending(result.proposal_id);
+      expect(snapshot()).toEqual(before);
+    } finally {
+      // ほかのテストの採用に響かないよう、テストで足した記録だけを外す（本番では消さない）
+      db.sqlite.prepare("DELETE FROM local_brain_marks").run();
+      db.close();
+    }
+  }, 60_000);
 
   it("誤りのある案（ない役職への採用・上限の中でも検証に通らない案）は効かせず、理由を CEO に返し、何も残さない", async () => {
     const before = snapshot();
