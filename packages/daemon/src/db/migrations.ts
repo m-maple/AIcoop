@@ -367,4 +367,9 @@ CREATE TABLE local_brain_marks (
   PRIMARY KEY (kind, target_id)
 );
 `,
+  // 版19（P5。並行の PR の版17・18 のあと）：セッションの枠（同じ社員が同時に動くときのホーム。5.4.5 の9、
+  // 7.2・D-292・D-299）。前からある行は枠1（`home/`）
+  `
+ALTER TABLE sessions ADD COLUMN slot INTEGER NOT NULL DEFAULT 1 CHECK (slot >= 1);
+`,
 ];

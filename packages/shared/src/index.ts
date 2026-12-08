@@ -170,6 +170,7 @@ export {
 export {
   type ActiveBox,
   isUsageBlocked,
+  type PickedTask,
   pickTasksToStart,
   type SchedulableTask,
   TRIGGER_KINDS,

@@ -39,6 +39,7 @@ describe("6.2 aicoop.yaml", () => {
       grants: { max_hours: 168 },
       tickets: { max_depth: 2, daily_limit: 20 },
       sessions: { max_idle_days: 30 },
+      queue: { review_waiting: 5, review_wait_minutes: 120, review_cooldown_hours: 24 },
       audit: { retention_days: 365 },
       relay: { url: "" },
       humans: { daily_limit: 3 },
@@ -178,6 +179,12 @@ describe("6.2 aicoop.yaml", () => {
     ["humans.daily_limit", { humans: { daily_limit: 21 } }],
     ["daemon.max_concurrent_boxes", { daemon: { max_concurrent_boxes: 2.5 } }],
     ["daemon.max_concurrent_boxes", { daemon: { max_concurrent_boxes: "3" } }],
+    ["queue.review_waiting", { queue: { review_waiting: -1 } }],
+    ["queue.review_waiting", { queue: { review_waiting: 1001 } }],
+    ["queue.review_wait_minutes", { queue: { review_wait_minutes: 10081 } }],
+    ["queue.review_cooldown_hours", { queue: { review_cooldown_hours: 0 } }],
+    ["queue.review_cooldown_hours", { queue: { review_cooldown_hours: 169 } }],
+    ["queue", { queue: { reviewing: 3 } }],
   ])("6.10 E-013：範囲を外れた値（%s）", (path, over) => {
     expectE013("aicoop.yaml", { company: COMPANY, ...over }, path);
   });
@@ -286,6 +293,21 @@ describe("6.3 groups.yaml", () => {
     });
   });
 
+  it("6.3・D-290：max_runs（部署で同時に動かす数）は 1〜8。書かなければキーがなく、1 として扱う", () => {
+    const c = ok("groups.yaml", {
+      groups: { dev: { name: "開発部", max_runs: 3 }, sales: { name: "営業部" } },
+    });
+    expect(c.groups.dev?.max_runs).toBe(3);
+    expect(c.groups.sales && "max_runs" in c.groups.sales).toBe(false);
+    for (const max_runs of [0, 9, 1.5, "2"]) {
+      expectE013(
+        "groups.yaml",
+        { groups: { dev: { name: "開発部", max_runs } } },
+        "groups.dev.max_runs",
+      );
+    }
+  });
+
   it("6.3・D-175：require_review は真偽値（既定 false）", () => {
     const c = ok("groups.yaml", { groups: { dev: { name: "開発部", require_review: true } } });
     expect(c.groups.dev?.require_review).toBe(true);
@@ -387,6 +409,19 @@ describe("6.4 roles.yaml", () => {
       // D-241：書かなければ、Claude Code の組み込みの道具は全部使える
       claude_tools: {},
     });
+  });
+
+  it("6.4・D-290：max_sessions（社員1人が同時に動かせる数）は 1〜8。書かなければキーがなく、1 として扱う", () => {
+    const c = ok("roles.yaml", { roles: { r: { name: "R", max_sessions: 2 }, c: { name: "C" } } });
+    expect(c.roles.r?.max_sessions).toBe(2);
+    expect(c.roles.c && "max_sessions" in c.roles.c).toBe(false);
+    for (const max_sessions of [0, 9, 2.5, "2"]) {
+      expectE013(
+        "roles.yaml",
+        { roles: { r: { name: "R", max_sessions } } },
+        "roles.r.max_sessions",
+      );
+    }
   });
 
   it("6.4・D-260：endpoint に接続先の ID を書ける（書かなければ頭は Claude で、キーもない）", () => {

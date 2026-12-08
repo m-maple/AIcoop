@@ -428,6 +428,14 @@ class Checker {
           "部署 ceo は CEO がホストで動く部署なので、box: none にしてください（5.11）",
         );
       }
+      if (id === CEO && g.max_runs !== undefined && g.max_runs !== 1) {
+        this.error(
+          "E-013",
+          src,
+          `${at}.max_runs`,
+          "部署 ceo は CEO が1人で動く部署なので、max_runs は1だけです。消すか1にしてください（D-290 の4）",
+        );
+      }
       if (id === EXECUTIVES && g.box !== "vm") {
         this.error(
           "E-012",
@@ -593,6 +601,15 @@ class Checker {
           src,
           `${at}.claude_tools.edit`,
           "read（ファイルを読む・探す）を外すと、Claude Code では edit（ファイルを書く）も実質使えないおそれがあります（Read の禁止が Edit・Write も止めるため）。edit: false も書いてください（6.4、D-241）",
+        );
+      }
+
+      if (id === CEO && role.max_sessions !== undefined && role.max_sessions !== 1) {
+        this.error(
+          "E-013",
+          src,
+          `${at}.max_sessions`,
+          "役職 ceo（CEO）は同時に1つだけ動きます。max_sessions を消すか1にしてください（D-290 の4）",
         );
       }
 

@@ -82,6 +82,8 @@ export const sessions = sqliteTable(
     lastUsedAt: text("last_used_at").notNull(),
     /** そのセッションの頭（`claude` か `endpoint:<ID>`。版15。D-263 の3） */
     brain: text("brain").notNull().default("claude"),
+    /** そのセッションの枠（1以上。枠1のホームは `home/`、枠 k は `home-<k>/`。D-292・D-299） */
+    slot: integer("slot").notNull().default(1),
   },
   (t) => [primaryKey({ columns: [t.memberId, t.thread] })],
 );

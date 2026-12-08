@@ -13,6 +13,12 @@
  *    - リポジトリの中（例：`repos/app/CLAUDE.md`）にあるものは移さない
  * 3. ホームの `.claude.json` を消す（1 のホームの直下の掃除で消える）
  *
+ * D-292・D-293：同じ社員・同じ部署の実行が同時に動くとき
+ * - ホームは、その実行の枠のホーム（`home/` か `home-<k>/`）だけを掃除する（ほかの枠のホームは触れない）
+ * - 同じ部署でほかの実行が動いているときは、2 の隔離先を、作業フォルダの中ではなく箱から見えない
+ *   `state/quarantine/<部署>/<run_id>/` にし、名前の付け替えだけで移す（動いている箱が書けるフォルダの中を
+ *   辿らない・消さない）。移せなければ消さずに例外（その実行を失敗にする）
+ *
  * 箱の中の者は、ホームと作業フォルダに何でも置ける（リンクも）。ホストのこのコードは
  * **リンクを決して辿らない**：`lstat` で見て、リンクならリンクそのものを消す・移す。
  */
@@ -152,11 +158,13 @@ function cleanProjects(dir: string, depth = 0): void {
 /**
  * 5.4.4 の2：作業フォルダの直下の設定・指示ファイルを `.aicoop-quarantine/<run_id>/` に移す。
  * 移したものの名前（作業フォルダからの相対パス）を返す。
+ * `hostDest`（D-293 の2）を渡したら、そこ（箱から見えない場所）へ名前の付け替えだけで移し、移せなければ例外
  */
-export function quarantineWorkFiles(workDir: string, runId: string): string[] {
+export function quarantineWorkFiles(workDir: string, runId: string, hostDest?: string): string[] {
   ensureMountRoot(workDir, "部署の作業フォルダ");
   const targets = readdirSync(workDir).filter((name) => QUARANTINE_NAMES.has(name.toLowerCase()));
   if (targets.length === 0) return [];
+  if (hostDest !== undefined) return quarantineToHost(workDir, targets, hostDest);
 
   const root = join(workDir, QUARANTINE_DIR);
   ensureRealDir(root);
@@ -178,6 +186,33 @@ export function quarantineWorkFiles(workDir: string, runId: string): string[] {
   return moved;
 }
 
+/** D-293 の2：箱から見えない置き場所へ、名前の付け替えだけで移す。1つでも移せなければ例外（消さない） */
+function quarantineToHost(workDir: string, targets: readonly string[], dest: string): string[] {
+  try {
+    mkdirSync(dest, { recursive: true, mode: 0o700 });
+    const st = lstatSync(dest);
+    if (!st.isDirectory() || st.isSymbolicLink()) throw new Error("not a directory");
+  } catch {
+    throw new Error(
+      `作業フォルダの直下の設定ファイルを隔離する場所（${dest}）を用意できませんでした。実行を止めました`,
+    );
+  }
+  const moved: string[] = [];
+  for (const name of targets) {
+    try {
+      // rename はリンクを辿らず、リンクそのものを移す。作業フォルダは同じ部署のほかの箱が使っているので、
+      // 移せなくても中を辿って消さない
+      renameSync(join(workDir, name), join(dest, name));
+    } catch {
+      throw new Error(
+        `作業フォルダの直下の ${name} を隔離できませんでした（同じ部署のほかの実行が動いているので、消さずに実行を止めました）`,
+      );
+    }
+    moved.push(name);
+  }
+  return moved;
+}
+
 export interface CleanupInput {
   readonly db: StateDb;
   readonly paths: AicoopPaths;
@@ -185,6 +220,10 @@ export interface CleanupInput {
   /** 箱の部署（作業フォルダ） */
   readonly groupId: string;
   readonly memberId: string;
+  /** その実行の枠（D-292）。書かなければ1 */
+  readonly slot?: number;
+  /** 同じ部署でほかの実行が動いている（D-293 の2）。隔離先を箱から見えない場所にする */
+  readonly othersInGroup?: boolean;
 }
 
 export interface CleanupResult {
@@ -195,14 +234,19 @@ export interface CleanupResult {
 /** 5.4.4 の1〜3 をすべて行う。隔離したら監査ログ `quarantine` を書く */
 export function cleanupBeforeRun(input: CleanupInput): CleanupResult {
   const { db, paths, runId } = input;
-  cleanMemberHome(paths.memberHome(input.memberId));
-  const quarantined = quarantineWorkFiles(paths.groupWork(input.groupId), runId);
+  cleanMemberHome(paths.memberHome(input.memberId, input.slot ?? 1));
+  const others = input.othersInGroup === true;
+  const quarantined = quarantineWorkFiles(
+    paths.groupWork(input.groupId),
+    runId,
+    others ? paths.quarantine(input.groupId, runId) : undefined,
+  );
   if (quarantined.length > 0) {
     appendAudit(db, {
       actor: "system",
       kind: "quarantine",
       subject: runId,
-      data: { paths: quarantined },
+      data: others ? { paths: quarantined, to: "state" } : { paths: quarantined },
     });
   }
   return { quarantined };

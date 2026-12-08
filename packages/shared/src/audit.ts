@@ -118,7 +118,8 @@ export interface AuditDataMap {
     readonly event: "start" | "stop";
   };
   /** 隔離したファイルのパス（5.4.4） */
-  quarantine: { readonly paths: readonly string[] };
+  /** `to: "state"`：同じ部署のほかの実行が動いていたので、箱から見えない state/quarantine/ に移した（D-293 の2） */
+  quarantine: { readonly paths: readonly string[]; readonly to?: "state" };
   /** 設定のエラーで、修理モードで起動した（subject は daemon。5.16 の3、D-135） */
   "daemon.repair": { readonly errors: number; readonly codes: readonly string[] };
   /** 修理モードの画面から secrets.json の権限を 0600 に直した（subject は secrets.json。D-138） */

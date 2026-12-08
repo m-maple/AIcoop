@@ -19,7 +19,9 @@
  * 何度呼んでもよい（`accepted`・`pending_ceo` の依頼票だけを変える）。daemon は実行が終わるたびと、1分ごとに
  * 見る（API の取り消し・再起動で終わったタスクも拾う）。
  */
-import { type CompanyConfig, isId, isTerminalTaskStatus } from "@aicoop/shared";
+
+import { readdirSync } from "node:fs";
+import { type CompanyConfig, ID_PATTERN, isId, isTerminalTaskStatus } from "@aicoop/shared";
 import { writeTransaction } from "../db/open.ts";
 import {
   getTask,
@@ -36,7 +38,12 @@ import {
   transitionTicket,
 } from "../db/tickets.ts";
 import type { HoldDeps } from "../holds/deps.ts";
-import { deliverIdleInboxes, stageTicketFiles, stageTicketNotice } from "./inbox.ts";
+import {
+  deliverIdleInboxes,
+  deliverStagedInbox,
+  stageTicketFiles,
+  stageTicketNotice,
+} from "./inbox.ts";
 import { createTicketReplyTask } from "./tasks.ts";
 
 export {
@@ -198,6 +205,54 @@ export function settleOpenTickets(deps: HoldDeps): number {
   }
   deliverIdleInboxes(deps);
   return settled;
+}
+
+/**
+ * D-293 の4：順番待ちの見直しの前に呼ぶ。空いている（箱が動いていない）部署に、届ける・終える仕事を済ませ、
+ * まだ残っている部署を返す（順番待ちは、その部署で新しい実行を始めない。部署が空くのを待って済ませる）。
+ *
+ * - 受け手が done の依頼票：受け手の部署が空いていれば終える（受け手の作業フォルダを読む。SEC-3）。動いていれば
+ *   その部署を返す。受け手がほかの終わり方なら、作業フォルダを読まないので、いつでも終える
+ * - 依頼元に届ける前のもの（`state/inbox/<部署>/`）：その部署が空いていれば届ける（SEC-2）。動いていれば返す
+ *
+ * 済ませるのに失敗したものは、ログに書いて返さない（部署を止め続けない。1分ごとの見直しでもう一度試す）
+ */
+export function drainHostWork(deps: HoldDeps, idle: (groupId: string) => boolean): Set<string> {
+  const held = new Set<string>();
+  for (const ticket of listTickets(deps.db, { statuses: ["accepted"], limit: 1000 })) {
+    for (const task of listTasksForTicket(deps.db, ticket.id)) {
+      if (!isTerminalTaskStatus(task.status)) continue;
+      if (task.status === "done" && !idle(ticket.toGroup)) {
+        held.add(ticket.toGroup);
+        continue;
+      }
+      try {
+        settleTicketForTask(deps, task.id);
+      } catch (error) {
+        deps.logger?.error({ err: error, ticket: ticket.id }, "依頼票を終えられませんでした");
+      }
+    }
+  }
+  let staged: string[];
+  try {
+    staged = readdirSync(deps.paths.inboxStageDir);
+  } catch {
+    staged = [];
+  }
+  for (const group of staged) {
+    // 制御サーバーが作った名前（部署の ID）だけ
+    if (!ID_PATTERN.test(group)) continue;
+    if (!idle(group)) {
+      held.add(group);
+      continue;
+    }
+    try {
+      deliverStagedInbox(deps, group);
+    } catch (error) {
+      deps.logger?.error({ err: error, group }, "依頼票の結果を依頼元に届けられませんでした");
+    }
+  }
+  return held;
 }
 
 /** D-186 の(4)：CEO が決めないまま仕事が終わった依頼票の却下の理由 */

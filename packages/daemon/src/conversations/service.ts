@@ -159,7 +159,10 @@ export interface ConversationServiceOptions {
    * 社員のホーム（`data/members/<member>/home`）。会話を消すときに、そのセッションのファイルを消す
    * （D-165）。なければファイルは消さない（state.db の行だけ）
    */
-  memberHome?(memberId: string): string;
+  /** 社員のホーム（D-292：セッションの枠のホーム。書かなければ枠1） */
+  memberHome?(memberId: string, slot?: number): string;
+  /** D-292 の6：その社員のすべての枠のホーム（会話を消すときに使う）。なければ枠1のホームだけ */
+  memberHomes?(memberId: string): string[];
 }
 
 /** SSE のつなぎ（1本） */
@@ -746,10 +749,10 @@ export function createConversationService(
    * D-248 の3：元のセッションの記録が社員のホームにあるか。ホームを読めない（`EACCES`・`ENOTDIR` など）ときは
    * 例外にせず unreadable（一覧は返す。L3）
    */
-  const transcriptState = (memberId: string, sessionId: string): SessionFileState => {
+  const transcriptState = (memberId: string, sessionId: string, slot: number): SessionFileState => {
     if (options.memberHome === undefined || !isSafeSessionId(sessionId)) return "missing";
     try {
-      return sessionFileState(options.memberHome(memberId), sessionId);
+      return sessionFileState(options.memberHome(memberId, slot), sessionId);
     } catch {
       return "unreadable";
     }
@@ -766,7 +769,7 @@ export function createConversationService(
         ? { ok: true, groupId: check.member.group.id }
         : { ok: false, message: check.message };
     },
-    transcript: (sessionId) => transcript ?? transcriptState(memberId, sessionId),
+    transcript: (sessionId, slot) => transcript ?? transcriptState(memberId, sessionId, slot),
   });
 
   /**
@@ -1235,7 +1238,7 @@ export function createConversationService(
       // D-248 の3：記録のファイルを探すのは、書き込みのトランザクションの外で先にする（鍵を持ったまま
       // 社員のホームを走査しない）。トランザクションの中では、セッションが同じ ID のままかを確かめ直す
       const seen = workSession();
-      const transcript = transcriptState(memberId, seen.sessionId);
+      const transcript = transcriptState(memberId, seen.sessionId, seen.slot);
       const { row, posted } = createWithMessage(
         () => {
           const session = workSession();
@@ -1453,7 +1456,8 @@ export function createConversationService(
         for (const s of records.sessions) {
           if (options.memberHome === undefined) break;
           try {
-            removeSessionFiles(options.memberHome(s.memberId), s.sessionId);
+            const homes = options.memberHomes?.(s.memberId) ?? [options.memberHome(s.memberId)];
+            for (const home of homes) removeSessionFiles(home, s.sessionId);
           } catch (error) {
             // 行は消えている。ファイルが残っても、続きには使われない（ログに残す）
             logger.warn(

@@ -4,8 +4,9 @@
  * パスはすべてここで作る。ID からパスを作るときは、ID の形を確かめてから作る
  * （`../` を含む値でホームの外に出ないように）。
  */
+import { lstatSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { expandHome, ID_PATTERN, isId } from "@aicoop/shared";
 
 /** `AICOOP_HOME` があればそれ、なければ `~/.aicoop` */
@@ -50,7 +51,10 @@ export interface AicoopPaths {
   groupWork(groupId: string): string;
   /** その部署に届ける前のもの（`state/inbox/<部署>/`。SEC-2） */
   inboxStage(groupId: string): string;
-  memberHome(memberId: string): string;
+  /** 社員のホーム。枠（D-292）を書かなければ枠1（`home/`）。枠 k は `home-<k>/` */
+  memberHome(memberId: string, slot?: number): string;
+  /** D-293 の2：同じ部署の実行が動いているときに、作業フォルダの直下から隔離したものの置き場所 */
+  quarantine(groupId: string, runId: string): string;
   /** 社員の記憶のフォルダ（`data/members/<member>/memory/`。D-86） */
   memberMemory(memberId: string): string;
   /** 社員の記憶の履歴を置くフォルダ（`state/memory/`。箱から見えない。D-87） */
@@ -74,11 +78,43 @@ function requireName(value: string, what: string): string {
   return value;
 }
 
+/** D-292：枠のホームのフォルダの名前（枠1は今までの `home`）。枠は 1〜99 の整数だけ */
+function homeDirName(slot: number): string {
+  if (!Number.isInteger(slot) || slot < 1 || slot > 99) {
+    throw new TypeError("セッションの枠は 1〜99 の整数にしてください");
+  }
+  return slot === 1 ? "home" : `home-${slot}`;
+}
+
 function requireId(value: string, kind: "run" | "hold"): string {
   if (!isId(value, kind)) {
     throw new TypeError(`${kind === "run" ? "実行" : "保留"}の ID として使えない値です`);
   }
   return value;
+}
+
+/**
+ * D-292 の6：その社員のすべての枠のホーム（枠1の `home/` と、ある `home-<k>/`）。社員のフォルダを読めなければ
+ * 枠1だけ。名前の形が違うもの・本物のフォルダでないものは入れない
+ */
+export function memberSlotHomes(paths: AicoopPaths, memberId: string): string[] {
+  const first = paths.memberHome(memberId);
+  let names: string[];
+  try {
+    names = readdirSync(dirname(first));
+  } catch {
+    return [first];
+  }
+  const out = [first];
+  for (const name of names.sort()) {
+    const m = /^home-([1-9][0-9]?)$/.exec(name);
+    const slot = m === null ? 1 : Number(m[1]);
+    if (slot < 2) continue;
+    const home = paths.memberHome(memberId, slot);
+    // 本物のフォルダだけ（リンクやファイルはたどらない）
+    if (lstatSync(home, { throwIfNoEntry: false })?.isDirectory() === true) out.push(home);
+  }
+  return out;
 }
 
 export function aicoopPaths(home: string): AicoopPaths {
@@ -110,7 +146,10 @@ export function aicoopPaths(home: string): AicoopPaths {
     daemonLogDir: logsDir,
     groupWork: (g) => join(home, "data", "groups", requireName(g, "部署ID"), "work"),
     inboxStage: (g) => join(inboxStageDir, requireName(g, "部署ID")),
-    memberHome: (m) => join(home, "data", "members", requireName(m, "社員ID"), "home"),
+    memberHome: (m, slot = 1) =>
+      join(home, "data", "members", requireName(m, "社員ID"), homeDirName(slot)),
+    quarantine: (g, r) =>
+      join(home, "state", "quarantine", requireName(g, "部署ID"), requireId(r, "run")),
     memberMemory: (m) => join(home, "data", "members", requireName(m, "社員ID"), "memory"),
     memoryHistoryDir: join(home, "state", "memory"),
     memoryHistory: (m) => join(home, "state", "memory", `${requireName(m, "社員ID")}.git`),

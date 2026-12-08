@@ -47,12 +47,14 @@ export {
   type GithubTriggerConfig,
   type GroupConfig,
   githubEventSchema,
+  groupMaxRuns,
   type HostToolsConfig,
   type HumanMemberConfig,
   ID_PATTERN,
   isIanaTimeZone,
   isModelEndpointUrl,
   isNpmMcpServer,
+  MAX_PARALLEL,
   type McpEnvValue,
   type McpServerConfig,
   type MemberConfig,
@@ -71,6 +73,7 @@ export {
   RESERVED_MCP_ENV_PREFIXES,
   type RemoteMcpServerConfig,
   type RoleConfig,
+  roleMaxSessions,
   type TriggerConfig,
 } from "./schema.ts";
 export {

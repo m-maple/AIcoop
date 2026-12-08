@@ -61,6 +61,15 @@ export interface RunEnvironment {
    * 実行が終わって外すまでを「動いている」とする（CEO の none は数えない）。渡されなければ、動いているものとして扱う
    */
   readonly groupBusy?: (groupId: string) => boolean;
+  /**
+   * D-292・D-293：この実行のほかに、同じ部署・同じ社員で動いている実行の数（CEO の none も数える）。
+   * 渡されなければ 0（順番待ちが部署で1件ずつ動かす今までの動き）
+   */
+  readonly concurrentRuns?: (self: {
+    readonly taskId: string;
+    readonly groupId: string;
+    readonly memberId: string;
+  }) => { readonly sameGroup: number; readonly sameMember: number };
   /** ホストの道具（5.12）。なければ generate_image は動いていないものとして扱う */
   readonly hostTools?: HostToolManager;
   /**
@@ -118,6 +127,11 @@ export interface RunRequest {
    * （6.1：実行中のタスクは、始まったときの設定のまま最後まで動く）
    */
   readonly config: CompanyConfig;
+  /**
+   * D-292：この実行のセッションの枠（ホームは枠1が `home/`、枠 k が `home-<k>/`）。順番待ちが決める。
+   * 書かなければ1
+   */
+  readonly slot?: number;
 }
 
 export interface RunOutcome {
@@ -139,6 +153,10 @@ export interface RunHandle {
   readonly groupId: string;
   readonly memberId: string;
   readonly boxKind: BoxKind;
+  /** タスクのスレッド（5.4.5。同じ（社員, スレッド）は同時に動かさない） */
+  readonly thread: string;
+  /** この実行のセッションの枠（D-292） */
+  readonly slot: number;
   /** 順番が来た時刻 */
   readonly startedAt: string;
   /** 実行の ID（箱を起こす前は null） */

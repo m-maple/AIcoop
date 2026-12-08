@@ -207,3 +207,138 @@ describe("5.5.4：順番待ちから、いま始めるタスクを選ぶ", () =>
     });
   });
 });
+
+describe("D-290〜D-293：同じ部署・同じ社員で同時に動かす", () => {
+  /** 社員とスレッドのあるタスク */
+  function work(
+    groupId: string,
+    memberId: string,
+    thread: string | null,
+    over: Partial<SchedulableTask> & { kind?: BoxKind } = {},
+  ): SchedulableTask {
+    return task(groupId, { memberId, thread, ...over });
+  }
+  function busy(
+    groupId: string,
+    memberId: string,
+    thread: string | null,
+    slot = 1,
+    boxKind: BoxKind = "vm",
+  ): ActiveBox {
+    return { groupId, memberId, thread, slot, boxKind };
+  }
+  function pickWith(
+    queued: SchedulableTask[],
+    active: ActiveBox[],
+    opts: {
+      max?: number;
+      runs?: Record<string, number>;
+      sessions?: Record<string, number>;
+      held?: string[];
+    } = {},
+  ) {
+    return pickTasksToStart({
+      queued,
+      active,
+      maxConcurrentBoxes: opts.max ?? 3,
+      groupMaxRuns: (g) => opts.runs?.[g] ?? 1,
+      memberMaxSessions: (m) => opts.sessions?.[m] ?? 1,
+      heldGroups: new Set(opts.held ?? []),
+      now: NOW,
+    }).map((t) => ({ id: t.id, slot: t.slot }));
+  }
+
+  it("5.1.3 の受け入れ条件：max_runs: 2 の部署に3つ来たら2つが動き、3つ目は待つ", () => {
+    const a = work("dev", "dev-a", "x");
+    const b = work("dev", "dev-b", "y");
+    const c = work("dev", "dev-c", "z");
+    expect(pickWith([a, b, c], [], { runs: { dev: 2 } }).map((p) => p.id)).toEqual([a.id, b.id]);
+    // 1つ動いていれば、あと1つだけ
+    expect(pickWith([b, c], [busy("dev", "dev-a", "x")], { runs: { dev: 2 } })).toEqual([
+      { id: b.id, slot: 1 },
+    ]);
+  });
+
+  it("D-290 の5：既定（max_runs も max_sessions も1）なら、今までどおり部署で1件ずつ", () => {
+    const a = work("dev", "dev-a", "x");
+    const b = work("dev", "dev-b", "y");
+    expect(pickWith([a, b], [])).toEqual([{ id: a.id, slot: 1 }]);
+    expect(pickWith([b], [busy("dev", "dev-a", "x")])).toEqual([]);
+  });
+
+  it("拒否側：max_sessions を超える同じ社員の実行は待つ（部署の max_runs に空きがあっても）", () => {
+    const a = work("dev", "dev-a", "x");
+    const b = work("dev", "dev-a", "y");
+    expect(pickWith([a, b], [], { runs: { dev: 4 } }).map((p) => p.id)).toEqual([a.id]);
+    expect(pickWith([b], [busy("dev", "dev-a", "x")], { runs: { dev: 4 } })).toEqual([]);
+  });
+
+  it("D-292 の2：max_sessions: 2 なら同じ社員の別のスレッドが別の枠で同時に動く（新しいスレッドは空いているいちばん小さい枠）", () => {
+    const a = work("dev", "dev-a", "x");
+    const b = work("dev", "dev-a", "y");
+    const opts = { runs: { dev: 2 }, sessions: { "dev-a": 2 } };
+    expect(pickWith([a, b], [], opts)).toEqual([
+      { id: a.id, slot: 1 },
+      { id: b.id, slot: 2 },
+    ]);
+    // 枠1が動いていれば、新しいスレッドは枠2
+    expect(pickWith([b], [busy("dev", "dev-a", "x", 1)], opts)).toEqual([{ id: b.id, slot: 2 }]);
+    // 枠2が動いていれば、新しいスレッドは枠1
+    expect(pickWith([b], [busy("dev", "dev-a", "x", 2)], opts)).toEqual([{ id: b.id, slot: 1 }]);
+  });
+
+  it("5.4.5 の6 の拒否側：同じ（社員, スレッド）は、上限に空きがあっても同時に動かさない", () => {
+    const opts = { runs: { dev: 4 }, sessions: { "dev-a": 4, "dev-b": 4 } };
+    const a = work("dev", "dev-a", "issue-42");
+    const b = work("dev", "dev-a", "issue-42");
+    expect(pickWith([a, b], [], opts).map((p) => p.id)).toEqual([a.id]);
+    expect(pickWith([b], [busy("dev", "dev-a", "issue-42", 1)], opts)).toEqual([]);
+    // ほかの社員の同じ名前のスレッドは別のもの
+    const c = work("dev", "dev-b", "issue-42");
+    expect(pickWith([c], [busy("dev", "dev-a", "issue-42", 1)], opts)).toEqual([
+      { id: c.id, slot: 1 },
+    ]);
+  });
+
+  it("D-292 の2 の拒否側：続きのセッションの枠をほかのスレッドの実行が使っていれば待つ（ほかの枠で始めない）", () => {
+    const opts = { runs: { dev: 4 }, sessions: { "dev-a": 4 } };
+    const cont = work("dev", "dev-a", "issue-7", { slot: 2 });
+    expect(pickWith([cont], [busy("dev", "dev-a", "other", 2)], opts)).toEqual([]);
+    expect(pickWith([cont], [busy("dev", "dev-a", "other", 1)], opts)).toEqual([
+      { id: cont.id, slot: 2 },
+    ]);
+    // 同じ回で選んだタスクが使う枠も同じ（枠1は fresh が使うので、cont1 は待つ）
+    const fresh = work("dev", "dev-a", "new", { slot: null });
+    const cont1 = work("dev", "dev-a", "old", { slot: 1 });
+    expect(pickWith([fresh, cont1], [], opts)).toEqual([{ id: fresh.id, slot: 1 }]);
+  });
+
+  it("D-292 の4：max_sessions を下げても、上限より大きい枠のセッションは続きから動ける（数は同時に動く数だけ）", () => {
+    const cont = work("dev", "dev-a", "issue-7", { slot: 3 });
+    const opts = { runs: { dev: 2 }, sessions: { "dev-a": 1 } };
+    expect(pickWith([cont], [], opts)).toEqual([{ id: cont.id, slot: 3 }]);
+    // 同時に動く数は1なので、ほかに動いていれば待つ
+    expect(pickWith([cont], [busy("dev", "dev-a", "x", 1)], opts)).toEqual([]);
+  });
+
+  it("5.1.5 の受け入れ条件：max_runs: 4 の1つの部署に4つ来ても、動くのは max_concurrent_boxes の3つまで", () => {
+    const tasks = ["a", "b", "c", "d"].map((m) => work("dev", `dev-${m}`, m));
+    expect(pickWith(tasks, [], { runs: { dev: 4 }, max: 3 })).toHaveLength(3);
+    const other = [busy("sales", "s", "t")];
+    expect(pickWith(tasks, other, { runs: { dev: 4 }, max: 3 })).toHaveLength(2);
+  });
+
+  it("D-293 の4：届ける・終える仕事が残っている部署では、新しい実行を始めない（ほかの部署は始める）", () => {
+    const a = work("dev", "dev-a", "x");
+    const b = work("sales", "sales-a", "y");
+    expect(pickWith([a, b], [], { held: ["dev"] }).map((p) => p.id)).toEqual([b.id]);
+  });
+
+  it("D-290 の4：CEO（none）は部署 ceo の max_runs 1 で1つずつ（箱の上限には数えない）", () => {
+    const a = work("ceo", "ceo", "chat-1", { boxKind: "none" });
+    const b = work("ceo", "ceo", "chat-2", { boxKind: "none" });
+    expect(pickWith([a, b], [], { max: 1 }).map((p) => p.id)).toEqual([a.id]);
+    const active = [busy("dev", "x", "y"), busy("ceo", "ceo", "chat-1", 1, "none")];
+    expect(pickWith([b], active)).toEqual([]);
+  });
+});

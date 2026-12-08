@@ -2,6 +2,7 @@ import type { CompanyConfig, TriggerKind } from "@aicoop/shared";
 import { pino } from "pino";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openStateDb, type StateDb } from "../db/open.ts";
+import { saveSession } from "../db/sessions.ts";
 import { createTask, getTask, transitionTask } from "../db/tasks.ts";
 import { setUsageState } from "../db/usage.ts";
 import { aicoopPaths } from "../paths.ts";
@@ -288,5 +289,162 @@ describe("止めるとき・失敗したとき", () => {
     s.kick();
     await flushMicrotasks();
     expect(statusOf(next.id)).toBe("queued");
+  });
+});
+
+describe("D-290〜D-293：同じ部署・同じ社員を同時に動かす（順番待ちのループ）", () => {
+  /** g1 に社員 m1・m1b、g2 に m2。部署 g1 の max_runs と役職 researcher の max_sessions を変えた設定 */
+  function parallel(runs: number, sessions: number, maxBoxes?: number): CompanyConfig {
+    const base = createTestCompany(dir.path, {
+      files: {
+        "groups.yaml": [
+          "groups:",
+          "  g1:",
+          '    name: "部署1"',
+          "    box: vm",
+          `    max_runs: ${runs}`,
+          "    ceiling: []",
+          "  g2:",
+          '    name: "部署2"',
+          "    box: vm",
+          "    ceiling: []",
+          "",
+        ].join("\n"),
+        "members.yaml": [
+          "members:",
+          '  m1: { name: "社員1", group: "g1", role: "researcher" }',
+          '  m1b: { name: "社員1b", group: "g1", role: "researcher" }',
+          '  m2: { name: "社員2", group: "g2", role: "researcher" }',
+          "",
+        ].join("\n"),
+        "triggers.yaml": "triggers: []\n",
+      },
+    }).load();
+    const researcher = base.roles.researcher;
+    if (researcher === undefined) throw new Error("役職 researcher がない");
+    const daemon = { ...base.aicoop.daemon, max_concurrent_boxes: maxBoxes ?? 3 };
+    return {
+      ...base,
+      aicoop: { ...base.aicoop, daemon },
+      roles: { ...base.roles, researcher: { ...researcher, max_sessions: sessions } },
+    };
+  }
+
+  function threadTask(member: string, group: string, thread: string) {
+    return createTask(db, {
+      memberId: member,
+      groupId: group,
+      triggerKind: "manual",
+      purpose: `${member} の仕事`,
+      doneWhen: "終わったら報告する",
+      timeoutMinutes: 45,
+      thread,
+    });
+  }
+
+  it("5.1.3 の受け入れ条件：max_runs: 2 の部署なら、同じ部署の2人が同時に動く（3つ目は待つ）", async () => {
+    config = parallel(2, 1);
+    const fake = fakeStartRun();
+    const s = scheduler(fake.startRun);
+    const a = threadTask("m1", "g1", "a");
+    const b = threadTask("m1b", "g1", "b");
+    const c = threadTask("m1", "g1", "c");
+    s.kick();
+    await flushMicrotasks();
+    expect(fake.running()).toEqual([a.id, b.id]);
+    expect(statusOf(c.id)).toBe("queued");
+    await fake.finish(a.id);
+    expect(fake.running()).toEqual([b.id, c.id]);
+  });
+
+  it("拒否側：max_sessions: 1 なら、部署に空きがあっても同じ社員の2つ目は待つ", async () => {
+    config = parallel(3, 1);
+    const fake = fakeStartRun();
+    const s = scheduler(fake.startRun);
+    const a = threadTask("m1", "g1", "a");
+    const b = threadTask("m1", "g1", "b");
+    s.kick();
+    await flushMicrotasks();
+    expect(fake.running()).toEqual([a.id]);
+    expect(statusOf(b.id)).toBe("queued");
+  });
+
+  it("D-292：max_sessions: 2 なら同じ社員の別のスレッドが、別の枠（ホーム）で同時に動く", async () => {
+    config = parallel(2, 2);
+    const fake = fakeStartRun();
+    const s = scheduler(fake.startRun);
+    const a = threadTask("m1", "g1", "a");
+    const b = threadTask("m1", "g1", "b");
+    s.kick();
+    await flushMicrotasks();
+    expect(fake.running()).toEqual([a.id, b.id]);
+    expect(fake.runs.map((r) => r.handle.slot)).toEqual([1, 2]);
+  });
+
+  it("5.4.5 の6 の拒否側：同じ（社員, スレッド）のタスクは、上限に空きがあっても同時に動かさない", async () => {
+    config = parallel(4, 4);
+    const fake = fakeStartRun();
+    const s = scheduler(fake.startRun);
+    const a = threadTask("m1", "g1", "issue-42");
+    const b = threadTask("m1", "g1", "issue-42");
+    s.kick();
+    await flushMicrotasks();
+    expect(fake.running()).toEqual([a.id]);
+    await fake.finish(a.id);
+    expect(fake.running()).toEqual([b.id]);
+  });
+
+  it("D-292 の2：続きのセッションは、そのセッションの枠で動く", async () => {
+    config = parallel(2, 2);
+    saveSession(db, { memberId: "m1", thread: "issue-7", sessionId: "s-7", slot: 2 });
+    const fake = fakeStartRun();
+    const s = scheduler(fake.startRun);
+    const cont = threadTask("m1", "g1", "issue-7");
+    s.kick();
+    await flushMicrotasks();
+    expect(fake.runs.map((r) => [r.taskId, r.handle.slot])).toEqual([[cont.id, 2]]);
+  });
+
+  it("5.1.5：同じ部署の実行もそれぞれ箱として数え、max_concurrent_boxes を超えない", async () => {
+    config = parallel(4, 4, 2);
+    const fake = fakeStartRun();
+    const s = scheduler(fake.startRun);
+    const tasks = ["a", "b", "c"].map((t) => threadTask("m1", "g1", t));
+    s.kick();
+    await flushMicrotasks();
+    expect(fake.running()).toEqual(tasks.slice(0, 2).map((t) => t.id));
+  });
+
+  it("D-293 の4：届ける・終える仕事が残っている部署では始めず、部署が空いているかを drain に渡す", async () => {
+    config = parallel(2, 1);
+    const fake = fakeStartRun();
+    const seen: Array<Record<string, boolean>> = [];
+    let held = new Set(["g1"]);
+    const s = createTaskScheduler({
+      db,
+      env,
+      startRun: fake.startRun,
+      config: () => config,
+      timers: clock,
+      now: clock.now,
+      logger: env.logger,
+      drain: (idle) => {
+        seen.push({ g1: idle("g1"), g2: idle("g2") });
+        return held;
+      },
+    });
+    schedulers.push(s);
+    const a = threadTask("m1", "g1", "a");
+    const other = threadTask("m2", "g2", "x");
+    s.kick();
+    await flushMicrotasks();
+    expect(fake.running()).toEqual([other.id]);
+    expect(statusOf(a.id)).toBe("queued");
+    expect(seen[0]).toEqual({ g1: true, g2: true });
+    held = new Set();
+    s.runPass();
+    expect(fake.running()).toEqual([other.id, a.id]);
+    // g2 は動いているので、空いていない
+    expect(seen.at(-1)).toEqual({ g1: true, g2: false });
   });
 });

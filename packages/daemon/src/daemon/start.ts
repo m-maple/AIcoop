@@ -61,6 +61,7 @@ import { appendAudit, pruneAuditLog } from "../db/audit.ts";
 import { unreadConversationHeads } from "../db/conversations.ts";
 import { openStateDb, type StateDb } from "../db/open.ts";
 import { recoverAfterRestart } from "../db/restart.ts";
+import { getTask } from "../db/tasks.ts";
 import type { CommandRunner } from "../extensions/command.ts";
 import { createExtensionsService } from "../extensions/service.ts";
 import { createToolPinTarget } from "../gateway/tool-pin-approvals.ts";
@@ -78,7 +79,7 @@ import { createModelEndpointsService } from "../model/service.ts";
 import { type DesktopNotifier, NO_DESKTOP_NOTIFIER } from "../notify/desktop.ts";
 import { startDesktopNotifications } from "../notify/watch.ts";
 import { createOrgService, type OrgService } from "../org/service.ts";
-import { aicoopPaths } from "../paths.ts";
+import { aicoopPaths, memberSlotHomes } from "../paths.ts";
 import { type DistroTerminator, NO_DISTRO_TERMINATOR } from "../power/wsl-terminate.ts";
 import type { HostLookup } from "../proxy/address.ts";
 import { createRelayService, type RelayService } from "../relay/service.ts";
@@ -94,7 +95,7 @@ import { createImageBuilds, type ImageBuildRunner } from "../setup/image-build.t
 import { type LoginTerminal, NO_LOGIN_TERMINAL } from "../setup/login-terminal.ts";
 import type { ReadinessHost } from "../setup/readiness.ts";
 import { createSetup } from "../setup/service.ts";
-import { settleOpenTickets, settleTicketForTask } from "../tickets/finish.ts";
+import { drainHostWork, settleOpenTickets, settleTicketForTask } from "../tickets/finish.ts";
 import { systemTimers, type TimerHandle, type Timers } from "../timers.ts";
 import {
   createGithubWebhookHandler,
@@ -865,6 +866,14 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       const groupBusy = (groupId: string): boolean =>
         scheduler === undefined ||
         scheduler.active().some((h) => h.groupId === groupId && h.boxKind !== "none");
+      // D-292・D-293：この実行のほかに、同じ部署・同じ社員で動いている実行の数
+      const concurrentRuns = (self: { taskId: string; groupId: string; memberId: string }) => {
+        const others = (scheduler?.active() ?? []).filter((h) => h.taskId !== self.taskId);
+        return {
+          sameGroup: others.filter((h) => h.groupId === self.groupId).length,
+          sameMember: others.filter((h) => h.memberId === self.memberId).length,
+        };
+      };
       const env: RunEnvironment = {
         db,
         paths,
@@ -873,6 +882,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         memoryHistory,
         claudeLogin: options.claudeLogin,
         groupBusy,
+        concurrentRuns,
         hostTools: tools,
         logger,
         now,
@@ -893,7 +903,15 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         },
         // 5.6 の5・6：受け手のタスクが終わったら、依頼票を終える。5.12 の6：道具待ちなら CEO に頼む
         onTaskFinished: (taskId) => {
-          settleTicketForTask(holdDeps, taskId);
+          // SEC-3・D-293：同じ部署のほかの箱が動いていれば、受け手の作業フォルダを読まない（順番待ちの見直しの前の
+          // drainHostWork が、部署が空いてから終える）
+          const finished = getTask(db, taskId);
+          const othersBusy =
+            finished !== undefined &&
+            (scheduler?.active() ?? []).some(
+              (h) => h.taskId !== taskId && h.groupId === finished.groupId && h.boxKind !== "none",
+            );
+          if (!othersBusy) settleTicketForTask(holdDeps, taskId);
           handleBlockedTask({ ...holdDeps, hostTools: tools }, taskId);
           // D-122・D-123：会話から振った仕事なら、結果を会話に出し、すべて終わっていれば CEO を起こす
           conversations?.syncAssignments();
@@ -923,6 +941,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         timers,
         now,
         logger,
+        // D-293 の4：空いた部署に届ける・終える仕事を済ませ、残っている部署では新しい実行を始めない
+        drain: (idle) => drainHostWork(holdDeps, idle),
       });
       scheduler = tasks;
 
@@ -1054,7 +1074,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         taskCreated: () => tasks.kick(),
         handleFor: (taskId) => tasks.handleFor(taskId),
         // D-165：会話を消すとき、そのセッションのファイルを社員のホームから消す
-        memberHome: (memberId) => paths.memberHome(memberId),
+        memberHome: (memberId, slot) => paths.memberHome(memberId, slot),
+        memberHomes: (memberId) => memberSlotHomes(paths, memberId),
       });
       conversations = conversationService;
 

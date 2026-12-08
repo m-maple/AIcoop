@@ -363,6 +363,82 @@ describe("5.4.4：実行の前の掃除の全体と、監査ログの quarantine
     ).toThrow(/リンク/);
     outsideIsIntact();
   });
+
+  it("D-292 の3：その実行の枠のホームだけを掃除し、同じ社員のほかの枠のホームには触れない", () => {
+    const home2 = paths.memberHome("dev-implementer", 2);
+    write(join(home, ".claude", "settings.json"), "{}");
+    write(join(home, ".bashrc"));
+    cleanupBeforeRun({
+      db,
+      paths,
+      runId: newId("run"),
+      groupId: "dev",
+      memberId: "dev-implementer",
+      slot: 2,
+    });
+    // 枠2のホームを作って掃除した。枠1（今の実行が動いているかもしれないホーム）はそのまま
+    expect(lstatSync(join(home2, ".claude")).isDirectory()).toBe(true);
+    expect(readdirSync(join(home, ".claude"))).toEqual(["settings.json"]);
+    expect(readdirSync(home).sort()).toEqual([".bashrc", ".claude"]);
+  });
+
+  it("D-293 の2：同じ部署でほかの実行が動いているときは、作業フォルダの中ではなく state/quarantine/<部署>/<run_id>/ に移す", () => {
+    const runId = newId("run");
+    write(join(work, "CLAUDE.md"), "仕掛け");
+    write(join(work, ".claude", "settings.json"), "{}");
+    const result = cleanupBeforeRun({
+      db,
+      paths,
+      runId,
+      groupId: "dev",
+      memberId: "dev-implementer",
+      othersInGroup: true,
+    });
+    expect([...result.quarantined].sort()).toEqual([".claude", "CLAUDE.md"]);
+    const dest = paths.quarantine("dev", runId);
+    expect(readdirSync(dest).sort()).toEqual([".claude", "CLAUDE.md"]);
+    expect(readFileSync(join(dest, "CLAUDE.md"), "utf8")).toBe("仕掛け");
+    // 作業フォルダ（動いている箱から見える）には .aicoop-quarantine を作らない
+    expect(readdirSync(work)).toEqual([]);
+    const rows = listAuditLog(db).filter((r) => r.kind === "quarantine");
+    expect(JSON.parse(rows[0]?.data ?? "null")).toEqual({
+      paths: result.quarantined,
+      to: "state",
+    });
+  });
+
+  it("D-293 の2：直下のものがリンクでも、リンクそのものを移す（辿らない）", (ctx) => {
+    const runId = newId("run");
+    link(ctx, outside, join(work, ".claude"), "dir");
+    cleanupBeforeRun({
+      db,
+      paths,
+      runId,
+      groupId: "dev",
+      memberId: "dev-implementer",
+      othersInGroup: true,
+    });
+    expect(lstatSync(join(paths.quarantine("dev", runId), ".claude")).isSymbolicLink()).toBe(true);
+    outsideIsIntact();
+  });
+
+  it("D-293 の2 の拒否側：移せなければ消さずに止める（動いている箱が書けるフォルダの中を消さない）", () => {
+    const runId = newId("run");
+    write(join(work, "CLAUDE.md"), "仕掛け");
+    // 置き場所がふさがっている（ファイル）
+    write(paths.quarantine("dev", runId), "x");
+    expect(() =>
+      cleanupBeforeRun({
+        db,
+        paths,
+        runId,
+        groupId: "dev",
+        memberId: "dev-implementer",
+        othersInGroup: true,
+      }),
+    ).toThrow(/隔離/);
+    expect(readFileSync(join(work, "CLAUDE.md"), "utf8")).toBe("仕掛け");
+  });
 });
 
 describe("D-228：ダウンロードの置き場所を、リンクを辿らずに作る（ensureOwnDir）", () => {
