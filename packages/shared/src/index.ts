@@ -166,6 +166,7 @@ export {
   sanitizeExternalText,
   type TaskPromptInput,
   type ToolsAndRulesInput,
+  type WishPromptMode,
 } from "./prompt.ts";
 export {
   type ActiveBox,
@@ -229,3 +230,13 @@ export {
 } from "./task-state.ts";
 // 端末の画面の記録を見える文字にする（箱のイメージを作るときのログ。5.14 の3の4）
 export { visibleText } from "./terminal-text.ts";
+// 社員の要望（ハーネスへの要望。5.20、D-282〜D-285）
+export {
+  isNoWish,
+  maskCredentialLike,
+  normalizeWishText,
+  parseWish,
+  WISH_MASK,
+  WISH_MAX_CHARS,
+  type WishParse,
+} from "./wish.ts";

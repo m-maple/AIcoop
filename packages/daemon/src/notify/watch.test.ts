@@ -1,3 +1,4 @@
+import { newId } from "@aicoop/shared";
 import type { Logger } from "pino";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createGrant } from "../db/grants.ts";
@@ -5,6 +6,7 @@ import { transitionHold } from "../db/holds.ts";
 import { createOrgProposal, decideOrgProposal } from "../db/org-proposals.ts";
 import { createTask, transitionTask } from "../db/tasks.ts";
 import { checkToolPin } from "../db/tool-pins.ts";
+import { finishWishReview, insertWish, insertWishReview } from "../db/wishes.ts";
 import { createHoldTestEnv, type HoldTestEnv } from "../testing/holds.ts";
 import { manualClock } from "../testing/manual-clock.ts";
 import type { DesktopMessage } from "./desktop.ts";
@@ -17,8 +19,8 @@ import {
   startDesktopNotifications,
 } from "./watch.ts";
 
-function snap(decide: string[], ended: string[] = []): AttentionSnapshot {
-  return { decide: new Set(decide), ended: new Set(ended) };
+function snap(decide: string[], ended: string[] = [], summaries: string[] = []): AttentionSnapshot {
+  return { decide: new Set(decide), ended: new Set(ended), summaries: new Set(summaries) };
 }
 
 describe("5.8 の8の2：前に見たものとの違い", () => {
@@ -30,11 +32,16 @@ describe("5.8 の8の2：前に見たものとの違い", () => {
     expect(diffAttention(snap(["h1"]), snap(["h1", "h2"]))).toEqual({
       decideTotal: 2,
       endedNew: 0,
+      summariesNew: 0,
     });
   });
 
   it("1つ決まって、別の1つが現れた（件数は同じ）も知らせる", () => {
-    expect(diffAttention(snap(["h1"]), snap(["h2"]))).toEqual({ decideTotal: 1, endedNew: 0 });
+    expect(diffAttention(snap(["h1"]), snap(["h2"]))).toEqual({
+      decideTotal: 1,
+      endedNew: 0,
+      summariesNew: 0,
+    });
   });
 
   it("減っただけ・変わらないときは知らせない", () => {
@@ -46,16 +53,29 @@ describe("5.8 の8の2：前に見たものとの違い", () => {
     expect(diffAttention(snap([], ["t1"]), snap([], ["t1", "t2", "t3"]))).toEqual({
       decideTotal: null,
       endedNew: 2,
+      summariesNew: 0,
     });
   });
 
+  it("5.20 の10・D-288 の6：CEO の要望のまとめが新しく届いたら、その件数で知らせる", () => {
+    expect(diffAttention(snap([], [], ["n1"]), snap([], [], ["n1", "n2"]))).toEqual({
+      decideTotal: null,
+      endedNew: 0,
+      summariesNew: 1,
+    });
+    expect(diffAttention(snap([], [], ["n1"]), snap([], [], ["n1"]))).toBeNull();
+  });
+
   it("文は決まった文と件数だけ", () => {
-    expect(notificationLines({ decideTotal: 2, endedNew: 1 })).toEqual([
+    expect(notificationLines({ decideTotal: 2, endedNew: 1, summariesNew: 0 })).toEqual([
       "あなたの判断待ちが 2 件あります",
       "うまく終わらなかったタスクが 1 件あります",
     ]);
-    expect(notificationLines({ decideTotal: null, endedNew: 3 })).toEqual([
+    expect(notificationLines({ decideTotal: null, endedNew: 3, summariesNew: 0 })).toEqual([
       "うまく終わらなかったタスクが 3 件あります",
+    ]);
+    expect(notificationLines({ decideTotal: null, endedNew: 0, summariesNew: 2 })).toEqual([
+      "CEO の要望のまとめが 2 件届きました",
     ]);
   });
 });
@@ -300,5 +320,46 @@ describe("5.8 の8の2：制御サーバーの通知", () => {
     transitionTask(t.db, b, "failed");
     const s = readAttention(t.db, since);
     expect([...s.ended]).toEqual([b]);
+  });
+
+  it("5.20 の10・D-288 の6：要望の見直しが done になったら件数だけを知らせる（要望の文・社員は出さない）。failed では知らせない", async () => {
+    const { sent, tick, handle } = start();
+    await tick();
+    const review = (status: "done" | "failed") => {
+      const at = t.db.now().toISOString();
+      const wish = insertWish(t.db, {
+        text: "秘密の要望の文",
+        memberId: "sales-mailer",
+        roleId: "mailer",
+        groupId: "sales",
+        brain: "claude",
+        source: "report_result",
+        taskId: task(),
+        runId: newId("run"),
+        thread: "main",
+        triggerKind: "manual",
+        createdAt: at,
+      });
+      const id = newId("wishReview");
+      insertWishReview(t.db, {
+        id,
+        taskId: task(),
+        reason: "owner",
+        requestedBy: "owner:local",
+        wishIds: [wish.id],
+        createdAt: at,
+      });
+      t.clock.advance(1000);
+      finishWishReview(t.db, id, status, t.db.now().toISOString());
+    };
+    review("failed");
+    await tick();
+    expect(sent).toEqual([]);
+    review("done");
+    await tick();
+    expect(sent.map((m) => m.lines)).toEqual([["CEO の要望のまとめが 1 件届きました"]]);
+    expect(JSON.stringify(sent)).not.toContain("秘密の要望");
+    expect(JSON.stringify(sent)).not.toContain("sales-mailer");
+    handle.stop();
   });
 });

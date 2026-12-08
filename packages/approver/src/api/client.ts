@@ -70,6 +70,7 @@ import type {
   ListTasksResponse,
   ListTicketsResponse,
   ListToolPinsResponse,
+  ListWishesResponse,
   ListWorkSessionsResponse,
   LocalLoginModeResponse,
   LocalLoginRequest,
@@ -97,6 +98,7 @@ import type {
   RelayResponse,
   ReloadResponse,
   RepairSecretsPermissionResponse,
+  RequestWishReviewResponse,
   RestartResponse,
   RevertOrgProposalResponse,
   RevokeDeviceResponse,
@@ -115,6 +117,8 @@ import type {
   StopConversationResponse,
   TaskLogResponse,
   UsageResponse,
+  WishSettingsRequest,
+  WishState,
 } from "@aicoop/shared/api";
 import type { TaskStatus } from "../lib/labels.ts";
 
@@ -422,6 +426,20 @@ export function createApiClient(options: ApiClientOptions = {}) {
     services: () => get<ListServicesResponse>("/services"),
     createServiceChange: (req: ServiceChangeRequest) =>
       post<CreateConfigChangeResponse>("/services/changes", req),
+    // 5.20・D-288：社員の要望（見直しを頼む・設定の変更）
+    listWishes: (opts: {
+      member?: string;
+      group?: string;
+      state?: WishState;
+      before?: string;
+      limit?: number;
+    }) =>
+      get<ListWishesResponse>(
+        `/wishes${query({ member: opts.member, group: opts.group, state: opts.state, before: opts.before, limit: opts.limit })}`,
+      ),
+    requestWishReview: () => post<RequestWishReviewResponse>("/wishes/review", {}),
+    proposeWishSettings: (req: WishSettingsRequest) =>
+      post<CreateConfigChangeResponse>("/wishes/settings", req),
 
     // ---- 準備の画面（5.14 の3。PC のブラウザだけ） ----
     setup: () => get<SetupResponse>("/setup"),

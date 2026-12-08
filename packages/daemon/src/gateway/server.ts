@@ -95,8 +95,11 @@ export interface GatewayOptions {
   readonly taskId: string;
   /** 部署の作業フォルダのホスト側のパス（files を確かめる） */
   readonly workDir: string;
-  /** report_result を受け付けたとき。ReportRejectedError を投げたら記録しない */
-  readonly onReport: (result: ReportResult) => void | Promise<void>;
+  /**
+   * report_result を受け付けたとき。ReportRejectedError を投げたら記録しない。
+   * 文字列を返したら、答えの message に足す（要望の扱い。5.20、D-283 の4）
+   */
+  readonly onReport: (result: ReportResult) => undefined | string | Promise<undefined | string>;
   /** report_result のほかに見せる道具（その役職の社員に見せるものだけ）。一覧にないものは呼べない */
   readonly tools?: readonly GatewayTool[];
   readonly logger?: Logger;
@@ -333,8 +336,9 @@ async function callTool(
   }
   const checked = validateReportResult(args, options.workDir);
   if (!checked.ok) return toolError("invalid_input", checked.message);
+  let note: string | undefined;
   try {
-    await options.onReport(checked.value);
+    note = await options.onReport(checked.value);
   } catch (error) {
     if (error instanceof ReportRejectedError) return toolError("not_allowed", error.message);
     throw error;
@@ -349,7 +353,7 @@ async function callTool(
         type: "text",
         text: JSON.stringify({
           ok: true,
-          message: "結果を記録しました。ほかに残った作業がなければ、これで仕事を終えてください。",
+          message: `結果を記録しました。${note ?? ""}ほかに残った作業がなければ、これで仕事を終えてください。`,
         }),
       },
     ],

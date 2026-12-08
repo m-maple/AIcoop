@@ -267,6 +267,18 @@ export const aicoopFileSchema = z.strictObject({
       org_changes: z.enum(CEO_ORG_CHANGES_MODES).default("auto_within_ceiling"),
     })
     .prefault({}),
+  /**
+   * 5.20・D-282・D-286：社員の要望（ハーネスへの要望）。`collect` は要望を書かせるか、`auto_review` は
+   * 条件がそろったら CEO に見直しのタスクを作るか。`review_count` 件の未読か、前の見直しから `review_days` 日で見直す
+   */
+  wishes: z
+    .strictObject({
+      collect: z.boolean().default(true),
+      auto_review: z.boolean().default(true),
+      review_count: intIn(1, 100, 20),
+      review_days: intIn(1, 90, 7),
+    })
+    .prefault({}),
 });
 export type AicoopFile = z.output<typeof aicoopFileSchema>;
 

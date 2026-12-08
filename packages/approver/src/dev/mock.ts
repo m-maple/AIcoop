@@ -38,6 +38,7 @@ import { createMockModelEndpoints } from "./mock-model-endpoints.ts";
 import { createMockPairing } from "./mock-pairing.ts";
 import { createMockRepair } from "./mock-repair.ts";
 import { createMockServices } from "./mock-services.ts";
+import { createMockWishes } from "./mock-wishes.ts";
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -63,6 +64,8 @@ export function mockFetch(): typeof fetch {
   const modelEndpoints = createMockModelEndpoints(changes);
   // 5.2.3・D-268〜D-274：サービス（HTTP の API）
   const services = createMockServices(changes);
+  // 5.20・D-288：社員の要望
+  const wishes = createMockWishes(changes);
   /** 箱のイメージを作る進み具合（D-150） */
   let imageBuild: unknown = null;
   const holds = [
@@ -99,6 +102,8 @@ export function mockFetch(): typeof fetch {
     if (endpoint !== null) return endpoint;
     const service = services.handle(method, path, JSON.parse(String(init?.body ?? "{}")));
     if (service !== null) return service;
+    const wished = wishes.handle(method, path, url, JSON.parse(String(init?.body ?? "{}")));
+    if (wished !== null) return wished;
     // 5.17・5.8 の10・11：会話
     const chat = mockChatFetch(method, path, url, JSON.parse(String(init?.body ?? "{}")));
     if (chat !== null && mode === "nologin") return withoutLogin(path, await chat);
@@ -177,6 +182,7 @@ export function mockFetch(): typeof fetch {
           extensions.settle(String(body.payload.id));
           modelEndpoints.settle(String(body.payload.id));
           services.settle(String(body.payload.id));
+          wishes.settle(String(body.payload.id));
         }
         const orgStatus =
           body.payload?.type === "org_change"

@@ -313,6 +313,63 @@ describe("5.3.3：report_result の入力の検証（9.3 の invalid_input）", 
   });
 });
 
+describe("5.20 の1・3、D-282・D-283：report_result の wish", () => {
+  it("一覧の report_result に、任意の wish（100文字まで）が出る", async () => {
+    const client = await connect();
+    const { tools } = await client.listTools();
+    await client.close();
+    expect(tools[0]?.inputSchema).toMatchObject({
+      required: ["summary"],
+      properties: { wish: { type: "string", maxLength: 100 } },
+    });
+  });
+
+  it("wish は整えて読み、結果と一緒に渡す。「特になし」は要望なし", async () => {
+    await call({ summary: "s", wish: "  ログの\n検索がほしい " });
+    await call({ summary: "s", wish: "特になし" });
+    expect(reports).toEqual([
+      { summary: "s", files: [], wish: { kind: "wish", text: "ログの 検索がほしい" } },
+      { summary: "s", files: [], wish: { kind: "none" } },
+    ]);
+  });
+
+  it("拒否：101文字・文字列でない wish でも、結果は受け付ける（要望だけを渡さない）。答えに呼ぶ側の書き添えを足す", async () => {
+    const notes: string[] = [];
+    await gateway.close();
+    gateway = await openGateway({
+      db,
+      memberId: "dev-implementer",
+      taskId,
+      workDir: work,
+      onReport: (r) => {
+        reports.push(r);
+        const note = r.wish?.kind === "too_long" ? `要望は ${r.wish.chars} 文字でした。` : "";
+        notes.push(note);
+        return note;
+      },
+    });
+    const long = await call({ summary: "s", wish: "あ".repeat(101) });
+    expect(long.isError).toBeFalsy();
+    const text = (long.content as { text: string }[])[0]?.text ?? "{}";
+    expect(JSON.parse(text).message).toBe(
+      "結果を記録しました。要望は 101 文字でした。ほかに残った作業がなければ、これで仕事を終えてください。",
+    );
+    expect((await call({ summary: "s", wish: 3 })).isError).toBeFalsy();
+    expect(reports.map((r) => r.wish)).toEqual([
+      { kind: "too_long", chars: 101 },
+      { kind: "invalid" },
+    ]);
+    expect(notes).toEqual(["要望は 101 文字でした。", ""]);
+  });
+
+  it("拒否：wish のほかの知らない引数は、今までどおり invalid_input", async () => {
+    expect(errorOf(await call({ summary: "s", wish: "a", wishes: "b" })).message).toBe(
+      "使える引数は summary・files・wish だけです",
+    );
+    expect(reports).toEqual([]);
+  });
+});
+
 describe("5.10：道具の呼び出しの監査ログ gateway.call", () => {
   it("社員・道具名・引数の正規化JSONの SHA-256・成否を書く（引数そのものは書かない）", async () => {
     const args = { summary: "秘密の要約", files: ["a.txt"] };

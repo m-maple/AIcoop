@@ -23,6 +23,8 @@ export * from "./api-model.ts";
 export * from "./api-org.ts";
 // 設定の画面の「サービス（HTTP の API）」（5.2.3、D-268〜D-274）
 export * from "./api-services.ts";
+// 社員の要望の画面（5.20、D-288）
+export * from "./api-wishes.ts";
 // 部署の背景（5.18、D-196・D-197）。承認アプリも同じ一覧と既定の決まりを使う
 export * from "./backgrounds.ts";
 // Claude Code の組み込みの道具の付け外し（6.4 の claude_tools、D-241〜D-244）。承認アプリの役職のフォームも使う
@@ -62,6 +64,10 @@ export type ApiErrorCode =
   | "unknown_member"
   /** CEO（役職 ceo の社員）が設定にいない・この daemon で動かせない（5.11、D-33） */
   | "no_ceo"
+  /** CEO に見直しを頼める未読の要望がない（5.20、D-286 の4） */
+  | "no_wishes"
+  /** 終わっていない要望の見直しがある（5.20、D-286 の4） */
+  | "review_pending"
   /** その状態ではできない（終わったタスクの取り消しなど） */
   | "invalid_state"
   /** 設定にエラーがある（reload・設定の画面の変更） */

@@ -254,6 +254,34 @@ const DESIGN_TABLES: Record<string, string[]> = {
   ],
   // 版16（5.11 の7・D-264 の5）
   local_brain_marks: ["kind", "target_id", "endpoint_id", "first_at", "last_at"],
+  // 版17（5.20・D-284）
+  wishes: [
+    "id",
+    "text",
+    "member_id",
+    "role_id",
+    "group_id",
+    "brain",
+    "source",
+    "task_id",
+    "run_id",
+    "thread",
+    "trigger_kind",
+    "created_at",
+    "review_id",
+    "seen_at",
+  ],
+  wish_reviews: [
+    "id",
+    "task_id",
+    "reason",
+    "requested_by",
+    "wish_count",
+    "status",
+    "read_at",
+    "created_at",
+    "ended_at",
+  ],
   audit_log: ["seq", "ts", "actor", "kind", "subject", "data", "prev_hash", "hash"],
 };
 
@@ -278,6 +306,8 @@ const DRIZZLE_TABLES: SQLiteTable[] = [
   schema.orgProposals,
   schema.groupBackgrounds,
   schema.localBrainMarks,
+  schema.wishes,
+  schema.wishReviews,
   schema.auditLog,
 ];
 
@@ -489,10 +519,34 @@ describe("7.1・11.4：openStateDb", () => {
 
     const db = openStateDb(path);
     expect(db.sqlite.pragma("user_version", { simple: true })).toBe(STATE_DB_VERSION);
-    expect(STATE_DB_VERSION).toBe(16);
+    expect(STATE_DB_VERSION).toBeGreaterThanOrEqual(16);
     expect(db.sqlite.prepare("SELECT * FROM local_brain_marks").all()).toEqual([]);
     expect(db.sqlite.prepare("SELECT session_id, brain FROM sessions").all()).toEqual([
       { session_id: "sess-1", brain: "endpoint:strata" },
+    ]);
+    db.close();
+  });
+
+  it("7.2・D-284 の版17：版16 の state.db を開くと、空の wishes・wish_reviews ができ、前の行は残る", () => {
+    const path = join(dir.path, "state.db");
+    const raw = new Database(path);
+    for (const sql of MIGRATIONS.slice(0, 16)) raw.exec(sql);
+    raw.pragma("user_version = 16");
+    raw
+      .prepare(
+        `INSERT INTO local_brain_marks (kind, target_id, endpoint_id, first_at, last_at)
+         VALUES ('member', 'qa-l', 'strata', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')`,
+      )
+      .run();
+    raw.close();
+
+    const db = openStateDb(path);
+    expect(db.sqlite.pragma("user_version", { simple: true })).toBe(STATE_DB_VERSION);
+    expect(STATE_DB_VERSION).toBe(17);
+    expect(db.sqlite.prepare("SELECT * FROM wishes").all()).toEqual([]);
+    expect(db.sqlite.prepare("SELECT * FROM wish_reviews").all()).toEqual([]);
+    expect(db.sqlite.prepare("SELECT target_id FROM local_brain_marks").all()).toEqual([
+      { target_id: "qa-l" },
     ]);
     db.close();
   });

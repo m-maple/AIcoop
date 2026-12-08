@@ -44,6 +44,7 @@ export {
   deleteYamlEntry,
   OrgYamlError,
   upsertYamlEntry,
+  upsertYamlTopMap,
   type YamlPatch,
   type YamlValue,
 } from "./yaml-edit.ts";

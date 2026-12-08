@@ -367,4 +367,39 @@ CREATE TABLE local_brain_marks (
   PRIMARY KEY (kind, target_id)
 );
 `,
+  // 版17（P5）：社員の要望（ハーネスへの要望）と、CEO の要望の見直し（5.20、7.2・D-284）。
+  // 要望の文は伏せ字のあと。review_id は渡した見直し（失敗したら外す）、seen_at は CEO が見た時刻
+  `
+CREATE TABLE wishes (
+  id TEXT PRIMARY KEY,
+  text TEXT NOT NULL,
+  member_id TEXT NOT NULL,
+  role_id TEXT NOT NULL,
+  group_id TEXT NOT NULL,
+  brain TEXT NOT NULL,
+  source TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  thread TEXT NOT NULL,
+  trigger_kind TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  review_id TEXT,
+  seen_at TEXT
+);
+CREATE INDEX wishes_review ON wishes (review_id, created_at);
+CREATE INDEX wishes_member_thread ON wishes (member_id, thread, created_at);
+CREATE TABLE wish_reviews (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  requested_by TEXT NOT NULL,
+  wish_count INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  read_at TEXT,
+  created_at TEXT NOT NULL,
+  ended_at TEXT
+);
+CREATE INDEX wish_reviews_task ON wish_reviews (task_id);
+CREATE INDEX wish_reviews_status ON wish_reviews (status, created_at);
+`,
 ];

@@ -47,12 +47,16 @@ import {
   localDestinationsOf,
   localOnlyDestinationsOf,
   type ModelEndpointConfig,
+  maskCredentialLike,
   promptFilesFor,
   type ResolvedMember,
   resolveMember,
   roleBrain,
   type TaskStatus,
   USAGE_RETRY_DELAY_MS,
+  WISH_MAX_CHARS,
+  type WishParse,
+  type WishPromptMode,
 } from "@aicoop/shared";
 import type { Logger } from "pino";
 import { locateHostBrowser } from "../browser/host.ts";
@@ -95,6 +99,7 @@ import {
   transitionTask,
 } from "../db/tasks.ts";
 import { setUsageState } from "../db/usage.ts";
+import { insertWish, sentWishSince, wishReviewOfTask } from "../db/wishes.ts";
 import { createStdioStarter, preparedByService } from "../extensions/mcp-box.ts";
 import { preparePluginForRun } from "../extensions/plugin.ts";
 import { sourceOfPlugin, verifyExtension } from "../extensions/store.ts";
@@ -113,12 +118,14 @@ import {
   connectUpstreamTools,
   type UpstreamTools,
 } from "../gateway/upstream.ts";
+import { wishToolNamesFor, wishTools } from "../gateway/wish-tools.ts";
 import type { HoldDeps } from "../holds/deps.ts";
 import { holdResultsForRun } from "../holds/results.ts";
 import { ensureMemoryDir, MemoryDirError, readMemoryIndex } from "../memory/store.ts";
 import { type EndpointKey, modelEndpointEnv, readEndpointKey } from "../model/endpoint.ts";
 import { createProxyHandler } from "../proxy/decide.ts";
 import { CredentialError, prepareBoxSecrets } from "../secrets/issue.ts";
+import { startOfDayIn } from "../tickets/day.ts";
 import { deliverStagedInbox } from "../tickets/inbox.ts";
 import { checkRunnableMember } from "../triggers/runnable.ts";
 import { ceoClaudeArgv, ceoExecEnv } from "./ceo-command.ts";
@@ -250,6 +257,12 @@ class RunExecution {
   #timedOut = false;
   #onStop: (() => void) | null = null;
   #reported = false;
+  /** 社員の要望の頼み方（5.20、D-282）。社員を確かめたあとで決まる */
+  #wishMode: WishPromptMode = "none";
+  /** 要望の見直しのタスクの実行か（D-282 の3・D-287） */
+  #wishReview = false;
+  /** この実行で report_result の要望を記録したか（1回の実行で1件まで） */
+  #reportWishRecorded = false;
   #redact: Redactor = createRedactor([]);
   /** 社員の頭（5.4.9、D-260）。社員を確かめたあとで決まる */
   #brain: Brain = CLAUDE_BRAIN;
@@ -462,6 +475,15 @@ class RunExecution {
     }
     this.#checkStop();
 
+    // 5.20・D-282・D-287：要望の頼み方。CEO の見直しのタスクでは集めず、list_wishes を見せる
+    const review = member.role.id === "ceo" ? wishReviewOfTask(db, this.#task.id) : undefined;
+    this.#wishReview = review !== undefined;
+    this.#wishMode = this.#wishModeFor(member.id);
+    const wishToolsShown = {
+      sendWish: this.#wishMode === "chat",
+      reviewId: review?.status === "pending" ? review.id : null,
+    };
+
     // 道具ゲートを開いてから実行を作る（実行にはゲートのポートを書く）
     // 5.3.1：役職に見せる道具だけを渡す（見せない道具は一覧に出ず、呼べない）
     this.#gateway = await openGateway({
@@ -524,6 +546,16 @@ class RunExecution {
           }),
           ...(this.#env.hostTools !== undefined && { hostTools: this.#env.hostTools }),
           ...(this.#env.groupBusy !== undefined && { groupBusy: this.#env.groupBusy }),
+        }),
+        // 5.20：send_wish（その日にまだ送っていない会話のターン）と list_wishes（CEO の見直しのタスク）
+        ...wishTools({
+          db,
+          ...wishToolsShown,
+          timeZone: this.#config.aicoop.timezone,
+          now: this.#now,
+          active: () => this.#acceptsCalls(),
+          sentToday: () => this.#sentWishToday(member.id),
+          record: (text) => this.#recordWish(member, text, "send_wish"),
         }),
         ...(upstream?.tools ?? []),
       ],
@@ -716,9 +748,14 @@ class RunExecution {
       kind === "none"
         ? buildCeoToolsAndRules({
             // D-186：CEO の review_decision（依頼票の振り先）は holdTools から出る
-            tools: [...ceoToolNamesFor(member.role.id), ...holdToolNamesFor(member.role.id)],
+            tools: [
+              ...ceoToolNamesFor(member.role.id),
+              ...holdToolNamesFor(member.role.id),
+              ...wishToolNamesFor(wishToolsShown),
+            ],
             workDir: hostWork,
             chat: this.#isChat(),
+            wish: this.#wishMode,
             // D-237 の7：組織の提案の節は、実行のときの設定で書き分ける
             orgChanges: this.#config.aicoop.ceo.org_changes,
             claudeTools: member.role.claude_tools,
@@ -732,6 +769,7 @@ class RunExecution {
               ...(this.#env.hostTools === undefined ? [] : imageToolNamesFor(member.role.tools)),
               ...(upstream?.names ?? []),
               ...(this.#stdio?.names ?? []),
+              ...wishToolNamesFor(wishToolsShown),
             ],
             // B-16：srt の箱はホストのパスで動く（5.1.7 の4）
             workDir: kind === "srt" ? hostWork : GUEST_PATHS.work,
@@ -739,6 +777,7 @@ class RunExecution {
             loopbackIsBox: kind === "vm",
             memoryDir: kind === "srt" ? memoryDir : GUEST_PATHS.memory,
             chat: this.#isChat(),
+            wish: this.#wishMode,
             ...(browser !== undefined && { browser: browser.prompt }),
             claudeTools,
           }) + missingSecretsNote(prepared.missing);
@@ -1437,7 +1476,7 @@ class RunExecution {
   }
 
   /** 5.5.6 の1：report_result を記録する（2回目以降は、あとのもので上書きする） */
-  #onReport(result: ReportResult): void {
+  #onReport(result: ReportResult): string | undefined {
     if (!this.#acceptsCalls()) {
       throw new ReportRejectedError("このタスクはもう動いていないので、結果を記録できません");
     }
@@ -1450,6 +1489,80 @@ class RunExecution {
       throw error;
     }
     this.#reported = true;
+    return this.#reportWish(result.wish);
+  }
+
+  // ---- 社員の要望（5.20、D-282〜D-285） ----
+
+  /** D-282：この実行での要望の頼み方 */
+  #wishModeFor(memberId: string): WishPromptMode {
+    if (!this.#config.aicoop.wishes.collect || this.#wishReview) return "none";
+    if (this.#isChat()) return this.#sentWishToday(memberId) ? "none" : "chat";
+    return "report";
+  }
+
+  /** D-282 の2：この会話で、この社員が `timezone` のきょう、もう send_wish で送ったか */
+  #sentWishToday(memberId: string): boolean {
+    const since = startOfDayIn(this.#now(), this.#config.aicoop.timezone).toISOString();
+    return sentWishSince(this.#env.db, memberId, this.#task.thread, since);
+  }
+
+  /** D-283 の4：report_result の wish を扱い、答えに足す文を返す */
+  #reportWish(wish: WishParse | undefined): string | undefined {
+    const member = this.#member;
+    if (wish === undefined || wish.kind === "none" || member === null) return undefined;
+    if (!this.#config.aicoop.wishes.collect || this.#wishReview) return undefined;
+    if (this.#isChat()) {
+      return this.#wishMode === "chat"
+        ? "会話のターンでは、report_result の wish は記録しません。要望は send_wish で送ってください。"
+        : "会話のターンでは、report_result の wish は記録しません（この会話では、きょうはもう要望を受け取っています）。";
+    }
+    if (wish.kind === "too_long") {
+      return `要望（wish）は ${wish.chars} 文字で、${WISH_MAX_CHARS}文字を超えているので記録していません。${WISH_MAX_CHARS}文字以内にして、同じ summary と files で report_result をもう一度呼んでください（結果は上書きされます）。`;
+    }
+    if (wish.kind === "invalid") {
+      return "要望（wish）は文字列で書いてください（記録していません）。直すなら、同じ summary と files で report_result をもう一度呼んでください（結果は上書きされます）。";
+    }
+    if (this.#reportWishRecorded) {
+      return "要望（wish）は、この仕事でもう記録しています（1回の仕事で1件です）。";
+    }
+    if (!this.#recordWish(member, wish.text, "report_result")) return undefined;
+    this.#reportWishRecorded = true;
+    return "要望も記録しました。";
+  }
+
+  /**
+   * D-284：要望を伏せて記録する（この実行の伏せ字と、資格に見える形。頭は送った実行のもの。D-285 の3）。
+   * 記録したら true
+   */
+  #recordWish(
+    member: ResolvedMember,
+    text: string,
+    source: "report_result" | "send_wish",
+  ): boolean {
+    const runId = this.runId;
+    if (runId === null) return false;
+    const masked = maskCredentialLike(this.#redact(text));
+    insertWish(this.#env.db, {
+      text: masked,
+      memberId: member.id,
+      roleId: member.role.id,
+      groupId: this.#groupId,
+      brain: brainKey(this.#brain),
+      source,
+      taskId: this.#task.id,
+      runId,
+      thread: this.#task.thread,
+      triggerKind: this.#task.triggerKind,
+      createdAt: this.#now().toISOString(),
+    });
+    this.#log.info({ source, chars: [...masked].length }, "社員の要望を記録しました");
+    try {
+      this.#env.onWishRecorded?.();
+    } catch (error) {
+      this.#log.warn({ err: this.#safeError(error) }, "要望の見直しの条件を見られませんでした");
+    }
+    return true;
   }
 
   // ---- 始める前の確かめ ----

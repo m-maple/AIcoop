@@ -514,3 +514,63 @@ export function deleteYamlSeqEntry(text: string, file: string, top: string, id: 
   verifySeq(out, file, top, id, undefined);
   return out;
 }
+
+function verifyTop(
+  text: string,
+  file: string,
+  top: string,
+  expected: Record<string, unknown>,
+): void {
+  const doc = parseDocument(text);
+  if (doc.errors.length > 0)
+    throw new OrgYamlError(`${file} を書き換えると yaml として読めなくなるので、書きません`);
+  const js = doc.toJS() as Record<string, unknown> | null;
+  if (!same(js?.[top], expected)) {
+    throw new OrgYamlError(
+      `${file} の ${top} を、意図した値に書き換えられませんでした（書きません）`,
+    );
+  }
+}
+
+/**
+ * いちばん上の設定の表 `top`（`wishes:` など。項目の表ではないもの）のキーを変える・足す（D-288 の4）。
+ * `patch` の `undefined` は変えない、`DELETE_KEY` は消す。
+ * - ブロックで書いた表は、書いたキーの値の文字だけを置き換え、ないキーは表の最後に足す（ほかの行は変えない）
+ * - 1行の表（`wishes: { ... }`）は、その値を書き直す
+ * - 値のない表（`wishes:`・`wishes: null`）はその行を、表がなければファイルの最後に、ブロックで書く
+ * - 書いたあとで読み直し、意図した値になったかを確かめる。ならなければ `OrgYamlError`（書かない）
+ */
+export function upsertYamlTopMap(
+  text: string,
+  file: string,
+  top: string,
+  patch: YamlPatch,
+): string {
+  const doc = parse(text, file);
+  const js = doc.toJS() as Record<string, unknown> | null;
+  const raw = js?.[top];
+  if (raw !== undefined && raw !== null && (typeof raw !== "object" || Array.isArray(raw))) {
+    throw new OrgYamlError(`${file} の ${top} が表ではないので、書き換えられません`);
+  }
+  const before = (raw ?? undefined) as Record<string, unknown> | undefined;
+  const expected = expectedEntry(before, patch);
+  const pair = isMap(doc.contents) ? findPair(doc.contents, top) : undefined;
+  const value = pair?.value;
+  const block = `${top}:\n${blockLines(expected as Record<string, YamlValue>, 2)}`;
+  let out: string;
+  if (pair !== undefined && isMap(value) && !value.flow && value.items.length > 0) {
+    out = patchBlockMap(text, value, patch);
+  } else if (pair !== undefined && isMap(value)) {
+    const [start, end] = rangeOf(value);
+    out = applyEdits(text, [{ start, end, text: flowValue(expected as YamlValue) }]);
+  } else if (pair !== undefined) {
+    const start = lineStart(text, rangeOf(pair.key)[0]);
+    const end = nodeEndLine(text, pair.value ?? pair.key);
+    out = applyEdits(text, [{ start, end, text: block }]);
+  } else {
+    const sep = text === "" || text.endsWith("\n") ? "" : "\n";
+    out = `${text}${sep}${text === "" ? "" : "\n"}${block}`;
+  }
+  verifyTop(out, file, top, expected);
+  return out;
+}
