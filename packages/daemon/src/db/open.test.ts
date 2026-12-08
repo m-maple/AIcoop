@@ -52,7 +52,15 @@ const DESIGN_TABLES: Record<string, string[]> = {
     "end_reason",
     "log_path",
   ],
-  sessions: ["member_id", "thread", "session_id", "created_at", "last_used_at"],
+  sessions: [
+    "member_id",
+    "thread",
+    "session_id",
+    "created_at",
+    "last_used_at",
+    // 版15（D-263：セッションの頭）
+    "brain",
+  ],
   holds: [
     "id",
     "run_id",
@@ -420,7 +428,7 @@ describe("7.1・11.4：openStateDb", () => {
 
     const db = openStateDb(path);
     expect(db.sqlite.pragma("user_version", { simple: true })).toBe(STATE_DB_VERSION);
-    expect(STATE_DB_VERSION).toBe(14);
+    expect(STATE_DB_VERSION).toBeGreaterThanOrEqual(14);
     expect(
       db.sqlite
         .prepare(
@@ -437,6 +445,28 @@ describe("7.1・11.4：openStateDb", () => {
         source_group_id: null,
         source_role_id: null,
       },
+    ]);
+    db.close();
+  });
+
+  it("7.2・D-263 の版15：版14 の state.db を開くと、前からあるセッションの頭は Claude になる", () => {
+    const path = join(dir.path, "state.db");
+    const raw = new Database(path);
+    for (const sql of MIGRATIONS.slice(0, 14)) raw.exec(sql);
+    raw.pragma("user_version = 14");
+    raw
+      .prepare(
+        `INSERT INTO sessions (member_id, thread, session_id, created_at, last_used_at)
+         VALUES ('dev-a', 'main', 'sess-1', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')`,
+      )
+      .run();
+    raw.close();
+
+    const db = openStateDb(path);
+    expect(db.sqlite.pragma("user_version", { simple: true })).toBe(STATE_DB_VERSION);
+    expect(STATE_DB_VERSION).toBe(15);
+    expect(db.sqlite.prepare("SELECT session_id, brain FROM sessions").all()).toEqual([
+      { session_id: "sess-1", brain: "claude" },
     ]);
     db.close();
   });

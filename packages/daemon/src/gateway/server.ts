@@ -15,6 +15,10 @@
  * - 呼び出しは監査ログ `gateway.call`（社員、道具名、引数の正規化JSONの SHA-256、成否）に書く（5.10）
  * - 組み込み道具のエラーは、`isError: true` と `{"error": "<コード>", "message": "..."}`（9.3）
  *
+ * - 接続先の役職の実行（D-262）では、`/model/v1/messages`・`/model/v1/messages/count_tokens` を接続先のモデルへ
+ *   中継する（model-relay.ts）。トークン・Host・Origin の確かめは `/mcp` と同じで、パスより先に行う。
+ *   接続先のない実行では `/model/` はいつも 404
+ *
  * セッションを持たない形（stateless）で動かす：POST ごとに MCP サーバーを作って答える。
  * Claude Code がつなぎ直しても、前の接続の状態に左右されない。
  */
@@ -33,6 +37,12 @@ import {
 import type { Logger } from "pino";
 import { appendAudit } from "../db/audit.ts";
 import type { StateDb } from "../db/open.ts";
+import {
+  assertModelRelayTarget,
+  type ModelRelayOptions,
+  modelRelayPath,
+  relayModelRequest,
+} from "./model-relay.ts";
 import {
   REPORT_RESULT_INPUT_SCHEMA,
   type ReportResult,
@@ -87,6 +97,11 @@ export interface GatewayOptions {
   /** report_result のほかに見せる道具（その役職の社員に見せるものだけ）。一覧にないものは呼べない */
   readonly tools?: readonly GatewayTool[];
   readonly logger?: Logger;
+  /**
+   * 接続先の役職の実行だけ（D-262）：`/model/...` を中継する接続先。なければ `/model/` は 404。
+   * 鍵はここにだけ渡し、ログには書かない
+   */
+  readonly model?: Omit<ModelRelayOptions, "logger">;
 }
 
 export interface Gateway {
@@ -111,6 +126,7 @@ const MAX_TOOL_NAME = 128;
 export async function openGateway(input: GatewayOptions): Promise<Gateway> {
   // 道具の並びは、addTools で足せるように、この中の写しを使う
   const tools: GatewayTool[] = [...(input.tools ?? [])];
+  if (input.model !== undefined) assertModelRelayTarget(input.model);
   const options: GatewayOptions = { ...input, tools };
   let port = 0;
   const token = randomBytes(32).toString("base64url");
@@ -137,7 +153,25 @@ export async function openGateway(input: GatewayOptions): Promise<Gateway> {
       respondJson(res, 401, { error: "unauthorized" });
       return;
     }
-    const path = (req.url ?? "").split("?", 1)[0];
+    const path = (req.url ?? "").split("?", 1)[0] ?? "";
+    if (path === "/model" || path.startsWith("/model/")) {
+      const suffix = options.model === undefined ? null : modelRelayPath(path);
+      if (suffix === null || options.model === undefined) {
+        req.resume();
+        respondJson(res, 404, { error: "not_found" });
+        return;
+      }
+      if (req.method !== "POST") {
+        req.resume();
+        res.writeHead(405, { allow: "POST" }).end();
+        return;
+      }
+      await relayModelRequest(req, res, suffix, {
+        ...options.model,
+        ...(options.logger !== undefined && { logger: options.logger }),
+      });
+      return;
+    }
     if (path !== "/mcp") {
       respondJson(res, 404, { error: "not_found" });
       return;

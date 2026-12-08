@@ -351,4 +351,8 @@ ALTER TABLE conversations ADD COLUMN source_forked_at TEXT;
 ALTER TABLE conversations ADD COLUMN source_group_id TEXT;
 ALTER TABLE conversations ADD COLUMN source_role_id TEXT;
 `,
+  // 版15（P5）：セッションの頭（`claude` か `endpoint:<ID>`。5.4.5 の8、7.2・D-263）。前からある行は Claude
+  `
+ALTER TABLE sessions ADD COLUMN brain TEXT NOT NULL DEFAULT 'claude';
+`,
 ];

@@ -80,6 +80,8 @@ export const sessions = sqliteTable(
     sessionId: text("session_id").notNull(),
     createdAt: text("created_at").notNull(),
     lastUsedAt: text("last_used_at").notNull(),
+    /** そのセッションの頭（`claude` か `endpoint:<ID>`。版15。D-263 の3） */
+    brain: text("brain").notNull().default("claude"),
   },
   (t) => [primaryKey({ columns: [t.memberId, t.thread] })],
 );

@@ -25,6 +25,7 @@ describe("7.2：セッション（sessions。5.4.5）", () => {
       sessionId: "s-1",
       createdAt: "2026-11-28T00:00:00.000Z",
       lastUsedAt: "2026-11-28T00:00:00.000Z",
+      brain: "claude",
     });
     expect(getSession(db, "dev-implementer", "issue-42")).toEqual(saved);
     expect(getSession(db, "dev-implementer", "issue-43")).toBeUndefined();
@@ -53,6 +54,32 @@ describe("7.2：セッション（sessions。5.4.5）", () => {
       lastUsedAt: "2026-12-29T00:00:00.000Z",
     });
   });
+
+  it("D-263 の3：セッションの頭を記録し、新しいセッションに替えたら頭も書き換える", () => {
+    saveSession(db, {
+      memberId: "qa-local",
+      thread: "t",
+      sessionId: "s-1",
+      brain: "endpoint:strata",
+    });
+    expect(getSession(db, "qa-local", "t")?.brain).toBe("endpoint:strata");
+    saveSession(db, { memberId: "qa-local", thread: "t", sessionId: "s-2", brain: "claude" });
+    expect(getSession(db, "qa-local", "t")).toMatchObject({ sessionId: "s-2", brain: "claude" });
+  });
+
+  it.each(["", "endpoint:", "endpoint:Strata", "openai", "endpoint:a b"])(
+    "D-263 の3：形の違う頭（%j）は書かない",
+    (brain) => {
+      expect(() =>
+        saveSession(db, {
+          memberId: "qa-local",
+          thread: "t",
+          sessionId: "s-1",
+          brain: brain as "claude",
+        }),
+      ).toThrow(TypeError);
+    },
+  );
 
   it("使った時刻だけを進める", () => {
     saveSession(db, { memberId: "dev-implementer", thread: "t", sessionId: "s-1" });
