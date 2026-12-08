@@ -4,17 +4,21 @@ hosts: [gmail.googleapis.com]
 secret: { env: GMAIL_ACCESS_TOKEN, kind: google_oauth, header: authorization }
 operations:
   message.read:
+    access: read # 読むだけ（read）か、作る・変える・消す・送る（write）か。どの操作にも必ず書く（D-252）
     match:
       - { method: GET, path: "/gmail/v1/users/me/messages/**" }
       - { method: GET, path: "/gmail/v1/users/me/threads/**" }
     tags: [reads_external, reads_internal]
   draft.create:
+    access: write
     match: [{ method: POST, path: "/gmail/v1/users/me/drafts" }]
     tags: []
   draft.update:
+    access: write
     match: [{ method: PUT, path: "/gmail/v1/users/me/drafts/*" }]
     tags: []
   message.send:
+    access: write
     match:
       - { method: POST, path: "/gmail/v1/users/me/messages/send" }
       - { method: POST, path: "/gmail/v1/users/me/drafts/send" }

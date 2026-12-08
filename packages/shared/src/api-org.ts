@@ -13,6 +13,9 @@ import type { ConfigIssue } from "./config-issue.ts";
 /** 操作のタグ（6.7） */
 export type OrgOperationTag = "reads_external" | "reads_internal" | "sends_external";
 
+/** 操作が読むだけ（read）か、作る・変える・消す・送る（write）か（5.2.3 の8、D-252・D-254） */
+export type OrgOperationAccess = "read" | "write";
+
 /** 許可項目（groups.yaml の `ceiling`・roles.yaml の `allow`。6.3） */
 export interface OrgPermissionItem {
   /** `<service>.<operation>` */
@@ -252,6 +255,11 @@ export interface OrgEffectivePermissionView {
   readonly params: Readonly<Record<string, readonly (readonly string[])[]>>;
   /** パラメーターの制限がない（⚠ この操作のすべてに効く） */
   readonly unrestricted: boolean;
+  /**
+   * 読む操作か書く操作か（D-254）。この版の前に残した要約（承認なしで効いた案・決めた案）には無い。
+   * 無ければ何も出さない
+   */
+  readonly access?: OrgOperationAccess;
   readonly tags: readonly OrgOperationTag[];
   /** 役職の allow から（role）か、一時権限から（grant） */
   readonly source: "role" | "grant";
@@ -476,6 +484,8 @@ export interface OrgOperationView {
   readonly service: string;
   /** パスのパラメーター（`params` に glob を書ける名前） */
   readonly path_params: readonly string[];
+  /** 読む操作か書く操作か（5.2.3 の8、D-254） */
+  readonly access: OrgOperationAccess;
   readonly tags: readonly OrgOperationTag[];
   /**
    * 送り先のホストを名前で絞る操作（`web.send`。5.2.3 の7、D-227）。`params.host`（`example.com`・

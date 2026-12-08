@@ -6,6 +6,7 @@ params:
 secret: { env: GITHUB_TOKEN, kind: gh_cli, header: authorization } # gh のログインを使う（D-81）
 operations:
   repo.read:
+    access: read # 読むだけ（read）か、作る・変える・消す・送る（write）か。どの操作にも必ず書く（D-252）
     match:
       - { method: [GET, HEAD], host: api.github.com, path: "/repos/{repo}/**" }
       - { method: GET, host: github.com, path: "/{repo}.git/info/refs" }
@@ -13,22 +14,26 @@ operations:
     tags: [reads_internal, reads_external]
     github_permissions: { contents: read, issues: read, pull_requests: read, metadata: read }
   git.push:
+    access: write
     match:
       - { method: GET, host: github.com, path: "/{repo}.git/info/refs" }
       - { method: POST, host: github.com, path: "/{repo}.git/git-receive-pack" }
     tags: []
     github_permissions: { contents: write }
   pr.create:
+    access: write
     match:
       - { method: POST, host: api.github.com, path: "/repos/{repo}/pulls" }
     tags: []
     github_permissions: { pull_requests: write }
   issue.comment:
+    access: write
     match:
       - { method: POST, host: api.github.com, path: "/repos/{repo}/issues/*/comments" }
     tags: [sends_external]
     github_permissions: { issues: write }
   pr.merge:
+    access: write
     match:
       - { method: PUT, host: api.github.com, path: "/repos/{repo}/pulls/*/merge" }
     tags: []

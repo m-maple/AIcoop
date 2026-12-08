@@ -81,6 +81,43 @@ describe("5.15 の1・D-117：組織図", () => {
     ).toBeTruthy();
   });
 
+  test("D-254：社員の有効な許可・部署の上限・役職の許可に、読む操作か書く操作かを言葉で出す（記号は使わない）", async () => {
+    renderApp({ api: base(), hash: "#/org" });
+    const dev = await group("開発部");
+    const impl = within(dev)
+      .getByText("実装AI", { selector: "summary strong > span" })
+      .closest("details") as HTMLElement;
+    const lines = [...impl.querySelectorAll(".perm-list li")];
+    const line = (op: string) => lines.find((l) => l.querySelector("code")?.textContent === op);
+    expect(line("github.repo.read")?.querySelector(".tag")?.textContent).toBe("読む");
+    expect(line("github.git.push")?.querySelector(".tag")?.textContent).toBe("書く");
+    // 部署の上限と役職の許可の一覧
+    expect(dev.textContent).toContain("github.git.push（書く・repo: acme/*）");
+    const roles = screen.getByRole("heading", { name: "役職" }).closest("section") as HTMLElement;
+    expect(roles.textContent).toMatch(/github\.repo\.read（読む・/);
+  });
+
+  test("D-254：前の版の要約（access の無い許可）では、読む・書くの札を出さない", async () => {
+    const old = {
+      ...ORG,
+      members: ORG.members.map((m) => ({
+        ...m,
+        permissions: m.permissions.map(({ access: _drop, ...p }) => p),
+      })),
+    };
+    const api = base();
+    api.on("GET /org", ok(old));
+    renderApp({ api, hash: "#/org" });
+    const dev = await group("開発部");
+    const impl = within(dev)
+      .getByText("実装AI", { selector: "summary strong > span" })
+      .closest("details") as HTMLElement;
+    expect(impl.textContent).toContain("github.git.push");
+    for (const li of impl.querySelectorAll(".perm-list li")) {
+      expect(li.querySelector(".tag")?.textContent ?? "").not.toMatch(/^(読む|書く)$/);
+    }
+  });
+
   test("拒否：CEO・人間の社員には変更のボタンを付けない。部長は名前・担当を変える・解雇できる。消せない部署は変えられる項目だけ", async () => {
     renderApp({ api: base(), hash: "#/org" });
     const mgr = (
@@ -262,6 +299,31 @@ describe("5.15 の5・7、D-118：オーナーのフォーム", () => {
         },
       ],
     });
+  });
+
+  test("D-254：許可の欄の操作の選択肢と、選んだ操作の下に、読む操作か書く操作かを言葉で出す", async () => {
+    renderApp({ api: base(), hash: "#/org" });
+    const dev = await group("開発部");
+    fireEvent.click(within(dev).getByRole("button", { name: "部署を変える…" }));
+    const form = screen.getByRole("region", { name: "部署「開発部」を変える" });
+    const editor = within(form).getByRole("group", { name: /許可の上限/ });
+    const ops = within(editor).getAllByLabelText("操作") as HTMLSelectElement[];
+    const first = ops[0] as HTMLSelectElement;
+    expect([...first.options].map((o) => o.textContent)).toEqual([
+      "github.repo.read（読む）",
+      "github.git.push（書く）",
+      "github.pr.merge（書く）",
+      "web.read（読む）",
+      "web.send（書く）",
+    ]);
+    // 値は操作の ID のまま（送る形は変えない）
+    expect(first.value).toBe("github.repo.read");
+    const rows = [...editor.querySelectorAll(".perm-row")];
+    expect(rows[0]?.textContent).toContain("読む操作：相手のサービスのものを読むだけ");
+    expect(rows[1]?.textContent).toContain(
+      "書く操作：相手のサービスのものを作る・変える・消す・送る",
+    );
+    expect(editor.textContent).not.toContain("⚠");
   });
 
   test("拒否：使われている部署・役職は消せない（参照しているものを並べ、送らない）", async () => {

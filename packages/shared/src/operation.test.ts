@@ -16,12 +16,14 @@ const catalog = createServiceCatalog([
     secret: { env: "GITHUB_TOKEN", kind: "github_app", header: "authorization" },
     operations: {
       "repo.read": {
+        access: "read",
         match: [
           { method: ["GET", "HEAD"], host: "api.github.com", path: "/repos/{repo}/**" },
           { method: "GET", host: "github.com", path: "/{repo}.git/info/refs" },
         ],
       },
       "git.push": {
+        access: "write",
         match: [
           { method: "GET", host: "github.com", path: "/{repo}.git/info/refs" },
           { method: "POST", host: "github.com", path: "/{repo}.git/git-receive-pack" },
@@ -32,7 +34,7 @@ const catalog = createServiceCatalog([
   service({
     id: "web",
     hosts: ["*"],
-    operations: { read: { match: [{ method: ["GET", "HEAD"], path: "/**" }] } },
+    operations: { read: { access: "read", match: [{ method: ["GET", "HEAD"], path: "/**" }] } },
   }),
 ]);
 

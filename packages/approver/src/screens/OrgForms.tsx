@@ -24,6 +24,7 @@ import { Icon } from "../components/icons.tsx";
 import { SafeText } from "../components/text.tsx";
 import { RiskText } from "../components/ui.tsx";
 import {
+  ACCESS_DESCRIPTIONS,
   claudeToolsFormOff,
   draftOf,
   draftUnrestricted,
@@ -32,6 +33,7 @@ import {
   idProblem,
   instructionsProblem,
   nameProblem,
+  operationOptionText,
   type PermissionDraft,
   permissionItems,
   TAG_LABELS,
@@ -183,7 +185,7 @@ export function PermissionEditor({
               >
                 {catalog.operations.map((o) => (
                   <option key={o.op} value={o.op}>
-                    {o.op}
+                    {operationOptionText(o)}
                   </option>
                 ))}
               </select>
@@ -236,6 +238,13 @@ export function PermissionEditor({
               </label>
             )}
             <p className="small">
+              {/* D-254：読む操作か書く操作かを、札の言葉の前に出す */}
+              {op !== undefined && (
+                <span>
+                  {ACCESS_DESCRIPTIONS[op.access] ?? op.access}
+                  {"　"}
+                </span>
+              )}
               {op !== undefined && op.tags.length > 0 && (
                 <span className="muted">
                   {op.tags.map((t) => TAG_LABELS[t] ?? t).join("・")}

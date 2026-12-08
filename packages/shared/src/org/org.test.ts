@@ -471,6 +471,48 @@ describe("5.15 の1：組織図", () => {
   });
 });
 
+describe("D-254：読む操作か書く操作か（access）の見せ方", () => {
+  it("フォームの選択肢の操作と、組織図の社員の有効な許可に access を出す", () => {
+    const { config, warnings } = base();
+    const view = buildOrgView(config, {
+      warnings,
+      skills: [],
+      pendingProposals: 0,
+      now: new Date(),
+    });
+    const access = Object.fromEntries(view.catalog.operations.map((o) => [o.op, o.access]));
+    expect(access["github.repo.read"]).toBe("read");
+    expect(access["github.git.push"]).toBe("write");
+    expect(access["web.read"]).toBe("read");
+    expect(access["web.send"]).toBe("write");
+    expect(view.catalog.operations.every((o) => o.access === "read" || o.access === "write")).toBe(
+      true,
+    );
+    const devA = view.members.find((m) => m.id === "dev-a");
+    expect(Object.fromEntries((devA?.permissions ?? []).map((p) => [p.op, p.access]))).toEqual({
+      "github.repo.read": "read",
+      "github.git.push": "write",
+    });
+  });
+
+  it("要約の許可の前後に access を出し、新しく使える書く操作の ⚠ にだけ「書く操作」を添える", () => {
+    const { summary } = summaryOf([
+      { type: "hire", member: "dev-b", name: "B", group: "dev", role: "implementer" },
+    ]);
+    const devB = summary.permissions.find((p) => p.member_id === "dev-b");
+    expect(Object.fromEntries((devB?.added ?? []).map((p) => [p.op, p.access]))).toEqual({
+      "github.repo.read": "read",
+      "github.git.push": "write",
+    });
+    expect(summary.alerts).toContain(
+      "⚠ B（dev-b）が新しく github.git.push（書く操作） を使えるようになります",
+    );
+    expect(summary.alerts).toContain(
+      "⚠ B（dev-b）が新しく github.repo.read を使えるようになります",
+    );
+  });
+});
+
 function summaryOf(changes: OrgChange[], start: Texts = TEXTS) {
   const { before, after, writes } = overlay(changes, start);
   if (!after.ok) throw new Error(JSON.stringify(after.issues));

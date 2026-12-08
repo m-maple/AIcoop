@@ -4,10 +4,12 @@ hosts: ["*"] # ほかのサービスの hosts に入っているホストは含�
 secret: null
 operations:
   read:
+    access: read # 読むだけ（read）か、作る・変える・消す・送る（write）か。どの操作にも必ず書く（D-252）
     # OPTIONS はブラウザが別のオリジンへ送る前の確かめ（CORS の preflight。D-227）
     match: [{ method: [GET, HEAD, OPTIONS], path: "/**" }]
     tags: [reads_external, sends_external] # GETのURLにデータを載せて送れるので sends_external も付く
   send:
+    access: write
     # フォームの送信・書き込み（D-227）。既定では誰にも許さない
     match: [{ method: [POST, PUT, PATCH, DELETE], path: "/**" }]
     tags: [sends_external]

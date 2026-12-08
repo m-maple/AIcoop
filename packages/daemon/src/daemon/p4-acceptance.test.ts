@@ -44,6 +44,7 @@ hosts: [api.sns.example]
 secret: { env: SNS_TOKEN, kind: static_token, header: authorization }
 operations:
   post.create:
+    access: write
     match: [{ method: POST, path: "/v1/posts" }]
     tags: [sends_external]
 `;

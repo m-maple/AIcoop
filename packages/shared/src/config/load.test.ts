@@ -146,7 +146,9 @@ describe("loadConfig（6.1）", () => {
       id: "x",
       hosts: ["api.x.com"],
       secret: { env: "X_TOKEN", kind: "static_token", header: "authorization" },
-      operations: { "post.create": { match: [{ method: "POST", path: "/2/tweets" }] } },
+      operations: {
+        "post.create": { access: "write", match: [{ method: "POST", path: "/2/tweets" }] },
+      },
     };
 
     it("home/services/*.yaml を組み込みに重ねる", () => {

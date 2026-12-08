@@ -22,6 +22,7 @@ import { type ReactNode, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
 import { useApp } from "../lib/context.tsx";
 import {
+  ACCESS_LABELS,
   canRevertProposal,
   changeTitle,
   effectiveParamsText,
@@ -170,6 +171,8 @@ export function PermissionLine({ p }: { readonly p: OrgEffectivePermissionView }
     <>
       {risky && !p.unrestricted && <Icon name="alert" size={14} className="risk-icon risk-lead" />}
       <code>{p.op}</code>
+      {/* D-254：読む操作か書く操作か（前の版の要約には無いので、無ければ出さない） */}
+      {p.access !== undefined && <span className="tag">{ACCESS_LABELS[p.access] ?? p.access}</span>}
       {p.mode === "hold" && <span className="tag tag-attention">承認が要る</span>}{" "}
       <span className="small">
         {params === UNRESTRICTED_TEXT ? <RiskText>{params}</RiskText> : <SafeText text={params} />}

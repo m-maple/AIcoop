@@ -11,6 +11,7 @@ import {
   type OrgChangeType,
   type OrgEffectivePermissionView,
   type OrgFieldDelta,
+  type OrgOperationAccess,
   type OrgOperationView,
   type OrgPermissionItem,
   type OrgProposalApprovalSummary,
@@ -262,14 +263,38 @@ function isPermissionItem(v: unknown): v is OrgPermissionItem {
 /** 制限のない許可の文（D-200：記号は付けない。画面は注意の線のアイコンとオレンジで出す） */
 export const UNRESTRICTED_TEXT = "制限なし（この操作のすべてに効く）";
 
-/** 書いた許可の項目：`github.repo.read（repo: acme/*）・承認が要る` */
-export function permissionItemText(item: OrgPermissionItem): string {
+/** 読む操作か書く操作か（D-254）。記号ではなく言葉で出す（D-200） */
+export const ACCESS_LABELS: Readonly<Record<OrgOperationAccess, string>> = {
+  read: "読む",
+  write: "書く",
+};
+
+/** 許可の欄で、選んだ操作の下に出す説明（D-254） */
+export const ACCESS_DESCRIPTIONS: Readonly<Record<OrgOperationAccess, string>> = {
+  read: "読む操作：相手のサービスのものを読むだけ",
+  write: "書く操作：相手のサービスのものを作る・変える・消す・送る",
+};
+
+/** 操作を選ぶ欄の選択肢：`github.git.push（書く）`（D-254） */
+export function operationOptionText(o: OrgOperationView): string {
+  return `${o.op}（${ACCESS_LABELS[o.access] ?? o.access}）`;
+}
+
+/**
+ * 書いた許可の項目：`github.repo.read（repo: acme/*）・承認が要る`。
+ * 操作の一覧を渡せば、読む・書くを添える：`github.git.push（書く・repo: acme/*）`（D-254）
+ */
+export function permissionItemText(
+  item: OrgPermissionItem,
+  operations?: readonly OrgOperationView[],
+): string {
   const params = Object.entries(item.params ?? {});
-  const limit =
-    params.length === 0
-      ? "（制限なし）"
-      : `（${params.map(([k, v]) => `${k}: ${v.join(" / ")}`).join("、")}）`;
-  return `${item.op}${limit}${item.mode === "hold" ? "・承認が要る" : ""}`;
+  const access = operations?.find((o) => o.op === item.op)?.access;
+  const parts = [
+    ...(access !== undefined ? [ACCESS_LABELS[access] ?? access] : []),
+    params.length === 0 ? "制限なし" : params.map(([k, v]) => `${k}: ${v.join(" / ")}`).join("、"),
+  ];
+  return `${item.op}（${parts.join("・")}）${item.mode === "hold" ? "・承認が要る" : ""}`;
 }
 
 /** 有効な許可のパラメーターの制限（どの一覧にも一致する値だけが通る） */

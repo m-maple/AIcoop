@@ -2,6 +2,8 @@ import type { OrgOperationView, OrgProposalView } from "@aicoop/shared/api";
 import { describe, expect, test } from "vitest";
 import { orgProposal } from "../testing/fixtures.ts";
 import {
+  ACCESS_DESCRIPTIONS,
+  ACCESS_LABELS,
   changeTitle,
   claudeToolsFormOff,
   draftOf,
@@ -14,6 +16,7 @@ import {
   isNamedHostGlob,
   isRiskyPermission,
   nameProblem,
+  operationOptionText,
   permissionItems,
   permissionItemText,
   proposalApprovalSummary,
@@ -31,10 +34,17 @@ const OPS: OrgOperationView[] = [
     op: "github.repo.read",
     service: "github",
     path_params: ["repo"],
+    access: "read",
     tags: ["reads_external"],
   },
-  { op: "github.git.push", service: "github", path_params: ["repo"], tags: ["sends_external"] },
-  { op: "web.read", service: "web", path_params: [], tags: ["reads_external"] },
+  {
+    op: "github.git.push",
+    service: "github",
+    path_params: ["repo"],
+    access: "write",
+    tags: ["sends_external"],
+  },
+  { op: "web.read", service: "web", path_params: [], access: "read", tags: ["reads_external"] },
 ];
 
 describe("D-116 の4：画面で扱う提案の状態", () => {
@@ -86,6 +96,27 @@ describe("5.15 の3・D-116：要約の読み方", () => {
     expect(
       permissionItemText({ op: "github.git.push", mode: "hold", params: { repo: ["acme/*"] } }),
     ).toBe("github.git.push（repo: acme/*）・承認が要る");
+  });
+
+  test("D-254：操作の一覧を渡せば、許可の項目に読む・書くを言葉で添える（一覧にない操作には添えない）", () => {
+    expect(
+      permissionItemText(
+        { op: "github.git.push", mode: "hold", params: { repo: ["acme/*"] } },
+        OPS,
+      ),
+    ).toBe("github.git.push（書く・repo: acme/*）・承認が要る");
+    expect(permissionItemText({ op: "web.read" }, OPS)).toBe("web.read（読む・制限なし）");
+    expect(permissionItemText({ op: "x.unknown" }, OPS)).toBe("x.unknown（制限なし）");
+  });
+
+  test("D-254：操作を選ぶ欄の選択肢と、選んだ操作の説明は、記号ではなく言葉で読む・書くを出す", () => {
+    expect(operationOptionText(OPS[0] as OrgOperationView)).toBe("github.repo.read（読む）");
+    expect(operationOptionText(OPS[1] as OrgOperationView)).toBe("github.git.push（書く）");
+    expect(ACCESS_DESCRIPTIONS.read).toBe("読む操作：相手のサービスのものを読むだけ");
+    expect(ACCESS_DESCRIPTIONS.write).toBe(
+      "書く操作：相手のサービスのものを作る・変える・消す・送る",
+    );
+    expect(ACCESS_LABELS).toEqual({ read: "読む", write: "書く" });
   });
 
   test("D-96：制限のない許可と外へ送る操作に注意の印（D-200：文に記号は入れない）", () => {
@@ -170,6 +201,7 @@ describe("D-227・D-230：送り先のホストを名前で絞る操作（web.se
     op: "web.send",
     service: "web",
     path_params: [],
+    access: "write",
     tags: ["sends_external"],
     host_limited: true,
   };

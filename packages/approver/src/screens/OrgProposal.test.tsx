@@ -83,6 +83,11 @@ describe("5.8 の11の6・D-116：会話の中の組織の提案のカード", (
     expect(alert).toBeLessThan(reason);
     expect(reason).toBeLessThan(changes);
     expect(changes).toBeLessThan(perms);
+    // D-254：許可の前後の操作に、読む操作か書く操作かを札の言葉で出す
+    const added = [...c.querySelectorAll(".org-perms li li")].find(
+      (li) => li.querySelector("code")?.textContent === "web.read",
+    );
+    expect(added?.querySelector(".tag")?.textContent).toBe("読む");
     expect(within(c).getByText("承認待ち")).toBeTruthy();
     // 理由は外から来うる文章として囲む
     expect(

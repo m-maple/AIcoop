@@ -4,7 +4,7 @@
  *
  * - 変更ごとに、変える項目の前後と、指示書・やり方の md の前後（全文）
  * - 社員ごとの有効な許可（5.2.4 の E(m)。一時権限は含めない）の前後：増える・変わる・減る操作
- * - ⚠ の文（`alerts`）：増える操作（制限のないもの・外へ送るものは強く）、制限がなくなる操作、
+ * - ⚠ の文（`alerts`）：増える操作（制限のないもの・外へ送るものは強く。書く操作には「書く操作」と添える。D-254）、制限がなくなる操作、
  *   上限・許可に足す制限のない項目、新しく出る W-002、中継のない github のトリガー（D-127 の6）、
  *   「必ず部長を通す」（require_review）をやめる部署（D-184）、外していた Web 検索を付け直す役職（D-251）
  * - トリガーの変更（D-127）は、変える項目の前後。部長の `manages` の前後（D-128 の6）
@@ -81,12 +81,15 @@ export function permissionView(
   config: CompanyConfig,
   p: EffectivePermission,
 ): OrgEffectivePermissionView {
-  const tags = (config.catalog.getOperation(p.op)?.tags ?? []) as readonly OrgOperationTag[];
+  const operation = config.catalog.getOperation(p.op);
+  const tags = (operation?.tags ?? []) as readonly OrgOperationTag[];
   return {
     op: p.op,
     mode: p.mode,
     params: p.params,
     unrestricted: Object.keys(p.params).length === 0,
+    // D-254：サービス定義にない操作（検証で E-001 になるので、ふつうは無い）には書かない
+    ...(operation !== undefined && { access: operation.access }),
     tags: [...tags],
     source: p.source.kind,
   };
@@ -143,6 +146,8 @@ const issueKey = (i: ConfigIssue) => `${i.code}\u0000${i.path ?? ""}\u0000${i.me
 
 function describePermission(p: OrgEffectivePermissionView): string {
   const notes: string[] = [];
+  // D-254 の4：書く操作だけに添える（読む操作まで書くと、⚠ の文が長くなって書く操作が埋もれる）
+  if (p.access === "write") notes.push("書く操作");
   if (p.mode === "hold") notes.push("承認待ち（hold）");
   if (p.unrestricted) notes.push("制限なし。この操作のすべてに効く");
   if (p.tags.includes("sends_external") && p.mode === "allow") notes.push("外へ送る操作");

@@ -758,7 +758,11 @@ describe("6.10 設定の検証", () => {
       hosts: ["api.x.com"],
       secret: { env: "X_TOKEN", kind: "static_token", header: "authorization" },
       operations: {
-        "post.create": { match: [{ method: "POST", path: "/2/tweets" }], tags: ["sends_external"] },
+        "post.create": {
+          access: "write",
+          match: [{ method: "POST", path: "/2/tweets" }],
+          tags: ["sends_external"],
+        },
       },
       ...over,
     });
@@ -815,6 +819,54 @@ describe("6.10 設定の検証", () => {
       );
       expect(issue?.source).toBe("services/x.yaml");
       expect(issue?.message).toContain("services/x.yaml の hosts");
+    });
+
+    it("拒否側（5.2.3 の8、D-252）：オーナーのサービス定義に access のない操作があれば E-013 で、設定は読めない（どのファイルのどの操作に何を書くかを出す）", () => {
+      const noAccess = xService({
+        operations: {
+          "post.create": { match: [{ method: "POST", path: "/2/tweets" }], tags: [] },
+        },
+      });
+      const result = check({ ownerServices: { "services/x.yaml": noAccess } });
+      expect(result.ok).toBe(false);
+      const [issue] = expectError(result, "E-013");
+      expect(issue?.source).toBe("services/x.yaml");
+      expect(issue?.path).toBe("operations.post.create.access");
+      expect(issue?.message).toContain("services/x.yaml の operations.post.create.access");
+      expect(issue?.message).toContain("access: write");
+    });
+
+    it("拒否側（D-252）：組み込みを同じ id で上書きするときも、access のない操作は E-013（組み込みの値を引き継がない）", () => {
+      const ownGithub = xService({
+        id: "github",
+        hosts: ["api.github.com"],
+        operations: { "repo.read": { match: [{ method: "GET", path: "/repos/**" }] } },
+      });
+      const [issue] = expectError(
+        check({ ownerServices: { "services/github.yaml": ownGithub } }),
+        "E-013",
+      );
+      expect(issue?.path).toBe("operations.repo.read.access");
+    });
+
+    it("拒否側（D-253）：access: read なのに github_permissions に write、match に DELETE がある定義は E-013", () => {
+      const bad = xService({
+        operations: {
+          "post.delete": {
+            access: "read",
+            match: [{ method: "DELETE", path: "/2/tweets/*" }],
+            github_permissions: { contents: "write" },
+          },
+        },
+      });
+      const result = check({ ownerServices: { "services/x.yaml": bad } });
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.issues.map((i) => [i.code, i.path])).toEqual([
+          ["E-013", "operations.post.delete.match.0.method"],
+          ["E-013", "operations.post.delete.access"],
+        ]);
+      }
     });
 
     it("オーナーの2つのファイルが同じ id（どちらが効くか決まらない）は E-013", () => {
@@ -939,7 +991,7 @@ describe("6.10 設定の検証", () => {
             id: "x",
             hosts: ["x.example.com"],
             params: { host: 1 },
-            operations: { read: { match: [{ method: "GET", path: "/{host}" }] } },
+            operations: { read: { access: "read", match: [{ method: "GET", path: "/{host}" }] } },
           },
         },
       });

@@ -231,7 +231,9 @@ function OrgChart({ org, onForm }: { org: OrgResponse; onForm: (f: OrgForm) => v
                     <dd>
                       {g.ceiling.length === 0
                         ? "なし"
-                        : g.ceiling.map((c) => permissionItemText(c)).join("・")}
+                        : g.ceiling
+                            .map((c) => permissionItemText(c, org.catalog.operations))
+                            .join("・")}
                     </dd>
                   </>
                 )}
@@ -343,7 +345,7 @@ function Roles({ org, onForm }: { org: OrgResponse; onForm: (f: OrgForm) => void
               <td className="small">
                 {r.allow.length === 0
                   ? "なし"
-                  : r.allow.map((a) => permissionItemText(a)).join("・")}
+                  : r.allow.map((a) => permissionItemText(a, org.catalog.operations)).join("・")}
               </td>
               <td className="small">{roleToolsText(r)}</td>
               <td className="small">{r.members.join("・") || "なし"}</td>
