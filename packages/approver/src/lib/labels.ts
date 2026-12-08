@@ -191,6 +191,8 @@ export const AUDIT_KIND_LABELS: Readonly<Record<string, string>> = {
   // 5.18・D-197・D-198
   "background.set": "部署の背景を変えた",
   "extension.install": "MCP サーバー・プラグインを入れた",
+  // 5.20・D-284
+  "wish_review.state": "社員の要望の見直し",
   checkpoint: "古い記録の削除（つながりの印）",
 };
 

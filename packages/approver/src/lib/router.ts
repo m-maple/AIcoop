@@ -42,6 +42,8 @@ export type Route =
   /** D-88：社員の記憶（一覧と、社員ごと） */
   | { readonly name: "memory" }
   | { readonly name: "memory-member"; readonly member: string }
+  /** 5.20・D-288：社員の要望（AIcoop への要望と、CEO のまとめ）。PC だけ */
+  | { readonly name: "wishes" }
   /** 5.15・D-117：組織の画面と、CEO の組織の提案の詳細（`o_...`） */
   /** D-203：`hire` は、その部署を選んだ「社員を雇う」フォームを開いておく（部署の ID の形のものだけ） */
   | { readonly name: "org"; readonly hire?: string }
@@ -204,6 +206,7 @@ export function parseRoute(hash: string): Route {
     case "ceo":
     case "setup":
     case "secrets":
+    case "wishes":
       return b === undefined ? { name: a } : notFound;
     case "settings": {
       if (b !== undefined) return notFound;

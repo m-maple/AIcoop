@@ -105,6 +105,7 @@ import {
 } from "../triggers/github.ts";
 import { checkRunnableMember } from "../triggers/runnable.ts";
 import { createCronTask, startTriggers, type TriggerSet } from "../triggers/triggers.ts";
+import { createWishService, type WishService } from "../wishes/service.ts";
 import {
   fixSecretsPermission,
   REPAIR_DEFAULT_PORT,
@@ -385,6 +386,16 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
   let hostTools: HostToolManager | undefined;
   let conversations: ConversationService | undefined;
   let orgService: OrgService | undefined;
+  /** 社員の要望の見直し（5.20、D-286・D-287） */
+  let wishService: WishService | undefined;
+  /** 見直しを終え、見直しの条件を見る（要望を記録したとき・実行が終わったときと1分ごと。失敗しても止めない） */
+  const checkWishes = (): void => {
+    try {
+      wishService?.check();
+    } catch (error) {
+      logger.error({ err: errorName(error) }, "社員の要望の見直しを確かめられませんでした");
+    }
+  };
   let backgrounds: BackgroundService | undefined;
   let handleGithubWebhook: GithubWebhookHandler | undefined;
   /** 待ち受けたあとで動かし始めるもの（activate が作る） */
@@ -898,7 +909,11 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
           handleBlockedTask({ ...holdDeps, hostTools: tools }, taskId);
           // D-122・D-123：会話から振った仕事なら、結果を会話に出し、すべて終わっていれば CEO を起こす
           conversations?.syncAssignments();
+          // 5.20・D-286・D-287：見直しのタスクが終わったら見直しを終え、見直しの条件を見る
+          checkWishes();
         },
+        // 5.20・D-286 の3：要望を記録したら、見直しの条件を見る
+        onWishRecorded: () => checkWishes(),
       };
       // 保留・一時権限（P2）：オーナーの承認の対象・再送・期限
       const holdDeps: HoldDeps = {
@@ -990,6 +1005,17 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         holdDeps,
       });
       orgService = org;
+      // 社員の要望（5.20、D-282〜D-289）：見直しの条件・オーナーの画面・設定の変更
+      wishService = createWishService({
+        db,
+        home,
+        config: cfg,
+        canRun: (memberId) => canRun(memberId).ok,
+        settings,
+        now,
+        logger,
+        taskCreated: () => tasks.kick(),
+      });
       // 承認の対象：保留・一時権限（holds/targets.ts）・上流MCPの道具・設定・資格・組織。
       // options で渡したものが同じ種類なら、そちらを使う
       approvalTargets = {
@@ -1117,6 +1143,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         }),
         // 5.14 の4の9・D-280：依頼の上限（aicoop.yaml の tickets）
         ticketLimits: createTicketLimitsService({ home, config: cfg, settings }),
+        // 5.20・D-288：社員の要望（一覧・いま CEO に見てもらう・見直しの設定）
+        wishes: wishService,
         // 5.2.3・D-268：サービス（HTTP の API。足す・変える・消す）
         services: createServicesService({
           config: cfg,
@@ -1174,6 +1202,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
           } catch (error) {
             logger.error({ err: error }, "組織の提案の期限を確かめられませんでした");
           }
+          // 社員の要望の見直し（5.20、D-286 の3・D-287 の5）：取り消し・再起動で終わった見直しも拾う
+          checkWishes();
           holdTimer = timers.setTimeout(checkHoldExpiry, HOLD_EXPIRY_INTERVAL_MS);
         };
         checkHoldExpiry();

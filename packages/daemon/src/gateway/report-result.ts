@@ -7,12 +7,16 @@
  *   - 箱の中のパス `/work/...` と、作業ディレクトリからの相対パスを受け付ける
  *   - `..` を含むもの、`/work` の外の絶対パス、存在しないもの、リンク（とリンクを通るもの）は不可
  *   - 記録するときは、作業フォルダからの相対パス（`/` 区切り）にそろえる
+ * - `wish`：任意。社員の要望（5.20、D-282・D-283）。数え方・空・「特になし」・超えたときは `parseWish`。
+ *   100文字を超えても・文字列でなくても、結果（`summary`・`files`）は受け付ける（要望だけを記録しない。
+ *   どう扱うかは呼ぶ側が決め、答えに書く）
  * - 知らない引数があれば不可
  *
  * 引数は箱の中から来る（Z3）。迷うものは受け付けない（拒否側に倒す）。
  */
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
+import { parseWish, WISH_MAX_CHARS, type WishParse } from "@aicoop/shared";
 import { GUEST_PATHS } from "../run/mounts.ts";
 
 export const MAX_SUMMARY_CHARS = 4000;
@@ -23,31 +27,54 @@ export interface ReportResult {
   readonly summary: string;
   /** 作業フォルダからの相対パス（`/` 区切り） */
   readonly files: readonly string[];
+  /** 要望（5.20、D-283）。`wish` を書いていなければ、このキーはない */
+  readonly wish?: WishParse;
 }
 
 export type ReportValidation =
   | { readonly ok: true; readonly value: ReportResult }
   | { readonly ok: false; readonly message: string };
 
-/** report_result の入力の JSON Schema（tools/list で見せる） */
-export const REPORT_RESULT_INPUT_SCHEMA = {
-  type: "object",
-  properties: {
-    summary: {
-      type: "string",
-      maxLength: MAX_SUMMARY_CHARS,
-      description: "やったこと・結果・残ったこと（必須。4000文字まで）",
-    },
-    files: {
-      type: "array",
-      items: { type: "string" },
-      maxItems: MAX_FILES,
-      description: `作ったファイルの、作業ディレクトリ（${GUEST_PATHS.work}）以下のパス（50個まで）`,
-    },
-  },
-  required: ["summary"],
-  additionalProperties: false,
+const SUMMARY_PROPERTY = {
+  type: "string",
+  maxLength: MAX_SUMMARY_CHARS,
+  description: "やったこと・結果・残ったこと（必須。4000文字まで）",
 } as const;
+
+const FILES_PROPERTY = {
+  type: "array",
+  items: { type: "string" },
+  maxItems: MAX_FILES,
+  description: `作ったファイルの、作業ディレクトリ（${GUEST_PATHS.work}）以下のパス（50個まで）`,
+} as const;
+
+const WISH_PROPERTY = {
+  type: "string",
+  maxLength: WISH_MAX_CHARS,
+  description: `AIcoop への「こんなことができたらいいな」（${WISH_MAX_CHARS}文字まで。なければ「特になし」）`,
+} as const;
+
+/**
+ * report_result の入力の JSON Schema（tools/list で見せる）。
+ * `wish` は要望を頼む実行（仕事のタスク）だけに見せる（5.20 の1、D-282 の7）。見せなくても受け付けは変えない
+ */
+export function reportResultInputSchema(withWish: boolean): {
+  readonly type: "object";
+  readonly properties: Record<string, object>;
+  readonly required: readonly string[];
+  readonly additionalProperties: false;
+} {
+  return {
+    type: "object",
+    properties: {
+      summary: SUMMARY_PROPERTY,
+      files: FILES_PROPERTY,
+      ...(withWish && { wish: WISH_PROPERTY }),
+    },
+    required: ["summary"],
+    additionalProperties: false,
+  };
+}
 
 const fail = (message: string): ReportValidation => ({ ok: false, message });
 
@@ -56,9 +83,11 @@ export function validateReportResult(args: unknown, workDir: string): ReportVali
     return fail("引数はオブジェクトで渡してください");
   }
   const record = args as Record<string, unknown>;
-  const unknown = Object.keys(record).filter((k) => k !== "summary" && k !== "files");
+  const unknown = Object.keys(record).filter(
+    (k) => k !== "summary" && k !== "files" && k !== "wish",
+  );
   if (unknown.length > 0) {
-    return fail("使える引数は summary と files だけです");
+    return fail("使える引数は summary・files・wish だけです");
   }
 
   const summary = record.summary;
@@ -86,7 +115,8 @@ export function validateReportResult(args: unknown, workDir: string): ReportVali
     if (typeof checked !== "string") return fail(checked.message);
     if (!files.includes(checked)) files.push(checked);
   }
-  return { ok: true, value: { summary, files } };
+  if (record.wish === undefined) return { ok: true, value: { summary, files } };
+  return { ok: true, value: { summary, files, wish: parseWish(record.wish) } };
 }
 
 /**

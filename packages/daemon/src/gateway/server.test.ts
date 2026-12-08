@@ -313,6 +313,86 @@ describe("5.3.3：report_result の入力の検証（9.3 の invalid_input）", 
   });
 });
 
+describe("5.20 の1・3、D-282・D-283：report_result の wish", () => {
+  async function reportSchema(): Promise<Record<string, unknown> | undefined> {
+    const client = await connect();
+    const { tools } = await client.listTools();
+    await client.close();
+    return tools.find((t) => t.name === "report_result")?.inputSchema;
+  }
+
+  it("要望を頼む実行（reportWish: true）では、一覧の report_result に、任意の wish（100文字まで）が出る", async () => {
+    await gateway.close();
+    gateway = await openGateway({
+      db,
+      memberId: "dev-implementer",
+      taskId,
+      workDir: work,
+      reportWish: true,
+      onReport: (r) => {
+        reports.push(r);
+      },
+    });
+    expect(await reportSchema()).toMatchObject({
+      required: ["summary"],
+      properties: { wish: { type: "string", maxLength: 100 } },
+    });
+  });
+
+  it("D-282 の7：要望を頼まない実行（書かないとき・reportWish: false）では、report_result の定義に wish を出さない（拒否側）。渡されたときの受け付けは変えない", async () => {
+    const schema = await reportSchema();
+    expect(schema).toMatchObject({ required: ["summary"], additionalProperties: false });
+    expect(Object.keys((schema?.properties ?? {}) as object)).toEqual(["summary", "files"]);
+    expect((await call({ summary: "s", wish: "見せていない欄" })).isError).toBeFalsy();
+    expect(reports.at(-1)?.wish).toEqual({ kind: "wish", text: "見せていない欄" });
+  });
+
+  it("wish は整えて読み、結果と一緒に渡す。「特になし」は要望なし", async () => {
+    await call({ summary: "s", wish: "  ログの\n検索がほしい " });
+    await call({ summary: "s", wish: "特になし" });
+    expect(reports).toEqual([
+      { summary: "s", files: [], wish: { kind: "wish", text: "ログの 検索がほしい" } },
+      { summary: "s", files: [], wish: { kind: "none" } },
+    ]);
+  });
+
+  it("拒否：101文字・文字列でない wish でも、結果は受け付ける（要望だけを渡さない）。答えに呼ぶ側の書き添えを足す", async () => {
+    const notes: string[] = [];
+    await gateway.close();
+    gateway = await openGateway({
+      db,
+      memberId: "dev-implementer",
+      taskId,
+      workDir: work,
+      onReport: (r) => {
+        reports.push(r);
+        const note = r.wish?.kind === "too_long" ? `要望は ${r.wish.chars} 文字でした。` : "";
+        notes.push(note);
+        return note;
+      },
+    });
+    const long = await call({ summary: "s", wish: "あ".repeat(101) });
+    expect(long.isError).toBeFalsy();
+    const text = (long.content as { text: string }[])[0]?.text ?? "{}";
+    expect(JSON.parse(text).message).toBe(
+      "結果を記録しました。要望は 101 文字でした。ほかに残った作業がなければ、これで仕事を終えてください。",
+    );
+    expect((await call({ summary: "s", wish: 3 })).isError).toBeFalsy();
+    expect(reports.map((r) => r.wish)).toEqual([
+      { kind: "too_long", chars: 101 },
+      { kind: "invalid" },
+    ]);
+    expect(notes).toEqual(["要望は 101 文字でした。", ""]);
+  });
+
+  it("拒否：wish のほかの知らない引数は、今までどおり invalid_input", async () => {
+    expect(errorOf(await call({ summary: "s", wish: "a", wishes: "b" })).message).toBe(
+      "使える引数は summary・files・wish だけです",
+    );
+    expect(reports).toEqual([]);
+  });
+});
+
 describe("5.10：道具の呼び出しの監査ログ gateway.call", () => {
   it("社員・道具名・引数の正規化JSONの SHA-256・成否を書く（引数そのものは書かない）", async () => {
     const args = { summary: "秘密の要約", files: ["a.txt"] };

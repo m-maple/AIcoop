@@ -69,6 +69,7 @@ import { StatusScreen } from "./screens/StatusScreen.tsx";
 import { TaskScreen } from "./screens/TaskScreen.tsx";
 import { ToolPinScreen } from "./screens/ToolPinScreen.tsx";
 import { UsageScreen } from "./screens/UsageScreen.tsx";
+import { WishesScreen } from "./screens/WishesScreen.tsx";
 
 /** 新しい版の承認アプリ（Service Worker）の知らせ。main.tsx が渡す */
 export interface UpdateSignal {
@@ -663,6 +664,8 @@ const NAV_ITEMS: ReadonlyArray<{
   { href: "#/secrets", label: "資格", match: ["secrets"], pcOnly: true },
   // D-88：社員の記憶（PC のブラウザだけ）
   { href: "#/memory", label: "記憶", match: ["memory", "memory-member"], pcOnly: true },
+  // 5.20・D-288：社員の要望（PC のブラウザだけ）
+  { href: "#/wishes", label: "要望", match: ["wishes"], pcOnly: true },
 ];
 
 function Nav({ route }: { route: Route }) {
@@ -781,6 +784,8 @@ function RoutedScreen({ route }: { route: Route }) {
       return <SettingsScreen {...(route.file !== undefined && { file: route.file })} />;
     case "secrets":
       return <SecretsScreen />;
+    case "wishes":
+      return <WishesScreen />;
     case "pair":
       return <PairScreen code={route.code} relay={route.relay} />;
     case "local-login":
