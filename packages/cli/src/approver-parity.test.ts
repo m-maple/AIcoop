@@ -38,9 +38,16 @@ const APPROVER: Readonly<Record<string, Equivalent>> = {
   "secret rm": { routes: ["secrets"], api: ["createSecretChange"] },
   run: { routes: ["new-task"], api: ["createTask"] },
   ceo: { routes: ["office", "ceo"], api: ["ceoMessage", "postConversationMessage"] },
+  // D-256〜D-258：社員のセッションの画面・分けて話す画面・新しいチャット（D-250）
   chat: {
-    routes: ["talk", "chat", "chats"],
-    api: ["listConversations", "postConversationMessage"],
+    routes: ["talk", "chat", "chats", "sessions", "fork", "new-chat"],
+    api: [
+      "listConversations",
+      "postConversationMessage",
+      "createConversation",
+      "workSessions",
+      "forkConversation",
+    ],
   },
   "chat rm": { routes: ["chat", "chats"], api: ["deleteConversations"] },
   "host-tool": { routes: ["host-tools"], api: ["startHostTool", "stopHostTool"] },
