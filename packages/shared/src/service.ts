@@ -6,7 +6,7 @@
 import { getPublicSuffix } from "tldts";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
-import { configErrorMap, zodIssuesToConfigIssues } from "./config/messages.ts";
+import { configErrorMap, showValue, zodIssuesToConfigIssues } from "./config/messages.ts";
 import type { ConfigIssue, ParseResult } from "./config-issue.ts";
 import { compilePathPattern, type PathPattern, PathPatternError } from "./path-pattern.ts";
 
@@ -32,6 +32,19 @@ export type HttpMethod = z.infer<typeof httpMethodSchema>;
 /** 操作のタグ（5.2.3 の5）。設定の検証（W-002）で使う */
 export const operationTagSchema = z.enum(["reads_external", "reads_internal", "sends_external"]);
 export type OperationTag = z.infer<typeof operationTagSchema>;
+
+/**
+ * 操作が読むだけか、書くか（5.2.3 の8、D-252）。どの操作にも必ず書く（書いていなければ読めない。P-3）。
+ * `read`：相手のサービスのものを読むだけ。`write`：作る・変える・消す、または送る
+ */
+export const operationAccessSchema = z.enum(["read", "write"]);
+export type OperationAccess = z.infer<typeof operationAccessSchema>;
+
+const ACCESS_HOW =
+  "この操作が読むだけなら access: read、作る・変える・消す・送るなら access: write を書いてください（D-252）";
+
+/** HTTP でものを変えるメソッド。access: read の操作には書けない（D-253 の2） */
+const WRITE_METHODS: ReadonlySet<HttpMethod> = new Set(["PUT", "PATCH", "DELETE"]);
 
 /** 保留したときの要約の作り方（5.7.1 の2） */
 export const summaryKindSchema = z.enum(["gmail_message", "github_pr_merge", "social_post"]);
@@ -67,6 +80,13 @@ const matchSchema = z.strictObject({
 });
 
 const operationSchema = z.strictObject({
+  /** 5.2.3 の8（D-252）：読むか書くか。必須 */
+  access: z.enum(operationAccessSchema.options, {
+    error: (issue) =>
+      issue.input === undefined
+        ? `access がありません。${ACCESS_HOW}`
+        : `access は read か write にしてください（いまの値：${showValue(issue.input)}）。${ACCESS_HOW}`,
+  }),
   match: z.array(matchSchema).min(1, "match を1つ以上書いてください"),
   tags: z.array(operationTagSchema).default([]),
   summary: summaryKindSchema.optional(),
@@ -145,7 +165,27 @@ export const serviceDefinitionSchema = z
             path: [...at, "host"],
           });
         }
+        // D-253 の2：読む操作に、ものを変えるメソッドは書けない（POST は読む API もあるので書ける）
+        const changing = op.access === "read" ? m.method.filter((x) => WRITE_METHODS.has(x)) : [];
+        if (changing.length > 0) {
+          ctx.addIssue({
+            code: "custom",
+            message: `access: read の操作に ${changing.join("・")} は書けません（ものを変えるメソッドです）。この操作が書くなら access: write にしてください（D-253）`,
+            path: [...at, "method"],
+          });
+        }
       });
+      // D-253 の1：書く権限のトークンを使うのに「読む」とは書けない
+      const writes = Object.entries(op.github_permissions ?? {})
+        .filter(([, level]) => level === "write")
+        .map(([permission]) => permission);
+      if (op.access === "read" && writes.length > 0) {
+        ctx.addIssue({
+          code: "custom",
+          message: `access: read ですが、github_permissions の ${writes.join("・")} が write です（書く権限のトークンを使います）。この操作が書くなら access: write に、読むだけなら github_permissions を read にしてください（D-253）`,
+          path: ["operations", name, "access"],
+        });
+      }
     }
   });
 
@@ -240,6 +280,8 @@ export interface CompiledOperation {
   readonly id: string;
   readonly service: string;
   readonly name: string;
+  /** 5.2.3 の8（D-252）：読むだけか、書くか */
+  readonly access: OperationAccess;
   readonly tags: readonly OperationTag[];
   readonly summary: SummaryKind | undefined;
   /** 5.2.3 の7（D-227）：ホストを名前で絞った許可だけが効く */
@@ -273,6 +315,7 @@ export function createServiceCatalog(definitions: readonly ServiceDefinition[]):
       id: `${def.id}.${name}`,
       service: def.id,
       name,
+      access: op.access,
       tags: op.tags,
       summary: op.summary,
       hostLimited: op.host_limited,

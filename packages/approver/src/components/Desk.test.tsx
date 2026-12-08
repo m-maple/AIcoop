@@ -156,3 +156,41 @@ describe("D-203：よく使う操作を近くに置く（幅の広い PC の画�
     expect(within(member).queryByRole("link", { name: "この部署に社員を雇う" })).toBeNull();
   });
 });
+
+describe("D-254 の6：右の詳細の「できる操作」に、読む操作か書く操作かを言葉で出す", () => {
+  test("操作の名前のあとに札「読む」「書く」（承認が要る操作は、その札も）。記号は使わない", async () => {
+    renderApp({ api: base(), wide: true, hash: "#/talk/member/dev-implementer" });
+    const details = await screen.findByRole("complementary", { name: "詳細" });
+    await within(details).findByRole("link", { name: "README を直す" });
+    const items = [...details.querySelectorAll(".perm-list li")];
+    const tags = Object.fromEntries(
+      items.map((li) => [
+        li.querySelector("code")?.textContent,
+        [...li.querySelectorAll(".tag")].map((t) => t.textContent),
+      ]),
+    );
+    expect(tags).toEqual({
+      "github.repo.read": ["読む"],
+      "github.git.push": ["書く"],
+      "github.pr.merge": ["書く", "承認が要る"],
+    });
+  });
+
+  test("access の無い要約（前の版の制御サーバー）なら、札「読む」「書く」を出さない", async () => {
+    const api = base();
+    api.on("GET /conversations/directory", () =>
+      ok({
+        ...DIRECTORY,
+        members: DIRECTORY.members.map((m) => ({
+          ...m,
+          permissions: m.permissions.map(({ op, mode }) => ({ op, mode })),
+        })),
+      }),
+    );
+    renderApp({ api, wide: true, hash: "#/talk/member/dev-implementer" });
+    const details = await screen.findByRole("complementary", { name: "詳細" });
+    await within(details).findByRole("link", { name: "README を直す" });
+    const tags = [...details.querySelectorAll(".perm-list .tag")].map((t) => t.textContent);
+    expect(tags).toEqual(["承認が要る"]);
+  });
+});

@@ -22,6 +22,7 @@ import { type ReactNode, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
 import { useApp } from "../lib/context.tsx";
 import {
+  ACCESS_LABELS,
   canRevertProposal,
   changeTitle,
   effectiveParamsText,
@@ -78,8 +79,12 @@ function movesGroup(item: OrgChangeSummaryItem): boolean {
 }
 
 function ChangeItem({ item }: { readonly item: OrgChangeSummaryItem }) {
-  // D-243：役職 ceo の Claude Code の道具は Web 検索だけなので、その可否で書く
-  const opts = { ceo: item.target_kind === "role" && item.target === "ceo" };
+  // D-243：役職 ceo の Claude Code の道具は Web 検索だけなので、その可否で書く。
+  // D-254 の5：上限・許可の前後には、変更の項目の access で読む・書くを添える（前の版の要約には無い）
+  const opts = {
+    ceo: item.target_kind === "role" && item.target === "ceo",
+    ...(item.access !== undefined && { access: item.access }),
+  };
   return (
     <li className="org-change">
       <p className="org-change-title">
@@ -170,6 +175,8 @@ export function PermissionLine({ p }: { readonly p: OrgEffectivePermissionView }
     <>
       {risky && !p.unrestricted && <Icon name="alert" size={14} className="risk-icon risk-lead" />}
       <code>{p.op}</code>
+      {/* D-254：読む操作か書く操作か（前の版の要約には無いので、無ければ出さない） */}
+      {p.access !== undefined && <span className="tag">{ACCESS_LABELS[p.access] ?? p.access}</span>}
       {p.mode === "hold" && <span className="tag tag-attention">承認が要る</span>}{" "}
       <span className="small">
         {params === UNRESTRICTED_TEXT ? <RiskText>{params}</RiskText> : <SafeText text={params} />}

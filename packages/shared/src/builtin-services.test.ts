@@ -14,6 +14,25 @@ describe("組み込みのサービス定義", () => {
     expect(validateServiceCatalog(definitions)).toEqual([]);
   });
 
+  it("6.7・D-252 の3：どの操作にも読むか書くか（access）があり、値は決めたとおり", () => {
+    const access = Object.fromEntries(
+      catalog.services.flatMap((s) => s.operations.map((o) => [o.id, o.access])),
+    );
+    expect(access).toEqual({
+      "github.repo.read": "read",
+      "github.git.push": "write",
+      "github.pr.create": "write",
+      "github.issue.comment": "write",
+      "github.pr.merge": "write",
+      "gmail.message.read": "read",
+      "gmail.draft.create": "write",
+      "gmail.draft.update": "write",
+      "gmail.message.send": "write",
+      "web.read": "read",
+      "web.send": "write",
+    });
+  });
+
   describe("github", () => {
     it("git push の流れ（info/refs と git-receive-pack）は github.git.push で、repo が取れる", () => {
       const refs = identifyOperations(catalog, {

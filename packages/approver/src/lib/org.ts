@@ -11,6 +11,7 @@ import {
   type OrgChangeType,
   type OrgEffectivePermissionView,
   type OrgFieldDelta,
+  type OrgOperationAccess,
   type OrgOperationView,
   type OrgPermissionItem,
   type OrgProposalApprovalSummary,
@@ -154,15 +155,18 @@ export function fieldLabel(key: string): string {
   return FIELD_LABELS[key] ?? key;
 }
 
-/** 前後の値を1行の文字にする（なければ「なし」。配列は「・」でつなぐ。許可の項目は書いた形で） */
-export function valueText(value: unknown): string {
+/**
+ * 前後の値を1行の文字にする（なければ「なし」。配列は「・」でつなぐ。許可の項目は書いた形で。
+ * 操作の読む・書くを渡せば、許可の項目に添える。D-254 の5）
+ */
+export function valueText(value: unknown, access?: OperationAccessMap): string {
   if (value === null || value === undefined) return "なし";
   if (typeof value === "boolean") return value ? "はい" : "いいえ";
   if (typeof value === "string" || typeof value === "number") return String(value);
   if (Array.isArray(value)) {
     if (value.length === 0) return "なし";
     return value
-      .map((v) => (isPermissionItem(v) ? permissionItemText(v) : valueText(v)))
+      .map((v) => (isPermissionItem(v) ? permissionItemText(v, access) : valueText(v, access)))
       .join("・");
   }
   try {
@@ -174,12 +178,13 @@ export function valueText(value: unknown): string {
 
 /**
  * 項目ごとの前後の値（「必ず部長を通す」はオン・オフ。D-182。Claude Code の道具は外したまとまり。D-244。
- * 役職 ceo の道具は Web 検索だけなので、その可否。D-243）。ほかは valueText
+ * 役職 ceo の道具は Web 検索だけなので、その可否。D-243）。ほかは valueText（上限・許可の項目には、
+ * 変更の項目の `access` で読む・書くを添える。D-254 の5）
  */
 export function fieldValueText(
   key: string,
   value: unknown,
-  options: { readonly ceo?: boolean } = {},
+  options: { readonly ceo?: boolean; readonly access?: OperationAccessMap } = {},
 ): string {
   if (key === "require_review" && typeof value === "boolean") return value ? "オン" : "オフ";
   if (key === "claude_tools") {
@@ -189,7 +194,7 @@ export function fieldValueText(
     }
     if (off !== null) return off.length === 0 ? "すべて使える" : `外す：${claudeToolsLabels(off)}`;
   }
-  return valueText(value);
+  return valueText(value, options.access);
 }
 
 /**
@@ -262,14 +267,47 @@ function isPermissionItem(v: unknown): v is OrgPermissionItem {
 /** 制限のない許可の文（D-200：記号は付けない。画面は注意の線のアイコンとオレンジで出す） */
 export const UNRESTRICTED_TEXT = "制限なし（この操作のすべてに効く）";
 
-/** 書いた許可の項目：`github.repo.read（repo: acme/*）・承認が要る` */
-export function permissionItemText(item: OrgPermissionItem): string {
+/** 読む操作か書く操作か（D-254）。記号ではなく言葉で出す（D-200） */
+export const ACCESS_LABELS: Readonly<Record<OrgOperationAccess, string>> = {
+  read: "読む",
+  write: "書く",
+};
+
+/** 許可の欄で、選んだ操作の下に出す説明（D-254） */
+export const ACCESS_DESCRIPTIONS: Readonly<Record<OrgOperationAccess, string>> = {
+  read: "読む操作：相手のサービスのものを読むだけ",
+  write: "書く操作：相手のサービスのものを作る・変える・消す・送る",
+};
+
+/** 操作を選ぶ欄の選択肢：`github.git.push（書く）`（D-254） */
+export function operationOptionText(o: OrgOperationView): string {
+  return `${o.op}（${ACCESS_LABELS[o.access] ?? o.access}）`;
+}
+
+/** 操作の名前 → 読むか書くか（D-254。`GET /org` の選択肢、または要約の変更の項目の `access`） */
+export type OperationAccessMap = Readonly<Record<string, OrgOperationAccess>>;
+
+/** `GET /org` の選択肢の操作から、操作の名前 → 読むか書くか を作る（D-254） */
+export function accessMapOf(operations: readonly OrgOperationView[]): OperationAccessMap {
+  return Object.fromEntries(operations.map((o) => [o.op, o.access]));
+}
+
+/**
+ * 書いた許可の項目：`github.repo.read（repo: acme/*）・承認が要る`。
+ * 操作の読む・書くを渡せば添える：`github.git.push（書く・repo: acme/*）`（D-254）
+ */
+export function permissionItemText(
+  item: OrgPermissionItem,
+  accessMap?: OperationAccessMap,
+): string {
   const params = Object.entries(item.params ?? {});
-  const limit =
-    params.length === 0
-      ? "（制限なし）"
-      : `（${params.map(([k, v]) => `${k}: ${v.join(" / ")}`).join("、")}）`;
-  return `${item.op}${limit}${item.mode === "hold" ? "・承認が要る" : ""}`;
+  const access =
+    accessMap !== undefined && Object.hasOwn(accessMap, item.op) ? accessMap[item.op] : undefined;
+  const parts = [
+    ...(access !== undefined ? [ACCESS_LABELS[access] ?? access] : []),
+    params.length === 0 ? "制限なし" : params.map(([k, v]) => `${k}: ${v.join(" / ")}`).join("、"),
+  ];
+  return `${item.op}（${parts.join("・")}）${item.mode === "hold" ? "・承認が要る" : ""}`;
 }
 
 /** 有効な許可のパラメーターの制限（どの一覧にも一致する値だけが通る） */

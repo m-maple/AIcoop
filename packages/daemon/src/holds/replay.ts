@@ -8,7 +8,8 @@
  *   送り直さない（`recoverReplays`）
  * - 資格は、そのとき発行し直す（実行のときのトークンは1時間で切れている）。範囲は、その操作とパラメーターだけ
  * - 送る直前に、いまの設定で、その社員がその操作をまだ使えるか（判定が allow か hold か）を確かめる。
- *   設定から外されていたら送らない（replay_failed）。メソッドは判定と同じく `judgedMethod`（5.2.4 の8）
+ *   設定から外されていたら送らない（replay_failed）。メソッドは判定と同じく `judgedMethod`（5.2.4 の8）。
+ *   メソッドを上書きするヘッダーの値が実際のメソッドと違えば送らない（D-259 の3）
  * - 送る直前に宛先の名前を引き直し、届いてはならないアドレスが1つでもあれば・引けなければ送らない
  *   （replay_failed。前者は監査ログの hold.state に `reason: blocked_address`）。送るときは確かめたアドレスに
  *   つなぐ（`pinnedDispatcher`。SNI と Host は元の名前。D-226 の8）
@@ -217,13 +218,18 @@ function checkStillAllowed(deps: HoldDeps, hold: Hold, saved: SavedHoldRequest):
     grants: activeGrantsFor(deps.db, hold.memberId),
     now: deps.now(),
   });
+  // 5.2.4 の8：保留にしたときと同じく、本文・メソッドの上書きを見て判定する
+  const method = judgedMethod({
+    method: saved.method,
+    headers: saved.headers,
+    bodyBytes: saved.body.byteLength,
+  });
+  if (method === null) {
+    // D-259 の3：上書きのヘッダーの値が実際のメソッドと違う（どちらで動くか分からない）
+    return "保存したリクエストに、実際のメソッドと違うメソッドを上書きするヘッダーがあります";
+  }
   const result = evaluateRequest(config.catalog, effective, {
-    // 5.2.4 の8：保留にしたときと同じく、本文・メソッドの上書きを見て判定する
-    method: judgedMethod({
-      method: saved.method,
-      headers: saved.headers,
-      bodyBytes: saved.body.byteLength,
-    }),
+    method,
     host: url.hostname.replace(/^\[|\]$/g, ""),
     path: `${url.pathname}${url.search}`,
   });

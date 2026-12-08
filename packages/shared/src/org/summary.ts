@@ -2,9 +2,10 @@
  * 組織の変更の要約（5.15 の3・7の6、D-65・D-96）。オーナーが承認する前に見るもので、承認のときに
  * いまの設定で作り直して比べる（違えば stale。5.11 の7）。同じ入力なら同じ値になるよう、並びを決めて作る。
  *
- * - 変更ごとに、変える項目の前後と、指示書・やり方の md の前後（全文）
+ * - 変更ごとに、変える項目の前後と、指示書・やり方の md の前後（全文）。上限・許可を変えるなら、その前後に出る操作の
+ *   読むか書くか（`access`。D-254 の5）
  * - 社員ごとの有効な許可（5.2.4 の E(m)。一時権限は含めない）の前後：増える・変わる・減る操作
- * - ⚠ の文（`alerts`）：増える操作（制限のないもの・外へ送るものは強く）、制限がなくなる操作、
+ * - ⚠ の文（`alerts`）：増える操作（制限のないもの・外へ送るものは強く。書く操作には「書く操作」と添える。D-254）、制限がなくなる操作、
  *   上限・許可に足す制限のない項目、新しく出る W-002、中継のない github のトリガー（D-127 の6）、
  *   「必ず部長を通す」（require_review）をやめる部署（D-184）、外していた Web 検索を付け直す役職（D-251）
  * - トリガーの変更（D-127）は、変える項目の前後。部長の `manages` の前後（D-128 の6）
@@ -16,6 +17,7 @@ import type {
   OrgChangeSummaryItem,
   OrgEffectivePermissionView,
   OrgFieldDelta,
+  OrgOperationAccess,
   OrgOperationTag,
   OrgPermissionDelta,
 } from "../api-org.ts";
@@ -81,12 +83,15 @@ export function permissionView(
   config: CompanyConfig,
   p: EffectivePermission,
 ): OrgEffectivePermissionView {
-  const tags = (config.catalog.getOperation(p.op)?.tags ?? []) as readonly OrgOperationTag[];
+  const operation = config.catalog.getOperation(p.op);
+  const tags = (operation?.tags ?? []) as readonly OrgOperationTag[];
   return {
     op: p.op,
     mode: p.mode,
     params: p.params,
     unrestricted: Object.keys(p.params).length === 0,
+    // D-254：サービス定義にない操作（検証で E-001 になるので、ふつうは無い）には書かない
+    ...(operation !== undefined && { access: operation.access }),
     tags: [...tags],
     source: p.source.kind,
   };
@@ -143,6 +148,8 @@ const issueKey = (i: ConfigIssue) => `${i.code}\u0000${i.path ?? ""}\u0000${i.me
 
 function describePermission(p: OrgEffectivePermissionView): string {
   const notes: string[] = [];
+  // D-254 の4：書く操作だけに添える（読む操作まで書くと、⚠ の文が長くなって書く操作が埋もれる）
+  if (p.access === "write") notes.push("書く操作");
   if (p.mode === "hold") notes.push("承認待ち（hold）");
   if (p.unrestricted) notes.push("制限なし。この操作のすべてに効く");
   if (p.tags.includes("sends_external") && p.mode === "allow") notes.push("外へ送る操作");
@@ -299,6 +306,33 @@ function fieldDeltas(
   return out;
 }
 
+/**
+ * D-254 の5：変更の表の上限（ceiling）・許可（allow）の前後に出る操作の、読むか書くか。
+ * 上限・許可の変わらない変更（fields にない）には書かない（要約の形を変えず、承認を待つ案を stale にしない。D-254 の7）
+ */
+function accessOf(
+  config: CompanyConfig,
+  fields: readonly OrgFieldDelta[],
+  key: "ceiling" | "allow",
+): { access?: Record<string, OrgOperationAccess> } {
+  const field = fields.find((f) => f.key === key);
+  if (field === undefined) return {};
+  const ops = new Set<string>();
+  for (const value of [field.before, field.after]) {
+    if (!Array.isArray(value)) continue;
+    for (const item of value) {
+      const op = (item as { op?: unknown } | null)?.op;
+      if (typeof op === "string") ops.add(op);
+    }
+  }
+  const access: Record<string, OrgOperationAccess> = {};
+  for (const op of [...ops].sort(cmp)) {
+    const operation = config.catalog.getOperation(op);
+    if (operation !== undefined) access[op] = operation.access;
+  }
+  return Object.keys(access).length === 0 ? {} : { access };
+}
+
 function summarizeChange(
   before: CompanyConfig,
   after: CompanyConfig,
@@ -348,11 +382,13 @@ function summarizeChange(
     case "group_delete": {
       const was = Object.hasOwn(before.groups, c.group) ? before.groups[c.group] : undefined;
       const now = Object.hasOwn(after.groups, c.group) ? after.groups[c.group] : undefined;
+      const fields = fieldDeltas(GROUP_KEYS, was, c.type === "group_delete" ? undefined : now);
       return {
         type: c.type,
         target_kind: "group",
         target: c.group,
-        fields: fieldDeltas(GROUP_KEYS, was, c.type === "group_delete" ? undefined : now),
+        fields,
+        ...accessOf(after, fields, "ceiling"),
       };
     }
     case "role_create":
@@ -372,11 +408,13 @@ function summarizeChange(
           : c.instructions === undefined
             ? undefined
             : { path, before: prompt(before, path), after: c.instructions };
+      const fields = fieldDeltas(ROLE_KEYS, was, c.type === "role_delete" ? undefined : now);
       return {
         type: c.type,
         target_kind: "role",
         target: c.role,
-        fields: fieldDeltas(ROLE_KEYS, was, c.type === "role_delete" ? undefined : now),
+        fields,
+        ...accessOf(after, fields, "allow"),
         ...(instructions !== undefined && { instructions }),
       };
     }

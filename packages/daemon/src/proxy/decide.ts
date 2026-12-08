@@ -176,6 +176,13 @@ export function createProxyHandler(
       return denyResponse(null, "no_operation");
     }
 
+    // D-259：メソッドを上書きするヘッダーの値が実際のメソッドと違えば、どの操作にも当てない
+    const method = judgedMethod(req);
+    if (method === null) {
+      audit("deny", null, "no_operation", req.bodyBytes);
+      return denyResponse(null, "no_operation");
+    }
+
     const effective = effectivePermissionsFor(ctx.config, ctx.memberId, {
       grants: activeGrantsFor(ctx.db, ctx.memberId),
       now: at,
@@ -183,7 +190,7 @@ export function createProxyHandler(
     const result = evaluateRequest(
       ctx.config.catalog,
       effective,
-      { method: judgedMethod(req), host: req.host, path: req.path },
+      { method, host: req.host, path: req.path },
       ctx.repoBoundServices === undefined ? {} : { repoBoundServices: ctx.repoBoundServices },
     );
 

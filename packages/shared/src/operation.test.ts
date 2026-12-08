@@ -16,12 +16,14 @@ const catalog = createServiceCatalog([
     secret: { env: "GITHUB_TOKEN", kind: "github_app", header: "authorization" },
     operations: {
       "repo.read": {
+        access: "read",
         match: [
           { method: ["GET", "HEAD"], host: "api.github.com", path: "/repos/{repo}/**" },
           { method: "GET", host: "github.com", path: "/{repo}.git/info/refs" },
         ],
       },
       "git.push": {
+        access: "write",
         match: [
           { method: "GET", host: "github.com", path: "/{repo}.git/info/refs" },
           { method: "POST", host: "github.com", path: "/{repo}.git/git-receive-pack" },
@@ -32,7 +34,7 @@ const catalog = createServiceCatalog([
   service({
     id: "web",
     hosts: ["*"],
-    operations: { read: { match: [{ method: ["GET", "HEAD"], path: "/**" }] } },
+    operations: { read: { access: "read", match: [{ method: ["GET", "HEAD"], path: "/**" }] } },
   }),
 ]);
 
@@ -128,16 +130,6 @@ describe("judgedMethod（判定に使うメソッド。5.2.4 の8、D-227 の5�
     expect(judgedMethod({ method: "GET", headers: { "content-length": "" } })).toBe("POST");
   });
 
-  it("5.2.4 の8：メソッドを上書きするヘッダー（3つ。名前の大文字・小文字を問わない）がある GET・HEAD・OPTIONS は POST", () => {
-    for (const name of ["x-http-method-override", "X-HTTP-Method", "x-method-override"]) {
-      for (const method of ["GET", "HEAD", "OPTIONS"]) {
-        expect(judgedMethod({ method, headers: { [name]: "DELETE" } })).toBe("POST");
-      }
-      // 値が空でも、付いていれば同じ（どう読むかはサーバーしだい）
-      expect(judgedMethod({ method: "GET", headers: { [name]: "" } })).toBe("POST");
-    }
-  });
-
   it("5.2.4 の8：POST・PUT・PATCH・DELETE は、そのメソッドのまま（本文があっても）", () => {
     for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
       expect(judgedMethod({ method, headers: { "content-length": "3" } })).toBe(method);
@@ -147,5 +139,82 @@ describe("judgedMethod（判定に使うメソッド。5.2.4 の8、D-227 の5�
   it("5.2.4 の8：小文字のメソッドはそのまま（照合は大文字・小文字を区別する）。本文があれば POST", () => {
     expect(judgedMethod({ method: "get", headers: {} })).toBe("get");
     expect(judgedMethod({ method: "get", headers: { "content-length": "1" } })).toBe("POST");
+  });
+});
+
+// D-259：上書きを読むサーバーと読まないサーバーがあり、どちらのメソッドで動くか分からないので断る
+describe("judgedMethod：メソッドを上書きするヘッダー（5.2.4 の8、D-259）", () => {
+  const NAMES = ["x-http-method-override", "x-http-method", "x-method-override"];
+
+  it("拒否側（D-259）：POST に X-HTTP-Method-Override: DELETE（3つのヘッダーのどれでも）は、どの操作にも当てない（null）", () => {
+    for (const name of NAMES) {
+      expect(judgedMethod({ method: "POST", headers: { [name]: "DELETE" } }), name).toBeNull();
+      expect(judgedMethod({ method: "POST", headers: { [name]: "PATCH" } }), name).toBeNull();
+    }
+  });
+
+  it("拒否側（D-259）：ヘッダーの名前の大文字・小文字が違っても同じ", () => {
+    for (const name of ["X-HTTP-Method-Override", "X-Http-Method", "X-METHOD-OVERRIDE"]) {
+      expect(judgedMethod({ method: "POST", headers: { [name]: "DELETE" } }), name).toBeNull();
+    }
+  });
+
+  it("拒否側（D-259）：値の前後に空白があっても、実際のメソッドと違えば null。空の値も違うとみなす", () => {
+    for (const value of [" DELETE ", "\tPATCH", "DELETE\t ", "", "   ", "POST, DELETE"]) {
+      expect(
+        judgedMethod({ method: "POST", headers: { "x-http-method-override": value } }),
+        JSON.stringify(value),
+      ).toBeNull();
+    }
+  });
+
+  it("拒否側（D-259）：GET・HEAD・OPTIONS に付いて値が違うときも null（今までの POST 扱いをそろえた）", () => {
+    for (const method of ["GET", "HEAD", "OPTIONS"]) {
+      for (const name of NAMES) {
+        expect(judgedMethod({ method, headers: { [name]: "DELETE" } }), name).toBeNull();
+      }
+    }
+    expect(judgedMethod({ method: "PUT", headers: { "x-method-override": "POST" } })).toBeNull();
+  });
+
+  it("拒否側（D-259）：いくつか付いていれば、1つでも違えば null（大文字・小文字の違う同じ名前が2つあっても）", () => {
+    expect(
+      judgedMethod({
+        method: "POST",
+        headers: { "x-http-method-override": "POST", "x-method-override": "DELETE" },
+      }),
+    ).toBeNull();
+    expect(
+      judgedMethod({
+        method: "POST",
+        headers: { "X-HTTP-Method-Override": "POST", "x-http-method-override": "DELETE" },
+      }),
+    ).toBeNull();
+  });
+
+  it("拒否側（D-259）：ASCII でない文字で大文字にすると同じになる値（poſt）は、同じとみなさない", () => {
+    expect(
+      judgedMethod({ method: "POST", headers: { "x-http-method-override": "poſt" } }),
+    ).toBeNull();
+  });
+
+  it("D-259 の2：値が実際のメソッドと同じなら（前後の空白・大文字小文字の違いは問わない）、ヘッダーがないときと同じ", () => {
+    expect(judgedMethod({ method: "POST", headers: { "x-http-method-override": "POST" } })).toBe(
+      "POST",
+    );
+    expect(judgedMethod({ method: "POST", headers: { "X-HTTP-Method": " post " } })).toBe("POST");
+    expect(judgedMethod({ method: "DELETE", headers: { "x-method-override": "delete" } })).toBe(
+      "DELETE",
+    );
+    expect(judgedMethod({ method: "GET", headers: { "x-http-method-override": "GET" } })).toBe(
+      "GET",
+    );
+    // GET の本文の扱いはそのまま
+    expect(
+      judgedMethod({
+        method: "GET",
+        headers: { "x-http-method-override": "GET", "content-length": "4" },
+      }),
+    ).toBe("POST");
   });
 });
