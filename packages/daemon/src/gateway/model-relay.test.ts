@@ -428,6 +428,25 @@ describe("5.4.9 の受け入れ条件・D-262 の5：本文の model が役職�
     expect(fake.seen.map((r) => r.url)).toEqual(["/v1/messages", "/v1/messages/count_tokens"]);
   });
 
+  it("同じキーを2回書いた本文（後ろの model は役職と同じ）でも、接続先には確かめた model だけが1つ届く", async () => {
+    const gateway = await open({ model: "qwen3", endpointId: "strata", url: fake.origin() });
+    // JSON.parse は後ろの値を取る。先の値を取る読み手の接続先に、クラウドの名前が届かないこと
+    const body = `{"model":"qwen3-coder:480b-cloud","max_tokens":16,"messages":[],"model":"qwen3"}`;
+    expect((await send(gateway, { body })).status).toBe(200);
+    expect(fake.seen).toHaveLength(1);
+    const delivered = fake.seen[0]?.body ?? "";
+    expect(delivered).not.toContain("480b-cloud");
+    expect(delivered.match(/"model"/g)).toHaveLength(1);
+    expect(JSON.parse(delivered)).toEqual({ model: "qwen3", max_tokens: 16, messages: [] });
+  });
+
+  it("同じキーを2回書いた本文（後ろの model が別の名前）は 400 で、接続先に届かない", async () => {
+    const gateway = await open({ model: "qwen3", endpointId: "strata", url: fake.origin() });
+    const body = `{"model":"qwen3","max_tokens":16,"messages":[],"model":"qwen3-coder:480b-cloud"}`;
+    expect((await send(gateway, { body })).status).toBe(400);
+    expect(fake.seen).toHaveLength(0);
+  });
+
   it("役職の model が空なら、道具ゲートを開かない", async () => {
     await expect(open({ model: "", endpointId: "strata", url: fake.origin() })).rejects.toThrow(
       /strata/,

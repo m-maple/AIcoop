@@ -120,9 +120,9 @@ export async function relayModelRequest(
     respondModelError(res, status, type, message);
   };
 
-  let body: Buffer;
+  let received: Buffer;
   try {
-    body = await readBody(req, options.maxBodyBytes ?? MAX_MODEL_BODY_BYTES);
+    received = await readBody(req, options.maxBodyBytes ?? MAX_MODEL_BODY_BYTES);
   } catch (error) {
     if (error instanceof BodyTooLargeError) {
       fail(413, "request_too_large", "本文が大きすぎます（32 MiB まで）", "too_large");
@@ -132,12 +132,13 @@ export async function relayModelRequest(
     return;
   }
 
-  // D-262 の5：役職の model のほかのモデルには送らない（count_tokens も同じ）
-  const problem = modelProblem(body, options.model);
-  if (problem !== null) {
-    fail(400, "invalid_request_error", problem.message, problem.why);
+  // D-262 の5：役職の model のほかのモデルには送らない（count_tokens も同じ）。送るのは書き直した本文
+  const checked = checkModel(received, options.model);
+  if (!checked.ok) {
+    fail(400, "invalid_request_error", checked.message, checked.why);
     return;
   }
+  const body = checked.body;
 
   // D-262 の3・D-267：登録した宛先の判定に、「すべてのアドレスがローカルの網」を重ねる
   const destination = await resolveEndpointAddress(options.url, options.lookup);
@@ -204,32 +205,39 @@ export async function relayModelRequest(
 
 /**
  * 本文の `model` が役職の `model` とちょうど同じかを見る（D-262 の5）。読めない本文・`model` のない本文も断る
- * （拒否側に倒す）。箱から来た `model` の値は、答えにもログにも書かない
+ * （拒否側に倒す）。箱から来た `model` の値は、答えにもログにも書かない。
+ *
+ * 通るときは、読んだ値を書き直した本文を返す（D-262 の5）。同じキーを2回書いた本文（`{"model":"許した名前",
+ * "model":"別の名前"}`）は、JSON の読み手によって先の値・後の値のどちらを取るかが分かれるので、確かめた値だけが
+ * 接続先に届くように、受け取った本文をそのまま送らない
  */
-function modelProblem(
+function checkModel(
   body: Buffer,
   expected: string,
-): { readonly message: string; readonly why: string } | null {
+):
+  | { readonly ok: true; readonly body: Buffer }
+  | { readonly ok: false; readonly message: string; readonly why: string } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(body.toString("utf8"));
   } catch {
-    return { message: "本文が JSON として読めません", why: "not_json" };
+    return { ok: false, message: "本文が JSON として読めません", why: "not_json" };
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return { message: "本文が JSON のオブジェクトではありません", why: "not_object" };
+    return { ok: false, message: "本文が JSON のオブジェクトではありません", why: "not_object" };
   }
   const model = (parsed as { model?: unknown }).model;
   if (typeof model !== "string") {
-    return { message: "本文に model がありません", why: "no_model" };
+    return { ok: false, message: "本文に model がありません", why: "no_model" };
   }
   if (model !== expected) {
     return {
+      ok: false,
       message: `この社員が使えるモデルは「${expected}」だけです（役職の model）`,
       why: "other_model",
     };
   }
-  return null;
+  return { ok: true, body: Buffer.from(JSON.stringify(parsed), "utf8") };
 }
 
 class BodyTooLargeError extends Error {
