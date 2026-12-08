@@ -9,8 +9,9 @@
  * - 判定が `forward` のときだけ外へ送る。仮の札は HTTPS のヘッダー（Basic 認証の中も）で、宛先が資格の
  *   `hosts` のときだけ本物に置き換える。本文・クエリ・平文の HTTP では置き換えない（5.2.1）
  * - 判定の前に、ヘッダーの中の本物の値を仮の札に戻す。リダイレクトは追わずに箱へ返す（判定に本物を見せない）
- * - 外へつなぐ前に名前を引き、届いてはならないアドレス（`isBlockedAddress`）が1つでもあれば断る。
- *   確かめたアドレスにつなぎ、TLS は本物の証明書で確かめる
+ * - 外へつなぐ前に名前を引き、届いてはならないアドレス（`isBlockedAddressFor`）が1つでもあれば断る。
+ *   確かめたアドレスにつなぎ、TLS は本物の証明書で確かめる。オーナーが登録した内向きの宛先
+ *   （`network.localDestinations`。D-267）だけは、その host:port ちょうどにローカルの網のアドレスでも届く
  * - SOCKS・TLS でない CONNECT・`Upgrade` は切る
  * - 素通しでない Anthropic のホスト（`anthropic.com`・`claude.ai`・`claude.com` とその下。ログインのトークンの
  *   更新先 `platform.claude.com` は D-90 で素通しに足す）は、TLS をつながず・判定にも渡さずに `403` で断る（D-79）
@@ -30,7 +31,7 @@ import { isIP, connect as netConnect, type Socket } from "node:net";
 import { createSecureContext, rootCertificates, TLSSocket } from "node:tls";
 import {
   type BoxSecret,
-  isBlockedAddress,
+  blockedAddressCheck,
   isUnpassedAnthropicHost,
   type NetworkPolicy,
   type ProxiedRequest,
@@ -45,7 +46,7 @@ export interface SrtProxyOptions {
   readonly onError?: (error: unknown) => void;
   /** テスト用：名前を引く（既定 `dns.lookup` の全部） */
   readonly resolve?: (host: string) => Promise<readonly string[]>;
-  /** テスト用：届いてはならないアドレスか（既定 `isBlockedAddress`） */
+  /** テスト用：届いてはならないアドレスか（既定は宛先ごとの `isBlockedAddressFor`。D-267） */
   readonly isBlocked?: (ip: string) => boolean;
   /** テスト用：外の TLS で、Node.js の同梱のルート証明書に足して信じる CA（PEM） */
   readonly upstreamCa?: readonly string[];
@@ -110,7 +111,10 @@ export async function startSrtProxy(options: SrtProxyOptions): Promise<SrtProxy>
   const gatewayPort = options.network.gatewayPort;
   const passthroughPort = options.passthroughPort ?? 443;
   const resolve = options.resolve ?? defaultResolve;
-  const isBlocked = options.isBlocked ?? isBlockedAddress;
+  const localDestinations = [...(options.network.localDestinations ?? [])];
+  /** 宛先ごとの判定（登録した内向きの宛先だけ、ローカルの網へも届く。D-267） */
+  const blockedFor = (target: { readonly host: string; readonly port: number }) =>
+    options.isBlocked ?? blockedAddressCheck(target, localDestinations);
   const upstreamCa =
     options.upstreamCa === undefined ? undefined : [...rootCertificates, ...options.upstreamCa];
   const ca = options.ca ?? createBoxCa();
@@ -207,7 +211,7 @@ export async function startSrtProxy(options: SrtProxyOptions): Promise<SrtProxy>
     if (target.protocol === "https") swapPlaceholders(headers, entries, target.host, revoked);
     let address: string;
     try {
-      const found = await checkedAddress(target.host, resolve, isBlocked);
+      const found = await checkedAddress(target.host, resolve, blockedFor(target));
       if (found === null) {
         writeDeny(res, "blocked_address");
         return;
@@ -319,7 +323,7 @@ export async function startSrtProxy(options: SrtProxyOptions): Promise<SrtProxy>
         refuseConnect(client, 403);
         return;
       }
-      void checkedAddress(target.host, resolve, isBlocked).then(
+      void checkedAddress(target.host, resolve, blockedFor(target)).then(
         (address) =>
           address === null
             ? refuseConnect(client, 403)

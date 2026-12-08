@@ -19,9 +19,11 @@
  */
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import {
+  blockedAddressCheck,
   effectivePermissionsFor,
   evaluateRequest,
   judgedMethod,
+  localDestinationOf,
   resolveMember,
 } from "@aicoop/shared";
 import { activeGrantsFor } from "../db/grants.ts";
@@ -108,7 +110,15 @@ export async function replayHold(
   if (checked !== null) return fail(checked, { status: null, file: false });
 
   // D-226 の8：宛先の名前を引き直し、届いてはならないアドレスなら送らない（ホストの網から送るため）
-  const destination = await checkDestination(new URL(saved.url).hostname, deps.lookup);
+  const target = localDestinationOf(saved.url);
+  const destination =
+    target === null
+      ? ({ ok: false, reason: "blocked_address" } as const)
+      : await checkDestination(
+          target.host,
+          deps.lookup,
+          blockedAddressCheck(target, deps.localDestinations?.(config, hold.memberId) ?? []),
+        );
   if (!destination.ok) {
     return destination.reason === "blocked_address"
       ? fail(

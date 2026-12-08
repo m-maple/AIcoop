@@ -358,6 +358,56 @@ describe("D-54：srt の箱の資格プロキシ", () => {
     }
   });
 
+  it("D-267：オーナーが登録した内向きの宛先（host:port）にだけ届く。ほかのポート・別の名前では届かない", async () => {
+    let seen = 0;
+    const comfyui = createServer((_req, res) => {
+      seen += 1;
+      res.end("{}");
+    });
+    await new Promise<void>((r) => comfyui.listen(0, "127.0.0.1", r));
+    const comfyPort = (comfyui.address() as AddressInfo).port;
+    try {
+      const proxy = await start({
+        isBlocked: undefined,
+        resolve: undefined,
+        network: {
+          passthroughHosts: [PASSTHROUGH],
+          gatewayPort,
+          onRequest: async (req) => {
+            decided.push(req);
+            return decide(req);
+          },
+          localDestinations: [{ host: "127.0.0.1", port: comfyPort }],
+        },
+      });
+      const ok = await httpViaProxy({
+        proxyPort: proxy.port,
+        url: `http://127.0.0.1:${comfyPort}/system_stats`,
+      });
+      expect(ok.status).toBe(200);
+      expect(seen).toBe(1);
+      // 判定（資格プロキシ）は、いままでどおり通る
+      expect(decided.map((d) => `${d.host}:${d.port}`)).toEqual([`127.0.0.1:${comfyPort}`]);
+
+      // 登録していない名前（localhost）・ほかのポート（道具ゲートの偽ではない、上流の偽のサービス）には届かない
+      const byName = await httpViaProxy({
+        proxyPort: proxy.port,
+        url: `http://localhost:${comfyPort}/system_stats`,
+      });
+      expect(byName.status).toBe(403);
+      expect(JSON.parse(byName.body)).toMatchObject({ reason: "blocked_address" });
+      const otherPort = await httpViaProxy({
+        proxyPort: proxy.port,
+        url: `http://127.0.0.1:${upstream.port}/`,
+      });
+      expect(otherPort.status).toBe(403);
+      expect(seen).toBe(1);
+      expect(upstream.seen).toHaveLength(0);
+    } finally {
+      await new Promise<void>((r) => comfyui.close(() => r()));
+    }
+  });
+
   it("5.2.7：素通しの宛先は中身を開かずにつなぐ（箱は本物のサービスの証明書を見る。判定しない）", async () => {
     const proxy = await start();
     const res = await httpsViaProxy({

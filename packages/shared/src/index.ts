@@ -98,6 +98,15 @@ export {
 } from "./decision-response.ts";
 export { matchesGlob } from "./glob.ts";
 export { ID_PREFIXES, type IdKind, idKind, isId, newId } from "./ids.ts";
+export {
+  blockedAddressCheck,
+  type DestinationTarget,
+  isBlockedAddressFor,
+  isLocalDestination,
+  type LocalDestination,
+  localDestinationOf,
+  normalizeDestinationHost,
+} from "./local-destination.ts";
 // 社員の記憶（D-86）
 export {
   excerptMemoryIndex,
