@@ -62,6 +62,7 @@ import type { Settings } from "../settings/service.ts";
 import type { Setup } from "../setup/service.ts";
 import type { TicketLimitsService } from "../tickets/limits-service.ts";
 import type { RunnableCheck } from "../triggers/runnable.ts";
+import type { WishService } from "../wishes/service.ts";
 import { actorOf, authenticate, callerOf, requirePcOwner } from "./auth.ts";
 import {
   API_PREFIX,
@@ -111,6 +112,7 @@ import { servicesRoutes } from "./routes/services.ts";
 import { settingsRoutes } from "./routes/settings.ts";
 import { setupRoutes } from "./routes/setup.ts";
 import { ticketLimitsRoutes } from "./routes/ticket-limits.ts";
+import { wishesRoutes } from "./routes/wishes.ts";
 import { formatTaskLog, sliceTaskLog } from "./task-log.ts";
 
 /** 本文の上限 */
@@ -207,6 +209,8 @@ export interface ApiControl {
   readonly ticketLimits?: TicketLimitsService;
   /** 同時に動かす数と順番待ち（5.14 の4の10、D-298）。なければその道は 404 */
   readonly queueSettings?: QueueSettingsService;
+  /** 社員の要望（5.20、D-288）。なければ要望の道は 404 */
+  readonly wishes?: WishService;
   /** 会話の SSE のコメントの行の間隔（ミリ秒。テストで短くする） */
   readonly conversationPingMs?: number;
 }
@@ -1087,6 +1091,11 @@ function registerApiRoutes(api: Hono, control: ApiControl): void {
   // 同時に動かす数と順番待ち（5.14 の4の10、D-298）。PC のブラウザのセッションだけ（requireLocalSession）
   if (control.queueSettings !== undefined) {
     api.route("/", queueSettingsRoutes({ queueSettings: control.queueSettings, logger }));
+  }
+
+  // 社員の要望（5.20、D-288）。PC のブラウザのセッションだけ（requireLocalSession）
+  if (control.wishes !== undefined) {
+    api.route("/", wishesRoutes({ wishes: control.wishes, logger }));
   }
 
   // 部署の背景（5.18、D-197）。見た目だけなので、CLI の Bearer・PC のブラウザ・中継（スマホ）から受ける

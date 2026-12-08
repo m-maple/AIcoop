@@ -57,6 +57,8 @@ export interface RunEnvironment {
    * daemon が1分ごとに拾う
    */
   readonly onTaskFinished?: (taskId: string) => void;
+  /** 社員の要望を記録したとき（5.20、D-286 の3。daemon は見直しの条件を見る） */
+  readonly onWishRecorded?: () => void;
   /**
    * その部署の箱が動いている（かもしれない）か（SEC-1）。daemon は、その部署のタスクを順番待ちから取り出してから、
    * 実行が終わって外すまでを「動いている」とする（CEO の none は数えない）。渡されなければ、動いているものとして扱う

@@ -3729,6 +3729,13 @@ main:not(.main-chat) .mentions {
   margin: 0;
 }
 
+/* 5.20：社員の要望の絞り込み（社員・部署・状態を横に並べる） */
+.wish-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 24px;
+}
+
 .section-head .inline-label,
 .section-head .org-actions {
   margin: 0;

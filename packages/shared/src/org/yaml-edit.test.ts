@@ -8,6 +8,7 @@ import {
   entriesAreFlow,
   OrgYamlError,
   upsertYamlEntry,
+  upsertYamlTopMap,
 } from "./yaml-edit.ts";
 
 const GROUPS = `# 先頭のコメント
@@ -313,5 +314,71 @@ describe("D-182：並びのあとにコメントが続く部署に、ない項�
         }
       }
     }
+  });
+});
+
+describe("D-288 の4：設定の表（wishes）の値だけを書き換える", () => {
+  const WISHES = { collect: true, auto_review: false, review_count: 5, review_days: 3 };
+
+  it("ブロックの表は、変えたキーの値だけを書き換え、ないキーは表の最後に足す。コメントとほかの行は残す", () => {
+    const text = `# 先頭
+ceo:
+  org_changes: approve
+wishes:
+  # 集めるか
+  collect: true   # 行のコメント
+  review_count: 20
+# 終わり
+`;
+    const out = upsertYamlTopMap(text, "aicoop.yaml", "wishes", WISHES);
+    expect(parse(out).wishes).toEqual(WISHES);
+    expect(parse(out).ceo).toEqual({ org_changes: "approve" });
+    unchangedLines(text, out, ["review_count"]);
+    expect(out).toContain("  collect: true   # 行のコメント");
+    expect(out).toContain("  review_count: 5");
+  });
+
+  it("表がなければ、ファイルの最後にブロックで足す", () => {
+    const text = "company:\n  id: c\n  name: C\n# 終わり\n";
+    const out = upsertYamlTopMap(text, "aicoop.yaml", "wishes", WISHES);
+    expect(out.startsWith(text)).toBe(true);
+    expect(parse(out).wishes).toEqual(WISHES);
+    expect(out.endsWith("  review_days: 3\n")).toBe(true);
+  });
+
+  it("最後に改行のないファイル・空のファイルにも足せる", () => {
+    expect(parse(upsertYamlTopMap("a: 1", "aicoop.yaml", "wishes", WISHES))).toEqual({
+      a: 1,
+      wishes: WISHES,
+    });
+    expect(parse(upsertYamlTopMap("", "aicoop.yaml", "wishes", WISHES))).toEqual({
+      wishes: WISHES,
+    });
+  });
+
+  it("値のない表（wishes:）と1行の表（wishes: { ... }）も書ける", () => {
+    const empty = "wishes:\nceo:\n  org_changes: approve\n";
+    const a = upsertYamlTopMap(empty, "aicoop.yaml", "wishes", WISHES);
+    expect(parse(a)).toEqual({ wishes: WISHES, ceo: { org_changes: "approve" } });
+    const flow = "wishes: { collect: false, review_days: 30 }  # 1行\n";
+    const b = upsertYamlTopMap(flow, "aicoop.yaml", "wishes", { review_count: 9 });
+    expect(parse(b).wishes).toEqual({ collect: false, review_days: 30, review_count: 9 });
+    expect(b).toContain("# 1行");
+  });
+
+  it("表でない値・読めない yaml は書き換えない（拒否側）", () => {
+    for (const text of ["wishes: 3\n", "wishes: [1]\n", "a: [\n"]) {
+      expect(() => upsertYamlTopMap(text, "aicoop.yaml", "wishes", WISHES)).toThrow(OrgYamlError);
+    }
+  });
+
+  it("雛形の aicoop.yaml に書いても、ほかの行は変わらない", () => {
+    const text = readFileSync(`${templatesDir()}/aicoop.yaml`, "utf8");
+    const out = upsertYamlTopMap(text, "aicoop.yaml", "wishes", WISHES);
+    const before = parse(text);
+    const after = parse(out);
+    expect(after.wishes).toEqual(WISHES);
+    expect({ ...after, wishes: undefined }).toEqual({ ...before, wishes: undefined });
+    unchangedLines(text, out, ["collect:", "auto_review:", "review_count:", "review_days:"]);
   });
 });

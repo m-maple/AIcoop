@@ -67,6 +67,12 @@ describe("ハッシュのルーター（サーバーのルートに依存しな�
     expect(parseRoute("#/setup")).toEqual({ name: "setup" });
     expect(parseRoute("#/setup/claude")).toMatchObject({ name: "not-found" });
     expect(parseRoute("#/secrets")).toEqual({ name: "secrets" });
+    // 5.20・D-288：社員の要望
+    expect(parseRoute("#/wishes")).toEqual({ name: "wishes" });
+    expect(parseRoute("#/wishes/w_01JD6V8X3S0Q5W7KQ9M2T4R6YB")).toMatchObject({
+      name: "not-found",
+    });
+    expect(hrefOf({ name: "wishes" })).toBe("#/wishes");
     expect(parseRoute("#/settings/groups.yaml")).toMatchObject({ name: "not-found" });
     expect(parseRoute("#/pair")).toEqual({ name: "pair", code: null, relay: null });
     expect(parseRoute("#/pair?code=ABCDE-FGHJK")).toEqual({

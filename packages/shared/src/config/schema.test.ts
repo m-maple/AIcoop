@@ -49,6 +49,7 @@ describe("6.2 aicoop.yaml", () => {
       notifications: { desktop: true },
       approver: { local_passkey: false },
       ceo: { org_changes: "auto_within_ceiling" },
+      wishes: { collect: true, auto_review: true, review_count: 20, review_days: 7 },
     });
   });
 
@@ -117,6 +118,38 @@ describe("6.2 aicoop.yaml", () => {
     },
   );
 
+  it("6.2・D-286：wishes は既定で集めて自動で見直す（20件か7日）。書いた値を読む", () => {
+    expect(ok("aicoop.yaml", { company: COMPANY }).wishes).toEqual({
+      collect: true,
+      auto_review: true,
+      review_count: 20,
+      review_days: 7,
+    });
+    const c = ok("aicoop.yaml", {
+      company: COMPANY,
+      wishes: { collect: false, auto_review: false, review_count: 1, review_days: 90 },
+    });
+    expect(c.wishes).toEqual({
+      collect: false,
+      auto_review: false,
+      review_count: 1,
+      review_days: 90,
+    });
+  });
+
+  it.each([
+    ["wishes.review_count", { wishes: { review_count: 0 } }],
+    ["wishes.review_count", { wishes: { review_count: 101 } }],
+    ["wishes.review_count", { wishes: { review_count: 2.5 } }],
+    ["wishes.review_days", { wishes: { review_days: 0 } }],
+    ["wishes.review_days", { wishes: { review_days: 91 } }],
+    ["wishes.collect", { wishes: { collect: "false" } }],
+    ["wishes.auto_review", { wishes: { auto_review: 1 } }],
+    ["wishes", { wishes: { reviewCount: 5 } }],
+  ])("6.10 E-013・D-286：wishes の誤り（%s）は黙って無視しない（拒否側）", (path, over) => {
+    expectE013("aicoop.yaml", { company: COMPANY, ...over }, path);
+  });
+
   it("5.8 の9・6.2・D-60：approver.local_passkey は既定 false（PC はパスキーなし）。true にすると PC でもパスキーが要る", () => {
     const c = ok("aicoop.yaml", { company: COMPANY, approver: { local_passkey: true } });
     expect(c.approver.local_passkey).toBe(true);
@@ -161,6 +194,7 @@ describe("6.2 aicoop.yaml", () => {
       notifications: { desktop: true },
       approver: { local_passkey: false },
       ceo: { org_changes: "auto_within_ceiling" },
+      wishes: { collect: true, auto_review: true, review_count: 20, review_days: 7 },
     });
     expect(c.daemon.home).toBe("~/.aicoop");
     expect(c.humans.intake_member).toBe("ceo");

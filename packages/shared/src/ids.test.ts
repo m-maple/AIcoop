@@ -15,6 +15,9 @@ const KINDS: readonly [IdKind, string][] = [
   // 5.17・D-95：会話と会話の発言
   ["conversation", "v_"],
   ["message", "m_"],
+  // 5.20・D-284：社員の要望と要望の見直し
+  ["wish", "w_"],
+  ["wishReview", "n_"],
 ];
 
 // ID：種類を表す接頭辞 + ULID（7.1）

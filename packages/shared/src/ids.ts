@@ -24,6 +24,10 @@ export const ID_PREFIXES = {
   message: "m_",
   /** CEO の組織の提案（5.11 の7・7.2 の org_proposals） */
   proposal: "o_",
+  /** 社員の要望（5.20・7.2 の wishes。D-284） */
+  wish: "w_",
+  /** 要望の見直し（5.20・7.2 の wish_reviews。D-284） */
+  wishReview: "n_",
 } as const;
 
 export type IdKind = keyof typeof ID_PREFIXES;

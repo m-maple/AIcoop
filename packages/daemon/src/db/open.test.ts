@@ -60,7 +60,7 @@ const DESIGN_TABLES: Record<string, string[]> = {
     "last_used_at",
     // 版15（D-263：セッションの頭）
     "brain",
-    // 版17（D-292・D-299：セッションの枠）
+    // 版18（D-292・D-299：セッションの枠）
     "slot",
   ],
   holds: [
@@ -256,6 +256,35 @@ const DESIGN_TABLES: Record<string, string[]> = {
   ],
   // 版16（5.11 の7・D-264 の5）
   local_brain_marks: ["kind", "target_id", "endpoint_id", "first_at", "last_at"],
+  // 版17（5.20・D-284）
+  wishes: [
+    "id",
+    "text",
+    "member_id",
+    "role_id",
+    "group_id",
+    "brain",
+    "source",
+    "task_id",
+    "run_id",
+    "thread",
+    "trigger_kind",
+    "created_at",
+    "review_id",
+    "shown_at",
+    "seen_at",
+  ],
+  wish_reviews: [
+    "id",
+    "task_id",
+    "reason",
+    "requested_by",
+    "wish_count",
+    "status",
+    "read_at",
+    "created_at",
+    "ended_at",
+  ],
   audit_log: ["seq", "ts", "actor", "kind", "subject", "data", "prev_hash", "hash"],
 };
 
@@ -280,6 +309,8 @@ const DRIZZLE_TABLES: SQLiteTable[] = [
   schema.orgProposals,
   schema.groupBackgrounds,
   schema.localBrainMarks,
+  schema.wishes,
+  schema.wishReviews,
   schema.auditLog,
 ];
 
@@ -499,12 +530,41 @@ describe("7.1・11.4：openStateDb", () => {
     db.close();
   });
 
-  it("7.2・D-299：セッションの枠（sessions.slot）を足す版は、前の行を枠1にして残す", () => {
+  it("7.2・D-284・D-287 の版17：版16 の state.db を開くと、空の wishes（受け取った時刻 shown_at を含む）・wish_reviews ができ、前の行は残る", () => {
     const path = join(dir.path, "state.db");
     const raw = new Database(path);
-    // slot の移行の位置で切る（並行の PR の移行があとに足されても、その前の版から上げる）
+    for (const sql of MIGRATIONS.slice(0, 16)) raw.exec(sql);
+    raw.pragma("user_version = 16");
+    raw
+      .prepare(
+        `INSERT INTO local_brain_marks (kind, target_id, endpoint_id, first_at, last_at)
+         VALUES ('member', 'qa-l', 'strata', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')`,
+      )
+      .run();
+    raw.close();
+
+    const db = openStateDb(path);
+    expect(db.sqlite.pragma("user_version", { simple: true })).toBe(STATE_DB_VERSION);
+    expect(STATE_DB_VERSION).toBeGreaterThanOrEqual(17);
+    expect(db.sqlite.prepare("SELECT * FROM wishes").all()).toEqual([]);
+    expect(db.sqlite.prepare("SELECT * FROM wish_reviews").all()).toEqual([]);
+    const wishColumns = (db.sqlite.pragma("table_info(wishes)") as { name: string }[]).map(
+      (c) => c.name,
+    );
+    expect(wishColumns).toEqual(DESIGN_TABLES.wishes);
+    expect(wishColumns).toContain("shown_at");
+    expect(db.sqlite.prepare("SELECT target_id FROM local_brain_marks").all()).toEqual([
+      { target_id: "qa-l" },
+    ]);
+    db.close();
+  });
+
+  it("7.2・D-299 の版18：セッションの枠（sessions.slot）を足す版は、前の行を枠1にして残す", () => {
+    const path = join(dir.path, "state.db");
+    const raw = new Database(path);
+    // slot の移行の位置で切る（あとに移行が足されても、その前の版から上げる）
     const before = MIGRATIONS.findIndex((sql) => sql.includes("ADD COLUMN slot"));
-    expect(before).toBeGreaterThanOrEqual(16);
+    expect(before).toBeGreaterThanOrEqual(17);
     for (const sql of MIGRATIONS.slice(0, before)) raw.exec(sql);
     raw.pragma(`user_version = ${before}`);
     raw

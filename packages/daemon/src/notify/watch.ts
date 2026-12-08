@@ -4,6 +4,7 @@
  * 30秒ごとに state.db を読み、前に読んだものと比べる。
  * - オーナーの承認を待つ保留・一時権限の申請・組織の提案（`pending_owner`）に、新しい ID が現れた
  * - タスクが、失敗・時間切れ・報告なしで新しく終わった
+ * - CEO の社員の要望の見直しが、新しく終わった（`done`。CEO のまとめが届いた。5.20 の10、D-288 の6）
  * 起動したときにあったものでは知らせない。止めているあいだ（`notifications.desktop: false`）も読み続け、
  * あとで出すようにしても、止めていたあいだのものはまとめて知らせない。
  *
@@ -13,7 +14,7 @@ import type { TaskStatus } from "@aicoop/shared";
 import { and, eq, gt, inArray } from "drizzle-orm";
 import type { Logger } from "pino";
 import type { StateDb } from "../db/open.ts";
-import { grants, holds, orgProposals, tasks, toolPins } from "../db/schema.ts";
+import { grants, holds, orgProposals, tasks, toolPins, wishReviews } from "../db/schema.ts";
 import type { TimerHandle, Timers } from "../timers.ts";
 import type { DesktopMessage } from "./desktop.ts";
 
@@ -29,6 +30,8 @@ export interface AttentionSnapshot {
   readonly decide: ReadonlySet<string>;
   /** うまく終わらなかったタスクの ID（決まった時刻より後に終わったもの） */
   readonly ended: ReadonlySet<string>;
+  /** 終わった（done）要望の見直しの ID（決まった時刻より後に終わったもの。D-288 の6） */
+  readonly summaries: ReadonlySet<string>;
 }
 
 export interface AttentionDiff {
@@ -36,6 +39,8 @@ export interface AttentionDiff {
   readonly decideTotal: number | null;
   /** 新しく、うまく終わらなかったタスクの件数 */
   readonly endedNew: number;
+  /** 新しく届いた CEO の要望のまとめの件数 */
+  readonly summariesNew: number;
 }
 
 function countNew(prev: ReadonlySet<string>, next: ReadonlySet<string>): number {
@@ -52,8 +57,9 @@ export function diffAttention(
   if (prev === null) return null;
   const decideNew = countNew(prev.decide, next.decide);
   const endedNew = countNew(prev.ended, next.ended);
-  if (decideNew === 0 && endedNew === 0) return null;
-  return { decideTotal: decideNew > 0 ? next.decide.size : null, endedNew };
+  const summariesNew = countNew(prev.summaries, next.summaries);
+  if (decideNew === 0 && endedNew === 0 && summariesNew === 0) return null;
+  return { decideTotal: decideNew > 0 ? next.decide.size : null, endedNew, summariesNew };
 }
 
 /** 通知の本文（決まった文と件数だけ） */
@@ -61,6 +67,9 @@ export function notificationLines(diff: AttentionDiff): string[] {
   const lines: string[] = [];
   if (diff.decideTotal !== null) lines.push(`あなたの判断待ちが ${diff.decideTotal} 件あります`);
   if (diff.endedNew > 0) lines.push(`うまく終わらなかったタスクが ${diff.endedNew} 件あります`);
+  if (diff.summariesNew > 0) {
+    lines.push(`CEO の要望のまとめが ${diff.summariesNew} 件届きました`);
+  }
   return lines;
 }
 
@@ -105,7 +114,16 @@ export function readAttention(db: StateDb, since: string): AttentionSnapshot {
     .all()) {
     ended.add(row.id);
   }
-  return { decide, ended };
+  // 5.20 の10・D-288 の6：CEO の要望のまとめ（見直しが done になったもの）
+  const summaries = new Set<string>();
+  for (const row of db.orm
+    .select({ id: wishReviews.id })
+    .from(wishReviews)
+    .where(and(eq(wishReviews.status, "done"), gt(wishReviews.endedAt, since)))
+    .all()) {
+    summaries.add(row.id);
+  }
+  return { decide, ended, summaries };
 }
 
 export interface DesktopNotificationsOptions {

@@ -9,6 +9,9 @@ import type {
   ApprovalTargetType,
   OrgProposalApproval,
   OrgProposalStatus,
+  WishReviewReason,
+  WishReviewStatus,
+  WishSource,
 } from "@aicoop/shared/api";
 import { index, integer, primaryKey, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
@@ -435,6 +438,57 @@ export const localBrainMarks = sqliteTable(
     lastAt: text("last_at").notNull(),
   },
   (t) => [primaryKey({ columns: [t.kind, t.targetId] })],
+);
+
+/** 社員の要望（5.20、7.2・D-284。版17） */
+export const wishes = sqliteTable(
+  "wishes",
+  {
+    id: text("id").primaryKey(),
+    /** 整えて伏せた要望の文（D-283・D-284 の2） */
+    text: text("text").notNull(),
+    memberId: text("member_id").notNull(),
+    roleId: text("role_id").notNull(),
+    groupId: text("group_id").notNull(),
+    /** 送った実行の頭（`claude` か `endpoint:<ID>`。D-285） */
+    brain: text("brain").notNull(),
+    source: text("source").$type<WishSource>().notNull(),
+    taskId: text("task_id").notNull(),
+    runId: text("run_id").notNull(),
+    thread: text("thread").notNull(),
+    triggerKind: text("trigger_kind").notNull(),
+    createdAt: text("created_at").notNull(),
+    /** 渡した見直し（`n_...`）。見直しが失敗したとき・受け取らずに終わったときは外す（D-287 の5） */
+    reviewId: text("review_id"),
+    /** その見直しで CEO が `list_wishes` で受け取った時刻（`reviewId` と一緒に外す。D-287 の3） */
+    shownAt: text("shown_at"),
+    /** CEO が見た時刻（見直しが done になった時刻。受け取った要望だけ） */
+    seenAt: text("seen_at"),
+  },
+  (t) => [
+    index("wishes_review").on(t.reviewId, t.createdAt),
+    index("wishes_member_thread").on(t.memberId, t.thread, t.createdAt),
+  ],
+);
+
+/** CEO の要望の見直し（5.20、7.2・D-284 の3・D-286。版17） */
+export const wishReviews = sqliteTable(
+  "wish_reviews",
+  {
+    id: text("id").primaryKey(),
+    taskId: text("task_id").notNull(),
+    reason: text("reason").$type<WishReviewReason>().notNull(),
+    requestedBy: text("requested_by").notNull(),
+    wishCount: integer("wish_count").notNull(),
+    status: text("status").$type<WishReviewStatus>().notNull(),
+    readAt: text("read_at"),
+    createdAt: text("created_at").notNull(),
+    endedAt: text("ended_at"),
+  },
+  (t) => [
+    index("wish_reviews_task").on(t.taskId),
+    index("wish_reviews_status").on(t.status, t.createdAt),
+  ],
 );
 
 export const auditLog = sqliteTable(
