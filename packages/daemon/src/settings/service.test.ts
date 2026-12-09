@@ -105,6 +105,133 @@ describe("5.14 の4：設定の変更", () => {
   });
 });
 
+// D-317 の6（PR #120 の再レビューの指摘）：設定の画面のファイルの編集でも、W-006 を新しく書き足せない
+describe("D-317 の6：名前の形でない web.read の宛先（W-006）を、設定の画面で新しく書き足す変更", () => {
+  /**
+   * 偽の検証：prompts/company.md の「loose: <値>」（役職 researcher）・「loose@<役職>: <値>」の行ごとに、
+   * その役職の allow の W-006 を出す（ほかの中身は見ない）
+   */
+  function looseValidate(overrides: ReadonlyMap<string, string>) {
+    const text =
+      overrides.get("prompts/company.md") ??
+      readFileSync(join(dir.path, "prompts", "company.md"), "utf8");
+    const warnings = [...text.matchAll(/^loose(?:@(\w+))?: (.+)$/gm)].map((m, i) => ({
+      code: "W-006",
+      source: "roles.yaml",
+      path: `roles.${m[1] ?? "researcher"}.allow.${i}.params.host.0`,
+      message: `web.read の宛先のホストは、example.com か *.example.com の形で書いてください（${m[2]}）`,
+    }));
+    return { ok: true, warnings, config: { aicoop: { company: { id: COMPANY_ID } } } } as never;
+  }
+
+  it("拒否側：今の設定にない W-006 を書き足す変更は、E-013 として 422 で作らない", () => {
+    make(undefined, { validate: looseValidate });
+    const failure = failureOf(() =>
+      settings.proposeConfigChange([
+        {
+          path: "prompts/company.md",
+          content: "# 方針\nloose: *.go.jp\n",
+          base_sha256: sha("# 方針\n"),
+        },
+      ]),
+    );
+    expect(failure.status).toBe(422);
+    expect(failure.code).toBe("config_invalid");
+    expect(failure.issues).toEqual([
+      expect.objectContaining({ code: "E-013", source: "roles.yaml" }),
+    ]);
+    expect(failure.issues?.[0]?.message).toContain("D-317");
+    expect(failure.issues?.[0]?.message).toContain("*.go.jp");
+  });
+
+  it("今ある W-006 を残したまま、ほかの行を直す変更は作れる（警告は返す）", () => {
+    writeFileSync(join(dir.path, "prompts", "company.md"), "# 方針\nloose: *.go.jp\n");
+    make(undefined, { validate: looseValidate });
+    const change = settings.proposeConfigChange([
+      {
+        path: "prompts/company.md",
+        content: "# 新しい方針\nloose: *.go.jp\n",
+        base_sha256: sha("# 方針\nloose: *.go.jp\n"),
+      },
+    ]);
+    expect(change.warnings.map((w) => w.code)).toEqual(["W-006"]);
+  });
+
+  it("拒否側：今ある W-006 と同じ値を、もう1つ書き足すのも断る", () => {
+    writeFileSync(join(dir.path, "prompts", "company.md"), "# 方針\nloose: *.go.jp\n");
+    make(undefined, { validate: looseValidate });
+    const failure = failureOf(() =>
+      settings.proposeConfigChange([
+        {
+          path: "prompts/company.md",
+          content: "# 方針\nloose: *.go.jp\nloose: *.go.jp\n",
+          base_sha256: sha("# 方針\nloose: *.go.jp\n"),
+        },
+      ]),
+    );
+    expect(failure.status).toBe(422);
+    expect(failure.issues).toHaveLength(1);
+  });
+
+  it("今ある W-006 の行を並べ替えるだけ（並びの番号が変わる）なら作れる", () => {
+    const before = "# 方針\nloose: *.go.jp\nloose: *\n";
+    writeFileSync(join(dir.path, "prompts", "company.md"), before);
+    make(undefined, { validate: looseValidate });
+    const change = settings.proposeConfigChange([
+      {
+        path: "prompts/company.md",
+        content: "# 方針\nloose: *\nloose: *.go.jp\n",
+        base_sha256: sha(before),
+      },
+    ]);
+    expect(change.warnings.map((w) => w.code)).toEqual(["W-006", "W-006"]);
+  });
+
+  it("拒否側：今ある W-006 を別の役職へ移す変更も、新しく書き足すのと同じに断る", () => {
+    const before = "# 方針\nloose: *.go.jp\n";
+    writeFileSync(join(dir.path, "prompts", "company.md"), before);
+    make(undefined, { validate: looseValidate });
+    const failure = failureOf(() =>
+      settings.proposeConfigChange([
+        {
+          path: "prompts/company.md",
+          content: "# 方針\nloose@ceo: *.go.jp\n",
+          base_sha256: sha(before),
+        },
+      ]),
+    );
+    expect(failure.status).toBe(422);
+    expect(failure.issues).toEqual([
+      expect.objectContaining({ code: "E-013", path: "roles.ceo.allow.0.params.host.0" }),
+    ]);
+  });
+
+  it("拒否側：署名のときの確かめ直しでも、増えた W-006 があれば書かない", () => {
+    // 変更を作ったあとで、変更に入っていないファイル（ここでは偽の検証の切り替え）が変わり、
+    // 変えたあとの設定に W-006 が増える
+    let addLoose = false;
+    make(undefined, {
+      validate: (overrides) => {
+        const text = overrides.get("prompts/company.md");
+        return looseValidate(
+          text !== undefined && addLoose
+            ? new Map([["prompts/company.md", `${text}loose: *\n`]])
+            : overrides,
+        );
+      },
+    });
+    const change = settings.proposeConfigChange([
+      { path: "prompts/company.md", content: "# 新しい方針\n", base_sha256: sha("# 方針\n") },
+    ]);
+    addLoose = true;
+    const target = settings.targets().config_change;
+    const failure = failureOf(() => target?.apply(change.id, "approve", "owner:d_x"));
+    expect(failure.status).toBe(422);
+    expect(failure.issues).toEqual([expect.objectContaining({ code: "E-013" })]);
+    expect(readFileSync(join(dir.path, "prompts", "company.md"), "utf8")).toBe("# 方針\n");
+  });
+});
+
 describe("5.14 の4・5：署名を待つ変更", () => {
   it(`同時に置けるのは ${MAX_PENDING_CHANGES} 件まで（期限を過ぎたものは数えない）`, () => {
     for (let i = 0; i < MAX_PENDING_CHANGES; i++) {

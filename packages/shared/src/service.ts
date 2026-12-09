@@ -108,7 +108,9 @@ export const HOST_PARAM = "host";
  * - 公開の接尾辞（Public Suffix List の co.uk・github.io など。だれでも下に名前を取れる）とその `*.`
  * - 下に公開の接尾辞の規則がある名前の `*.`（`*.amazonaws.com` など。`*` は点をまたぐので
  *   `attacker.s3.amazonaws.com` にも届く。D-316 の1）
- * - ワイルドカード DNS のサービス（nip.io など）の名前とその下（名前に相手の IP アドレスを入れられる。D-316 の3）
+ * - ワイルドカード DNS のサービス（nip.io など）と、この PC に引ける名前（lvh.me・localhost など）の名前とその下
+ *   （名前に相手の IP アドレスを入れられる・内向きに届く。D-316 の3）
+ * 公開の接尾辞の規則の木を読めないときは、`*.` の形をすべて名前で絞ったことにしない（D-316 の2）
  */
 const NAMED_HOST =
   /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
@@ -133,7 +135,7 @@ export function namedHostProblem(op: string, bad: readonly string[], hostLimited
   const how = hostLimited
     ? "送ってよいサイトを1つずつ名前で書いてください"
     : "サイトを1つずつ名前で書くか、宛先を絞らないなら params.host を消してください";
-  return `${op} の宛先のホストは、example.com か *.example.com の形で書いてください（${bad.map((b) => JSON.stringify(b)).join("・")} は書けません。* だけ・*.com・途中の *・ポート・大文字・IP アドレス・だれでも下に名前を取れる公開の接尾辞（co.uk・go.jp・github.io など）とその *.・下に公開の接尾辞のある名前の *.（*.amazonaws.com など）・ワイルドカード DNS（nip.io など）は使えません。*.example.com は example.com 自身を含みません。${how}）`;
+  return `${op} の宛先のホストは、example.com か *.example.com の形で書いてください（${bad.map((b) => JSON.stringify(b)).join("・")} は書けません。* だけ・*.com・途中の *・ポート・大文字・IP アドレス・だれでも下に名前を取れる公開の接尾辞（co.uk・go.jp・github.io など）とその *.・下に公開の接尾辞のある名前の *.（*.amazonaws.com など）・ワイルドカード DNS とこの PC の名前（nip.io・localhost など）は使えません。*.example.com は example.com 自身を含みません。${how}）`;
 }
 
 /**

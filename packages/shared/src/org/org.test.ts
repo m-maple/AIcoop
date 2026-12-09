@@ -361,6 +361,52 @@ describe("D-96：CEO の提案で、部署・役職を作って雇う", () => {
     const alert = summary.alerts.find((a) => a.includes("（dev-a）が新しく web.read"));
     expect(alert).toContain("制限なし");
     expect(alert).not.toContain("宛先：");
+
+    // D-317 の5：組織の画面の社員の警告に W-006 を出す（「制限なし」の理由と直し方が分かるように）
+    const view = buildOrgView(after.config, {
+      warnings: after.warnings,
+      skills: [],
+      pendingProposals: 0,
+      now: new Date(),
+    });
+    const devA = view.members.find((m) => m.id === "dev-a");
+    expect(devA?.permissions.find((p) => p.op === "web.read")?.unrestricted).toBe(true);
+    const w006 = devA?.warnings.filter((w) => w.code === "W-006") ?? [];
+    expect(w006).toHaveLength(1);
+    expect(w006[0]?.message).toContain("example.com か *.example.com");
+    // 拒否側：ほかの部署・役職の社員には出さない
+    for (const m of view.members.filter((x) => x.id !== "dev-a")) {
+      expect(
+        m.warnings.some((w) => w.code === "W-006"),
+        m.id,
+      ).toBe(false);
+    }
+  });
+
+  it("D-317 の5：部署の上限（ceiling）の W-006 も、その部署の社員の警告に出す", () => {
+    const changes: OrgChange[] = [
+      {
+        type: "group_update",
+        group: "dev",
+        ceiling: [
+          { op: "github.repo.read", params: { repo: ["me/*"] } },
+          { op: "web.read", params: { host: ["*"] } },
+        ],
+      },
+    ];
+    const { after } = overlay(changes);
+    if (!after.ok) throw new Error(JSON.stringify(after.issues));
+    const view = buildOrgView(after.config, {
+      warnings: after.warnings,
+      skills: [],
+      pendingProposals: 0,
+      now: new Date(),
+    });
+    const devA = view.members.find((m) => m.id === "dev-a");
+    expect(devA?.warnings.some((w) => w.code === "W-006")).toBe(true);
+    expect(
+      view.members.find((m) => m.id === "mgr-dev")?.warnings.some((w) => w.code === "W-006"),
+    ).toBe(false);
   });
 
   it("拒否側（D-311・D-316〜D-318）：CEO の案とオーナーの変更で web.read の宛先に名前の形でないもの・空の一覧を書くと、範囲の確かめで断る", () => {

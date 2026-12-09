@@ -486,6 +486,12 @@ describe("isNamedHostGlob（D-227 の3：送り先のホストを名前で絞っ
       "*.xip.io",
       "*.traefik.me",
       "10-0-0-1.traefik.me",
+      // この PC（127.0.0.1）に引ける名前（再レビューの指摘）
+      "*.lvh.me",
+      "app.lvh.me",
+      "*.localtest.me",
+      "*.localhost",
+      "app.localhost",
     ]) {
       expect(isNamedHostGlob(glob), glob).toBe(false);
     }

@@ -602,10 +602,34 @@ describe("hostScopeText（D-319：宛先の文には届く宛先だけを出す�
     expect(text(["api.gdeltproject.org"], ["*.boj.or.jp"])).toBe("なし（どのホストにも届かない）");
   });
 
-  it("D-319 の1：どの一覧も * を含むなら、一覧ごとに「かつ」でつなぐ", () => {
-    expect(text(["*.boj.or.jp", "www.e-stat.go.jp"], ["*.or.jp"])).toBe(
-      "*.boj.or.jp・www.e-stat.go.jp かつ *.or.jp",
+  it("D-319 の1：*. どうしは、片方がもう片方の下ならせまい方だけを残し、届かない名前は出さない（「かつ」でつながない）", () => {
+    // www.e-stat.go.jp は *.or.jp に一致しないので届かない。*.or.jp は *.boj.or.jp より広いので落ちる
+    expect(text(["*.boj.or.jp", "www.e-stat.go.jp"], ["*.or.jp"])).toBe("*.boj.or.jp");
+    // 同じ *. はそのまま。* だけの一覧（今ある設定の W-006）は、どれも含む
+    expect(text(["*.boj.or.jp"], ["*.boj.or.jp"])).toBe("*.boj.or.jp");
+    expect(text(["*.boj.or.jp", "www.e-stat.go.jp"], ["*"])).toBe("*.boj.or.jp・www.e-stat.go.jp");
+    // 上限の *.example.com の下に、役職の *.a.example.com と *.b.example.com
+    expect(text(["*.example.com"], ["*.a.example.com", "*.b.example.com"])).toBe(
+      "*.a.example.com・*.b.example.com",
     );
+    // *.example.com は example.com 自身を含まない
+    expect(text(["example.com", "www.example.com"], ["*.example.com"])).toBe("www.example.com");
+  });
+
+  it("拒否側（D-319 の1）：*. どうしで、どちらもほかの下でなければ、届かないと書く", () => {
+    expect(text(["*.a.example"], ["*.b.example"])).toBe("なし（どのホストにも届かない）");
+    // 名前の上で似ていても、ラベルの区切りが違えば下ではない
+    expect(text(["*.ab.example.com"], ["*.b.example.com"])).toBe("なし（どのホストにも届かない）");
+  });
+
+  it("拒否側（D-319 の1）：途中に * のある glob（今ある設定の W-006）との組で決められなければ、届く宛先を隠さない", () => {
+    // www.*.com は www.a.example.com に一致し、*.example.com も一致する：「なし」と書いてはいけない
+    expect(text(["*.example.com"], ["www.*.com"])).toBe("*.example.com");
+    // 具体的な名前は照らして決められる
+    expect(text(["www.example.com"], ["www.*.com"])).toBe("www.example.com");
+    expect(text(["api.example.org"], ["www.*.com"])).toBe("なし（どのホストにも届かない）");
+    // 途中に * のある glob そのものは、宛先の文に出さない
+    expect(text(["*.example.com"], ["www.*.com", "*"])).toBe("*.example.com");
   });
 
   it("拒否側：宛先を名前で絞っていなければ null（*・*.amazonaws.com・空の一覧）", () => {
