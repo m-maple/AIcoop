@@ -55,6 +55,8 @@ const GROUP_KEY_LABELS: Readonly<Record<string, string>> = {
   can_request: "依頼を出せる先（can_request）",
   // D-296 の2：部署の同時の数は、利用枠とメモリをどこまで使うかの上限
   max_runs: "部署の同時に動かす数（max_runs）",
+  // D-307 の3：作業の場所の決まり
+  worktrees: "スレッドごとの作業ツリー（worktrees）",
 };
 
 /**

@@ -252,6 +252,20 @@ export interface AuditDataMap {
     readonly task: string;
     readonly by: string;
   };
+  /**
+   * 作業ツリーを共有のブランチに合わせた結果（5.1.9、D-305 の6。subject は実行の ID）。社員・スレッドの鍵・
+   * リポジトリごとの相対パスと結果・作った合わせ直しのタスク・片付けた作業ツリーの数と、仕事が残っていて片付けなかった数
+   */
+  "worktree.merge": {
+    readonly member: string;
+    readonly key: string;
+    readonly repos: ReadonlyArray<{ readonly repo: string; readonly status: string }>;
+    /** 終わりの台本の結果を読めなかった理由（D-305 の7。読めたときはない） */
+    readonly failure?: string;
+    readonly merge_task: string | null;
+    readonly swept: number;
+    readonly kept: number;
+  };
   /** 保存期間で消した範囲（5.10 の5） */
   checkpoint: CheckpointData;
 }

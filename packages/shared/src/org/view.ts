@@ -183,6 +183,7 @@ export function buildOrgView(config: CompanyConfig, opts: OrgViewOptions): OrgRe
     require_review: g.require_review,
     ceiling: items(g.ceiling),
     max_runs: groupMaxRuns(g),
+    worktrees: g.worktrees !== false,
     manager: managerOf(config, id) ?? null,
     members:
       id === EXECUTIVES_GROUP

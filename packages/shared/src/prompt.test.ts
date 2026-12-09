@@ -1296,7 +1296,9 @@ describe("5.17 の3・D-92：会話のターンのタスク本文と、仕事の
         "`require_review`",
         "`can_request`",
         // D-296 の6：部署の max_runs も承認を待つ
-        "`max_runs`（部署で同時に動かす数）を変える",
+        "`max_runs`（部署で同時に動かす数）",
+        // D-307 の3：部署の worktrees も承認を待つ
+        "`worktrees`（スレッドごとの作業ツリー）を変える",
         "リモートの上流 MCP",
       ]) {
         expect(text).toContain(s);

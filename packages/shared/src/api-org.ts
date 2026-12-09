@@ -78,6 +78,11 @@ export interface OrgGroupFields {
   readonly ceiling?: readonly OrgPermissionItem[];
   /** 部署で同時に動かす実行の数（1〜8。D-290）。変える案はオーナーの承認を待つ（D-296 の2）。ceo は1だけ */
   readonly max_runs?: number;
+  /**
+   * スレッドごとの作業ツリー（5.1.9、D-307）。書かなければ true（max_runs が2以上の箱のある部署で効く）。
+   * 変える案はオーナーの承認を待つ
+   */
+  readonly worktrees?: boolean;
 }
 
 export interface OrgGroupCreateChange extends OrgGroupFields {
@@ -416,6 +421,8 @@ export interface OrgGroupView {
   readonly ceiling: readonly OrgPermissionItem[];
   /** 部署で同時に動かす実行の数（書いていなければ1。D-290）。前の版の制御サーバーは返さない */
   readonly max_runs?: number;
+  /** スレッドごとの作業ツリーを使うか（`worktrees: false` でなければ true。D-307）。前の版の制御サーバーは返さない */
+  readonly worktrees?: boolean;
   /** 担当の部長 */
   readonly manager: string | null;
   /** 所属する AI の社員 */

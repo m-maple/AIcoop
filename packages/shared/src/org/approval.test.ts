@@ -276,6 +276,12 @@ describe("5.11 の7・D-236：承認が要る案（拒否される側）", () =>
       { type: "group_update", group: "dev", max_runs: 3 },
       /部署「dev」.*同時に動かす数（max_runs）/,
     ],
+    // D-307 の3：スレッドごとの作業ツリーは部署の働き方の決まり
+    [
+      "worktrees",
+      { type: "group_update", group: "dev", worktrees: false },
+      /部署「dev」.*スレッドごとの作業ツリー（worktrees）/,
+    ],
   ])("(c)(e) 部署の %s を変える案は承認を待つ", (_key, change, reason) => {
     const r = judge([change]);
     expect(r.ownerRequired).toBe(true);

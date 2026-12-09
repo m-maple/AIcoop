@@ -121,11 +121,27 @@ describe("D-296 の6：CEO の propose_org_change で、役職の max_sessions�
   });
 
   it("道具の説明に、max_runs を変える案は承認を待ち、max_sessions は承認なしで効く（max_runs を超えた分は効かない）と書く", () => {
-    expect(tool.description).toContain("max_runs（部署で同時に動かす数）を変える");
+    expect(tool.description).toContain("max_runs（部署で同時に動かす数）・worktrees");
     expect(tool.description).toContain(
       "役職の max_sessions（同時に動かせるセッションの数）も承認なしで効きます",
     );
     expect(tool.description).toContain("部署の max_runs を超えた分は同時に動きません");
+  });
+});
+
+describe("D-307 の3：CEO の propose_org_change で、部署の worktrees（スレッドごとの作業ツリー）を書ける", () => {
+  const tool = proposeOrgChangeTool({} as CeoToolsContext);
+  // biome-ignore lint/suspicious/noExplicitAny: 道具の入力の形（JSON Schema）を読むため
+  const schema = tool.inputSchema as any;
+
+  it("変更の項目に worktrees（真偽値）があり、group_* の項目として書いてあり、承認を待つと説明する", () => {
+    const props = schema.properties.changes.items.properties;
+    expect(props.worktrees).toMatchObject({ type: "boolean" });
+    expect(props.worktrees.description).toContain("オーナーの承認を待つ");
+    expect(props.worktrees.description).toContain("max_runs が2以上");
+    const described = schema.properties.changes.description;
+    expect(described).toMatch(/group_create \{[^}]*worktrees\?[^}]*\}/);
+    expect(tool.description).toContain("worktrees（スレッドごとの作業ツリー）");
   });
 });
 

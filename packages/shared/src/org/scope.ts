@@ -25,7 +25,7 @@ export const PROTECTED_ROLES: ReadonlySet<string> = new Set([CEO_ROLE, MANAGER_R
 /** 守られた部署・役職で、オーナーが変えてよい項目（5.15 の7の5） */
 const OWNER_PROTECTED_GROUP_KEYS: Readonly<Record<string, readonly string[]>> = {
   ceo: ["name"],
-  executives: ["name", "memory_mib", "cpus", "max_runs"],
+  executives: ["name", "memory_mib", "cpus", "max_runs", "worktrees"],
 };
 /** D-244：`claude_tools` も変えられる（役職 ceo に書けるのは web_search だけ。ほかは検証の E-013。D-243） */
 const OWNER_PROTECTED_ROLE_KEYS = [

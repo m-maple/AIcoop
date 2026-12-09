@@ -53,6 +53,7 @@ const GROUP_KEYS = [
   "require_review",
   "ceiling",
   "max_runs",
+  "worktrees",
 ] as const;
 const ROLE_KEYS = [
   "name",

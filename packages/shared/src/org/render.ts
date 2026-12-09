@@ -49,6 +49,7 @@ const GROUP_KEYS = [
   "require_review",
   "ceiling",
   "max_runs",
+  "worktrees",
 ] as const satisfies readonly (keyof OrgGroupFields)[];
 const ROLE_KEYS = [
   "name",

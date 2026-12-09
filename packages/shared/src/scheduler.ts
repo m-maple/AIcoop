@@ -16,6 +16,8 @@ export const TRIGGER_KINDS = [
   "on_hold_resolved",
   "github",
   "cron",
+  // 5.1.9・D-308：作業ツリーを共有のブランチに合わせられなかった（制御サーバーだけが作る）
+  "merge",
 ] as const;
 
 export type TriggerKind = (typeof TRIGGER_KINDS)[number];
@@ -31,6 +33,8 @@ export const TRIGGER_PRIORITY: Readonly<Record<TriggerKind, number>> = {
   on_hold_resolved: 2,
   github: 3,
   cron: 4,
+  /** 作業ツリーの合わせ直し（5.1.9・D-305）。仕事が残ったまま止まらないよう、依頼票と同じ */
+  merge: 2,
 };
 
 /**

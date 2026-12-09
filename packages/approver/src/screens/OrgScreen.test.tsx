@@ -1363,3 +1363,67 @@ describe("D-290・D-298 の1：部署と役職の同時に動かす数", () => {
     expect(reviewer.textContent).not.toContain("同時に");
   });
 });
+
+describe("5.15 の7の1・D-307：部署のスレッドごとの作業ツリー", () => {
+  function api(org: typeof ORG = ORG): FakeApi {
+    const a = base();
+    a.on("GET /org", ok(org));
+    a.on("POST /org/changes", ok(CHANGE));
+    return a;
+  }
+  const WT = /^スレッドごとに作業ツリーを分ける/;
+
+  test("チェックを外すと worktrees: false だけを送り、同時に動かす数が2以上のときだけ効くことと承認になることを書く", async () => {
+    const a = api();
+    renderApp({ api: a, hash: "#/org" });
+    const dev = await group("開発部");
+    fireEvent.click(within(dev).getByRole("button", { name: "部署を変える…" }));
+    const form = screen.getByRole("region", { name: "部署「開発部」を変える" });
+    const check = within(form).getByLabelText(WT) as HTMLInputElement;
+    expect(check.checked).toBe(true);
+    expect(form.textContent).toContain("同時に動かす数が2以上のときだけ");
+    fireEvent.click(check);
+    fireEvent.click(within(form).getByRole("button", { name: "変更を作る" }));
+    await waitFor(() => expect(a.count("POST /org/changes")).toBe(1));
+    expect(a.calls.find((c) => c.path === "/org/changes")?.body).toEqual({
+      changes: [{ type: "group_update", group: "dev", worktrees: false }],
+    });
+  });
+
+  test("worktrees: false の部署は外れた状態で開き、付け直すと worktrees: true を送る", async () => {
+    const a = api({
+      ...ORG,
+      groups: ORG.groups.map((g) => (g.id === "dev" ? { ...g, worktrees: false } : g)),
+    });
+    renderApp({ api: a, hash: "#/org" });
+    const dev = await group("開発部");
+    fireEvent.click(within(dev).getByRole("button", { name: "部署を変える…" }));
+    const form = screen.getByRole("region", { name: "部署「開発部」を変える" });
+    const check = within(form).getByLabelText(WT) as HTMLInputElement;
+    expect(check.checked).toBe(false);
+    fireEvent.click(check);
+    fireEvent.click(within(form).getByRole("button", { name: "変更を作る" }));
+    await waitFor(() => expect(a.count("POST /org/changes")).toBe(1));
+    expect(a.calls.find((c) => c.path === "/org/changes")?.body).toEqual({
+      changes: [{ type: "group_update", group: "dev", worktrees: true }],
+    });
+  });
+
+  test("詳細には、同時に動かす数が2以上で worktrees: false のときだけ「作業ツリーなし」を出す", async () => {
+    const a = api({
+      ...ORG,
+      groups: ORG.groups.map((g) =>
+        g.id === "dev"
+          ? { ...g, max_runs: 2, worktrees: false }
+          : g.id === "executives"
+            ? { ...g, worktrees: false }
+            : g,
+      ),
+    });
+    renderApp({ api: a, hash: "#/org" });
+    const dev = await group("開発部");
+    expect(dev.textContent).toContain("作業ツリーなし");
+    const executives = await group("役員室");
+    expect(executives.textContent).not.toContain("作業ツリー");
+  });
+});

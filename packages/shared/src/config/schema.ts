@@ -342,6 +342,8 @@ export const groupSchema = z.strictObject({
   ceiling: z.array(permissionItemSchema).default([]),
   /** この部署で同時に動かす実行の数の上限（5.1.3、D-290）。書かなければ1 */
   max_runs: parallelCount,
+  /** スレッドごとの作業ツリー（5.1.9、D-307）。書かなければ true（max_runs が2以上の箱のある部署で効く） */
+  worktrees: z.boolean().optional(),
 });
 export type GroupConfig = z.output<typeof groupSchema>;
 

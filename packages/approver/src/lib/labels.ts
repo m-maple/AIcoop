@@ -71,6 +71,7 @@ export const TRIGGER_LABELS: Readonly<Record<TriggerKind, string>> = {
   on_hold_resolved: "保留の結果",
   github: "GitHub",
   cron: "定時",
+  merge: "作業ツリーの合わせ直し",
 };
 
 /** 依頼票の状態（5.6） */
@@ -193,6 +194,8 @@ export const AUDIT_KIND_LABELS: Readonly<Record<string, string>> = {
   "extension.install": "MCP サーバー・プラグインを入れた",
   // 5.20・D-284
   "wish_review.state": "社員の要望の見直し",
+  // 5.1.9・D-305
+  "worktree.merge": "作業ツリーを共有のブランチに合わせた",
   checkpoint: "古い記録の削除（つながりの印）",
 };
 

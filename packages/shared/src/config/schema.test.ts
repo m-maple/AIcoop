@@ -345,6 +345,21 @@ describe("6.3 groups.yaml", () => {
     }
   });
 
+  it("6.3・D-307：worktrees（スレッドごとの作業ツリー）は真偽値。書かなければキーがなく、true として扱う", () => {
+    const c = ok("groups.yaml", {
+      groups: { dev: { name: "開発部", worktrees: false }, sales: { name: "営業部" } },
+    });
+    expect(c.groups.dev?.worktrees).toBe(false);
+    expect(c.groups.sales && "worktrees" in c.groups.sales).toBe(false);
+    for (const worktrees of ["no", 0, null]) {
+      expectE013(
+        "groups.yaml",
+        { groups: { dev: { name: "開発部", worktrees } } },
+        "groups.dev.worktrees",
+      );
+    }
+  });
+
   it("6.3・D-175：require_review は真偽値（既定 false）", () => {
     const c = ok("groups.yaml", { groups: { dev: { name: "開発部", require_review: true } } });
     expect(c.groups.dev?.require_review).toBe(true);

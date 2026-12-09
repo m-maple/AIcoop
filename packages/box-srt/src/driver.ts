@@ -229,6 +229,23 @@ interface SrtBoxInit {
   readonly boxEnv: Readonly<Record<string, string>>;
 }
 
+/**
+ * D-302 の2：作業ツリーの台本の形 `/bin/sh -c <台本> aicoop-worktree prepare|finish`（5つちょうど）。
+ * 台本の中身は制御サーバーが決める（同じ箱の中で動くので、claude がコマンドの道具で動かせることより広がらない）
+ */
+function isWorktreeScript(cmd: readonly string[]): boolean {
+  return (
+    cmd.length === 5 &&
+    cmd[0] === "/bin/sh" &&
+    cmd[1] === "-c" &&
+    typeof cmd[2] === "string" &&
+    cmd[2] !== "" &&
+    !cmd[2].includes("\u0000") &&
+    cmd[3] === "aicoop-worktree" &&
+    (cmd[4] === "prepare" || cmd[4] === "finish")
+  );
+}
+
 function boxEnv(
   placeholders: Readonly<Record<string, string>>,
   caPath: string,
@@ -267,7 +284,11 @@ class SrtBox implements Box {
     if (this.#init.purpose !== "claude") {
       throw new Error("MCP サーバーの箱では claude を動かせません（spawnStdio を使います。D-216）");
     }
-    if (cmd[0] !== "claude") throw new Error("srt の箱で動かせるのは claude だけです");
+    // D-302 の2：制御サーバーの作業ツリーの台本は、同じ箱の中・同じ設定で、決まった形だけ動かす
+    if (isWorktreeScript(cmd)) return this.#start(cmd, opts, false).handle;
+    if (cmd[0] !== "claude") {
+      throw new Error("srt の箱で動かせるのは claude と作業ツリーの台本だけです");
+    }
     return this.#start([...this.#init.claude, ...cmd.slice(1)], opts, false).handle;
   }
 

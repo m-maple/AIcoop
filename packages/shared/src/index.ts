@@ -261,3 +261,24 @@ export {
   WISH_MAX_CHARS,
   type WishParse,
 } from "./wish.ts";
+// スレッドごとの作業ツリー（5.1.9、D-300〜D-309）
+export {
+  isOneShotThread,
+  isSharedBranchName,
+  isThreadWorktreeKey,
+  isWorktreeMergeOk,
+  isWorktreeRepoPath,
+  threadWorktreeBranch,
+  threadWorktreeKey,
+  threadWorktreePath,
+  threadWorktreesEnabled,
+  WORKTREE_BRANCH_PREFIX,
+  WORKTREE_DIR,
+  WORKTREE_MERGE_STATUSES,
+  WORKTREE_PREPARE_STATES,
+  WORKTREE_SKIP_REASONS,
+  type WorktreeMergeStatus,
+  type WorktreePrepareState,
+  type WorktreePromptInfo,
+  type WorktreeSkipReason,
+} from "./worktree.ts";
