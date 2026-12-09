@@ -46,6 +46,7 @@ export const TRIGGER_LABELS: Readonly<Record<string, string>> = {
   on_hold_resolved: "保留の結果",
   github: "GitHub",
   cron: "定時",
+  merge: "作業ツリーの合わせ直し",
 };
 
 /** 保留の状態（7.2 の holds.status、5.7.1） */

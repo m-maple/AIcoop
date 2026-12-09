@@ -59,6 +59,8 @@ describe("5.5.1：トリガーの種類ごとの優先度（小さいほど先�
       on_hold_resolved: 2,
       github: 3,
       cron: 4,
+      // 5.1.9・D-308：作業ツリーの合わせ直し
+      merge: 2,
     });
     expect([...TRIGGER_KINDS].sort()).toEqual(Object.keys(TRIGGER_PRIORITY).sort());
   });

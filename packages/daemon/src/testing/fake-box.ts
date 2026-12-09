@@ -115,6 +115,24 @@ export const fakeEvents = {
   }),
 };
 
+/** 作業ツリーの台本の形か（D-302 の2。srt のドライバーが許すものと同じ） */
+export function isWorktreeScriptCmd(cmd: readonly string[]): boolean {
+  return (
+    cmd.length === 5 &&
+    cmd[0] === "/bin/sh" &&
+    cmd[1] === "-c" &&
+    cmd[3] === "aicoop-worktree" &&
+    (cmd[4] === "prepare" || cmd[4] === "finish")
+  );
+}
+
+/** 偽の作業ツリーの台本の既定：箱に git がない（nogit・done を出して 0 で終わる） */
+export const noGitScript: FakeClaude = (script) => {
+  script.emit("nogit");
+  script.emit("done");
+  return 0;
+};
+
 /** 何もしない Claude Code：init と result を出して 0 で終わる（報告しない） */
 export const quietClaude: FakeClaude = (claude) => {
   claude.emit(fakeEvents.init("fake-session"));
@@ -128,6 +146,8 @@ export class FakeBoxDriver implements BoxDriver {
   claude: FakeClaude;
   /** create で投げるエラー（箱の起動の失敗） */
   createError: Error | null = null;
+  /** 次に作る箱で動かす、作業ツリーの台本の偽物（D-302。既定は「箱に git がない」） */
+  script: FakeClaude = noGitScript;
   readonly boxes: FakeBox[] = [];
 
   constructor(claude: FakeClaude = quietClaude, kind: BoxKind = "vm") {
@@ -137,7 +157,7 @@ export class FakeBoxDriver implements BoxDriver {
 
   async create(spec: BoxSpec): Promise<FakeBox> {
     if (this.createError) throw this.createError;
-    const box = new FakeBox(spec, this.claude);
+    const box = new FakeBox(spec, this.claude, this.script);
     this.boxes.push(box);
     return box;
   }
@@ -160,11 +180,13 @@ export class FakeBox implements Box {
   killed = 0;
   destroyed = 0;
   readonly #claude: FakeClaude;
+  readonly #script: FakeClaude;
   readonly #running = new Set<AbortController>();
 
-  constructor(spec: BoxSpec, claude: FakeClaude) {
+  constructor(spec: BoxSpec, claude: FakeClaude, script: FakeClaude = noGitScript) {
     this.spec = spec;
     this.#claude = claude;
+    this.#script = script;
   }
 
   exec(
@@ -184,7 +206,9 @@ export class FakeBox implements Box {
         if (abort.signal.aborted) resolve("killed");
         abort.signal.addEventListener("abort", () => resolve("killed"), { once: true });
       });
-      const run = (async () => (await this.#claude(ctx)) ?? 0)();
+      // D-302：作業ツリーの台本（/bin/sh -c <台本> aicoop-worktree <phase>）は、偽の台本で動かす
+      const handler = isWorktreeScriptCmd(cmd) ? this.#script : this.#claude;
+      const run = (async () => (await handler(ctx)) ?? 0)();
       run.catch((error: unknown) => {
         if (!abort.signal.aborted) this.claudeErrors.push(error);
       });

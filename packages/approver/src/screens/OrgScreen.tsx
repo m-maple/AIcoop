@@ -222,6 +222,13 @@ function OrgChart({ org, onForm }: { org: OrgResponse; onForm: (f: OrgForm) => v
                     <dd>同時に {g.max_runs}</dd>
                   </>
                 )}
+                {/* D-307：同時に動かす数が2以上で、作業ツリーを分けない部署だけ出す */}
+                {g.id !== "ceo" && (g.max_runs ?? 1) >= 2 && g.worktrees === false && (
+                  <>
+                    <dt>作業ツリー</dt>
+                    <dd>作業ツリーなし</dd>
+                  </>
+                )}
                 <dt>受け手</dt>
                 <dd>{intake !== undefined ? <SafeText text={intake.name} /> : "なし"}</dd>
                 <dt>部長</dt>

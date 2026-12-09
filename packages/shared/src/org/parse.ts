@@ -151,6 +151,8 @@ const groupFields = {
   ceiling: permissionListSchema.optional(),
   // D-290・D-296 の2：部署で同時に動かす実行の数
   max_runs: z.number().int().min(1).max(MAX_PARALLEL).optional(),
+  // D-307：スレッドごとの作業ツリー
+  worktrees: z.boolean("worktrees は true か false にしてください").optional(),
 };
 
 const roleFields = {

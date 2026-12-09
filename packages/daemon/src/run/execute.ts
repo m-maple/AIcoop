@@ -44,6 +44,7 @@ import {
   excerptMemoryIndex,
   groupMaxRuns,
   isClaudeLoginFailure,
+  isOneShotThread,
   isTerminalTaskStatus,
   localDestinationsOf,
   localOnlyDestinationsOf,
@@ -54,10 +55,14 @@ import {
   resolveMember,
   roleBrain,
   type TaskStatus,
+  threadWorktreeKey,
+  threadWorktreesEnabled,
+  timeoutMinutesFor,
   USAGE_RETRY_DELAY_MS,
   WISH_MAX_CHARS,
   type WishParse,
   type WishPromptMode,
+  type WorktreePromptInfo,
 } from "@aicoop/shared";
 import type { Logger } from "pino";
 import { locateHostBrowser } from "../browser/host.ts";
@@ -91,12 +96,15 @@ import { createRun, finishRun, setRunSessionId } from "../db/runs.ts";
 import type { RunEndReason } from "../db/schema.ts";
 import { getSession, isSessionSlot, saveSession } from "../db/sessions.ts";
 import {
+  createTask,
   getTask,
   InvalidTaskTransitionError,
+  listTasks,
   recordTaskResult,
   type Task,
   TaskNotFoundError,
   TaskStateError,
+  taskResultFiles,
   transitionTask,
 } from "../db/tasks.ts";
 import { setUsageState } from "../db/usage.ts";
@@ -154,12 +162,31 @@ import type {
   RunOutcome,
   StartRun,
 } from "./types.ts";
+import { parseFinishOutput, parsePrepareOutput } from "./worktree-output.ts";
+import {
+  isMergedStatus,
+  MERGE_TASK_DONE_WHEN,
+  MERGE_TASK_PURPOSE,
+  mergeFailedText,
+  mergeTaskContext,
+  rewriteResultFiles,
+  runWorktreeScript,
+  sweepCandidates,
+  WORKTREE_SCRIPT_TIMEOUT_MS,
+  WORKTREE_SERIAL,
+  type WorktreePhase,
+  type WorktreeScriptRun,
+  type WorktreeScriptVars,
+  worktreeScriptEnv,
+} from "./worktrees.ts";
 
 export interface StartRunOptions {
   /** 時間制限（ミリ秒）。既定はタスクの timeout_minutes（5.5.5）。テストで短くする */
   readonly timeoutMs?: (task: Task) => number;
   /** 止めたあと、Claude Code の終わりと出力の読み終わりを待つ時間（ミリ秒、既定 15000） */
   readonly stopWaitMs?: number;
+  /** 作業ツリーの台本の時間の上限（ミリ秒、既定5分。D-302 の6）。テストで短くする */
+  readonly worktreeTimeoutMs?: number;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -322,6 +349,16 @@ class RunExecution {
   #lastResult: Extract<ReturnType<typeof parseStreamLine>, { kind: "result" }> | null = null;
   /** generate_image が host_tool_not_running を返した道具（5.12 の6。実行が終わったら道具待ちにする） */
   #hostToolMissing: string | null = null;
+  /**
+   * 5.1.9・D-300：このスレッドの作業ツリー（使う部署の実行だけ）。`prepared` は実行の前の台本の結果を
+   * 読めたか（読めたときだけ、終わりに合わせる）
+   */
+  #worktree: {
+    readonly vars: WorktreeScriptVars;
+    readonly hostWork: string;
+    readonly baseEnv: Readonly<Record<string, string>>;
+    prepared: boolean;
+  } | null = null;
 
   constructor(
     env: RunEnvironment,
@@ -843,6 +880,8 @@ class RunExecution {
             claudeTools,
             // D-293 の5：部署の max_runs が2以上なら、同時に動く実行と作業フォルダを共有すると書く
             parallelWork: groupMaxRuns(member.group) >= 2,
+            // D-303 の2：スレッドごとの作業ツリーを使う部署では、作業ツリーで作業すると書く
+            threadWorktrees: threadWorktreesEnabled(member.group),
             ...(contacts !== undefined && { contacts }),
           }) + missingSecretsNote(prepared.missing);
     writeHomeClaudeFiles(
@@ -1053,6 +1092,19 @@ class RunExecution {
     this.#chatEvent({ kind: "running" });
     // 取り消しが transition のあいだに来ていたら、すぐ止める
     this.#checkStop();
+    this.#execCwd = kind === "vm" ? GUEST_PATHS.work : hostWork;
+
+    // 5.1.9 の3・D-302：Claude Code を起動する前に、このスレッドの作業ツリーを箱の中で用意する
+    const worktrees = threadWorktreesEnabled(member.group)
+      ? await this.#prepareWorktrees(this.#box, {
+          memberId: member.id,
+          runId: run.id,
+          hostWork,
+          boxWork: kind === "vm" ? GUEST_PATHS.work : hostWork,
+          baseEnv: kind === "srt" ? srtExecEnv(hostHome) : claudeExecEnv(),
+        })
+      : undefined;
+    this.#checkStop();
 
     // 5.4.2：claude -p を起動する。5.2.6 の4：前回の実行以降に結果が出た保留を入れる
     const holdResults = holdResultsForRun(holdDeps, {
@@ -1060,9 +1112,13 @@ class RunExecution {
       runId: run.id,
       taskHoldId: this.#task.holdId,
     });
-    // 5.17 の3：会話のターンは「# オーナーからの発言」の形
+    // 5.17 の3：会話のターンは「# オーナーからの発言」の形。D-303 の3：作業ツリーの節は最後に
     const prompt = this.#isChat()
-      ? buildChatPrompt({ message: this.#task.purpose, holdResults })
+      ? buildChatPrompt({
+          message: this.#task.purpose,
+          holdResults,
+          ...(worktrees !== undefined && { worktrees }),
+        })
       : buildTaskPrompt({
           purpose: this.#task.purpose,
           doneWhen: this.#task.doneWhen,
@@ -1072,6 +1128,7 @@ class RunExecution {
           holdResults,
           // D-275 の8：部署の中の依頼の受け手のタスクなら、目的と完了の条件は仲間が書いた文と添える
           peerRequest: isPeerRequestTask(this.#env.db, this.#task),
+          ...(worktrees !== undefined && { worktrees }),
         });
     const argv = (session: string | null, forkSession = false) =>
       ceoFiles !== null
@@ -1114,7 +1171,6 @@ class RunExecution {
           : claudeExecEnv()),
       ...modelEnv,
     };
-    this.#execCwd = kind === "vm" ? GUEST_PATHS.work : hostWork;
     if (fork !== null) {
       // D-248 の5：--fork-session が効かずに元の記録に書き足されたら戻せるよう、起動する前の長さを覚える
       const snapshot = snapshotSessionFile(hostHome, fork);
@@ -1156,7 +1212,8 @@ class RunExecution {
         await this.#runClaude(this.#box, argv(session, forkAgain), execEnv);
       }
     }
-    return this.#decide();
+    // 5.1.9 の5・D-304：タスクが終わりの状態になるときは、箱を壊す前に共有のブランチへ合わせる
+    return await this.#finishWorktrees(this.#decide());
   }
 
   /** D-248 の2・5：分けるのに失敗したので止めた（やり直さない） */
@@ -1898,6 +1955,285 @@ class RunExecution {
     } catch (error) {
       if (error instanceof CredentialError) throw new RunFailure(error.message);
       throw error;
+    }
+  }
+
+  // ---- 作業ツリー（5.1.9） ----
+
+  /**
+   * 5.1.9 の3・D-302：実行の前の台本（prepare）。結果を読めなければ、作業ツリーを使わずに続ける
+   * （指示にそう書く。実行は止めない）
+   */
+  async #prepareWorktrees(
+    box: Box,
+    input: {
+      readonly memberId: string;
+      readonly runId: string;
+      readonly hostWork: string;
+      readonly boxWork: string;
+      readonly baseEnv: Readonly<Record<string, string>>;
+    },
+  ): Promise<WorktreePromptInfo> {
+    const key = threadWorktreeKey(this.#task.thread);
+    const failed: WorktreePromptInfo = {
+      ok: false,
+      workDir: input.boxWork,
+      memberId: input.memberId,
+      key,
+      repos: [],
+      skipped: [],
+      unsplit: 0,
+    };
+    const vars: WorktreeScriptVars = {
+      work: input.boxWork,
+      memberId: input.memberId,
+      key,
+      runId: input.runId,
+      oneShot: isOneShotThread(this.#task.thread, this.#task.id),
+    };
+    this.#worktree = { vars, hostWork: input.hostWork, baseEnv: input.baseEnv, prepared: false };
+    const run = await this.#runWorktreeScript(box, "prepare");
+    const out = run === null ? null : parsePrepareOutput(run.lines);
+    const reason = this.#worktreeFailure(run, out?.nogit === true, out === null);
+    if (out === null || reason !== null) {
+      this.#logWorktrees("prepare", { ok: false, reason, stderr_lines: run?.stderrLines ?? 0 });
+      this.#log.warn({ reason }, "作業ツリーを用意できなかったので、作業ツリーを使わずに続けます");
+      return failed;
+    }
+    this.#worktree.prepared = true;
+    this.#logWorktrees("prepare", {
+      ok: true,
+      repos: out.repos.map((r) => ({ repo: r.path, state: r.state, branch: r.shared })),
+      skipped: out.skipped.map((s) => ({ repo: s.path, reason: s.reason })),
+      unsplit: out.unsplit,
+      stderr_lines: run?.stderrLines ?? 0,
+    });
+    return { ...failed, ok: true, repos: out.repos, skipped: out.skipped, unsplit: out.unsplit };
+  }
+
+  /**
+   * 5.1.9 の5〜7・D-304〜D-306：実行の終わりの台本（finish）。タスクが終わりの状態（done・
+   * done_without_report・failed・timeout）になるときだけ。取り消し・停止・利用枠やホストの道具を待つ
+   * ときは合わせない。合わせられなければ合わせ直しのタスクを作る（合わせ直しのタスクなら failed にする）
+   */
+  async #finishWorktrees(outcome: Outcome): Promise<Outcome> {
+    const wt = this.#worktree;
+    const box = this.#box;
+    if (wt === null || !wt.prepared || box === null || this.#cancel !== null) return outcome;
+    if (!["done", "done_without_report", "failed", "timeout"].includes(outcome.status)) {
+      return outcome;
+    }
+    const run = await this.#runWorktreeScript(box, "finish");
+    const out = run === null ? null : parseFinishOutput(run.lines);
+    const reason = this.#worktreeFailure(run, out?.nogit === true, out === null);
+    if (out === null || reason !== null) {
+      this.#logWorktrees("finish", { ok: false, reason, stderr_lines: run?.stderrLines ?? 0 });
+      this.#log.warn(
+        { reason },
+        "作業ツリーを共有のブランチに合わせる台本の結果を読めませんでした",
+      );
+      return outcome;
+    }
+    const { memberId, key } = wt.vars;
+    // D-303 の4：消した作業ツリーの中の結果のファイルを、共有のツリーのパスに付け替える
+    const removed = out.repos.filter((r) => r.removed).map((r) => r.path);
+    if (removed.length > 0) this.#rewriteWorktreeFiles(memberId, key, removed);
+    let next = outcome;
+    let mergeTask: string | null = null;
+    if (out.repos.some((r) => !isMergedStatus(r.status))) {
+      if (this.#task.triggerKind === "merge") {
+        // D-305 の4：合わせ直しのタスクでもまた合わせられなければ、くり返さずに failed にする
+        if (outcome.status === "done" || outcome.status === "done_without_report") {
+          next = { status: "failed", error: mergeFailedText(memberId, key, out.repos) };
+        }
+      } else {
+        mergeTask = this.#createMergeTask(wt.vars, out.repos);
+      }
+    }
+    this.#logWorktrees("finish", {
+      ok: true,
+      repos: out.repos.map((r) => ({
+        repo: r.path,
+        status: r.status,
+        branch: r.target,
+        removed: r.removed,
+      })),
+      swept: out.swept,
+      merge_task: mergeTask,
+      stderr_lines: run?.stderrLines ?? 0,
+    });
+    if ((out.repos.length > 0 || out.swept.length > 0) && this.runId !== null) {
+      appendAudit(this.#env.db, {
+        actor: "system",
+        kind: "worktree.merge",
+        subject: this.runId,
+        data: {
+          member: memberId,
+          key,
+          repos: out.repos.map((r) => ({ repo: r.path, status: r.status })),
+          merge_task: mergeTask,
+          swept: out.swept.reduce((n, s) => n + s.removed, 0),
+          kept: out.swept.reduce((n, s) => n + s.kept, 0),
+        },
+      });
+    }
+    return next;
+  }
+
+  /** 台本が動かなかった理由（動いて結果を読めたら null） */
+  #worktreeFailure(
+    run: WorktreeScriptRun | null,
+    nogit: boolean,
+    unreadable: boolean,
+  ): string | null {
+    if (run === null || run.stopped) return "stopped";
+    if (run.startFailed) return "start_failed";
+    if (run.timedOut) return "timeout";
+    if (unreadable) return "no_done";
+    if (nogit) return "nogit";
+    return null;
+  }
+
+  /**
+   * D-302 の6・7：台本を1回動かす。同じ部署（作業フォルダ）の台本は1つずつ。順番を待っているあいだ・
+   * 動いているあいだに取り消し・停止が来たら、動かさない・止める（null は動かさなかった）
+   */
+  async #runWorktreeScript(box: Box, phase: WorktreePhase): Promise<WorktreeScriptRun | null> {
+    const wt = this.#worktree;
+    if (wt === null) return null;
+    const abort = new AbortController();
+    this.#onStop = () => abort.abort();
+    if (this.#cancel !== null) abort.abort();
+    try {
+      const release = await WORKTREE_SERIAL.acquire(wt.hostWork, abort.signal);
+      if (release === null) return null;
+      try {
+        // D-306 の3：片付けの候補は、順番を取ったあとで選ぶ
+        const sweep =
+          phase === "finish"
+            ? sweepCandidates({
+                db: this.#env.db,
+                hostWork: wt.hostWork,
+                self: { memberId: wt.vars.memberId, key: wt.vars.key },
+                maxIdleDays: this.#config.aicoop.sessions.max_idle_days,
+                now: this.#now(),
+              })
+            : [];
+        return await runWorktreeScript(box, phase, {
+          cwd: this.#execCwd,
+          env: worktreeScriptEnv(wt.baseEnv, { ...wt.vars, sweep }),
+          timeoutMs: this.#options.worktreeTimeoutMs ?? WORKTREE_SCRIPT_TIMEOUT_MS,
+          stopWaitMs: this.#stopWaitMs(),
+          signal: abort.signal,
+        });
+      } finally {
+        release();
+      }
+    } catch (error) {
+      this.#log.warn({ err: this.#safeError(error) }, "作業ツリーの台本を動かせませんでした");
+      return {
+        lines: [],
+        stderrLines: 0,
+        exitCode: null,
+        timedOut: false,
+        stopped: false,
+        startFailed: true,
+      };
+    } finally {
+      this.#onStop = null;
+    }
+  }
+
+  /**
+   * D-305：合わせ直しのタスクを作る（同じ社員・同じスレッド）。同じものが順番待ちにある・社員がいない・
+   * その部署にいない・この制御サーバーで動かせないときは作らない
+   */
+  #createMergeTask(
+    vars: WorktreeScriptVars,
+    repos: Parameters<typeof mergeTaskContext>[0]["repos"],
+  ): string | null {
+    const db = this.#env.db;
+    const config = this.#config;
+    const member = resolveMember(config, vars.memberId);
+    if (
+      member === undefined ||
+      member.group.id !== this.#groupId ||
+      !checkRunnableMember(config, vars.memberId, this.#env.drivers).ok
+    ) {
+      this.#log.warn(
+        "合わせ直しのタスクの社員を、この部署・この制御サーバーで動かせないので、作りません",
+      );
+      return null;
+    }
+    const thread = this.#task.thread;
+    const queued = listTasks(db, { status: "queued" }).some(
+      (t) => t.memberId === vars.memberId && t.thread === thread && t.triggerKind === "merge",
+    );
+    if (queued) return null;
+    try {
+      const task = createTask(db, {
+        memberId: vars.memberId,
+        groupId: this.#groupId,
+        triggerKind: "merge",
+        thread,
+        purpose: MERGE_TASK_PURPOSE,
+        doneWhen: MERGE_TASK_DONE_WHEN,
+        context: mergeTaskContext({
+          workDir: vars.work,
+          memberId: vars.memberId,
+          key: vars.key,
+          repos,
+        }),
+        contextUntrusted: false,
+        replyAs: "file",
+        timeoutMinutes: timeoutMinutesFor(config),
+        sourceTaskId: this.#task.id,
+      });
+      this.#log.info(
+        { task: task.id },
+        "作業ツリーを合わせられなかったので、合わせ直しのタスクを作りました",
+      );
+      try {
+        this.#env.onTaskCreated?.();
+      } catch {
+        // 知らせられなくても、タスクは順番待ちにある
+      }
+      return task.id;
+    } catch (error) {
+      this.#log.error({ err: this.#safeError(error) }, "合わせ直しのタスクを作れませんでした");
+      return null;
+    }
+  }
+
+  /** D-303 の4：消した作業ツリーの中の結果のファイルを、共有のツリーのパスに付け替える */
+  #rewriteWorktreeFiles(memberId: string, key: string, removed: readonly string[]): void {
+    try {
+      const task = getTask(this.#env.db, this.#task.id);
+      const files = task === undefined ? null : taskResultFiles(task);
+      if (task?.resultSummary == null || files === null) return;
+      const next = rewriteResultFiles(files, memberId, key, removed);
+      if (next.length === files.length && next.every((f, i) => f === files[i])) return;
+      recordTaskResult(this.#env.db, this.#task.id, { summary: task.resultSummary, files: next });
+    } catch (error) {
+      this.#log.warn(
+        { err: this.#safeError(error) },
+        "結果のファイルのパスを付け替えられませんでした",
+      );
+    }
+  }
+
+  /** D-308 の4：実行の記録に、台本の結果を1行書く（リポジトリの相対パス・結果・ブランチの名前だけ） */
+  #logWorktrees(phase: WorktreePhase, data: Record<string, unknown>): void {
+    if (this.#logPath === null) return;
+    try {
+      mkdirSync(this.#env.paths.runLogsDir, { recursive: true });
+      appendFileSync(
+        this.#logPath,
+        `${JSON.stringify({ type: "aicoop_worktrees", phase, ...data })}\n`,
+        { mode: 0o600 },
+      );
+    } catch (error) {
+      this.#log.warn({ err: this.#safeError(error) }, "実行の記録に書けませんでした");
     }
   }
 

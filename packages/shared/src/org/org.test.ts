@@ -982,6 +982,25 @@ describe("D-290・D-296：同時の数（max_sessions・max_runs）は1〜8だ�
   });
 });
 
+describe("D-307：部署の worktrees（スレッドごとの作業ツリー）は真偽値だけ（拒否側）", () => {
+  it.each<[string, unknown]>([
+    ["文字", { type: "group_update", group: "dev", worktrees: "false" }],
+    ["数", { type: "group_update", group: "dev", worktrees: 0 }],
+    ["null", { type: "group_update", group: "dev", worktrees: null }],
+  ])("%s の案は読めない", (_label, change) => {
+    expect(parseOrgChanges([change]).ok).toBe(false);
+  });
+
+  it("true・false は読める（作る案にも書ける）", () => {
+    expect(
+      parseOrgChanges([
+        { type: "group_update", group: "dev", worktrees: false },
+        { type: "group_create", group: "qa", name: "品質部", worktrees: true },
+      ]).ok,
+    ).toBe(true);
+  });
+});
+
 describe("D-240 の9：許可項目の params の大きさの上限（拒否側）", () => {
   const roleWith = (params: Record<string, string[]>) => [
     { type: "role_update", role: "implementer", allow: [{ op: "github.repo.read", params }] },

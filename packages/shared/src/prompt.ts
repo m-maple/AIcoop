@@ -30,6 +30,18 @@ import {
   type OperationAccess,
   type ServiceCatalog,
 } from "./service.ts";
+import {
+  isSharedBranchName,
+  isThreadWorktreeKey,
+  isWorktreeRepoPath,
+  threadWorktreeBranch,
+  threadWorktreePath,
+  WORKTREE_PREPARE_STATES,
+  WORKTREE_SKIP_REASONS,
+  type WorktreePrepareState,
+  type WorktreePromptInfo,
+  type WorktreeSkipReason,
+} from "./worktree.ts";
 
 // ---- 外から来た文章の囲み（5.4.3 の4） ----
 
@@ -246,6 +258,11 @@ export interface ToolsAndRulesInput {
    * 「記憶と共有の資料」に、同じファイルを同時に書き換えないことを足す
    */
   readonly parallelWork?: boolean;
+  /**
+   * D-303 の2：その部署でスレッドごとの作業ツリーを使う（5.1.9、D-307）。`parallelWork` も true のときだけ、
+   * D-293 の5 の行の代わりに作業ツリーの決まりを書く
+   */
+  readonly threadWorktrees?: boolean;
   /** 社員の要望を頼むか（5.20 の1・2、D-282）。書かなければ頼まない */
   readonly wish?: WishPromptMode;
   /** 連絡できる相手（5.4.3 の2、D-279）。依頼票の道具を見せる社員だけ。なければ節を書かない */
@@ -286,6 +303,10 @@ export interface ContactsPromptInfo {
 /** D-293 の5：同じ部署で同時に動く実行があるときの「記憶と共有の資料」の1行 */
 export const PARALLEL_WORK_NOTE =
   "- 同じ部署のほかの社員・あなたのほかのセッションが同時に動いていることがあります。同じファイルを同時に書き換えないでください。リポジトリで作業するときは、スレッドごとに `git worktree` で分けてください。記憶の索引は、書く直前に読み直してから足してください。";
+
+/** D-303 の2：スレッドごとの作業ツリーを使う部署の「記憶と共有の資料」の1行（D-293 の5 の行の代わり） */
+export const WORKTREE_WORK_NOTE =
+  "- 同じ部署のほかの社員・あなたのほかのセッションが同時に動いていることがあります。作業フォルダの git のリポジトリでは、タスクの「作業ツリー（このスレッド専用）」の節に書いた作業ツリーで作業してください（作業ディレクトリは変わらないので、`cd` してから作業します）。共有のツリー（作業フォルダの中のリポジトリそのもの）と、ほかのスレッドの作業ツリー（`.worktrees/` の下）は書き換えないでください。作業はこまめにコミットしてください。実行が終わると、制御サーバーが、コミットしていない変更もコミットして、共有のブランチに合わせます。依存（`node_modules` など）は作業ツリーごとに入れ直しになります。git でないファイル（`notes/` など）は今までどおり共有なので、同じファイルを同時に書き換えないでください。記憶の索引は、書く直前に読み直してから足してください。";
 
 /**
  * 社員の要望の頼み方（5.20 の1・2・11、D-282）
@@ -500,7 +521,11 @@ export function buildToolsAndRules(input: ToolsAndRulesInput): string {
     ...memoryAndNotes(
       workDir,
       (input.memoryDir ?? "/memory").replace(/\/+$/, "") || "/",
-      input.parallelWork === true,
+      input.parallelWork !== true
+        ? null
+        : input.threadWorktrees === true
+          ? WORKTREE_WORK_NOTE
+          : PARALLEL_WORK_NOTE,
     ),
     "",
     ...externalTextRules(),
@@ -563,7 +588,7 @@ function claudeToolRules(config: ClaudeToolsConfig): string[] {
 }
 
 /** D-86 の6：「記憶と共有の資料」の節（箱の中の社員） */
-function memoryAndNotes(workDir: string, memoryDir: string, parallel: boolean): string[] {
+function memoryAndNotes(workDir: string, memoryDir: string, parallel: string | null): string[] {
   const dir = memoryDir === "/" ? "" : memoryDir;
   const notes = `${workDir === "/" ? "" : workDir}/notes/`;
   return [
@@ -574,7 +599,7 @@ function memoryAndNotes(workDir: string, memoryDir: string, parallel: boolean): 
     "- 記憶はあなただけのもので、ほかの社員には見えません。オーナーは中身と変化を読めて、元に戻せます。資格・トークン・パスワードは書かないでください。",
     `- 部署で共有する資料（調べて分かったこと、決めたこと、ほかの社員への引き継ぎ）は、${code(notes)} にファイルで書いてください。作業ディレクトリは、同じ部署の社員と共有です。`,
     "- 会話の記録は、古い部分から要約されて薄れます。残したいことは、記憶か共有の資料に書いてください。",
-    ...(parallel ? [PARALLEL_WORK_NOTE] : []),
+    ...(parallel === null ? [] : [parallel]),
   ];
 }
 
@@ -635,7 +660,7 @@ function orgProposalRules(chat: boolean, mode: CeoOrgChangesMode): string[] {
     "## 会社の形を変える（組織の提案）",
     "",
     "- 社員を雇う・解雇する・異動する、部署や役職を作る・変えるときは、`mcp__aicoop__propose_org_change` で案を出します。部署の上限の中の案は、オーナーの承認なしですぐ効きます（社員の採用・解雇・異動・指示書、役職を作る・変える（`allow`・`tools`・`plugins`・`claude_tools`・`max_sessions`・やり方の md）、部署の名前・受け手）。役職の `max_sessions`（同時に動かせるセッションの数）は、部署の `max_runs` を超えた分は効きません。",
-    "- 次のものを含む案は、案ごとオーナーの承認を待ちます：部署を作る、部署の `ceiling`・`box`・`memory_mib`・`cpus`・`packages`・`require_review`・`can_request`・`max_runs`（部署で同時に動かす数）を変える、役職の `tools` にリモートの上流 MCP の道具を足す、役職で外へ送る操作を `mode: allow` で使えるようにする・その送り先（`params`）を変える、リモートの上流 MCP の道具か人への依頼を持つ役職に社員を就ける、CEO・部長・役員室（`executives`）の社員が使う役職を変える。承認なしで効かせたいものは、別の案に分けてください。",
+    "- 次のものを含む案は、案ごとオーナーの承認を待ちます：部署を作る、部署の `ceiling`・`box`・`memory_mib`・`cpus`・`packages`・`require_review`・`can_request`・`max_runs`（部署で同時に動かす数）・`worktrees`（スレッドごとの作業ツリー）を変える、役職の `tools` にリモートの上流 MCP の道具を足す、役職で外へ送る操作を `mode: allow` で使えるようにする・その送り先（`params`）を変える、リモートの上流 MCP の道具か人への依頼を持つ役職に社員を就ける、CEO・部長・役員室（`executives`）の社員が使う役職を変える。承認なしで効かせたいものは、別の案に分けてください。",
     ...common,
     "- 答えの `status` を見てください。`applied` ならもう効いています。`pending_owner` なら承認を待っています（理由は `approval_reasons`）。",
     "- 承認なしで効いた案も、オーナーが元に戻すことがあります。続きの仕事の前に `mcp__aicoop__get_org` で今の形を確かめてください。",
@@ -1035,6 +1060,8 @@ export interface ChatPromptInput {
   /** オーナーの発言（オーナーが書いた文なので囲まない） */
   readonly message: string;
   readonly holdResults?: readonly HoldResultInput[];
+  /** D-303 の3：このスレッドの作業ツリー（5.1.9）。あれば最後に節を足す */
+  readonly worktrees?: WorktreePromptInfo;
 }
 
 /**
@@ -1055,6 +1082,7 @@ export function buildChatPrompt(input: ChatPromptInput): string {
     lines.push("", "## 保留の結果");
     for (const h of holds) lines.push("", ...describeHoldResult(h));
   }
+  if (input.worktrees !== undefined) lines.push("", ...worktreeSection(input.worktrees));
   return `${lines.join("\n")}\n`;
 }
 
@@ -1071,6 +1099,8 @@ export interface TaskPromptInput {
    * 書いた文であることを書く（D-275 の8）
    */
   readonly peerRequest?: boolean;
+  /** D-303 の3：このスレッドの作業ツリー（5.1.9）。あれば最後に節を足す */
+  readonly worktrees?: WorktreePromptInfo;
 }
 
 /** D-275 の8：部署の中の依頼の受け手のタスクに添える注意（目的と完了の条件は囲まない） */
@@ -1117,7 +1147,94 @@ export function buildTaskPrompt(input: TaskPromptInput): string {
     lines.push("", "## 保留の結果");
     for (const h of holds) lines.push("", ...describeHoldResult(h));
   }
+  if (input.worktrees !== undefined) lines.push("", ...worktreeSection(input.worktrees));
   return `${lines.join("\n")}\n`;
+}
+
+const WORKTREE_STATE_TEXT: Readonly<Record<WorktreePrepareState, string>> = {
+  created: "新しく作りました（共有のブランチの最新から）",
+  reused: "前の実行の作業ツリーを続けて使います",
+  updated: "前の実行の作業ツリーを、共有のブランチの最新まで進めました",
+  ahead:
+    "前の実行の作業ツリーを続けて使います。まだ共有のブランチに合わせていないコミットがあります",
+  dirty:
+    "前の実行の作業ツリーを続けて使います。コミットしていない変更があるので、共有のブランチの最新までは進めていません",
+  busy: "前の実行の作業ツリーを続けて使います。merge・rebase などの途中です。`git status` で確かめて、終えてください",
+  recreated:
+    "前の作業ツリーが壊れていたので、`.worktrees/.broken/` に移して、ブランチから作り直しました",
+};
+
+const WORKTREE_SKIP_TEXT: Readonly<Record<WorktreeSkipReason, string>> = {
+  detached: "共有のツリーがブランチにいません（detached HEAD）",
+  unborn: "コミットがまだ1つもありません",
+  badbranch: "共有のツリーのブランチの名前が、作業ツリーに使える形ではありません",
+  error: "作業ツリーを作れませんでした",
+};
+
+const SAFE_WORK_DIR = /^\/[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}`]*$/u;
+
+/**
+ * D-303 の3：タスク本文の「作業ツリー（このスレッド専用）」の節。名前は箱の中の台本の出力から来るので、
+ * 形を確かめ直し、合わなければ作らない（TypeError）
+ */
+function worktreeSection(info: WorktreePromptInfo): string[] {
+  if (!SAFE_WORK_DIR.test(info.workDir)) throw new TypeError("作業フォルダのパスの形が不正です");
+  const branch = threadWorktreeBranch(info.memberId, info.key);
+  if (!isThreadWorktreeKey(info.key)) throw new TypeError("スレッドの鍵の形が不正です");
+  if (!Number.isInteger(info.unsplit) || info.unsplit < 0) {
+    throw new TypeError("分けなかったリポジトリの数が不正です");
+  }
+  const lines = ["## 作業ツリー（このスレッド専用）", ""];
+  const base = info.workDir === "/" ? "" : info.workDir.replace(/\/+$/, "");
+  const shared = (repo: string) => `${base}/${repo}`;
+  if (!info.ok) {
+    lines.push(
+      "作業ツリーを用意できませんでした（箱に git がない・作るのに失敗したなど）。作業フォルダのリポジトリを、ほかの実行と同時に書き換えないでください。",
+    );
+    return lines;
+  }
+  if (info.repos.length > 0) {
+    lines.push(
+      "このスレッドの作業は、次の作業ツリーでしてください。作業ディレクトリは変わらないので、`cd` してから作業します。共有のツリー（左）は書き換えないでください。",
+      "",
+    );
+    for (const r of info.repos) {
+      if (!isWorktreeRepoPath(r.path)) throw new TypeError("リポジトリのパスの形が不正です");
+      if (!isSharedBranchName(r.shared)) throw new TypeError("共有のブランチの名前の形が不正です");
+      if (!(WORKTREE_PREPARE_STATES as readonly string[]).includes(r.state)) {
+        throw new TypeError("作業ツリーの状態が不正です");
+      }
+      const wt = threadWorktreePath(info.workDir, info.memberId, info.key, r.path);
+      lines.push(
+        `- ${code(shared(r.path))} → 作業ツリー ${code(wt)}（ブランチ ${code(branch)}、共有のブランチ ${code(r.shared)}）：${WORKTREE_STATE_TEXT[r.state]}`,
+      );
+    }
+  }
+  const skipped = info.skipped.map((s) => {
+    if (!isWorktreeRepoPath(s.path)) throw new TypeError("リポジトリのパスの形が不正です");
+    if (!(WORKTREE_SKIP_REASONS as readonly string[]).includes(s.reason)) {
+      throw new TypeError("分けなかった理由が不正です");
+    }
+    return `- ${code(shared(s.path))}：${WORKTREE_SKIP_TEXT[s.reason]}`;
+  });
+  if (skipped.length > 0 || info.unsplit > 0) {
+    if (info.repos.length > 0) lines.push("");
+    lines.push(
+      "次のリポジトリは分けていません（共有のツリーをそのまま使います）。ほかの実行と同時に書き換えないでください。",
+      ...skipped,
+    );
+    if (info.unsplit > 0) {
+      lines.push(
+        `- ほかに、名前に使えない文字がある・数が多い（20を超える）ため分けていないリポジトリが ${info.unsplit} 個あります。`,
+      );
+    }
+  }
+  if (info.repos.length === 0 && skipped.length === 0 && info.unsplit === 0) {
+    lines.push(
+      "作業フォルダに git のリポジトリはありません（作業フォルダの直下とその1つ下を見ました）。新しく作ったリポジトリは、次の実行から作業ツリーに分けます。",
+    );
+  }
+  return lines;
 }
 
 /** 1行の欄：無害化し、続きの行は字下げする */

@@ -310,10 +310,45 @@ describe.skipIf(!POSIX)("5.1.4・5.1.7 の4・D-51・D-52：srt の箱で claude
     expect((await run(box, ["claude", "--exit", "3"])).exitCode).toBe(3);
   });
 
-  it("拒否：claude 以外のコマンドは動かさない", async () => {
+  it("拒否：claude と作業ツリーの台本（D-302 の2）のほかのコマンドは動かさない", async () => {
     const box = await create();
-    for (const cmd of [["sh", "-c", "id"], ["/bin/claude"], ["node"], []]) {
-      expect(() => box.exec(cmd, { cwd: work })).toThrow(/claude だけ/);
+    for (const cmd of [
+      ["sh", "-c", "id"],
+      ["/bin/claude"],
+      ["node"],
+      [],
+      // D-302 の2：台本の形（/bin/sh -c <台本> aicoop-worktree prepare|finish）から外れるもの
+      ["/bin/sh", "-c", "id"],
+      ["/bin/sh", "-c", "id", "aicoop-worktree"],
+      ["/bin/sh", "-c", "id", "aicoop-worktree", "sweep"],
+      ["/bin/sh", "-c", "id", "aicoop-worktree", "prepare", "extra"],
+      ["/bin/sh", "-c", "id", "other", "prepare"],
+      ["/bin/sh", "-c", "", "aicoop-worktree", "prepare"],
+      ["sh", "-c", "id", "aicoop-worktree", "prepare"],
+      ["/bin/bash", "-c", "id", "aicoop-worktree", "prepare"],
+      ["/bin/sh", "-e", "id", "aicoop-worktree", "prepare"],
+      ["/bin/sh", "-c", "id\u0000", "aicoop-worktree", "prepare"],
+    ]) {
+      expect(() => box.exec(cmd, { cwd: work })).toThrow(/claude と作業ツリーの台本だけ/);
+    }
+  });
+
+  it("D-302 の2：作業ツリーの台本（/bin/sh -c <台本> aicoop-worktree prepare|finish）は、同じ箱の中で動かせる", async () => {
+    const box = await create();
+    for (const phase of ["prepare", "finish"]) {
+      const { exitCode, lines } = await run(
+        box,
+        [
+          "/bin/sh",
+          "-c",
+          'printf "%s %s %s\\n" "$0" "$1" "$AICOOP_WT_TEST"',
+          "aicoop-worktree",
+          phase,
+        ],
+        { AICOOP_WT_TEST: "ok" },
+      );
+      expect(exitCode).toBe(0);
+      expect(lines).toContainEqual({ stream: "stdout", line: `aicoop-worktree ${phase} ok` });
     }
   });
 

@@ -551,6 +551,9 @@ export function GroupForm({
   const showRuns = g?.id !== "ceo";
   const runsBefore = g?.max_runs ?? 1;
   const [runs, setRuns] = useState(String(runsBefore));
+  // D-307：スレッドごとの作業ツリー（部署 ceo には出さない。書いていなければ true）
+  const worktreesBefore = g?.worktrees !== false;
+  const [worktrees, setWorktrees] = useState(worktreesBefore);
   const [ceiling, setCeiling] = useState<PermissionDraft[]>((g?.ceiling ?? []).map(draftOf));
   const [problems, setProblems] = useState<string[]>([]);
   const others = org.groups.filter((x) => !SPECIAL_GROUPS.has(x.id) && x.id !== g?.id);
@@ -581,7 +584,10 @@ export function GroupForm({
     if (showRuns && !isParallelCount(runCount)) {
       p.push(`部署で同時に動かす数は1〜${MAX_PARALLEL}の整数にしてください`);
     }
-    const runsChange = showRuns && runCount !== runsBefore ? { max_runs: runCount } : {};
+    const runsChange = {
+      ...(showRuns && runCount !== runsBefore ? { max_runs: runCount } : {}),
+      ...(showRuns && worktrees !== worktreesBefore ? { worktrees } : {}),
+    };
     setProblems(p);
     if (p.length > 0) return;
     if (g === null) {
@@ -666,6 +672,21 @@ export function GroupForm({
             同じ部署の仕事を、別々の箱で同時にいくつまで動かすか。上げると Claude
             の利用枠とメモリを多く使います。変えるとオーナーの承認になります（CEO の案でも）。
           </p>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={worktrees}
+              onChange={(e) => setWorktrees(e.target.checked)}
+            />
+            スレッドごとに作業ツリーを分ける
+          </label>
+          <p className="muted small">
+            同時に動かす数が2以上のときだけ効きます。作業フォルダの git
+            のリポジトリを、社員とスレッドごとの作業ツリー（git
+            worktree）に分け、実行の終わりに共有のブランチへ合わせます。依存（node_modules
+            など）は作業ツリーごとに入れ直しになります。変えるとオーナーの承認になります（CEO
+            の案でも）。
+          </p>
         </>
       )}
       {nameOnly ? (
@@ -690,8 +711,8 @@ export function GroupForm({
             この部署（{g?.id}）は消せず、上限の許可は空のままです
             {g?.id === "executives"
               ? execVm
-                ? "（名前・同時に動かす数・メモリ・CPU だけを変えられます）"
-                : "（名前・同時に動かす数だけを変えられます）"
+                ? "（名前・同時に動かす数・作業ツリー・メモリ・CPU だけを変えられます）"
+                : "（名前・同時に動かす数・作業ツリーだけを変えられます）"
               : "（名前だけを変えられます）"}
             。
           </p>
