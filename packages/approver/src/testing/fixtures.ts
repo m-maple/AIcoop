@@ -977,7 +977,15 @@ export const ORG: OrgResponse = {
         access: "write",
         tags: ["sends_external"],
       },
-      { op: "web.read", service: "web", path_params: [], access: "read", tags: ["reads_external"] },
+      // D-311：web の操作の宛先のホストは名前の形だけ（host_named）
+      {
+        op: "web.read",
+        service: "web",
+        path_params: [],
+        access: "read",
+        tags: ["reads_external"],
+        host_named: true,
+      },
       // D-227：送り先のホストを名前で絞る操作
       {
         op: "web.send",
@@ -986,6 +994,7 @@ export const ORG: OrgResponse = {
         access: "write",
         tags: ["sends_external"],
         host_limited: true,
+        host_named: true,
       },
     ],
     skills: ["review"],

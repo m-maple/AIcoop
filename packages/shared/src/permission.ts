@@ -181,12 +181,61 @@ export function isRepoOwnerBound(permission: EffectivePermission): boolean {
  * 5.2.4 の7（D-227）：許可がホストを名前で絞っているか。制限の一覧（役職・上限・一時権限の共通部分）の
  * どれか1つが、すべて `example.com`・`*.example.com` の形なら、宛先はその名前の中に限られる
  */
-export function isHostNameBound(permission: EffectivePermission): boolean {
+export function isHostNameBound(permission: Pick<EffectivePermission, "params">): boolean {
   const lists = Object.hasOwn(permission.params, HOST_PARAM)
     ? permission.params[HOST_PARAM]
     : undefined;
   if (lists === undefined) return false;
   return lists.some((globs) => globs.length > 0 && globs.every((g) => isNamedHostGlob(g)));
+}
+
+/** 宛先のホストの glob の形：具体的な名前・`*` だけ・`*.x`・それ以外（途中の `*` など。今ある設定の W-006） */
+function hostGlobShape(glob: string): "name" | "any" | "suffix" | "other" {
+  if (!glob.includes("*")) return "name";
+  if (glob === "*") return "any";
+  return glob.startsWith("*.") && glob.indexOf("*", 1) === -1 ? "suffix" : "other";
+}
+
+/**
+ * D-319 の1：宛先のホストの glob `inner` が、glob `outer` の中に収まるか。undefined は決められない。
+ * 具体的な名前は `outer` に一致すれば収まる。`*.x` は、`outer` が `*`・同じ `*.x`・`*.y`（`x` が `y` の下）なら収まる。
+ * どちらかが途中に `*` のある形なら、同じものか `*` の中のほかは決められない
+ */
+function hostGlobWithin(inner: string, outer: string): boolean | undefined {
+  const shape = hostGlobShape(inner);
+  if (shape === "name") return matchesGlob(outer, inner);
+  const outerShape = hostGlobShape(outer);
+  if (outerShape === "any" || inner === outer) return true;
+  if (shape === "other" || outerShape === "other") return undefined;
+  if (shape === "suffix" && outerShape === "suffix") {
+    return inner.slice(2).endsWith(`.${outer.slice(2)}`);
+  }
+  return false;
+}
+
+/**
+ * D-312・D-313・D-319：許可が宛先のホストを名前で絞っているなら（isHostNameBound）、届く宛先を言葉にする。
+ * 制限の一覧（役職・上限・一時権限）の名前の形の項目（具体的な名前と `*.x`）のうち、ほかのすべての一覧のどれかの
+ * 項目の中に収まるものだけを残す（`*.x` と `*.y` は、片方がもう片方の下ならせまい方だけが残り、そうでなければ
+ * どちらも落ちる）。名前の形と `*` だけなら、残ったものの全体は届く宛先とちょうど同じになる。途中に `*` のある形
+ * との組で収まるか決められないときは残す（届く宛先より広く出ることはあっても、届く宛先を隠さない）。
+ * 一覧が1つなら「a・b」。1つも残らなければ「なし（どのホストにも届かない）」。絞っていなければ null
+ */
+export function hostScopeText(permission: Pick<EffectivePermission, "params">): string | null {
+  if (!isHostNameBound(permission)) return null;
+  const lists = permission.params[HOST_PARAM] ?? [];
+  const kept = new Set<string>();
+  lists.forEach((globs, i) => {
+    for (const glob of globs) {
+      const shape = hostGlobShape(glob);
+      if (shape !== "name" && shape !== "suffix") continue;
+      const within = lists.every(
+        (other, j) => j === i || other.some((outer) => hostGlobWithin(glob, outer) !== false),
+      );
+      if (within) kept.add(glob);
+    }
+  });
+  return kept.size === 0 ? "なし（どのホストにも届かない）" : [...kept].join("・");
 }
 
 /** 5.2.4 の1・3・4・6・7：リクエストを判定する */

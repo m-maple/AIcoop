@@ -1338,6 +1338,24 @@ describe("5.17 の3・D-92：会話のターンのタスク本文と、仕事の
     },
   );
 
+  it.each([
+    ["auto_within_ceiling", undefined],
+    ["approve", "approve" as const],
+  ])(
+    "D-314 の4：組織の提案の決まりに、web.read も読むサイトが決まっていれば params.host で絞ると書く（%s）",
+    (_label, orgChanges) => {
+      const text = buildCeoToolsAndRules({
+        tools: ["assign_task", "get_org", "propose_org_change"],
+        workDir: "/w",
+        chat: false,
+        ...(orgChanges !== undefined && { orgChanges }),
+      });
+      const line = text.split("\n").find((l) => l.includes("`web.read`")) ?? "";
+      expect(line).toContain("`params.host`");
+      expect(line).toContain("`example.com`・`*.example.com`");
+    },
+  );
+
   it("D-240 の8・13：承認が要る案に「守られた社員が使う役職を変える」、承認なしの側に役職の claude_tools を書く", () => {
     const text = buildCeoToolsAndRules({
       tools: ["assign_task", "get_org", "propose_org_change"],

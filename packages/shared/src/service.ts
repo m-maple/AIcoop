@@ -3,12 +3,12 @@
  *
  * ルールを「GitHubにpushしてよい」のような言葉で書けるように、HTTPの細かい形はここに閉じ込める。
  */
-import { getPublicSuffix } from "tldts";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { configErrorMap, showValue, zodIssuesToConfigIssues } from "./config/messages.ts";
 import type { ConfigIssue, ParseResult } from "./config-issue.ts";
 import { compilePathPattern, type PathPattern, PathPatternError } from "./path-pattern.ts";
+import { hasPublicSuffixBelow, isPublicSuffix, isWildcardDnsName } from "./public-suffix.ts";
 
 const ID = /^[a-z0-9-]+$/;
 const OPERATION_NAME = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/;
@@ -102,10 +102,15 @@ const operationSchema = z.strictObject({
 export const HOST_PARAM = "host";
 
 /**
- * 5.2.3 の7（D-227 の3）：ホストを「名前で絞った」glob か。`example.com` か `*.example.com` の形
- * （ラベルは英小文字・数字・ハイフン、点を1つ以上含む。`*` は先頭の `*.` だけ）。
- * IP アドレスの形（最後のラベルが数字だけ・0x…。URL では IPv4 として読まれる）と、公開の接尾辞
- * （Public Suffix List の co.uk・github.io など。だれでも下に名前を取れる）とその `*.` は、名前で絞ったことにならない
+ * 5.2.3 の7（D-227 の3・D-316）：ホストを「名前で絞った」glob か。`example.com` か `*.example.com` の形
+ * （ラベルは英小文字・数字・ハイフン、点を1つ以上含む。`*` は先頭の `*.` だけ）。次は名前で絞ったことにならない：
+ * - IP アドレスの形（最後のラベルが数字だけ・0x…。URL では IPv4 として読まれる）
+ * - 公開の接尾辞（Public Suffix List の co.uk・github.io など。だれでも下に名前を取れる）とその `*.`
+ * - 下に公開の接尾辞の規則がある名前の `*.`（`*.amazonaws.com` など。`*` は点をまたぐので
+ *   `attacker.s3.amazonaws.com` にも届く。D-316 の1）
+ * - ワイルドカード DNS のサービス（nip.io など）と、この PC に引ける名前（lvh.me・localhost など）の名前とその下
+ *   （名前に相手の IP アドレスを入れられる・内向きに届く。D-316 の3）
+ * 公開の接尾辞の規則の木を読めないときは、`*.` の形をすべて名前で絞ったことにしない（D-316 の2）
  */
 const NAMED_HOST =
   /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
@@ -114,9 +119,35 @@ const IPV4_LIKE_LABEL = /^(?:\d+|0x[0-9a-f]*)$/;
 
 export function isNamedHostGlob(glob: string): boolean {
   if (glob.length > 253 || !NAMED_HOST.test(glob)) return false;
-  const base = glob.startsWith("*.") ? glob.slice(2) : glob;
+  const wildcard = glob.startsWith("*.");
+  const base = wildcard ? glob.slice(2) : glob;
   if (IPV4_LIKE_LABEL.test(base.slice(base.lastIndexOf(".") + 1))) return false;
-  return getPublicSuffix(base, { allowPrivateDomains: true, extractHostname: false }) !== base;
+  if (isWildcardDnsName(base)) return false;
+  if (isPublicSuffix(base)) return false;
+  return !(wildcard && hasPublicSuffixBelow(base));
+}
+
+/**
+ * D-227 の3・D-311・D-316：名前の形でない宛先のホストを直してもらう文（設定の検証・CEO の案・組織の画面からの変更・
+ * 一時権限の申請で同じ文）。`hostLimited`（web.send）は役職の allow で宛先が要るので「消す」とは書かない
+ */
+export function namedHostProblem(op: string, bad: readonly string[], hostLimited: boolean): string {
+  const how = hostLimited
+    ? "送ってよいサイトを1つずつ名前で書いてください"
+    : "サイトを1つずつ名前で書くか、宛先を絞らないなら params.host を消してください";
+  return `${op} の宛先のホストは、example.com か *.example.com の形で書いてください（${bad.map((b) => JSON.stringify(b)).join("・")} は書けません。* だけ・*.com・途中の *・ポート・大文字・IP アドレス・だれでも下に名前を取れる公開の接尾辞（co.uk・go.jp・github.io など）とその *.・下に公開の接尾辞のある名前の *.（*.amazonaws.com など）・ワイルドカード DNS とこの PC の名前（nip.io・localhost など）は使えません。*.example.com は example.com 自身を含みません。${how}）`;
+}
+
+/**
+ * 5.2.3 の3・7（D-227・D-311）：この操作の許可の `params.host` を、名前の形（isNamedHostGlob）だけで書くか。
+ * `host_limited` の操作と、`hosts` に `*` のあるサービス（web）の操作。web では宛先のホストだけが読む先・送り先を
+ * 絞るので、`*`・`*.com` などを書けると、制限のない許可に見えないまま、どこへでも届く許可になる
+ */
+export function requiresNamedHost(
+  service: { readonly hosts: readonly string[] },
+  operation: { readonly host_limited: boolean },
+): boolean {
+  return operation.host_limited || service.hosts.includes("*");
 }
 
 /** 5.2.3 の9（D-269）：宛先の scheme */
@@ -376,6 +407,11 @@ export interface CompiledOperation {
   readonly summary: SummaryKind | undefined;
   /** 5.2.3 の7（D-227）：ホストを名前で絞った許可だけが効く */
   readonly hostLimited: boolean;
+  /**
+   * 5.2.3 の3（D-311）：許可の `params.host` は名前の形（`example.com`・`*.example.com`）だけ。
+   * `host_limited` の操作と、`hosts` に `*` のあるサービス（web）の操作
+   */
+  readonly hostNamed: boolean;
   readonly matchers: readonly CompiledMatcher[];
 }
 
@@ -418,6 +454,7 @@ export function createServiceCatalog(definitions: readonly ServiceDefinition[]):
       tags: op.tags,
       summary: op.summary,
       hostLimited: op.host_limited,
+      hostNamed: requiresNamedHost(def, op),
       matchers: op.match.map((m) => ({
         methods: new Set(m.method),
         host: m.host,

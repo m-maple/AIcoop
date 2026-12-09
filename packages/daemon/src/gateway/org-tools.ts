@@ -45,7 +45,7 @@ export function getOrgTool(ctx: CeoToolsContext): GatewayTool {
   return {
     name: "get_org",
     description:
-      "会社の今の形を読みます：部署（箱・受け手・上限）・役職（許可・道具・スキル・やり方の md の先頭）・社員（有効な許可）、使えるサービスの操作（host_limited は送り先のホストを params.host で絞る操作）、役職に付けられる組み込みの道具（role_tools。browser は箱の中のブラウザ）、役職ごとに外した Claude Code の道具（roles の claude_tools）、スキル、上流MCP、ホストの道具、役職の雛形、承認を待つ組織の提案の数、部署ごとの背景（backgrounds：効いている背景・決めた者・あなたの割り当て）。組織の提案（propose_org_change）を考えるときに使います。",
+      "会社の今の形を読みます：部署（箱・受け手・上限）・役職（許可・道具・スキル・やり方の md の先頭）・社員（有効な許可）、使えるサービスの操作（許可の params.host はどの操作にも書け、宛先のホストを絞る。host_named の操作（web.read・web.send）の host は example.com か *.example.com の形だけで、*.example.com は example.com 自身を含まない。host_limited の操作（web.send）は、役職の allow では params.host が要る（部署の上限（ceiling）では任意））、役職に付けられる組み込みの道具（role_tools。browser は箱の中のブラウザ）、役職ごとに外した Claude Code の道具（roles の claude_tools）、スキル、上流MCP、ホストの道具、役職の雛形、承認を待つ組織の提案の数、部署ごとの背景（backgrounds：効いている背景・決めた者・あなたの割り当て）。組織の提案（propose_org_change）を考えるときに使います。",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     call(args) {
       if (!ctx.active()) return notActive;
@@ -75,7 +75,7 @@ const PERMISSION_ITEM = {
       type: "object",
       additionalProperties: { type: "array", items: { type: "string" } },
       description:
-        'パスのパラメーターごとの glob（例：{ repo: ["myorg/*"] }）。書かなければ制限なし',
+        'パスのパラメーター（get_org の catalog.operations の path_params）と、宛先のホスト host（どの操作にも書ける）ごとの glob。例：{ repo: ["myorg/*"] }。書かなければ制限なし。host_named の操作（web.read・web.send）の host は example.com か *.example.com の形だけ（* だけ・*.com・IP アドレス・co.uk や go.jp のような公開の接尾辞とその *.・*.amazonaws.com のように下に公開の接尾辞がある名前の *.・nip.io のようなワイルドカード DNS は書けない。空の一覧も書けない）で、*.example.com は example.com 自身を含まない。host_limited の操作（web.send）は、役職の allow では host が要る（部署の上限（ceiling）では任意）。読むサイトが決まっていれば web.read も host で絞る（例：{ op: "web.read", params: { host: ["www.example.com", "*.example.org"] } }）',
     },
   },
   required: ["op"],
@@ -171,7 +171,7 @@ export function proposeOrgChangeTool(ctx: CeoToolsContext): GatewayTool {
                 type: "array",
                 items: { type: "string" },
                 description:
-                  "役職に見せる道具（役職だけ）。browser（箱の中のブラウザ。D-225）、generate_image、<上流のID>.<道具名>、<上流のID>.*。ブラウザの通信も資格プロキシで判定されるので、読むには web.read、フォームを送るには web.send（params.host で送り先のホストを名前で絞る。mode: hold を勧める）も allow に要る",
+                  "役職に見せる道具（役職だけ）。browser（箱の中のブラウザ。D-225）、generate_image、<上流のID>.<道具名>、<上流のID>.*。ブラウザの通信も資格プロキシで判定されるので、読むには web.read（読むサイトが決まっていれば params.host で絞る）、フォームを送るには web.send（params.host で送り先のホストを名前で絞る。mode: hold を勧める）も allow に要る",
               },
               skills: { type: "array", items: { type: "string" } },
               plugins: {

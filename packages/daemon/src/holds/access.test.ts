@@ -288,6 +288,44 @@ describe("5.7.3 の1・D-227 の2・3：request_access の宛先のホスト（h
     }
   });
 
+  it("拒否側（D-311）：web.read の host も名前の形でない（*・*.com・途中の *・IP・公開の接尾辞）なら invalid_input", () => {
+    withWeb();
+    for (const host of [
+      "*",
+      "*.com",
+      "docs.*.org",
+      "1.2.3.4",
+      "*.co.uk",
+      "*.go.jp",
+      // D-316：下に公開の接尾辞のある名前の *.・ワイルドカード DNS
+      "*.amazonaws.com",
+      "*.windows.net",
+      "*.nip.io",
+      "1-2-3-4.sslip.io",
+      // 大文字・ポート
+      "WWW.BOJ.OR.JP",
+      "www.boj.or.jp:443",
+    ]) {
+      const result = requestAccess(t.deps, "dev-implementer", web("read", [host]));
+      expect(result, host).toMatchObject({ ok: false, code: "invalid_input" });
+      expect(!result.ok && result.message, host).toContain("example.com か *.example.com");
+    }
+    // 空の文字列は、値の形の確かめで断る
+    expect(requestAccess(t.deps, "dev-implementer", web("read", [""]))).toMatchObject({
+      ok: false,
+      code: "invalid_input",
+    });
+  });
+
+  it("拒否側（D-318）：host を空の一覧にした申請は invalid_input（web.read・web.send）", () => {
+    withWeb();
+    for (const kind of ["read", "send"] as const) {
+      const result = requestAccess(t.deps, "dev-implementer", web(kind, []));
+      expect(result, kind).toMatchObject({ ok: false, code: "invalid_input" });
+      expect(!result.ok && result.message, kind).toContain("空の一覧");
+    }
+  });
+
   it("拒否側：上限が絞った宛先の外のホストは outside_ceiling", () => {
     withWeb();
     for (const host of ["forms.evil.example", "example.com.evil.net", "*.example.com.evil.net"]) {

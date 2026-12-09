@@ -45,7 +45,14 @@ const OPS: OrgOperationView[] = [
     access: "write",
     tags: ["sends_external"],
   },
-  { op: "web.read", service: "web", path_params: [], access: "read", tags: ["reads_external"] },
+  {
+    op: "web.read",
+    service: "web",
+    path_params: [],
+    access: "read",
+    tags: ["reads_external"],
+    host_named: true,
+  },
 ];
 
 describe("D-116 の4：画面で扱う提案の状態", () => {
@@ -317,6 +324,56 @@ describe("D-227・D-230：送り先のホストを名前で絞る操作（web.se
       expect(problems, host).toHaveLength(1);
       expect(items).toEqual([]);
     }
+  });
+
+  test("拒否側（D-311・D-315）：web.read（host_named）の宛先は名前の形だけ（*・*.com・途中の *・IP は問題にする）", () => {
+    for (const host of ["*", "*.com", "www.*.com", "1.2.3.4", "*.2.3.4", "0x7f.0.0.1"]) {
+      for (const where of ["allow", "ceiling"] as const) {
+        const { items, problems } = permissionItems(
+          [{ op: "web.read", mode: "allow", params: { host } }],
+          OPS,
+          where,
+        );
+        expect(problems, `${where} ${host}`).toEqual([
+          `web.read の宛先のホストは example.com か *.example.com の形で書いてください（${host}）`,
+        ]);
+        expect(items).toEqual([]);
+      }
+    }
+    // 書かなければ制限のない許可のまま（必須ではない）
+    expect(permissionItems([{ op: "web.read", mode: "allow", params: {} }], OPS)).toEqual({
+      items: [{ op: "web.read" }],
+      problems: [],
+    });
+    // ほかの操作（host_named でない）は今までどおり
+    expect(
+      permissionItems(
+        [{ op: "github.repo.read", mode: "allow", params: { repo: "acme/*", host: "*" } }],
+        OPS,
+      ).problems,
+    ).toEqual([]);
+  });
+});
+
+describe("D-312：許可のパラメーターの host は「宛先のホスト」と出す", () => {
+  test("有効な許可・書いた許可の項目", () => {
+    expect(
+      effectiveParamsText({
+        op: "web.read",
+        mode: "allow",
+        params: { host: [["www.boj.or.jp", "api.gdeltproject.org"]] },
+        unrestricted: false,
+        tags: ["reads_external", "sends_external"],
+        source: "role",
+      }),
+    ).toBe("宛先のホスト: www.boj.or.jp / api.gdeltproject.org");
+    expect(
+      permissionItemText({ op: "web.read", params: { host: ["www.boj.or.jp"] } }, accessMapOf(OPS)),
+    ).toBe("web.read（読む・宛先のホスト: www.boj.or.jp）");
+    // ほかのパラメーターの名前は今までどおり
+    expect(
+      permissionItemText({ op: "github.repo.read", params: { repo: ["acme/*"], host: ["x.io"] } }),
+    ).toBe("github.repo.read（repo: acme/*、宛先のホスト: x.io）");
   });
 });
 

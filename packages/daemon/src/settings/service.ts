@@ -191,6 +191,32 @@ function removedPaths(
 const issueKey = (i: ConfigIssue) =>
   `${i.code}\u0000${i.source}\u0000${i.path ?? ""}\u0000${i.message}`;
 
+/**
+ * D-317 の6：名前の形でない web.read の宛先（W-006）を数える鍵。ファイル・役職か部署・操作と値ごと
+ * （並びの番号は除く。行を並べ替えても、ほかの役職・部署へ移したことにはならない）
+ */
+const looseHostKey = (i: ConfigIssue) =>
+  `${i.source}\u0000${(i.path ?? "").replace(/\.\d+(?=\.|$)/g, ".*")}\u0000${i.message}`;
+
+/** D-317 の6：変えたあとの W-006 のうち、いまの設定より増えたもの（同じ鍵が増えた分も） */
+function addedLooseHosts(
+  before: readonly ConfigIssue[],
+  after: readonly ConfigIssue[],
+): ConfigIssue[] {
+  const left = new Map<string, number>();
+  for (const i of before) {
+    if (i.code === "W-006") left.set(looseHostKey(i), (left.get(looseHostKey(i)) ?? 0) + 1);
+  }
+  const added: ConfigIssue[] = [];
+  for (const i of after) {
+    if (i.code !== "W-006") continue;
+    const n = left.get(looseHostKey(i)) ?? 0;
+    if (n > 0) left.set(looseHostKey(i), n - 1);
+    else added.push(i);
+  }
+  return added;
+}
+
 const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 
 const conflict = (message: string) => new ApprovalFailure(409, "conflict", message);
@@ -245,6 +271,21 @@ export function createSettings(deps: SettingsDeps): Settings {
    * 変えたファイルを重ねて検証する（6.10）。さらに company.id が動いている daemon のものと同じか確かめる
    * （6.2「変えてはならない」。読み直しでも拒まれるが、書く前に拒否側に倒す。ST-8）
    */
+  /**
+   * D-317 の6：設定の画面の変更（ファイルの編集）で、名前の形でない web.read の宛先（W-006）を新しく書き足させない。
+   * CEO の案・組織の画面・一時権限で断っているのと同じ（D-317）。今あるものを残したまま、ほかを直すことはできる
+   */
+  const rejectAddedLooseHosts = (after: readonly ConfigIssue[]): ConfigIssue[] => {
+    if (!after.some((i) => i.code === "W-006")) return [];
+    const current = deps.validate(new Map());
+    return addedLooseHosts(current.ok ? current.warnings : current.issues, after).map((w) => ({
+      code: "E-013",
+      source: w.source,
+      ...(w.path !== undefined && { path: w.path }),
+      message: `新しく書き足す許可なので、保存できません（D-317 の6）。${w.message}`,
+    }));
+  };
+
   const checkOverlay = (
     overrides: ReadonlyMap<string, string>,
     removed: ReadonlySet<string> = new Set(),
@@ -268,11 +309,10 @@ export function createSettings(deps: SettingsDeps): Settings {
           const caused = errors.filter((i) => !before.has(issueKey(i)));
           if (caused.length > 0) return { ok: false, issues: caused };
         }
-        return {
-          ok: true,
-          warnings: result.issues.filter((i) => !i.code.startsWith("E-")),
-          errors,
-        };
+        const warnings = result.issues.filter((i) => !i.code.startsWith("E-"));
+        const loose = rejectAddedLooseHosts(warnings);
+        if (loose.length > 0) return { ok: false, issues: loose };
+        return { ok: true, warnings, errors };
       }
       return result;
     }
@@ -290,6 +330,8 @@ export function createSettings(deps: SettingsDeps): Settings {
         ],
       };
     }
+    const loose = rejectAddedLooseHosts(result.warnings);
+    if (loose.length > 0) return { ok: false, issues: loose };
     return { ok: true, warnings: result.warnings };
   };
 

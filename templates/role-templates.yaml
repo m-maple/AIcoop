@@ -60,7 +60,7 @@ templates:
       - { op: "web.read" }
     group_ceiling:
       - { op: "web.read" }
-    notes: "外の文章を多く読むので box: vm。社内のデータを読む操作は同じ部署に置かない"
+    notes: '外の文章を多く読むので box: vm。社内のデータを読む操作は同じ部署に置かない。読むサイトが決まっていれば、web.read に params: { host: ["www.example.com"] } を書いて絞る'
     instructions: |
       # 調査担当のやり方
 

@@ -5,7 +5,8 @@
  * - 変更ごとに、変える項目の前後と、指示書・やり方の md の前後（全文）。上限・許可を変えるなら、その前後に出る操作の
  *   読むか書くか（`access`。D-254 の5）
  * - 社員ごとの有効な許可（5.2.4 の E(m)。一時権限は含めない）の前後：増える・変わる・減る操作
- * - ⚠ の文（`alerts`）：増える操作（制限のないもの・外へ送るものは強く。書く操作には「書く操作」と添える。D-254）、制限がなくなる操作、
+ * - ⚠ の文（`alerts`）：増える操作（制限のないもの・外へ送るものは強く。書く操作には「書く操作」と添える。D-254。
+ *   宛先のホストを名前で絞ったものには宛先を添える。D-312）、制限がなくなる操作、
  *   上限・許可に足す制限のない項目、新しく出る W-002、中継のない github のトリガー（D-127 の6）、
  *   「必ず部長を通す」（require_review）をやめる部署（D-184）、外していた Web 検索を付け直す役職（D-251）、
  *   ローカルのモデルだけが読んでいたデータが Claude の頭へ渡りうる変更（D-264 の3・5）
@@ -31,7 +32,13 @@ import {
   resolveMember,
 } from "../config/company.ts";
 import type { ConfigIssue } from "../config-issue.ts";
-import type { EffectivePermission, PermissionItem } from "../permission.ts";
+import {
+  type EffectivePermission,
+  hostScopeText,
+  isHostNameBound,
+  type PermissionItem,
+} from "../permission.ts";
+import { HOST_PARAM } from "../service.ts";
 import { type BrainExposure, brainExposures, type LocalBrainUsage } from "./brain-exposure.ts";
 import { memberPromptPath, rolePromptPath } from "./render.ts";
 
@@ -110,11 +117,17 @@ export function permissionView(
 ): OrgEffectivePermissionView {
   const operation = config.catalog.getOperation(p.op);
   const tags = (operation?.tags ?? []) as readonly OrgOperationTag[];
+  // D-317：web.read の宛先が名前の形でない（今ある設定の W-006）なら、宛先を絞っていないのと同じに見せる
+  const looseHost =
+    operation?.hostNamed === true &&
+    !operation.hostLimited &&
+    Object.keys(p.params).every((k) => k === HOST_PARAM) &&
+    !isHostNameBound(p);
   return {
     op: p.op,
     mode: p.mode,
     params: p.params,
-    unrestricted: Object.keys(p.params).length === 0,
+    unrestricted: Object.keys(p.params).length === 0 || looseHost,
     // D-254：サービス定義にない操作（検証で E-001 になるので、ふつうは無い）には書かない
     ...(operation !== undefined && { access: operation.access }),
     tags: [...tags],
@@ -178,7 +191,12 @@ function describePermission(p: OrgEffectivePermissionView): string {
   if (p.mode === "hold") notes.push("承認待ち（hold）");
   if (p.unrestricted) notes.push("制限なし。この操作のすべてに効く");
   if (p.tags.includes("sends_external") && p.mode === "allow") notes.push("外へ送る操作");
-  return notes.length === 0 ? p.op : `${p.op}（${notes.join("・")}）`;
+  const base = notes.join("・");
+  // D-312：宛先のホストを名前で絞った許可は、その宛先を添える（どのサイトに届くかを見て決められるように）
+  const hosts = hostScopeText(p);
+  const scope = hosts === null ? "" : `${base === "" ? "" : "。"}宛先：${hosts}`;
+  const inner = `${base}${scope}`;
+  return inner === "" ? p.op : `${p.op}（${inner}）`;
 }
 
 /** 許可項目の欄で、新しく入る制限のない項目 */

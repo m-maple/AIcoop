@@ -519,6 +519,12 @@ export interface OrgOperationView {
    * `*.example.com` の形）が要る。そうでない操作には書かない
    */
   readonly host_limited?: true;
+  /**
+   * 宛先のホスト（`params.host`）を書くなら名前の形（`example.com`・`*.example.com`）だけの操作
+   * （`hosts` に `*` のあるサービス `web` の操作と `host_limited` の操作。5.2.3 の3、D-311）。
+   * そうでない操作・前の版の制御サーバーは書かない
+   */
+  readonly host_named?: true;
 }
 
 export interface OrgCatalogView {
