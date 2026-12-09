@@ -3,9 +3,10 @@
  * 環境変数 `AICOOP_SRT_IT=1` があるときだけ動く（CI の srt-integration ジョブ。Windows では WSL2 の中で）。
  * Claude Code の代わりに偽の claude（fake-host-claude.mjs）を、Node.js の `--use-env-proxy` で動かす
  * （本物の Claude Code は HTTP_PROXY を最初から使う）。偽の claude は mcp.json の道具ゲート
- * `http://127.0.0.1:<ポート>/mcp` に MCP で report_result を送る。
+ * `http://127.0.0.1:<ポート>/mcp` に MCP で report_result を送る。作業ツリー（5.1.9）は、箱の中で本物の git を動かす。
  */
-import { existsSync, readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createSrtDriver } from "@aicoop/box-srt";
@@ -106,3 +107,86 @@ describe.skipIf(!ENABLED)("本物の srt の箱で1件の実行（V-5）", () =>
     expect(left).toEqual([]);
   }, 120_000);
 });
+
+describe.skipIf(!ENABLED)(
+  "5.1.9・D-302：本物の srt の箱の中で、作業ツリーの台本を本物の git で動かす",
+  () => {
+    let t: TestRunEnv;
+    beforeEach(() => {
+      t = createTestRunEnv({
+        files: {
+          groups: {
+            ...DEFAULT_GROUPS,
+            design: { name: "デザイン部", box: "srt", ceiling: [], max_runs: 2 },
+          },
+          roles: { ...DEFAULT_ROLES, image: { name: "画像担当", allow: [] } },
+          members: {
+            ...DEFAULT_MEMBERS,
+            "design-image": { name: "画像AI", group: "design", role: "image" },
+          },
+        },
+      });
+      t.env = {
+        ...t.env,
+        drivers: {
+          srt: createSrtDriver({
+            ...srtDriverOptions(t.paths),
+            claudeCommand: [process.execPath, "--use-env-proxy", FAKE_HOST_CLAUDE],
+          }),
+        },
+      };
+    });
+    afterEach(() => t.cleanup());
+
+    it("作業ツリーを作り、社員がそこに書いたものを、終わりに自動でコミットして共有のブランチに合わせる", async () => {
+      const app = join(t.paths.groupWork("design"), "app");
+      mkdirSync(app, { recursive: true });
+      const git = (...args: string[]) =>
+        execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], {
+          cwd: app,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "o",
+            GIT_AUTHOR_EMAIL: "o@example.invalid",
+            GIT_COMMITTER_NAME: "o",
+            GIT_COMMITTER_EMAIL: "o@example.invalid",
+          },
+        }).trim();
+      git("init", "-q", "-b", "main");
+      writeFileSync(join(app, "README.md"), "app\n");
+      git("add", "-A");
+      git("commit", "-q", "-m", "init");
+
+      const queued = t.queueTask({
+        memberId: "design-image",
+        purpose: "ロゴを描く AICOOP_FAKE_WORKTREE_WRITE",
+        thread: "logo",
+      });
+      const outcome = await startRun(t.env, { taskId: queued.id, config: t.config }).done;
+      const task = getTask(t.db, queued.id) as Task;
+      const branch = "aicoop/design-image/logo";
+      // srt（sandbox-runtime）は直下のリポジトリの .git/config への書き込みを断るので、上流は入らないことがある。
+      // そのときの合わせる先は、共有のツリーのいまのブランチ（D-304 の (c)）
+      const upstream = spawnSync("git", ["config", "--get", `branch.${branch}.merge`], {
+        cwd: app,
+        encoding: "utf8",
+      }).stdout.trim();
+      const log = readdirSync(t.paths.runLogsDir)
+        .flatMap((name) => readFileSync(join(t.paths.runLogsDir, name), "utf8").split("\n"))
+        .filter((line) => line.includes('"aicoop_worktrees"'));
+      console.log(`[5.1.9] srt：上流=${upstream || "(なし)"}\n${log.join("\n")}`);
+      expect([outcome.status, task.error]).toEqual(["done", null]);
+      expect(
+        existsSync(join(t.paths.groupWork("design"), ".worktrees/design-image/logo/app")),
+      ).toBe(true);
+      // 社員が作業ツリーに書いたものが、共有のツリー（main）に入っている
+      expect(existsSync(join(app, "fake-worktree.txt"))).toBe(true);
+      expect(git("status", "--porcelain")).toBe("");
+      expect(git("log", "-1", "--format=%an", branch)).toBe("AIcoop (design-image)");
+      expect(git("rev-parse", "main")).toBe(git("rev-parse", branch));
+      expect(log).toHaveLength(2);
+      expect(log.every((line) => (JSON.parse(line) as { ok: boolean }).ok)).toBe(true);
+    }, 120_000);
+  },
+);

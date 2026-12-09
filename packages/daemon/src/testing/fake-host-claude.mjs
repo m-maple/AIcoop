@@ -6,6 +6,8 @@
 //   4. --mcp-config の道具ゲートに、MCP の JSON-RPC をセッションなしで1つずつ送り（tools/list、report_result）、
 //      応答を fake-claude-mcp.json に書く。タスク本文に AICOOP_FAKE_NO_REPORT があれば報告しない
 //   5. stream-json の result の行を出して 0 で終わる（タスク本文に AICOOP_FAKE_EXIT_3 があれば 3）
+// タスク本文に AICOOP_FAKE_WORKTREE_WRITE があれば、2 のあとで、本文の「作業ツリー（このスレッド専用）」の節に
+// 書かれた作業ツリーに fake-worktree.txt を書く（コミットはしない。D-304 の自動のコミットを確かめる）
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -20,6 +22,11 @@ writeFileSync(
   JSON.stringify({ argv, cwd: process.cwd(), env: process.env }),
 );
 process.stderr.write("偽の claude の標準エラー\n");
+if (prompt.includes("AICOOP_FAKE_WORKTREE_WRITE")) {
+  for (const m of prompt.matchAll(/ → 作業ツリー `([^`]+)`/g)) {
+    writeFileSync(join(m[1], "fake-worktree.txt"), `${sessionId}\n`);
+  }
+}
 
 if (prompt.includes("AICOOP_FAKE_SLEEP")) {
   process.on("SIGTERM", () => process.exit(143));
