@@ -1,6 +1,7 @@
 import { newId } from "@aicoop/shared";
 import type { Logger } from "pino";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { appendAudit } from "../db/audit.ts";
 import { createGrant } from "../db/grants.ts";
 import { transitionHold } from "../db/holds.ts";
 import { createOrgProposal, decideOrgProposal } from "../db/org-proposals.ts";
@@ -19,8 +20,18 @@ import {
   startDesktopNotifications,
 } from "./watch.ts";
 
-function snap(decide: string[], ended: string[] = [], summaries: string[] = []): AttentionSnapshot {
-  return { decide: new Set(decide), ended: new Set(ended), summaries: new Set(summaries) };
+function snap(
+  decide: string[],
+  ended: string[] = [],
+  summaries: string[] = [],
+  worktrees: string[] = [],
+): AttentionSnapshot {
+  return {
+    decide: new Set(decide),
+    ended: new Set(ended),
+    summaries: new Set(summaries),
+    worktrees: new Set(worktrees),
+  };
 }
 
 describe("5.8 の8の2：前に見たものとの違い", () => {
@@ -33,6 +44,7 @@ describe("5.8 の8の2：前に見たものとの違い", () => {
       decideTotal: 2,
       endedNew: 0,
       summariesNew: 0,
+      worktreesNew: 0,
     });
   });
 
@@ -41,6 +53,7 @@ describe("5.8 の8の2：前に見たものとの違い", () => {
       decideTotal: 1,
       endedNew: 0,
       summariesNew: 0,
+      worktreesNew: 0,
     });
   });
 
@@ -54,6 +67,7 @@ describe("5.8 の8の2：前に見たものとの違い", () => {
       decideTotal: null,
       endedNew: 2,
       summariesNew: 0,
+      worktreesNew: 0,
     });
   });
 
@@ -62,20 +76,35 @@ describe("5.8 の8の2：前に見たものとの違い", () => {
       decideTotal: null,
       endedNew: 0,
       summariesNew: 1,
+      worktreesNew: 0,
     });
     expect(diffAttention(snap([], [], ["n1"]), snap([], [], ["n1"]))).toBeNull();
   });
 
   it("文は決まった文と件数だけ", () => {
-    expect(notificationLines({ decideTotal: 2, endedNew: 1, summariesNew: 0 })).toEqual([
-      "あなたの判断待ちが 2 件あります",
-      "うまく終わらなかったタスクが 1 件あります",
-    ]);
-    expect(notificationLines({ decideTotal: null, endedNew: 3, summariesNew: 0 })).toEqual([
-      "うまく終わらなかったタスクが 3 件あります",
-    ]);
-    expect(notificationLines({ decideTotal: null, endedNew: 0, summariesNew: 2 })).toEqual([
-      "CEO の要望のまとめが 2 件届きました",
+    expect(
+      notificationLines({ decideTotal: 2, endedNew: 1, summariesNew: 0, worktreesNew: 0 }),
+    ).toEqual(["あなたの判断待ちが 2 件あります", "うまく終わらなかったタスクが 1 件あります"]);
+    expect(
+      notificationLines({ decideTotal: null, endedNew: 3, summariesNew: 0, worktreesNew: 0 }),
+    ).toEqual(["うまく終わらなかったタスクが 3 件あります"]);
+    expect(
+      notificationLines({ decideTotal: null, endedNew: 0, summariesNew: 2, worktreesNew: 0 }),
+    ).toEqual(["CEO の要望のまとめが 2 件届きました"]);
+  });
+
+  it("D-305 の8：オーナーの手当てが要る作業ツリーの合わせは、新しいものの件数で知らせる", () => {
+    expect(diffAttention(snap([], [], [], ["w1"]), snap([], [], [], ["w1", "w2"]))).toEqual({
+      decideTotal: null,
+      endedNew: 0,
+      summariesNew: 0,
+      worktreesNew: 1,
+    });
+    expect(diffAttention(snap([], [], [], ["w1"]), snap([], [], [], ["w1"]))).toBeNull();
+    expect(
+      notificationLines({ decideTotal: null, endedNew: 0, summariesNew: 0, worktreesNew: 2 }),
+    ).toEqual([
+      "作業ツリーを共有のブランチに合わせられず、あなたの手当てが要るものが 2 件あります",
     ]);
   });
 });
@@ -309,6 +338,74 @@ describe("5.8 の8の2：制御サーバーの通知", () => {
     expect(t.logs.join("\n")).not.toContain("判断待ち");
     expect(t.logs.join("\n")).not.toContain("gmail");
     handle.stop();
+  });
+
+  function worktreeMerge(
+    key: string,
+    repos: Array<{ repo: string; status: string }>,
+    needsOwner: boolean,
+  ): void {
+    appendAudit(t.db, {
+      actor: "system",
+      kind: "worktree.merge",
+      subject: newId("run"),
+      data: {
+        member: "sales-mailer",
+        key,
+        repos,
+        merge_task: null,
+        swept: 0,
+        kept: 0,
+        ...(needsOwner ? { needs_owner: true as const } : {}),
+      },
+    });
+  }
+
+  it("D-305 の8：オーナーの手当てが要る作業ツリーの合わせ（監査ログ worktree.merge の needs_owner）を、件数だけで知らせる。同じスレッドの同じ結果のくり返しは1つと数える", async () => {
+    const { sent, tick, handle } = start();
+    await tick();
+    worktreeMerge("secret-thread", [{ repo: "secret-repo", status: "main_dirty" }], true);
+    worktreeMerge("secret-thread", [{ repo: "secret-repo", status: "main_dirty" }], true);
+    await tick();
+    expect(sent.map((m) => m.lines)).toEqual([
+      ["作業ツリーを共有のブランチに合わせられず、あなたの手当てが要るものが 1 件あります"],
+    ]);
+    const text = JSON.stringify(sent);
+    expect(text).not.toContain("secret");
+    expect(text).not.toContain("sales-mailer");
+    worktreeMerge("secret-thread", [{ repo: "secret-repo", status: "main_dirty" }], true);
+    await tick();
+    expect(sent).toHaveLength(1);
+    worktreeMerge("secret-thread", [{ repo: "secret-repo", status: "main_locked" }], true);
+    await tick();
+    expect(sent).toHaveLength(2);
+    handle.stop();
+  });
+
+  it("D-305 の8：拒否：オーナーの手当てが要らない合わせ・ほかの監査ログ・決まった時刻より前のものは数えない", () => {
+    worktreeMerge("old", [{ repo: "app", status: "main_dirty" }], true);
+    const since = t.db.now().toISOString();
+    t.clock.advance(1000);
+    worktreeMerge("conflict", [{ repo: "app", status: "conflict" }], false);
+    worktreeMerge("merged", [{ repo: "app", status: "merged" }], false);
+    appendAudit(t.db, {
+      actor: "owner:local",
+      kind: "worktree.merge",
+      subject: newId("run"),
+      data: {
+        member: "sales-mailer",
+        key: "no-owner-repos",
+        repos: [{ repo: "app", status: "conflict" }],
+        merge_task: null,
+        swept: 0,
+        kept: 0,
+        needs_owner: true,
+      },
+    });
+    worktreeMerge("new", [{ repo: "app", status: "main_moved" }], true);
+    const s = readAttention(t.db, since);
+    expect(s.worktrees.size).toBe(1);
+    expect([...s.worktrees][0]).toContain("/new");
   });
 
   it("readAttention：うまく終わらなかったタスクは、決まった時刻より後に終わったものだけ", () => {

@@ -12,6 +12,7 @@
 import { readFileSync } from "node:fs";
 import {
   type Box,
+  isWorktreeOwnerStatus,
   type TaskStatus,
   threadWorktreeBranch,
   threadWorktreeKey,
@@ -218,8 +219,8 @@ async function waitAtMost(promise: Promise<unknown>, ms: number): Promise<void> 
   clearTimeout(timer);
 }
 
-/** 終わっていないタスク（D-306 の3） */
-const ACTIVE_STATUSES: readonly TaskStatus[] = [
+/** 終わっていないタスク（D-306 の3、D-305 の3） */
+export const ACTIVE_STATUSES: readonly TaskStatus[] = [
   "queued",
   "starting",
   "running",
@@ -284,6 +285,14 @@ export function isMergedStatus(status: WorktreeMergeStatus): boolean {
   return status === "merged" || status === "unchanged";
 }
 
+/**
+ * 社員が作業ツリーで手当てできる、合わせられなかった結果（合わせ直しのタスクにするもの。D-305 の1・8）。
+ * 共有のツリーの状態・コマンドを動かす設定はオーナーが手当てするので含めない
+ */
+export function isMemberFixableStatus(status: WorktreeMergeStatus): boolean {
+  return !isMergedStatus(status) && !isWorktreeOwnerStatus(status);
+}
+
 /** 結果の短い言葉（タスクの失敗の理由・合わせ直しのタスクの見出し） */
 export const MERGE_STATUS_TEXT: Readonly<Record<WorktreeMergeStatus, string>> = {
   merged: "合わせました",
@@ -296,6 +305,10 @@ export const MERGE_STATUS_TEXT: Readonly<Record<WorktreeMergeStatus, string>> = 
   main_detached: "共有のツリーがブランチの上にありません",
   main_moved: "共有のツリーが、合わせる先と別のブランチにいます",
   main_busy: "共有のツリーが merge などの途中です",
+  main_locked:
+    "共有のツリーの git のロックのファイル（`.git/index.lock` など）があるので、共有のツリーを進められませんでした",
+  main_diverged:
+    "合わせているあいだに共有のブランチが先に進んだので、共有のツリーを進められませんでした",
   main_dirty:
     "共有のツリーのコミットしていない変更・新しいファイルと重なるので、共有のツリーを進められませんでした",
   unsafe_config:
@@ -331,16 +344,10 @@ function adviceFor(status: WorktreeMergeStatus, branch: string, target: string |
       return `\`git switch ${branch}\` で戻し、仕事をこのブランチに入れてください。`;
     case "too_many_changes":
       return "要らないもの（`node_modules`・ビルドの出力など）を `.gitignore` に入れ、要るものをコミットしてください。";
-    case "unsafe_config":
-      return "その設定は消さずに（オーナーが確かめます）、作業ツリーの仕事をコミットし、報告にその設定のことを書いてください。";
     case "error":
       return "作業ツリーの状態（`git status`）を確かめ、仕事をコミットしてください。";
-    case "main_detached":
-    case "main_moved":
-    case "main_busy":
-    case "main_dirty":
-      return MAIN_TREE_ADVICE;
     default:
+      // 共有のツリーの状態・コマンドを動かす設定は、合わせ直しのタスクに書かない（D-305 の8）
       return "";
   }
 }
@@ -376,7 +383,7 @@ export function mergeTaskContext(input: {
     "",
   ];
   for (const r of input.repos) {
-    if (isMergedStatus(r.status)) continue;
+    if (!isMemberFixableStatus(r.status)) continue;
     const wt = `${base}/${WORKTREE_DIR}/${input.memberId}/${input.key}/${r.path}`;
     const target = r.target === null ? "" : `、共有のブランチ \`${r.target}\``;
     lines.push(
@@ -386,14 +393,17 @@ export function mergeTaskContext(input: {
   return lines.join("\n");
 }
 
-/** D-305 の4：合わせ直しのタスクでもまた合わせられなかったときの、タスクの失敗の理由 */
+/**
+ * D-305 の4：合わせ直しのタスクでもまた合わせられなかったときの、タスクの失敗の理由（社員が手当てできるもの
+ * だけ。オーナーが手当てするものは監査ログと知らせで伝える。D-305 の8）
+ */
 export function mergeFailedText(
   memberId: string,
   key: string,
   repos: FinishOutput["repos"],
 ): string {
   const failed = repos
-    .filter((r) => !isMergedStatus(r.status))
+    .filter((r) => isMemberFixableStatus(r.status))
     .map((r) => `${r.path}：${MERGE_STATUS_TEXT[r.status]}`)
     .join("、");
   return `作業ツリーを共有のブランチに合わせられませんでした（${failed}）。作業ツリー（${WORKTREE_DIR}/${memberId}/${key}/）とブランチ（${threadWorktreeBranch(memberId, key)}）は残っています。オーナーが確かめてください`;

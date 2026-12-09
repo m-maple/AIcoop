@@ -46,6 +46,7 @@ import {
   isClaudeLoginFailure,
   isOneShotThread,
   isTerminalTaskStatus,
+  isWorktreeOwnerStatus,
   localDestinationsOf,
   localOnlyDestinationsOf,
   type ModelEndpointConfig,
@@ -164,7 +165,8 @@ import type {
 } from "./types.ts";
 import { parseFinishOutput, parsePrepareOutput } from "./worktree-output.ts";
 import {
-  isMergedStatus,
+  ACTIVE_STATUSES,
+  isMemberFixableStatus,
   MERGE_TASK_DONE_WHEN,
   MERGE_TASK_PURPOSE,
   mergeFailedText,
@@ -2046,15 +2048,24 @@ class RunExecution {
     if (removed.length > 0) this.#rewriteWorktreeFiles(memberId, key, removed);
     let next = outcome;
     let mergeTask: string | null = null;
-    if (out.repos.some((r) => !isMergedStatus(r.status))) {
+    // D-305 の8：共有のツリーの状態・コマンドを動かす設定は、社員が手当てできないので、合わせ直しのタスクに
+    // せず、監査ログ（needs_owner）と PC への通知（5.8 の8の2）でオーナーに知らせる
+    const needsOwner = out.repos.some((r) => isWorktreeOwnerStatus(r.status));
+    const memberFixable = out.repos.filter((r) => isMemberFixableStatus(r.status));
+    if (memberFixable.length > 0) {
       if (this.#task.triggerKind === "merge") {
         // D-305 の4：合わせ直しのタスクでもまた合わせられなければ、くり返さずに failed にする
         if (outcome.status === "done" || outcome.status === "done_without_report") {
-          next = { status: "failed", error: mergeFailedText(memberId, key, out.repos) };
+          next = { status: "failed", error: mergeFailedText(memberId, key, memberFixable) };
         }
       } else {
-        mergeTask = this.#createMergeTask(wt.vars, out.repos);
+        mergeTask = this.#createMergeTask(wt.vars, memberFixable);
       }
+    }
+    if (needsOwner) {
+      this.#log.warn(
+        "作業ツリーを共有のブランチに合わせられず、オーナーの手当てが要ります（共有のツリーの状態か、コマンドを動かす git の設定）",
+      );
     }
     this.#logWorktrees("finish", {
       ok: true,
@@ -2077,6 +2088,7 @@ class RunExecution {
           member: memberId,
           key,
           repos: out.repos.map((r) => ({ repo: r.path, status: r.status })),
+          ...(needsOwner ? { needs_owner: true as const } : {}),
           merge_task: mergeTask,
           swept: out.swept.reduce((n, s) => n + s.removed, 0),
           kept: out.swept.reduce((n, s) => n + s.kept, 0),
@@ -2205,7 +2217,7 @@ class RunExecution {
   }
 
   /**
-   * D-305：合わせ直しのタスクを作る（同じ社員・同じスレッド）。同じものが順番待ちにある・社員がいない・
+   * D-305：合わせ直しのタスクを作る（同じ社員・同じスレッド）。同じものが終わっていない・社員がいない・
    * その部署にいない・この制御サーバーで動かせないときは作らない
    */
   #createMergeTask(
@@ -2227,10 +2239,12 @@ class RunExecution {
       return null;
     }
     const thread = this.#task.thread;
-    const queued = listTasks(db, { status: "queued" }).some(
+    // D-305 の3：同じスレッドの合わせ直しのタスクが終わっていなければ（順番待ち・動いている・利用枠や
+    // ホストの道具を待つ）作らない
+    const pending = listTasks(db, { status: ACTIVE_STATUSES }).some(
       (t) => t.memberId === vars.memberId && t.thread === thread && t.triggerKind === "merge",
     );
-    if (queued) return null;
+    if (pending) return null;
     try {
       const task = createTask(db, {
         memberId: vars.memberId,

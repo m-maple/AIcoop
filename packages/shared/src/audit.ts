@@ -262,6 +262,8 @@ export interface AuditDataMap {
     readonly repos: ReadonlyArray<{ readonly repo: string; readonly status: string }>;
     /** 終わりの台本の結果を読めなかった理由（D-305 の7。読めたときはない） */
     readonly failure?: string;
+    /** オーナーが手当てする結果（共有のツリーの状態・コマンドを動かす設定）があったときだけ（D-305 の8） */
+    readonly needs_owner?: true;
     readonly merge_task: string | null;
     readonly swept: number;
     readonly kept: number;

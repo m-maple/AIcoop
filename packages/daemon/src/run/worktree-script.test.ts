@@ -10,10 +10,11 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseFinishOutput, parsePrepareOutput } from "./worktree-output.ts";
@@ -99,6 +100,8 @@ interface RunOpts {
   oneshot?: boolean;
   sweep?: string[];
   workPath?: string;
+  /** テスト用：足す・置き換える環境変数（PATH を含む） */
+  env?: NodeJS.ProcessEnv;
 }
 
 function script(phase: "prepare" | "finish", opts: RunOpts = {}) {
@@ -112,6 +115,7 @@ function script(phase: "prepare" | "finish", opts: RunOpts = {}) {
       AICOOP_WT_RUN: opts.run ?? "r_1",
       AICOOP_WT_ONESHOT: opts.oneshot === true ? "1" : "0",
       AICOOP_WT_SWEEP: (opts.sweep ?? []).join("\n"),
+      ...opts.env,
     },
     encoding: "utf8",
     timeout: 60_000,
@@ -514,6 +518,64 @@ describe.skipIf(!hasTools)(
       writeFileSync(join(app, "a.txt"), "owner wip\n");
       expect(finish().repos[0]?.status).toBe("main_dirty");
       expect(readFileSync(join(app, "a.txt"), "utf8")).toBe("owner wip\n");
+    });
+
+    it("D-304 の1の(f)：共有のツリーの git のロック（index.lock・ブランチの .lock）が残っていれば main_locked。古いロックでも消さない", () => {
+      const app = repo("app");
+      prepare();
+      commit(wt("app"), "mine.txt", "x\n");
+      const head = git(app, "rev-parse", "main");
+      const old = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      for (const lock of [
+        join(app, ".git", "index.lock"),
+        join(app, ".git", "refs", "heads", "main.lock"),
+      ]) {
+        writeFileSync(lock, "");
+        utimesSync(lock, old, old);
+        expect(finish().repos[0]?.status).toBe("main_locked");
+        expect(existsSync(lock)).toBe(true);
+        expect(git(app, "rev-parse", "main")).toBe(head);
+        rmSync(lock);
+      }
+      expect(finish().repos[0]?.status).toBe("merged");
+    });
+
+    it("D-304 の1の(f)：合わせたあと、進める前に共有のブランチが進んでいたら main_diverged（共有のツリーは変えない）", (ctx) => {
+      const app = repo("app");
+      prepare();
+      commit(wt("app"), "mine.txt", "x\n");
+      // 進める（--ff-only refs/heads/aicoop/...）直前に、ほかのだれかが共有のブランチにコミットしたことにする
+      const real = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+      const bin = join(root, "bin");
+      mkdirSync(bin);
+      writeFileSync(
+        join(bin, "git"),
+        [
+          "#!/bin/sh",
+          'case " $* " in',
+          '  *" --ff-only refs/heads/aicoop/"*)',
+          '    c=$("$AICOOP_TEST_REAL_GIT" -C "$AICOOP_TEST_SHARED" -c user.name=o -c user.email=o@example.invalid commit-tree -p refs/heads/main -m other "refs/heads/main^{tree}") &&',
+          '      "$AICOOP_TEST_REAL_GIT" -C "$AICOOP_TEST_SHARED" update-ref refs/heads/main "$c"',
+          "    ;;",
+          "esac",
+          'exec "$AICOOP_TEST_REAL_GIT" "$@"',
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      const out = finish({
+        env: {
+          PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
+          AICOOP_TEST_REAL_GIT: real,
+          AICOOP_TEST_SHARED: shPath(app),
+        },
+      });
+      if (git(app, "log", "-1", "--format=%s", "main") !== "other") ctx.skip();
+      expect(out.repos[0]?.status).toBe("main_diverged");
+      expect(gitStatus(app, "merge-base", "--is-ancestor", "aicoop/dev/issue-1", "main")).not.toBe(
+        0,
+      );
+      expect(existsSync(join(app, "mine.txt"))).toBe(false);
     });
 
     it("共有のツリーのコミットしていない変更と重ならなければ、変更を残したまま進める", () => {

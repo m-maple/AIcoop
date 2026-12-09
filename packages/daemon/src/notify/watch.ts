@@ -5,16 +5,26 @@
  * - オーナーの承認を待つ保留・一時権限の申請・組織の提案（`pending_owner`）に、新しい ID が現れた
  * - タスクが、失敗・時間切れ・報告なしで新しく終わった
  * - CEO の社員の要望の見直しが、新しく終わった（`done`。CEO のまとめが届いた。5.20 の10、D-288 の6）
+ * - 作業ツリーを共有のブランチに合わせられず、オーナーの手当てが要る（監査ログ `worktree.merge` の
+ *   `needs_owner`。D-305 の8）。同じスレッドの同じ結果のくり返しは1つと数える
  * 起動したときにあったものでは知らせない。止めているあいだ（`notifications.desktop: false`）も読み続け、
  * あとで出すようにしても、止めていたあいだのものはまとめて知らせない。
  *
  * 通知の文とログには、件数だけを出す（目的・要約・社員の名前・資格は出さない）。
  */
-import type { TaskStatus } from "@aicoop/shared";
+import { isWorktreeOwnerStatus, type TaskStatus } from "@aicoop/shared";
 import { and, eq, gt, inArray } from "drizzle-orm";
 import type { Logger } from "pino";
 import type { StateDb } from "../db/open.ts";
-import { grants, holds, orgProposals, tasks, toolPins, wishReviews } from "../db/schema.ts";
+import {
+  auditLog,
+  grants,
+  holds,
+  orgProposals,
+  tasks,
+  toolPins,
+  wishReviews,
+} from "../db/schema.ts";
 import type { TimerHandle, Timers } from "../timers.ts";
 import type { DesktopMessage } from "./desktop.ts";
 
@@ -32,6 +42,11 @@ export interface AttentionSnapshot {
   readonly ended: ReadonlySet<string>;
   /** 終わった（done）要望の見直しの ID（決まった時刻より後に終わったもの。D-288 の6） */
   readonly summaries: ReadonlySet<string>;
+  /**
+   * オーナーの手当てが要る作業ツリーの合わせ（決まった時刻より後のもの。D-305 の8）。
+   * `<社員>/<スレッドの鍵>|<リポジトリ>:<結果>,...`（同じスレッドの同じ結果は1つ）
+   */
+  readonly worktrees: ReadonlySet<string>;
 }
 
 export interface AttentionDiff {
@@ -41,6 +56,8 @@ export interface AttentionDiff {
   readonly endedNew: number;
   /** 新しく届いた CEO の要望のまとめの件数 */
   readonly summariesNew: number;
+  /** 新しく、オーナーの手当てが要る作業ツリーの合わせの件数（D-305 の8） */
+  readonly worktreesNew: number;
 }
 
 function countNew(prev: ReadonlySet<string>, next: ReadonlySet<string>): number {
@@ -58,8 +75,14 @@ export function diffAttention(
   const decideNew = countNew(prev.decide, next.decide);
   const endedNew = countNew(prev.ended, next.ended);
   const summariesNew = countNew(prev.summaries, next.summaries);
-  if (decideNew === 0 && endedNew === 0 && summariesNew === 0) return null;
-  return { decideTotal: decideNew > 0 ? next.decide.size : null, endedNew, summariesNew };
+  const worktreesNew = countNew(prev.worktrees, next.worktrees);
+  if (decideNew === 0 && endedNew === 0 && summariesNew === 0 && worktreesNew === 0) return null;
+  return {
+    decideTotal: decideNew > 0 ? next.decide.size : null,
+    endedNew,
+    summariesNew,
+    worktreesNew,
+  };
 }
 
 /** 通知の本文（決まった文と件数だけ） */
@@ -70,7 +93,39 @@ export function notificationLines(diff: AttentionDiff): string[] {
   if (diff.summariesNew > 0) {
     lines.push(`CEO の要望のまとめが ${diff.summariesNew} 件届きました`);
   }
+  if (diff.worktreesNew > 0) {
+    lines.push(
+      `作業ツリーを共有のブランチに合わせられず、あなたの手当てが要るものが ${diff.worktreesNew} 件あります`,
+    );
+  }
   return lines;
+}
+
+/**
+ * D-305 の8：監査ログ `worktree.merge` の中身から、オーナーの手当てが要るものの印を作る（制御サーバーが書いた・
+ * `needs_owner` があり・オーナーが手当てする結果のリポジトリがあるものだけ。読めなければ null）
+ */
+function worktreeAttentionKey(actor: string, data: string): string | null {
+  if (actor !== "system") return null;
+  try {
+    const d = JSON.parse(data) as Record<string, unknown>;
+    if (d.needs_owner !== true || typeof d.member !== "string" || typeof d.key !== "string") {
+      return null;
+    }
+    if (!Array.isArray(d.repos)) return null;
+    const owner: string[] = [];
+    for (const r of d.repos as unknown[]) {
+      if (typeof r !== "object" || r === null) continue;
+      const { repo, status } = r as Record<string, unknown>;
+      if (typeof repo === "string" && typeof status === "string" && isWorktreeOwnerStatus(status)) {
+        owner.push(`${repo}:${status}`);
+      }
+    }
+    if (owner.length === 0) return null;
+    return `${d.member}/${d.key}|${owner.sort().join(",")}`;
+  } catch {
+    return null;
+  }
 }
 
 /** いまの判断待ちと、`since` より後にうまく終わらなかったタスク（ID だけを読む） */
@@ -123,7 +178,17 @@ export function readAttention(db: StateDb, since: string): AttentionSnapshot {
     .all()) {
     summaries.add(row.id);
   }
-  return { decide, ended, summaries };
+  // D-305 の8：オーナーの手当てが要る作業ツリーの合わせ
+  const worktrees = new Set<string>();
+  for (const row of db.orm
+    .select({ actor: auditLog.actor, data: auditLog.data })
+    .from(auditLog)
+    .where(and(eq(auditLog.kind, "worktree.merge"), gt(auditLog.ts, since)))
+    .all()) {
+    const key = worktreeAttentionKey(row.actor, row.data);
+    if (key !== null) worktrees.add(key);
+  }
+  return { decide, ended, summaries, worktrees };
 }
 
 export interface DesktopNotificationsOptions {

@@ -134,6 +134,8 @@ export const WORKTREE_MERGE_STATUSES = [
   "main_detached",
   "main_moved",
   "main_busy",
+  "main_locked",
+  "main_diverged",
   "main_dirty",
   "unsafe_config",
   "error",
@@ -144,6 +146,31 @@ export type WorktreeMergeStatus = (typeof WORKTREE_MERGE_STATUSES)[number];
 export function isWorktreeMergeOk(status: WorktreeMergeStatus): boolean {
   return status === "merged" || status === "unchanged";
 }
+
+/**
+ * D-305 の8：オーナーが手当てする結果（共有のツリーの状態と、コマンドを動かす git の設定）。社員は共有のツリーを
+ * 書き換えず、設定も消さないので、合わせ直しのタスクを作らずにオーナーへ知らせる。知らない値は含めない
+ */
+const OWNER_STATUSES: ReadonlySet<string> = new Set<WorktreeMergeStatus>([
+  "main_detached",
+  "main_moved",
+  "main_busy",
+  "main_locked",
+  "main_diverged",
+  "main_dirty",
+  "unsafe_config",
+]);
+
+export function isWorktreeOwnerStatus(status: string): boolean {
+  return OWNER_STATUSES.has(status);
+}
+
+/**
+ * D-302 の2：作業ツリーの台本（daemon の `run/worktree.sh`。改行を LF にそろえたもの）の SHA-256。srt の箱の
+ * ドライバーは、中身がこれと一致する台本だけを動かす。台本を変えたら、ここも変える（daemon のテストで確かめる）
+ */
+export const WORKTREE_SCRIPT_SHA256 =
+  "11deaf5b6b9d040fb0fe110b30afe5b2f702ffc020a6d199a3e8de4ce00c003e";
 
 /** D-303 の3：タスク本文の「作業ツリー（このスレッド専用）」の節の材料 */
 export interface WorktreePromptInfo {

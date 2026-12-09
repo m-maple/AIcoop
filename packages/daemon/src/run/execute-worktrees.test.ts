@@ -9,7 +9,7 @@ import { PARALLEL_WORK_NOTE, threadWorktreeKey } from "@aicoop/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { listAuditLog } from "../db/audit.ts";
 import { getRun } from "../db/runs.ts";
-import { getTask, listTasks, type Task, taskResultFiles } from "../db/tasks.ts";
+import { getTask, listTasks, type Task, taskResultFiles, transitionTask } from "../db/tasks.ts";
 import { DEFAULT_GROUPS } from "../testing/company-config.ts";
 import { type FakeClaude, type FakeExecCall, fakeEvents } from "../testing/fake-box.ts";
 import { createTestRunEnv, type TestRunEnv } from "../testing/run-env.ts";
@@ -292,6 +292,91 @@ describe("5.1.9 の5・6・D-304・D-305：合わせられなかったとき", (
     });
     const r = await run(claudeSeeing({}), { thread: "issue-1", triggerKind: "merge" });
     expect(r.status).toBe("done");
+  });
+
+  const OWNER_ONLY = [
+    "merge\tapp\tmain_dirty\tmain\t0",
+    "merge\tlib\tmain_locked\tmain\t0",
+    "merge\tcfg\tunsafe_config\tmain\t0",
+    "merge\tok\tmerged\tmain\t0",
+    "done",
+  ];
+
+  function mergeAudit(): Record<string, unknown> {
+    const audit = listAuditLog(t.db).filter((a) => a.kind === "worktree.merge");
+    return JSON.parse(audit.at(-1)?.data ?? "{}") as Record<string, unknown>;
+  }
+
+  it("D-305 の8：共有のツリーの状態（main_*）・コマンドを動かす設定だけで合わせられなければ、合わせ直しのタスクを作らず、監査ログにオーナーの手当てが要ると書く", async () => {
+    t.driver.script = script({ prepare: ["repo\tapp\treused\tmain", "done"], finish: OWNER_ONLY });
+    const r = await run(claudeSeeing({}));
+    expect(r.status).toBe("done");
+    expect(listTasks(t.db).filter((x) => x.triggerKind === "merge")).toEqual([]);
+    expect(mergeAudit()).toMatchObject({
+      repos: [
+        { repo: "app", status: "main_dirty" },
+        { repo: "lib", status: "main_locked" },
+        { repo: "cfg", status: "unsafe_config" },
+        { repo: "ok", status: "merged" },
+      ],
+      merge_task: null,
+      needs_owner: true,
+    });
+  });
+
+  it("D-305 の8：社員が手当てできるものとオーナーのものが混ざれば、合わせ直しのタスクには社員のものだけを書き、監査ログにもオーナーの手当てが要ると書く", async () => {
+    t.driver.script = script({
+      prepare: ["repo\tapp\treused\tmain", "done"],
+      finish: ["merge\tapp\tconflict\tmain\t0", "merge\tweb\tmain_dirty\tmain\t0", "done"],
+    });
+    await run(claudeSeeing({}));
+    const merges = listTasks(t.db).filter((x) => x.triggerKind === "merge");
+    expect(merges).toHaveLength(1);
+    expect(merges[0]?.context).toContain("`/work/app`");
+    expect(merges[0]?.context).not.toContain("`/work/web`");
+    expect(mergeAudit()).toMatchObject({ merge_task: merges[0]?.id, needs_owner: true });
+  });
+
+  it("D-305 の8：拒否：社員が手当てできるものだけなら、監査ログにオーナーの手当てが要るとは書かない", async () => {
+    t.driver.script = script({ prepare: ["repo\tapp\treused\tmain", "done"], finish: CONFLICT });
+    await run(claudeSeeing({}));
+    expect(mergeAudit()).not.toHaveProperty("needs_owner");
+  });
+
+  it("D-305 の8：合わせ直しのタスクで、残ったのがオーナーのものだけなら failed にせず、監査ログに書く", async () => {
+    t.driver.script = script({ prepare: ["repo\tapp\treused\tmain", "done"], finish: OWNER_ONLY });
+    const r = await run(claudeSeeing({}), { thread: "issue-1", triggerKind: "merge" });
+    expect(r.status).toBe("done");
+    expect(listTasks(t.db).filter((x) => x.triggerKind === "merge")).toHaveLength(1);
+    expect(mergeAudit()).toMatchObject({ merge_task: null, needs_owner: true });
+  });
+
+  it("D-305 の4・8：合わせ直しのタスクで社員のものが残れば failed。理由には社員のものだけを書く", async () => {
+    t.driver.script = script({
+      prepare: ["repo\tapp\treused\tmain", "done"],
+      finish: ["merge\tapp\tconflict\tmain\t0", "merge\tweb\tmain_dirty\tmain\t0", "done"],
+    });
+    const r = await run(claudeSeeing({}), { thread: "issue-1", triggerKind: "merge" });
+    expect(r.status).toBe("failed");
+    expect(r.task.error).toContain("app：共有のブランチと衝突しました");
+    expect(r.task.error).not.toContain("web：");
+  });
+
+  it("D-305 の3：同じスレッドの合わせ直しのタスクが、順番待ちでなくても終わっていなければ（利用枠を待つなど）作らない。終わったものは数えない", async () => {
+    const waiting = t.queueTask({ memberId: MEMBER, thread: "issue-1", triggerKind: "merge" });
+    transitionTask(t.db, waiting.id, "starting");
+    transitionTask(t.db, waiting.id, "running");
+    transitionTask(t.db, waiting.id, "waiting_limit", { retryAt: "2099-01-01T00:00:00.000Z" });
+    const ended = t.queueTask({ memberId: MEMBER, thread: "issue-2", triggerKind: "merge" });
+    transitionTask(t.db, ended.id, "starting");
+    transitionTask(t.db, ended.id, "running");
+    transitionTask(t.db, ended.id, "failed", { error: "x" });
+    t.driver.script = script({ prepare: ["repo\tapp\treused\tmain", "done"], finish: CONFLICT });
+    await run(claudeSeeing({}), { thread: "issue-1" });
+    await run(claudeSeeing({}), { thread: "issue-2" });
+    const merges = listTasks(t.db).filter((x) => x.triggerKind === "merge");
+    expect(merges.filter((x) => x.thread === "issue-1").map((x) => x.id)).toEqual([waiting.id]);
+    expect(merges.filter((x) => x.thread === "issue-2")).toHaveLength(2);
   });
 
   it("D-304 の3：取り消したら合わせない（finish を動かさない）", async () => {

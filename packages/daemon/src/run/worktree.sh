@@ -440,13 +440,35 @@ fin_repo() {
       return 0
     fi
   fi
-  # (f) 共有のツリーを fast-forward だけで進める
+  # (f) 共有のツリーを fast-forward だけで進める（進められなければ、理由を分ける）
   if ! g -C "$f_r" merge -q --ff-only "refs/heads/$BR" >/dev/null 2>&1; then
-    F_STATUS=main_dirty
+    F_STATUS=$(ff_failure "$f_r" "$f_mgd")
     return 0
   fi
   F_STATUS=merged
   remove_oneshot "$f_r" "$f_wt"
+}
+
+# D-304 の1の(f)：共有のツリーを進められなかった理由（$1：リポジトリ、$2：その git のフォルダ）。
+# git のロックのファイルが残っている（main_locked）・合わせているあいだに共有のブランチが先に進んだ
+# （main_diverged）・それ以外（共有のツリーの変更と重なるなど。main_dirty）。ロックのファイルは、古くても消さない
+# （ホストのオーナーの git・ほかの箱の git が持っているかは、箱の中から見分けられない）
+ff_failure() {
+  x_cd=$(g -C "$1" rev-parse --git-common-dir 2>/dev/null) || x_cd=$2
+  case "$x_cd" in /* | [A-Za-z]:/*) ;; *) x_cd="$1/$x_cd" ;; esac
+  for x_l in "$2/index.lock" "$2/HEAD.lock" "$x_cd/refs/heads/$F_TARGET.lock" "$x_cd/packed-refs.lock"; do
+    if [ -e "$x_l" ] || [ -L "$x_l" ]; then
+      printf 'main_locked'
+      return 0
+    fi
+  done
+  g -C "$1" merge-base --is-ancestor "refs/heads/$F_TARGET" "refs/heads/$BR" >/dev/null 2>&1
+  case "$?" in
+    0) printf 'main_dirty' ;;
+    1) printf 'main_diverged' ;;
+    *) printf 'error' ;;
+  esac
+  return 0
 }
 
 # D-304 の2：毎回新しいスレッドの作業ツリーとブランチは、合わせたら消す（きれい・合わせ済みのときだけ）
