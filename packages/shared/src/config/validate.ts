@@ -11,13 +11,20 @@ import { isClaudeModelName } from "../brain.ts";
 import { CEO_CLAUDE_TOOL_GROUPS, readWithoutEditConflict } from "../claude-tools.ts";
 import type { ConfigIssue } from "../config-issue.ts";
 import { localDestinationOf } from "../local-destination.ts";
-import { effectivePermissions, type PermissionItem } from "../permission.ts";
+import {
+  type EffectivePermission,
+  effectivePermissions,
+  hostScopeText,
+  type PermissionItem,
+} from "../permission.ts";
 import {
   createServiceCatalog,
   HOST_PARAM,
   isNamedHostGlob,
+  namedHostProblem,
   overrideServices,
   parseServiceDefinition,
+  requiresNamedHost,
   type ServiceCatalog,
   type ServiceDefinition,
   validateServiceCatalog,
@@ -90,6 +97,17 @@ const DEFAULT_HUMANS_INTAKE = "ceo";
 const HOST_GLOB = /^[a-z0-9*](?:[a-z0-9.*-]{0,252})$/;
 /** 箱の中のブラウザ（5.19、D-225）。役職の tools に書く */
 export const BROWSER_TOOL = "browser";
+
+/**
+ * W-002 の文の、外へ送れる操作の1つ（D-313）：同じ操作の有効な許可が、どれも宛先のホストを名前で絞っていれば
+ * 「web.read（宛先：a・b）」。1つでも絞っていなければ操作の名前だけ
+ */
+function sendingText(permissions: readonly EffectivePermission[]): string {
+  const op = permissions[0]?.op ?? "";
+  const scopes = permissions.map((p) => hostScopeText(p));
+  if (scopes.some((s) => s === null)) return op;
+  return `${op}（宛先：${[...new Set(scopes)].join(" または ")}）`;
+}
 
 const list = (items: Iterable<string>) => {
   const all = [...items];
@@ -527,18 +545,40 @@ class Checker {
         [...m.path.matchAll(/\{([a-z][a-z0-9_]*)\}/g)].map((x) => x[1] ?? ""),
       ),
     );
-    // 5.2.3 の3・7（D-227）：予約のパラメーター host（宛先のホスト）は、どの操作にも書ける
+    // 5.2.3 の3・7（D-227）：予約のパラメーター host（宛先のホスト）は、どの操作にも書ける。
+    // host_limited の操作と、hosts が * のサービス（web）の操作は、名前の形だけ（D-311・D-316）。
+    // 今ある設定の web.read の、ホスト名としては読めるが名前の形でないものは W-006（制限なしとして見せる。D-317）
+    const namedOnly = requiresNamedHost(service, definition);
     const hosts = item.params?.[HOST_PARAM];
+    if (hosts !== undefined && hosts.length === 0) {
+      // D-318：空の一覧は、どの宛先にも一致しないのに、絞ったように見える
+      this.error(
+        "E-013",
+        src,
+        `${at}.params.${HOST_PARAM}`,
+        `${item.op} の params.host が空の一覧です。宛先のホストを1つ以上書くか、宛先を絞らないなら params.host を消してください（D-318）`,
+      );
+    }
     hosts?.forEach((glob, i) => {
       const named = isNamedHostGlob(glob);
-      if (definition.host_limited ? named : named || HOST_GLOB.test(glob)) return;
+      const readable = named || HOST_GLOB.test(glob);
+      if (namedOnly ? named : readable) return;
+      if (namedOnly && !definition.host_limited && readable) {
+        this.warn(
+          "W-006",
+          src,
+          `${at}.params.${HOST_PARAM}.${i}`,
+          `${namedHostProblem(item.op, [glob], false)}。いまの許可は、宛先を名前で絞ったことにならないので、組織の画面と要約では「制限なし」と見せます（照合は書いたとおり。新しく書く許可では断ります。D-317）`,
+        );
+        return;
+      }
       this.error(
         "E-013",
         src,
         `${at}.params.${HOST_PARAM}.${i}`,
-        definition.host_limited
-          ? `${item.op} の送り先のホストは、example.com か *.example.com の形で書いてください（${JSON.stringify(glob)} は書けません。* だけ・*.com・途中の *・ポート・大文字・IP アドレス・だれでも下に名前を取れる公開の接尾辞（co.uk・github.io など）とその *. は使えません）`
-          : `params.host には宛先のホスト名（例：docs.example.com、*.example.com）を書いてください（${JSON.stringify(glob)} は読めません。https:// やパス・ポートは書けません）`,
+        namedOnly
+          ? namedHostProblem(item.op, [glob], definition.host_limited)
+          : `params.host には宛先のホスト名（例：docs.example.com、*.example.com）を書いてください（${JSON.stringify(glob)} は読めません。https:// やパス・ポート・大文字は書けません）`,
       );
     });
     if (definition.host_limited && where === "allow" && hosts === undefined) {
@@ -1111,13 +1151,15 @@ class Checker {
 
       const byRole = new Map<string, { members: string[]; ops: Set<string> }>();
       for (const { memberId, role, effective } of perMember) {
-        const sends = effective
-          .filter((p) => p.mode === "allow" && tagsOf(p.op).includes("sends_external"))
-          .map((p) => p.op);
+        const sends = effective.filter(
+          (p) => p.mode === "allow" && tagsOf(p.op).includes("sends_external"),
+        );
         if (sends.length === 0) continue;
         const entry = byRole.get(role) ?? { members: [], ops: new Set<string>() };
         entry.members.push(memberId);
-        for (const op of sends) entry.ops.add(op);
+        for (const op of new Set(sends.map((p) => p.op))) {
+          entry.ops.add(sendingText(sends.filter((p) => p.op === op)));
+        }
         byRole.set(role, entry);
       }
 

@@ -1046,7 +1046,10 @@ describe("6.10 設定の検証", () => {
     it("host はどの操作の許可にも書ける（E-001 にならない）。ホスト名として読めない値は E-013", () => {
       const roles = {
         ...baseRoles,
-        researcher: { name: "調査担当", allow: [{ op: "web.read", params: { host: ["*"] } }] },
+        researcher: {
+          name: "調査担当",
+          allow: [{ op: "web.read", params: { host: ["docs.example.com", "*.example.org"] } }],
+        },
       } as Record<string, RoleInput>;
       expectClean(check({ roles }));
       const bad = {
@@ -1058,6 +1061,137 @@ describe("6.10 設定の検証", () => {
       } as Record<string, RoleInput>;
       const [issue] = expectError(check({ roles: bad }), "E-013");
       expect(issue?.path).toBe("roles.researcher.allow.0.params.host.0");
+    });
+
+    describe("D-311：web の操作（web.read）の host は名前の形だけ", () => {
+      const readRoles = (host: string[]) =>
+        ({
+          ...baseRoles,
+          researcher: { name: "調査担当", allow: [{ op: "web.read", params: { host } }] },
+        }) as Record<string, RoleInput>;
+      const readGroups = (host: string[]) =>
+        ({
+          ...baseGroups,
+          sales: { ...baseGroups.sales, ceiling: [{ op: "web.read", params: { host } }] },
+        }) as Record<string, GroupInput>;
+
+      it("役職の web.read に読むサイトを名前で書けば通る（www.boj.or.jp・*.gdeltproject.org）", () => {
+        expectClean(check({ roles: readRoles(["www.boj.or.jp", "*.gdeltproject.org"]) }));
+        expectClean(check({ groups: readGroups(["www.boj.or.jp"]) }));
+      });
+
+      it("D-317：設定ファイルの役職の web.read の host に *・*.com・途中の *・IP・公開の接尾辞とその *.・下に公開の接尾辞のある名前の *.・ワイルドカード DNS を書くと、修理モードでなく W-006", () => {
+        for (const host of [
+          "*",
+          "*.com",
+          "www.*.com",
+          "1.2.3.4",
+          "*.2.3.4",
+          "0x7f.0.0.1",
+          "co.uk",
+          "*.co.uk",
+          "*.go.jp",
+          "*.github.io",
+          "*.amazonaws.com",
+          "*.windows.net",
+          "*.nip.io",
+        ]) {
+          const result = check({ roles: readRoles([host]) });
+          const [issue] = expectWarning(result, "W-006");
+          expect(
+            codes(result).filter((c) => c.startsWith("E-")),
+            host,
+          ).toEqual([]);
+          expect(issue?.path, host).toBe("roles.researcher.allow.0.params.host.0");
+          expect(issue?.message, host).toContain("example.com か *.example.com");
+          expect(issue?.message, host).toContain("制限なし");
+        }
+      });
+
+      it("D-317：部署の ceiling の web.read の host も、名前の形でなければ W-006", () => {
+        const [issue] = expectWarning(check({ groups: readGroups(["*"]) }), "W-006");
+        expect(issue?.path).toBe("groups.sales.ceiling.0.params.host.0");
+      });
+
+      it("拒否側（D-317 の4）：web.read の host に大文字・ポート・空の文字列・https:// を書くと、今までどおり E-013", () => {
+        for (const host of ["WWW.BOJ.OR.JP", "www.boj.or.jp:443", "", "https://www.boj.or.jp/"]) {
+          const [issue] = expectError(check({ roles: readRoles([host]) }), "E-013");
+          expect(issue?.path, host).toBe("roles.researcher.allow.0.params.host.0");
+        }
+      });
+
+      it("拒否側（D-318）：どの操作の許可でも params.host を空の一覧にすると E-013（web.send の allow の必須も満たさない）", () => {
+        const [read] = expectError(check({ roles: readRoles([]) }), "E-013");
+        expect(read?.path).toBe("roles.researcher.allow.0.params.host");
+        expect(read?.message).toContain("空");
+        const [ceiling] = expectError(check({ groups: readGroups([]) }), "E-013");
+        expect(ceiling?.path).toBe("groups.sales.ceiling.0.params.host");
+        const github = {
+          ...baseRoles,
+          researcher: {
+            name: "調査担当",
+            allow: [{ op: "github.repo.read", params: { repo: ["me/*"], host: [] } }],
+          },
+        } as Record<string, RoleInput>;
+        expectError(check({ roles: github }), "E-013");
+        const send = sendRoles({ op: "web.send", params: { host: [] } });
+        const found = expectError(check({ groups: sendGroups(), roles: send }), "E-013");
+        expect(found.some((i) => i.path === "roles.researcher.allow.1.params.host")).toBe(true);
+      });
+
+      it("拒否側（D-316 の4）：web.send の host に下に公開の接尾辞のある名前の *.・ワイルドカード DNS を書くと、今までの名前の形の誤りと同じく E-013", () => {
+        for (const host of [
+          "*.amazonaws.com",
+          "*.windows.net",
+          "*.fastly.net",
+          "*.nip.io",
+          "1-2-3-4.sslip.io",
+        ]) {
+          const roles = sendRoles({ op: "web.send", params: { host: [host] } });
+          const [issue] = expectError(check({ groups: sendGroups(), roles }), "E-013");
+          expect(issue?.path, host).toBe("roles.researcher.allow.1.params.host.0");
+        }
+      });
+
+      it("ほかのサービス（hosts を名前で並べたもの）の host は今までどおり（127.0.0.1・* も読める）", () => {
+        const comfyui = {
+          id: "comfyui",
+          hosts: ["127.0.0.1"],
+          port: 8188,
+          scheme: "http",
+          network: "local",
+          secret: null,
+          operations: {
+            "history.read": { access: "read", match: [{ method: "GET", path: "/history/**" }] },
+          },
+        };
+        const groups = {
+          ...baseGroups,
+          sales: {
+            ...baseGroups.sales,
+            ceiling: [
+              ...(baseGroups.sales?.ceiling ?? []),
+              { op: "comfyui.history.read", params: { host: ["127.0.0.1"] } },
+            ],
+          },
+        } as Record<string, GroupInput>;
+        const roles = {
+          ...baseRoles,
+          researcher: {
+            ...baseRoles.researcher,
+            allow: [
+              ...(baseRoles.researcher?.allow ?? []),
+              { op: "comfyui.history.read", params: { host: ["*"] } },
+            ],
+          },
+        } as Record<string, RoleInput>;
+        const result = check({
+          groups,
+          roles,
+          ownerServices: { "services/comfyui.yaml": comfyui },
+        });
+        expect(codes(result).filter((c) => c.startsWith("E-"))).toEqual([]);
+      });
     });
 
     it("オーナーのサービス定義で、パスのパラメーターに host を使うと E-013", () => {
@@ -1514,6 +1648,35 @@ describe("6.10 設定の検証", () => {
       expect(issue?.path).toBe("groups.dev");
       expect(issue?.message).toContain("web.read");
       expect(issue?.message).toContain("github.repo.read");
+    });
+
+    it("D-313：宛先を名前で絞った web.read でも出て、文に絞った宛先が出る（絞った宛先へは URL で送れる）", () => {
+      const groups = {
+        ...baseGroups,
+        dev: {
+          ...baseGroups.dev,
+          ceiling: [...(baseGroups.dev?.ceiling ?? []), { op: "web.read" }],
+        },
+      } as Record<string, GroupInput>;
+      const roles = {
+        ...baseRoles,
+        implementer: {
+          name: "実装担当",
+          allow: [
+            { op: "github.repo.read" },
+            { op: "web.read", params: { host: ["www.boj.or.jp", "*.gdeltproject.org"] } },
+          ],
+        },
+      };
+      const [issue] = expectWarning(check({ groups, roles }), "W-002");
+      expect(issue?.message).toContain("web.read（宛先：www.boj.or.jp・*.gdeltproject.org）");
+      // 絞っていない web.read には宛先を添えない
+      const open = {
+        ...roles,
+        implementer: { name: "実装担当", allow: [{ op: "github.repo.read" }, { op: "web.read" }] },
+      };
+      const [plain] = expectWarning(check({ groups, roles: open }), "W-002");
+      expect(plain?.message).not.toContain("宛先：");
     });
 
     it("同じ部署の別の社員が reads_internal を持つ", () => {

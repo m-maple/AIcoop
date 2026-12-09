@@ -102,7 +102,10 @@ const items = (list: readonly PermissionItem[]): OrgPermissionItem[] =>
     ...(i.params !== undefined && { params: i.params }),
   }));
 
-/** その社員にかかわる警告（W-001 は役職と社員、W-002・W-003 は部署、W-004・W-005 は役職） */
+/**
+ * その社員にかかわる警告（W-001 は役職と社員、W-002・W-003 は部署、W-004・W-005 は役職、
+ * W-006 は役職の許可と部署の上限。D-317 の5）
+ */
 export function warningsForMember(
   warnings: readonly ConfigIssue[],
   memberId: string,
@@ -116,6 +119,11 @@ export function warningsForMember(
     if (w.code === "W-004" || w.code === "W-005") return path.startsWith(`roles.${roleId}.`);
     if (w.code === "W-002") return path === `groups.${groupId}`;
     if (w.code === "W-003") return path.startsWith(`groups.${groupId}.`);
+    if (w.code === "W-006") {
+      return (
+        path.startsWith(`roles.${roleId}.allow.`) || path.startsWith(`groups.${groupId}.ceiling.`)
+      );
+    }
     return false;
   });
 }
@@ -136,6 +144,8 @@ export function orgCatalog(config: CompanyConfig, skills: readonly string[]): Or
       tags: [...o.tags] as OrgOperationTag[],
       // D-227・D-230：送り先のホストを名前で絞る操作（web.send）
       ...(o.hostLimited ? { host_limited: true as const } : {}),
+      // D-311：宛先のホスト（params.host）を名前の形だけで書く操作（web.read・web.send）
+      ...(o.hostNamed ? { host_named: true as const } : {}),
     })),
   );
   return {

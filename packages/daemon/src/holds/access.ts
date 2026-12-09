@@ -2,7 +2,7 @@
  * 一時権限の申請（5.7.3 の1・2・4、5.3.3 の request_access）。
  *
  * 1. 入力を確かめる（型・上限。誤りは invalid_input）。`params` には、パスのパラメーターと宛先のホスト `host` を書ける
- *    （D-227 の2）。`host_limited` の操作の `host` は名前の形だけ（D-227 の3）
+ *    （D-227 の2）。`host_limited` の操作と web の操作の `host` は名前の形だけ（D-227 の3・D-311）
  * 2. `service.operation` が、その社員の部署（部長は役員室）の `ceiling` にない → outside_ceiling
  *    `params` が `ceiling` の範囲の外 → outside_ceiling
  * 3. `duration_hours` が `grants.max_hours` を超える → too_long
@@ -22,6 +22,7 @@ import {
   HOST_PARAM,
   isNamedHostGlob,
   matchesGlob,
+  namedHostProblem,
   type PermissionItem,
   resolveMember,
 } from "@aicoop/shared";
@@ -160,14 +161,11 @@ export function requestAccess(
     );
   }
   const hosts = params[HOST_PARAM] ?? [];
-  if (op.hostLimited) {
-    // D-227 の3：送り先のホストを名前で絞る操作は、名前の形だけ（IP アドレス・公開の接尾辞も除く）
+  if (op.hostNamed) {
+    // D-227 の3・D-311：送り先のホストを名前で絞る操作と、web の操作は、名前の形だけ（IP アドレス・公開の接尾辞も除く）
+    // D-316：下に公開の接尾辞のある名前の *.・ワイルドカード DNS も名前の形ではない
     const bad = hosts.filter((h) => !isNamedHostGlob(h));
-    if (bad.length > 0) {
-      return invalid(
-        `${opId} の host は、example.com か *.example.com の形で書いてください（${bad.join("・")} は書けません。* だけ・*.com・IP アドレス・co.uk のような公開の接尾辞は使えません）`,
-      );
-    }
+    if (bad.length > 0) return invalid(namedHostProblem(opId, bad, op.hostLimited));
   } else if (hosts.some((h) => !HOST_GLOB.test(h))) {
     return invalid(
       "host には宛先のホスト名（例：docs.example.com、*.example.com）を書いてください（https:// やパス・ポートは書けません）",
@@ -247,6 +245,10 @@ function parseParams(value: unknown): Record<string, string[]> | string {
     if (!/^[a-z][a-z0-9_]*$/.test(name))
       return `params の名前 ${JSON.stringify(name)} は使えません`;
     const values = typeof raw === "string" ? [raw] : raw;
+    // D-318：空の一覧は、どの値にも一致しないのに、絞ったように見える
+    if (Array.isArray(values) && values.length === 0) {
+      return `params の ${name} を空の一覧にはできません。値を1つ以上書くか、絞らないなら ${name} を消してください`;
+    }
     if (
       !Array.isArray(values) ||
       values.length === 0 ||

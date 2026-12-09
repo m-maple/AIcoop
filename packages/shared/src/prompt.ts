@@ -615,6 +615,8 @@ function orgProposalRules(chat: boolean, mode: CeoOrgChangesMode): string[] {
     "- 案を考える前に `mcp__aicoop__get_org` で、今の部署・役職・社員と、使えるサービスの操作・役職の雛形を読んでください。",
     "- 案にできないもの：部署・役職を消すこと、CEO・部長・役員室・人間の社員、部署 `ceo`・`executives` と役職 `ceo`・`manager`、トリガー。",
     "- 許可（`ceiling`・`allow`）は、役割に要る操作だけにし、`params` で宛先を絞ってください。制限のない許可や外へ送る操作は、オーナーに ⚠ で目立つように見せます。",
+    // D-314 の4：web.read はパスのパラメーターがないので、宛先のホストで絞れることを書く
+    '- Web を読む許可（`web.read`）も、読むサイトが決まっていれば `params.host` で絞ってください（`example.com`・`*.example.com` の形。例：`{ op: "web.read", params: { host: ["www.example.com"] } }`）。',
     // D-255 の2：承認が要るかは変わらない（D-252 の4）。足すときに読む・書くを見るよう促す
     "- `get_org` の `catalog.operations` の `access` で、読むだけの操作（`read`）か、相手のサービスのものを作る・変える・消す・送る操作（`write`）かが分かります。書く操作は、その仕事に要る役職だけに足してください。",
   ];
