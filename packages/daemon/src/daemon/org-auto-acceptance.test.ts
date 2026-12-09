@@ -554,6 +554,52 @@ describe("5.11 の7・D-236：承認が要る案は、今までどおり承認�
     expect(snapshot()).toEqual(before);
     expect((await owner.get("/org/proposals")).json.proposals.length).toBe(listBefore);
   }, 60_000);
+
+  it("D-310〜D-312：web.read を読むサイトの名前で絞る役職の案は受けて承認を待ち、答えの ⚠ に「制限なし」でなく宛先が出る", async () => {
+    const before = snapshot();
+    const { result } = await propose("公開データを集める役職を作る", [
+      {
+        type: "role_create",
+        role: "data-reader",
+        name: "公開データ担当",
+        allow: [{ op: "web.read", params: { host: ["www.boj.or.jp", "api.gdeltproject.org"] } }],
+        instructions: "読む\n",
+      },
+      { type: "hire", member: "sales-data", name: "データAI", group: "sales", role: "data-reader" },
+    ]);
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    expect(result).toMatchObject({ status: "pending_owner", approval: "owner" });
+    const alerts: string[] = result.alerts;
+    const added = alerts.find((a) => a.includes("sales-data") && a.includes("web.read"));
+    expect(added).toContain("宛先：www.boj.or.jp・api.gdeltproject.org");
+    expect(added).not.toContain("制限なし");
+    expect(alerts.some((a) => a.includes("制限のない web.read"))).toBe(false);
+    expect(snapshot()).toEqual(before);
+    // GET /org の操作の一覧に、宛先を名前の形だけで書く印（D-311）
+    const org = await owner.get("/org");
+    const read = org.json.catalog.operations.find((o: { op: string }) => o.op === "web.read");
+    expect(read).toMatchObject({ host_named: true });
+    await rejectIfPending(result.proposal_id);
+    expect(snapshot()).toEqual(before);
+  }, 60_000);
+
+  it("拒否側（D-311）：web.read の宛先に *・*.com・IP・*.go.jp を書いた案は invalid_input で、何も書かず、何も残さない", async () => {
+    const before = snapshot();
+    const listBefore = (await owner.get("/org/proposals")).json.proposals.length;
+    for (const host of ["*", "*.com", "1.2.3.4", "*.go.jp"]) {
+      const { result } = await propose("読む先を試す", [
+        {
+          type: "role_update",
+          role: "researcher",
+          allow: [{ op: "web.read", params: { host: [host] } }],
+        },
+      ]);
+      expect(result, host).toMatchObject({ error: "invalid_input" });
+      expect(result.message, host).toContain("example.com か *.example.com");
+    }
+    expect(snapshot()).toEqual(before);
+    expect((await owner.get("/org/proposals")).json.proposals.length).toBe(listBefore);
+  }, 60_000);
 });
 
 describe("D-237 の2：案の数の上限", () => {

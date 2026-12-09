@@ -253,6 +253,101 @@ describe("D-96：CEO の提案で、部署・役職を作って雇う", () => {
     expect(dev?.removed.map((p) => p.op)).toEqual(["github.git.push"]);
   });
 
+  it("D-312：読む先を名前で絞った web.read の案の要約は、「制限なし」でなく宛先を ⚠ の文に出す", () => {
+    const research: OrgChange[] = [
+      {
+        type: "group_create",
+        group: "research",
+        name: "調査部",
+        box: "vm",
+        ceiling: [{ op: "web.read" }],
+      },
+      {
+        type: "role_create",
+        role: "researcher",
+        name: "調査担当",
+        allow: [{ op: "web.read", params: { host: ["www.boj.or.jp", "api.gdeltproject.org"] } }],
+        instructions: "# 調査担当のやり方\n",
+      },
+      { type: "hire", member: "rs-a", name: "調査AI", group: "research", role: "researcher" },
+    ];
+    expect(scope(research)).toEqual([]);
+    const { before, after } = overlay(research);
+    if (!after.ok) throw new Error(JSON.stringify(after.issues));
+    const summary = summarizeOrgChanges({
+      before: before.config,
+      beforeWarnings: before.warnings,
+      after: after.config,
+      afterWarnings: after.warnings,
+      changes: research,
+    });
+    const added = summary.permissions.find((p) => p.member_id === "rs-a")?.added;
+    expect(added?.[0]?.unrestricted).toBe(false);
+    const alert = summary.alerts.find((a) => a.includes("rs-a") && a.includes("web.read"));
+    expect(alert).toContain("宛先：www.boj.or.jp・api.gdeltproject.org");
+    expect(alert).not.toContain("制限なし");
+    // 拒否側：役職の allow に「制限のない web.read」が入る文は出ない（部署の上限は制限なしのまま出る）
+    expect(
+      summary.alerts.some((a) => a.includes("役職「researcher」の許可（allow）に、制限のない")),
+    ).toBe(false);
+    expect(
+      summary.alerts.some((a) =>
+        a.includes("部署「research」の上限（ceiling）に、制限のない web.read"),
+      ),
+    ).toBe(true);
+  });
+
+  it("D-312：役職と部署の上限の両方で宛先を絞っていれば、一覧ごとに「かつ」でつなぐ", () => {
+    const research: OrgChange[] = [
+      {
+        type: "group_create",
+        group: "research",
+        name: "調査部",
+        box: "vm",
+        ceiling: [{ op: "web.read", params: { host: ["*.boj.or.jp"] } }],
+      },
+      {
+        type: "role_create",
+        role: "researcher",
+        name: "調査担当",
+        allow: [{ op: "web.read", params: { host: ["www.boj.or.jp", "api.gdeltproject.org"] } }],
+        instructions: "# 調査担当のやり方\n",
+      },
+      { type: "hire", member: "rs-a", name: "調査AI", group: "research", role: "researcher" },
+    ];
+    const { before, after } = overlay(research);
+    if (!after.ok) throw new Error(JSON.stringify(after.issues));
+    const summary = summarizeOrgChanges({
+      before: before.config,
+      beforeWarnings: before.warnings,
+      after: after.config,
+      afterWarnings: after.warnings,
+      changes: research,
+    });
+    const alert = summary.alerts.find((a) => a.includes("rs-a") && a.includes("web.read"));
+    expect(alert).toContain("宛先：www.boj.or.jp・api.gdeltproject.org かつ *.boj.or.jp");
+  });
+
+  it("拒否側（D-311）：CEO の案で web.read の宛先に * や *.go.jp を書くと、重ねた設定の検証に通らない（E-013）", () => {
+    for (const host of ["*", "*.go.jp", "1.2.3.4"]) {
+      const changes: OrgChange[] = [
+        {
+          type: "role_update",
+          role: "implementer",
+          allow: [{ op: "github.repo.read" }, { op: "web.read", params: { host: [host] } }],
+        },
+      ];
+      const { after } = overlay(changes);
+      expect(after.ok, host).toBe(false);
+      if (!after.ok) {
+        expect(
+          after.issues.some((i) => i.code === "E-013" && i.path?.endsWith("params.host.0")),
+          host,
+        ).toBe(true);
+      }
+    }
+  });
+
   it("E-005（github.git.push の hold）の案は、重ねた設定の検証に通らない", () => {
     const changes: OrgChange[] = [
       {
@@ -464,6 +559,12 @@ describe("5.15 の1：組織図", () => {
     // D-227・D-230：送り先のホストを名前で絞る操作は、フォームで宛先の欄を出すための印を持つ
     expect(view.catalog.operations.find((o) => o.op === "web.send")?.host_limited).toBe(true);
     expect(view.catalog.operations.find((o) => o.op === "web.read")?.host_limited).toBeUndefined();
+    // D-311：宛先のホストを名前の形だけで書く操作（hosts が * のサービス web）の印
+    expect(view.catalog.operations.find((o) => o.op === "web.read")?.host_named).toBe(true);
+    expect(view.catalog.operations.find((o) => o.op === "web.send")?.host_named).toBe(true);
+    expect(
+      view.catalog.operations.find((o) => o.op === "github.repo.read")?.host_named,
+    ).toBeUndefined();
     // D-230：役職に付けられる組み込みの道具（ComfyUI がなければ generate_image は出さない）
     expect(view.catalog.role_tools).toEqual(["browser"]);
     expect(view.catalog.skills).toEqual(["git-workflow"]);

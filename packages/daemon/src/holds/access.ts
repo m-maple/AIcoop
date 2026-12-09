@@ -2,7 +2,7 @@
  * 一時権限の申請（5.7.3 の1・2・4、5.3.3 の request_access）。
  *
  * 1. 入力を確かめる（型・上限。誤りは invalid_input）。`params` には、パスのパラメーターと宛先のホスト `host` を書ける
- *    （D-227 の2）。`host_limited` の操作の `host` は名前の形だけ（D-227 の3）
+ *    （D-227 の2）。`host_limited` の操作と web の操作の `host` は名前の形だけ（D-227 の3・D-311）
  * 2. `service.operation` が、その社員の部署（部長は役員室）の `ceiling` にない → outside_ceiling
  *    `params` が `ceiling` の範囲の外 → outside_ceiling
  * 3. `duration_hours` が `grants.max_hours` を超える → too_long
@@ -160,8 +160,8 @@ export function requestAccess(
     );
   }
   const hosts = params[HOST_PARAM] ?? [];
-  if (op.hostLimited) {
-    // D-227 の3：送り先のホストを名前で絞る操作は、名前の形だけ（IP アドレス・公開の接尾辞も除く）
+  if (op.hostNamed) {
+    // D-227 の3・D-311：送り先のホストを名前で絞る操作と、web の操作は、名前の形だけ（IP アドレス・公開の接尾辞も除く）
     const bad = hosts.filter((h) => !isNamedHostGlob(h));
     if (bad.length > 0) {
       return invalid(

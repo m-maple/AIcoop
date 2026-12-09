@@ -327,16 +327,23 @@ export function permissionItemText(
     accessMap !== undefined && Object.hasOwn(accessMap, item.op) ? accessMap[item.op] : undefined;
   const parts = [
     ...(access !== undefined ? [ACCESS_LABELS[access] ?? access] : []),
-    params.length === 0 ? "制限なし" : params.map(([k, v]) => `${k}: ${v.join(" / ")}`).join("、"),
+    params.length === 0
+      ? "制限なし"
+      : params.map(([k, v]) => `${paramLabel(k)}: ${v.join(" / ")}`).join("、"),
   ];
   return `${item.op}（${parts.join("・")}）${item.mode === "hold" ? "・承認が要る" : ""}`;
+}
+
+/** 許可のパラメーターの名前。予約の host は「宛先のホスト」（D-312）。パスのパラメーターは名前のまま */
+function paramLabel(name: string): string {
+  return name === HOST_PARAM ? "宛先のホスト" : name;
 }
 
 /** 有効な許可のパラメーターの制限（どの一覧にも一致する値だけが通る） */
 export function effectiveParamsText(p: OrgEffectivePermissionView): string {
   if (p.unrestricted) return UNRESTRICTED_TEXT;
   const parts = Object.entries(p.params).map(
-    ([k, lists]) => `${k}: ${lists.map((l) => l.join(" / ")).join(" かつ ")}`,
+    ([k, lists]) => `${paramLabel(k)}: ${lists.map((l) => l.join(" / ")).join(" かつ ")}`,
   );
   return parts.length === 0 ? UNRESTRICTED_TEXT : parts.join("、");
 }
@@ -495,6 +502,15 @@ export function permissionItems(
       if (where === "allow" && hosts.length === 0) {
         problems.push(
           `${d.op} は、送ってよい送り先のホストを書いてください（例：forms.example.com）`,
+        );
+        continue;
+      }
+    } else if (op.host_named === true) {
+      // D-311・D-315：web の操作（web.read）の宛先も、書くなら名前の形だけ（書かなければ制限なし）
+      const bad = splitGlobs(d.params[HOST_PARAM] ?? "").filter((h) => !isNamedHostGlob(h));
+      if (bad.length > 0) {
+        problems.push(
+          `${d.op} の宛先のホストは example.com か *.example.com の形で書いてください（${bad.join("、")}）`,
         );
         continue;
       }

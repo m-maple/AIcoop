@@ -119,6 +119,18 @@ export function isNamedHostGlob(glob: string): boolean {
   return getPublicSuffix(base, { allowPrivateDomains: true, extractHostname: false }) !== base;
 }
 
+/**
+ * 5.2.3 の3・7（D-227・D-311）：この操作の許可の `params.host` を、名前の形（isNamedHostGlob）だけで書くか。
+ * `host_limited` の操作と、`hosts` に `*` のあるサービス（web）の操作。web では宛先のホストだけが読む先・送り先を
+ * 絞るので、`*`・`*.com` などを書けると、制限のない許可に見えないまま、どこへでも届く許可になる
+ */
+export function requiresNamedHost(
+  service: { readonly hosts: readonly string[] },
+  operation: { readonly host_limited: boolean },
+): boolean {
+  return operation.host_limited || service.hosts.includes("*");
+}
+
 /** 5.2.3 の9（D-269）：宛先の scheme */
 export const serviceSchemeSchema = z.enum(["http", "https"]);
 export type ServiceScheme = z.infer<typeof serviceSchemeSchema>;
@@ -376,6 +388,11 @@ export interface CompiledOperation {
   readonly summary: SummaryKind | undefined;
   /** 5.2.3 の7（D-227）：ホストを名前で絞った許可だけが効く */
   readonly hostLimited: boolean;
+  /**
+   * 5.2.3 の3（D-311）：許可の `params.host` は名前の形（`example.com`・`*.example.com`）だけ。
+   * `host_limited` の操作と、`hosts` に `*` のあるサービス（web）の操作
+   */
+  readonly hostNamed: boolean;
   readonly matchers: readonly CompiledMatcher[];
 }
 
@@ -418,6 +435,7 @@ export function createServiceCatalog(definitions: readonly ServiceDefinition[]):
       tags: op.tags,
       summary: op.summary,
       hostLimited: op.host_limited,
+      hostNamed: requiresNamedHost(def, op),
       matchers: op.match.map((m) => ({
         methods: new Set(m.method),
         host: m.host,

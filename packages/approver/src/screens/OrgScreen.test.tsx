@@ -564,6 +564,45 @@ describe("5.15 の7・D-126〜D-134：部長とトリガーのフォーム", () 
     });
   });
 
+  test("D-315：役職の web.read を読むサイトの名前で絞れる（名前の形でない宛先は送る前に直させる）", async () => {
+    const api = base();
+    api.on("POST /org/changes", ok(CHANGE));
+    renderApp({ api, hash: "#/org" });
+    const table = await screen.findByRole("table");
+    const row = within(table).getByText("実装").closest("tr") as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: "変える…" }));
+    const form = screen.getByRole("region", { name: "役職「実装」を変える" });
+    const editor = within(form).getByRole("group", { name: /許可（allow）/ });
+    fireEvent.click(within(editor).getByRole("button", { name: "許可を足す" }));
+    const ops = within(editor).getAllByLabelText("操作") as HTMLSelectElement[];
+    fireEvent.change(ops.at(-1) as HTMLSelectElement, { target: { value: "web.read" } });
+    const modes = within(editor).getAllByLabelText("承認") as HTMLSelectElement[];
+    expect((modes.at(-1) as HTMLSelectElement).value).toBe("allow");
+    const hosts = within(editor).getAllByLabelText(/宛先のホスト/) as HTMLTextAreaElement[];
+    const field = hosts.at(-1) as HTMLTextAreaElement;
+    expect(field.closest("label")?.textContent).toContain("書けばそのサイトだけ");
+    expect(field.closest("label")?.textContent).toContain("example.com か *.example.com");
+    // 拒否側：* だけ・IP アドレスは送らない
+    for (const value of ["*", "1.2.3.4"]) {
+      fireEvent.change(field, { target: { value } });
+      fireEvent.click(within(form).getByRole("button", { name: "変更を作る" }));
+      expect((await within(form).findByRole("alert")).textContent).toContain(
+        "web.read の宛先のホストは example.com か *.example.com の形で",
+      );
+      expect(api.count("POST /org/changes")).toBe(0);
+    }
+    fireEvent.change(field, { target: { value: "www.boj.or.jp\napi.gdeltproject.org" } });
+    fireEvent.click(within(form).getByRole("button", { name: "変更を作る" }));
+    await waitFor(() => expect(api.count("POST /org/changes")).toBe(1));
+    const sent = api.calls.find((c) => c.path === "/org/changes")?.body as {
+      changes: Array<{ allow?: unknown[] }>;
+    };
+    expect(sent.changes[0]?.allow?.at(-1)).toEqual({
+      op: "web.read",
+      params: { host: ["www.boj.or.jp", "api.gdeltproject.org"] },
+    });
+  });
+
   test("D-227 の2・D-230 の2：ほかの操作の YAML の宛先のホスト（host）は、欄に出て、変更を作っても落ちない", async () => {
     const api = createFakeApi({
       "GET /holds": ok({ holds: [] }),

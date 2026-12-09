@@ -181,12 +181,22 @@ export function isRepoOwnerBound(permission: EffectivePermission): boolean {
  * 5.2.4 の7（D-227）：許可がホストを名前で絞っているか。制限の一覧（役職・上限・一時権限の共通部分）の
  * どれか1つが、すべて `example.com`・`*.example.com` の形なら、宛先はその名前の中に限られる
  */
-export function isHostNameBound(permission: EffectivePermission): boolean {
+export function isHostNameBound(permission: Pick<EffectivePermission, "params">): boolean {
   const lists = Object.hasOwn(permission.params, HOST_PARAM)
     ? permission.params[HOST_PARAM]
     : undefined;
   if (lists === undefined) return false;
   return lists.some((globs) => globs.length > 0 && globs.every((g) => isNamedHostGlob(g)));
+}
+
+/**
+ * D-312・D-313：許可が宛先のホストを名前で絞っているなら（isHostNameBound）、その宛先を言葉にする。
+ * 一覧が1つなら「a・b」、役職と上限の両方で絞っていれば一覧ごとに「a・b かつ c」。絞っていなければ null
+ */
+export function hostScopeText(permission: Pick<EffectivePermission, "params">): string | null {
+  if (!isHostNameBound(permission)) return null;
+  const lists = permission.params[HOST_PARAM] ?? [];
+  return lists.map((globs) => globs.join("・")).join(" かつ ");
 }
 
 /** 5.2.4 の1・3・4・6・7：リクエストを判定する */

@@ -150,6 +150,43 @@ describe("5.19・D-227：ブラウザのフォームの送信（web.send）を�
     });
   });
 
+  it("D-310：web.read を読むサイトの名前（params.host）で絞った社員は、そのサイトの GET・HEAD・OPTIONS だけが通る", async () => {
+    const config = loadTestCompany(paths.home, {
+      ...files,
+      roles: {
+        ...DEFAULT_ROLES,
+        browsing: {
+          name: "公開データ担当",
+          allow: [{ op: "web.read", params: { host: ["www.boj.or.jp", "*.gdeltproject.org"] } }],
+          tools: ["browser"],
+        },
+      },
+    });
+    const onRequest = handlerFor(config, "research-browser");
+    for (const method of ["GET", "HEAD", "OPTIONS"]) {
+      for (const host of ["www.boj.or.jp", "api.gdeltproject.org", "WWW.BOJ.OR.JP."]) {
+        expect(await onRequest(request({ method, host, path: "/a" })), `${method} ${host}`).toEqual(
+          { action: "forward" },
+        );
+      }
+    }
+    // 拒否側：書いていないサイト・名前の似たサイトは 403（not_allowed）で、監査ログに残る
+    for (const host of ["news.example.com", "boj.or.jp", "gdeltproject.org.evil.net"]) {
+      const denied = await onRequest(request({ host, path: "/a" }));
+      expect(bodyOf(denied), host).toEqual({
+        aicoop: "deny",
+        operation: "web.read",
+        reason: "not_allowed",
+      });
+      expect(decisions().at(-1), host).toMatchObject({
+        member: "research-browser",
+        operation: "web.read",
+        decision: "deny",
+        reason: "not_allowed",
+      });
+    }
+  });
+
   it("拒否側：web.send を持たない社員（web.read だけ）の POST は 403", async () => {
     const config = loadTestCompany(paths.home, {
       ...files,
