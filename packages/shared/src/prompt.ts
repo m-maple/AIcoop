@@ -1170,6 +1170,8 @@ const WORKTREE_SKIP_TEXT: Readonly<Record<WorktreeSkipReason, string>> = {
   detached: "共有のツリーがブランチにいません（detached HEAD）",
   unborn: "コミットがまだ1つもありません",
   badbranch: "共有のツリーのブランチの名前が、作業ツリーに使える形ではありません",
+  unsafe_config:
+    "フィルター・merge ドライバー・diff のコマンドを使う git の設定（`.git/config`・`.gitattributes` など）があります（制御サーバーの台本はそのコマンドを動かさないので、分けていません）",
   error: "作業ツリーを作れませんでした",
 };
 

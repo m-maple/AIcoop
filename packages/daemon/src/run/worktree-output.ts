@@ -24,6 +24,8 @@ export const MAX_SCRIPT_LINE_CHARS = 1000;
 export const MAX_WORKTREE_REPOS = 20;
 /** 1回に片付ける、ほかのスレッドの作業ツリーの数（D-306 の3） */
 export const MAX_SWEEP = 10;
+/** prepare が出す、ほかのスレッドの作業ツリーの一覧の数（D-306 の3。台本も同じ数で止める） */
+export const MAX_PRESENT = 100;
 
 const MEMBER_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const COUNT = /^(?:0|[1-9][0-9]{0,2})$/;
@@ -33,6 +35,11 @@ export interface PrepareOutput {
   repos: Array<{ path: string; state: WorktreePrepareState; shared: string }>;
   skipped: Array<{ path: string; reason: WorktreeSkipReason }>;
   unsplit: number;
+  /**
+   * 箱の中の台本が見つけた、ほかのスレッドの作業ツリー `<社員ID>/<スレッドの鍵>`（片付けの候補の元。D-306 の3）。
+   * ホストは作業フォルダの `.worktrees` を読まない
+   */
+  present: string[];
 }
 
 export interface FinishOutput {
@@ -63,13 +70,24 @@ function isOneOf<T extends string>(list: readonly T[], value: string | undefined
 
 /** prepare の出力を読む。`done` がなければ null */
 export function parsePrepareOutput(lines: readonly string[]): PrepareOutput | null {
-  const out: PrepareOutput = { nogit: false, repos: [], skipped: [], unsplit: 0 };
+  const out: PrepareOutput = { nogit: false, repos: [], skipped: [], unsplit: 0, present: [] };
   const seen = new Set<string>();
+  const present = new Set<string>();
   for (const f of fields(lines)) {
     if (f === "done") return out;
     const [kind, a, b, c] = f;
     if (kind === "nogit" && f.length === 1) {
       out.nogit = true;
+    } else if (
+      kind === "present" &&
+      f.length === 2 &&
+      a !== undefined &&
+      isSweepKey(a) &&
+      !present.has(a) &&
+      present.size < MAX_PRESENT
+    ) {
+      present.add(a);
+      out.present.push(a);
     } else if (kind === "unsplit" && f.length === 2 && (a === "name" || a === "limit")) {
       out.unsplit += 1;
     } else if (

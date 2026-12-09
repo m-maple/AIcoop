@@ -112,8 +112,14 @@ export const WORKTREE_PREPARE_STATES = [
 ] as const;
 export type WorktreePrepareState = (typeof WORKTREE_PREPARE_STATES)[number];
 
-/** D-301 の4：分けなかったリポジトリの理由 */
-export const WORKTREE_SKIP_REASONS = ["detached", "unborn", "badbranch", "error"] as const;
+/** D-301 の4・D-302 の9：分けなかったリポジトリの理由 */
+export const WORKTREE_SKIP_REASONS = [
+  "detached",
+  "unborn",
+  "badbranch",
+  "unsafe_config",
+  "error",
+] as const;
 export type WorktreeSkipReason = (typeof WORKTREE_SKIP_REASONS)[number];
 
 /** D-304：合わせた結果（`finish` の結果） */
@@ -129,6 +135,7 @@ export const WORKTREE_MERGE_STATUSES = [
   "main_moved",
   "main_busy",
   "main_dirty",
+  "unsafe_config",
   "error",
 ] as const;
 export type WorktreeMergeStatus = (typeof WORKTREE_MERGE_STATUSES)[number];

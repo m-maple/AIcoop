@@ -1,22 +1,22 @@
 /**
  * 5.1.9・D-302〜D-306：作業ツリーの、制御サーバーの側の仕事
  */
-import { mkdirSync, symlinkSync } from "node:fs";
-import { join } from "node:path";
+
 import { type BoxSpec, threadWorktreeKey } from "@aicoop/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { StateDb } from "../db/open.ts";
 import { saveSession, touchSession } from "../db/sessions.ts";
 import { createTask, transitionTask } from "../db/tasks.ts";
 import { FakeBox, type FakeClaude } from "../testing/fake-box.ts";
-import { type FakeClock, memoryDb, type TempDir, tempDir } from "../testing/state-db.ts";
+import { type FakeClock, memoryDb } from "../testing/state-db.ts";
 import {
   MERGE_TASK_DONE_WHEN,
   mergeFailedText,
   mergeTaskContext,
+  mergeUnreadableText,
   rewriteResultFiles,
   runWorktreeScript,
-  sweepCandidates,
+  selectSweep,
   WORKTREE_SCRIPT,
   WorkDirSerial,
   worktreeScriptCommand,
@@ -188,27 +188,20 @@ describe("D-302 の5・6：台本を動かす", () => {
   });
 });
 
-describe("D-306 の3：片付けの候補（ホストではフォルダの名前だけを読む）", () => {
-  let tmp: TempDir;
+describe("D-306 の3：片付けの候補（箱の中の台本が出した一覧から選ぶ。ホストは .worktrees を読まない）", () => {
   let db: StateDb;
   let clock: FakeClock;
   beforeEach(() => {
-    tmp = tempDir();
     ({ db, clock } = memoryDb("2026-12-09T00:00:00.000Z"));
   });
   afterEach(() => {
     db.close();
-    tmp.cleanup();
   });
 
-  function dirs(...names: string[]): void {
-    for (const n of names) mkdirSync(join(tmp.path, ".worktrees", n), { recursive: true });
-  }
-
-  function candidates(limit?: number): string[] {
-    return sweepCandidates({
+  function candidates(present: readonly string[], limit?: number): string[] {
+    return selectSweep({
       db,
-      hostWork: tmp.path,
+      present,
       self: { memberId: "dev", key: "issue-1" },
       maxIdleDays: 30,
       now: clock.now(),
@@ -217,7 +210,6 @@ describe("D-306 の3：片付けの候補（ホストではフォルダの名前
   }
 
   it("自分のスレッド・終わっていないタスク・最近使ったセッションのあるスレッドは選ばない", () => {
-    dirs("dev/issue-1", "dev/old", "dev/busy", "dev/talk", "dev/stale", "qa/x");
     const t = createTask(db, {
       memberId: "dev",
       groupId: "g",
@@ -232,11 +224,12 @@ describe("D-306 の3：片付けの候補（ホストではフォルダの名前
     saveSession(db, { memberId: "dev", thread: "stale", sessionId: "s-2" });
     clock.advance(31 * 24 * 60 * 60 * 1000);
     touchSession(db, "dev", "talk");
-    expect(candidates()).toEqual(["dev/old", "dev/stale", "qa/x"]);
+    expect(
+      candidates(["dev/issue-1", "dev/old", "dev/busy", "dev/talk", "dev/stale", "qa/x"]),
+    ).toEqual(["dev/old", "dev/stale", "qa/x"]);
   });
 
   it("スレッドの名前から鍵にして照らす（日本語のスレッドの終わっていないタスク）", () => {
-    dirs("dev/old");
     const thread = "ログイン画面";
     const t = createTask(db, {
       memberId: "dev",
@@ -248,34 +241,29 @@ describe("D-306 の3：片付けの候補（ホストではフォルダの名前
       timeoutMinutes: 10,
     });
     expect(t.status).toBe("queued");
-    dirs(`dev/${threadWorktreeKey(thread)}`);
-    expect(candidates()).toEqual(["dev/old"]);
+    expect(candidates(["dev/old", `dev/${threadWorktreeKey(thread)}`])).toEqual(["dev/old"]);
   });
 
-  it("拒否：リンク・形の合わない名前・.broken は選ばない。数は上限まで", (ctx) => {
-    dirs("dev/ok-1", "dev/Bad", "dev/a..b", ".broken/r_1", "QA2/x", "dev/x.lock");
-    try {
-      symlinkSync(
-        join(tmp.path, ".worktrees", "dev", "ok-1"),
-        join(tmp.path, ".worktrees", "dev", "link"),
-        "junction",
-      );
-      symlinkSync(
-        join(tmp.path, ".worktrees", "dev"),
-        join(tmp.path, ".worktrees", "qa"),
-        "junction",
-      );
-    } catch {
-      ctx.skip();
-    }
-    expect(candidates()).toEqual(["dev/ok-1"]);
-    dirs(...Array.from({ length: 15 }, (_, i) => `dev/t${String(i).padStart(2, "0")}`));
-    expect(candidates()).toHaveLength(10);
-    expect(candidates(3)).toEqual(["dev/ok-1", "dev/t00", "dev/t01"]);
+  it("拒否：形の合わない名前・.broken・重なりは選ばない。数は上限まで", () => {
+    expect(
+      candidates([
+        "dev/ok-1",
+        "dev/Bad",
+        "dev/a..b",
+        ".broken/r_1",
+        "QA2/x",
+        "dev/x.lock",
+        "../etc/x",
+        "dev/ok-1",
+      ]),
+    ).toEqual(["dev/ok-1"]);
+    const many = Array.from({ length: 15 }, (_, i) => `dev/t${String(i).padStart(2, "0")}`);
+    expect(candidates(many)).toHaveLength(10);
+    expect(candidates(many, 3)).toEqual(["dev/t00", "dev/t01", "dev/t02"]);
   });
 
-  it("作業ツリーのフォルダがなければ空", () => {
-    expect(candidates()).toEqual([]);
+  it("一覧がなければ空", () => {
+    expect(candidates([])).toEqual([]);
   });
 });
 
@@ -306,6 +294,39 @@ describe("D-305：合わせ直しのタスクの文", () => {
     expect(text).not.toContain("lib：");
     expect(text).toContain(".worktrees/dev/issue-1/");
     expect(text).toContain("aicoop/dev/issue-1");
+  });
+
+  it("D-302 の9：コマンドを動かす設定で合わせなかったリポジトリは、設定を消さずに報告するよう書く", () => {
+    const text = mergeTaskContext({
+      workDir: "/work",
+      memberId: "dev",
+      key: "issue-1",
+      repos: [{ path: "lfs", status: "unsafe_config", target: "main", removed: false }],
+    });
+    expect(text).toContain(
+      "- `/work/lfs`（作業ツリー `/work/.worktrees/dev/issue-1/lfs`、共有のブランチ `main`）：フィルター・merge ドライバー・diff のコマンドを使う git の設定があるので、合わせませんでした。",
+    );
+    expect(text).toContain("報告にその設定のことを書いてください");
+  });
+
+  it("D-305 の7：終わりの台本の結果を読めなかったときは、理由と、確かめることを書く", () => {
+    const text = mergeTaskContext({
+      workDir: "/work",
+      memberId: "dev",
+      key: "issue-1",
+      repos: [],
+      failure: "timeout",
+    });
+    expect(text).toContain(
+      "前の実行の終わりに、このスレッドの作業ツリー（ブランチ `aicoop/dev/issue-1`）を共有のブランチに合わせる台本の結果を読めませんでした（時間切れ）。合わせられたかどうかは分かりません。",
+    );
+    expect(text).toContain("`/work/.worktrees/dev/issue-1/`");
+    expect(text).toContain("共有のツリーは書き換えないでください");
+    const failed = mergeUnreadableText("dev", "issue-1", "no_done");
+    expect(failed).toContain("台本が最後まで動きませんでした");
+    expect(failed).toContain(".worktrees/dev/issue-1/");
+    expect(failed).toContain("aicoop/dev/issue-1");
+    expect(failed).toContain("オーナーが確かめてください");
   });
 });
 

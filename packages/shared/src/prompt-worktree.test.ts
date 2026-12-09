@@ -156,6 +156,21 @@ describe("D-303 の3：タスク本文の「作業ツリー（このスレッド
     expect(text).toContain("ほかの実行と同時に書き換えないでください");
   });
 
+  it("D-302 の9：コマンドを動かす git の設定があって分けなかったリポジトリは、その理由を書く", () => {
+    const text = buildTaskPrompt({
+      ...TASK,
+      worktrees: {
+        ...INFO,
+        repos: [],
+        skipped: [{ path: "lfs", reason: "unsafe_config" }],
+        unsplit: 0,
+      },
+    });
+    expect(text).toContain(
+      "- `/work/lfs`：フィルター・merge ドライバー・diff のコマンドを使う git の設定（`.git/config`・`.gitattributes` など）があります",
+    );
+  });
+
   it("リポジトリがなければ、そう書く", () => {
     const text = buildTaskPrompt({
       ...TASK,

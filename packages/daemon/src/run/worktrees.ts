@@ -3,17 +3,15 @@
  *
  * - 箱の中で動かす台本（worktree.sh）の命令と環境変数を作り、時間を区切って動かす（D-302）
  * - 同じ部署（作業フォルダ）の台本を1つずつ動かす（D-302 の7）
- * - 片付けの候補を、ホストでフォルダの名前だけを読んで選ぶ（D-306 の3）
- * - 合わせられなかったときの「合わせ直し」のタスクの文（D-305）
+ * - 片付けの候補を、箱の中の台本が出した一覧から選ぶ（D-306 の3。ホストは作業フォルダを読まない）
+ * - 合わせられなかったとき・結果を読めなかったときの「合わせ直し」のタスクの文（D-305）
  * - 毎回新しいスレッドの作業ツリーを消したあとの、結果のファイルのパスの付け替え（D-303 の4）
  *
  * git はホストで動かさない（D-302 の1）。台本の出力は worktree-output.ts で形を確かめて読む
  */
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import {
   type Box,
-  isThreadWorktreeKey,
   type TaskStatus,
   threadWorktreeBranch,
   threadWorktreeKey,
@@ -25,6 +23,7 @@ import { listMemberSessions } from "../db/sessions.ts";
 import { listTasks } from "../db/tasks.ts";
 import {
   type FinishOutput,
+  isSweepKey,
   MAX_SCRIPT_LINE_CHARS,
   MAX_SCRIPT_LINES,
   MAX_SWEEP,
@@ -219,7 +218,6 @@ async function waitAtMost(promise: Promise<unknown>, ms: number): Promise<void> 
   clearTimeout(timer);
 }
 
-const MEMBER_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** 終わっていないタスク（D-306 の3） */
 const ACTIVE_STATUSES: readonly TaskStatus[] = [
   "queued",
@@ -231,54 +229,52 @@ const ACTIVE_STATUSES: readonly TaskStatus[] = [
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
- * D-306 の3：片付けの候補。作業フォルダの `.worktrees/<社員ID>/<スレッドの鍵>` のフォルダの名前だけを読み
- * （リンクを辿らない。git は動かさない）、終わっていないタスクも、`max_idle_days` のあいだに使ったセッションも
- * ないものを、`limit` 個まで選ぶ
+ * D-306 の3：片付けの候補。箱の中の台本が prepare で出した、ほかのスレッドの作業ツリーの一覧（`present`）から、
+ * 終わっていないタスクも、`max_idle_days` のあいだに使ったセッションもないものを、`limit` 個まで選ぶ。
+ * ホストは作業フォルダの `.worktrees` を読まない（箱がリンクに差し替えても、ホストで辿らない）
  */
-export function sweepCandidates(input: {
+export function selectSweep(input: {
   readonly db: StateDb;
-  readonly hostWork: string;
+  readonly present: readonly string[];
   readonly self: { readonly memberId: string; readonly key: string };
   readonly maxIdleDays: number;
   readonly now: Date;
   readonly limit?: number;
 }): string[] {
   const limit = input.limit ?? MAX_SWEEP;
-  const root = join(input.hostWork, WORKTREE_DIR);
-  const dirs = (path: string, ok: (name: string) => boolean): string[] => {
-    try {
-      return readdirSync(path, { withFileTypes: true })
-        .filter((d) => d.isDirectory() && !d.isSymbolicLink() && ok(d.name))
-        .map((d) => d.name)
-        .sort();
-    } catch {
-      return [];
-    }
-  };
-  const members = dirs(root, (name) => MEMBER_ID.test(name));
-  if (members.length === 0) return [];
+  const names = [...new Set(input.present.filter(isSweepKey))];
+  if (names.length === 0) return [];
   const busy = new Set(
     listTasks(input.db, { status: ACTIVE_STATUSES }).map(
       (t) => `${t.memberId}/${threadWorktreeKey(t.thread)}`,
     ),
   );
   const since = input.now.getTime() - input.maxIdleDays * DAY_MS;
-  const out: string[] = [];
-  for (const member of members) {
-    const recent = new Set(
-      listMemberSessions(input.db, member)
-        .filter((s) => {
-          const at = Date.parse(s.lastUsedAt);
-          return !Number.isFinite(at) || at >= since;
-        })
-        .map((s) => threadWorktreeKey(s.thread)),
-    );
-    for (const key of dirs(join(root, member), isThreadWorktreeKey)) {
-      if (member === input.self.memberId && key === input.self.key) continue;
-      if (busy.has(`${member}/${key}`) || recent.has(key)) continue;
-      out.push(`${member}/${key}`);
-      if (out.length >= limit) return out;
+  const recent = new Map<string, Set<string>>();
+  const recentOf = (member: string): Set<string> => {
+    let keys = recent.get(member);
+    if (keys === undefined) {
+      keys = new Set(
+        listMemberSessions(input.db, member)
+          .filter((s) => {
+            const at = Date.parse(s.lastUsedAt);
+            return !Number.isFinite(at) || at >= since;
+          })
+          .map((s) => threadWorktreeKey(s.thread)),
+      );
+      recent.set(member, keys);
     }
+    return keys;
+  };
+  const out: string[] = [];
+  for (const name of names) {
+    const at = name.indexOf("/");
+    const member = name.slice(0, at);
+    const key = name.slice(at + 1);
+    if (member === input.self.memberId && key === input.self.key) continue;
+    if (busy.has(name) || recentOf(member).has(key)) continue;
+    out.push(name);
+    if (out.length >= limit) break;
   }
   return out;
 }
@@ -302,7 +298,20 @@ export const MERGE_STATUS_TEXT: Readonly<Record<WorktreeMergeStatus, string>> = 
   main_busy: "共有のツリーが merge などの途中です",
   main_dirty:
     "共有のツリーのコミットしていない変更・新しいファイルと重なるので、共有のツリーを進められませんでした",
+  unsafe_config:
+    "フィルター・merge ドライバー・diff のコマンドを使う git の設定があるので、合わせませんでした",
   error: "git が思わない形で失敗しました",
+};
+
+/** 台本の結果を読めなかった理由（D-302 の6・D-305 の7） */
+export type WorktreeScriptFailure = "stopped" | "start_failed" | "timeout" | "no_done" | "nogit";
+
+const FAILURE_TEXT: Readonly<Record<WorktreeScriptFailure, string>> = {
+  stopped: "止められました",
+  start_failed: "台本を動かせませんでした",
+  timeout: "時間切れ",
+  no_done: "台本が最後まで動きませんでした",
+  nogit: "箱に git がありませんでした",
 };
 
 const MAIN_TREE_ADVICE =
@@ -322,6 +331,8 @@ function adviceFor(status: WorktreeMergeStatus, branch: string, target: string |
       return `\`git switch ${branch}\` で戻し、仕事をこのブランチに入れてください。`;
     case "too_many_changes":
       return "要らないもの（`node_modules`・ビルドの出力など）を `.gitignore` に入れ、要るものをコミットしてください。";
+    case "unsafe_config":
+      return "その設定は消さずに（オーナーが確かめます）、作業ツリーの仕事をコミットし、報告にその設定のことを書いてください。";
     case "error":
       return "作業ツリーの状態（`git status`）を確かめ、仕事をコミットしてください。";
     case "main_detached":
@@ -342,16 +353,24 @@ export const MERGE_TASK_DONE_WHEN =
 
 /**
  * D-305 の2：合わせ直しのタスクの背景。リポジトリのパスとブランチの名前は、形を確かめたもの（D-301）
- * だけなので、外から来た文章として囲まない
+ * だけなので、外から来た文章として囲まない。`failure` は、終わりの台本の結果を読めなかった理由（D-305 の7）
  */
 export function mergeTaskContext(input: {
   readonly workDir: string;
   readonly memberId: string;
   readonly key: string;
   readonly repos: FinishOutput["repos"];
+  readonly failure?: WorktreeScriptFailure;
 }): string {
   const branch = threadWorktreeBranch(input.memberId, input.key);
   const base = input.workDir.replace(/\/+$/, "");
+  if (input.failure !== undefined) {
+    return [
+      `前の実行の終わりに、このスレッドの作業ツリー（ブランチ \`${branch}\`）を共有のブランチに合わせる台本の結果を読めませんでした（${FAILURE_TEXT[input.failure]}）。合わせられたかどうかは分かりません。`,
+      "",
+      `- \`${base}/${WORKTREE_DIR}/${input.memberId}/${input.key}/\` の作業ツリーで、仕事がコミットしてあること（\`git status\`）を確かめてください。${MAIN_TREE_ADVICE}`,
+    ].join("\n");
+  }
   const lines = [
     `前の実行の終わりに、このスレッドの作業ツリー（ブランチ \`${branch}\`）を共有のブランチに合わせられませんでした。作業ツリーとブランチは残っています。`,
     "",
@@ -378,6 +397,15 @@ export function mergeFailedText(
     .map((r) => `${r.path}：${MERGE_STATUS_TEXT[r.status]}`)
     .join("、");
   return `作業ツリーを共有のブランチに合わせられませんでした（${failed}）。作業ツリー（${WORKTREE_DIR}/${memberId}/${key}/）とブランチ（${threadWorktreeBranch(memberId, key)}）は残っています。オーナーが確かめてください`;
+}
+
+/** D-305 の7：合わせ直しのタスクの終わりの台本の結果も読めなかったときの、タスクの失敗の理由 */
+export function mergeUnreadableText(
+  memberId: string,
+  key: string,
+  failure: WorktreeScriptFailure,
+): string {
+  return `作業ツリーを共有のブランチに合わせる台本の結果を読めませんでした（${FAILURE_TEXT[failure]}）。作業ツリー（${WORKTREE_DIR}/${memberId}/${key}/）とブランチ（${threadWorktreeBranch(memberId, key)}）は残っているかもしれません。オーナーが確かめてください`;
 }
 
 /**

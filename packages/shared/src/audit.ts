@@ -260,6 +260,8 @@ export interface AuditDataMap {
     readonly member: string;
     readonly key: string;
     readonly repos: ReadonlyArray<{ readonly repo: string; readonly status: string }>;
+    /** 終わりの台本の結果を読めなかった理由（D-305 の7。読めたときはない） */
+    readonly failure?: string;
     readonly merge_task: string | null;
     readonly swept: number;
     readonly kept: number;

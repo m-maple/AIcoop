@@ -292,6 +292,102 @@ describe.skipIf(!hasTools)(
       expect(existsSync(marker)).toBe(false);
     });
 
+    it("D-302 の9：拒否：コマンドを動かす git の設定（フィルター・merge ドライバー・diff・include）があるリポジトリは分けず、そのコマンドを動かさない", () => {
+      const marker = join(root, "ran");
+      const run = `echo ran >> '${shPath(root)}/ran'; cat`;
+      const inc = join(root, "inc.gitconfig");
+      writeFileSync(inc, `[filter "y"]\n\tsmudge = ${run}\n`);
+      const settings: Array<[string, string]> = [
+        ["filter.x.clean", run],
+        ["filter.x.smudge", run],
+        ["filter.x.process", run],
+        ["merge.x.driver", run],
+        ["diff.x.textconv", run],
+        ["diff.x.command", run],
+        ["diff.external", run],
+        ["include.path", inc.replaceAll("\\", "/")],
+        ["includeIf.onbranch:aicoop/**.path", inc.replaceAll("\\", "/")],
+      ];
+      settings.forEach(([key, value], i) => {
+        // 台本の見る .gitattributes（いちばん上）ではなく、下のフォルダの .gitattributes でフィルターを使う
+        const dir = repo(`r${i}`, "main", { "a.txt": "a\n" });
+        mkdirSync(join(dir, "sub"));
+        writeFileSync(join(dir, "sub", ".gitattributes"), "* filter=x merge=x diff=x\n");
+        writeFileSync(join(dir, "sub", "b.txt"), "b\n");
+        git(dir, "add", "-A");
+        git(dir, "commit", "-q", "-m", "attrs");
+        git(dir, "config", key, value);
+      });
+      const out = prepare();
+      expect(out.repos).toEqual([]);
+      expect(out.skipped).toEqual(
+        settings.map((_, i) => ({ path: `r${i}`, reason: "unsafe_config" })),
+      );
+      expect(existsSync(join(work, ".worktrees", "dev", "issue-1", "r0"))).toBe(false);
+      expect(existsSync(marker)).toBe(false);
+    });
+
+    it("D-302 の9：いちばん上の .gitattributes・.git/info/attributes でフィルターを使うリポジトリ（LFS など）は分けない", () => {
+      repo("lfs", "main", { "a.txt": "a\n", ".gitattributes": "*.bin filter=lfs -text\n" });
+      const info = repo("info");
+      writeFileSync(join(info, ".git", "info", "attributes"), "*.bin filter=lfs\n");
+      repo("plain");
+      const out = prepare();
+      expect(out.skipped).toEqual([
+        { path: "info", reason: "unsafe_config" },
+        { path: "lfs", reason: "unsafe_config" },
+      ]);
+      expect(out.repos.map((r) => r.path)).toEqual(["plain"]);
+    });
+
+    it("D-302 の4：拒否：箱の利用者・システムの git の設定（~/.gitconfig のフィルター・属性のファイル）は、台本の git では効かない", () => {
+      repo("app", "main", { "a.txt": "a\n", "b.bin": "b\n" });
+      const marker = join(root, "ran");
+      const attrs = join(root, "attrs");
+      writeFileSync(attrs, "* filter=g\n");
+      writeFileSync(
+        join(home, ".gitconfig"),
+        `[filter "g"]\n\tsmudge = echo ran >> '${shPath(root)}/ran'; cat\n[core]\n\tattributesFile = ${attrs.replaceAll("\\", "/")}\n`,
+      );
+      const out = prepare();
+      expect(out.repos.map((r) => [r.path, r.state])).toEqual([["app", "created"]]);
+      expect(existsSync(marker)).toBe(false);
+      expect(readFileSync(join(wt("app"), "b.bin"), "utf8")).toBe("b\n");
+    });
+
+    it("D-306 の3：ほかのスレッドの作業ツリーを、箱の中で一覧にして出す（present。自分・形の違う名前・. で始まるもの・リンクは出さない）", (ctx) => {
+      repo("app");
+      prepare({ key: "old-a" });
+      prepare({ member: "qa", key: "x-1" });
+      mkdirSync(join(work, ".worktrees", "dev", "Bad_Key"), { recursive: true });
+      mkdirSync(join(work, ".worktrees", "Bad", "k"), { recursive: true });
+      mkdirSync(join(work, ".worktrees", ".broken", "r_1", "dev", "z"), { recursive: true });
+      const outside = join(root, "outside");
+      mkdirSync(join(outside, "secret-m", "secret-k"), { recursive: true });
+      try {
+        symlinkSync(join(outside, "secret-m"), join(work, ".worktrees", "linked"), "junction");
+        symlinkSync(
+          join(outside, "secret-m", "secret-k"),
+          join(work, ".worktrees", "dev", "linked-k"),
+          "junction",
+        );
+      } catch {
+        ctx.skip();
+      }
+      expect(prepare().present).toEqual(["dev/old-a", "qa/x-1"]);
+    });
+
+    it("D-306 の3：拒否：.worktrees そのものがリンクなら、一覧を出さない", (ctx) => {
+      const outside = join(root, "outside");
+      mkdirSync(join(outside, "secret-m", "secret-k"), { recursive: true });
+      try {
+        symlinkSync(outside, join(work, ".worktrees"), "junction");
+      } catch {
+        ctx.skip();
+      }
+      expect(prepare().present).toEqual([]);
+    });
+
     it.skipIf(process.platform === "win32")("git がない箱では nogit（何も作らない）", () => {
       repo("app");
       const empty = join(root, "empty-bin");
@@ -314,6 +410,7 @@ describe.skipIf(!hasTools)(
         repos: [],
         skipped: [],
         unsplit: 0,
+        present: [],
       });
     });
   },
@@ -494,6 +591,41 @@ describe.skipIf(!hasTools)(
       ).not.toBe(0);
       expect(readFileSync(join(wt("app", "dev", "old-dirty"), "wip.txt"), "utf8")).toBe("wip\n");
       expect(existsSync(wt("app"))).toBe(true);
+    });
+
+    it("D-306 の3：拒否：スレッドのブランチを離れた（detached HEAD）作業ツリーは、きれいでも片付けない（そこにしかないコミットを消さない）", () => {
+      const app = repo("app");
+      prepare({ key: "old-detached" });
+      const w = wt("app", "dev", "old-detached");
+      git(w, "checkout", "-q", "--detach");
+      commit(w, "only.txt", "only here\n");
+      const only = git(w, "rev-parse", "HEAD");
+      prepare();
+      const out = finish({ sweep: ["dev/old-detached"] });
+      expect(out.swept).toEqual([{ key: "dev/old-detached", removed: 0, kept: 1 }]);
+      expect(git(w, "rev-parse", "HEAD")).toBe(only);
+      expect(git(app, "cat-file", "-t", only)).toBe("commit");
+    });
+
+    it("D-302 の9：拒否：実行のあいだにコマンドを動かす設定が書かれたら、合わせず（unsafe_config）・片付けず、そのコマンドを動かさない", () => {
+      const app = repo("app");
+      prepare({ key: "old-clean" });
+      prepare();
+      const marker = join(root, "ran");
+      writeFileSync(join(wt("app"), "new.txt"), "new\n");
+      mkdirSync(join(wt("app"), "sub"));
+      writeFileSync(join(wt("app"), "sub", ".gitattributes"), "* filter=x\n");
+      writeFileSync(join(wt("app"), "sub", "b.txt"), "b\n");
+      git(wt("app"), "config", "filter.x.clean", `echo ran >> '${shPath(root)}/ran'; cat`);
+      const head = git(app, "rev-parse", "main");
+      const out = finish({ sweep: ["dev/old-clean"] });
+      expect(out.repos).toEqual([
+        { path: "app", status: "unsafe_config", target: "main", removed: false },
+      ]);
+      expect(out.swept).toEqual([{ key: "dev/old-clean", removed: 0, kept: 1 }]);
+      expect(existsSync(marker)).toBe(false);
+      expect(git(app, "rev-parse", "main")).toBe(head);
+      expect(existsSync(wt("app", "dev", "old-clean"))).toBe(true);
     });
   },
 );

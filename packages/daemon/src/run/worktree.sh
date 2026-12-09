@@ -13,8 +13,9 @@
 #
 # 出す行（タブ区切り。制御サーバーは形を確かめて読み、合わない行は捨てる。最後に必ず done）：
 #   prepare: repo <リポジトリ> <created|reused|updated|ahead|dirty|busy|recreated> <共有のブランチ>
-#            skip <リポジトリ> <detached|unborn|badbranch|error>
+#            skip <リポジトリ> <detached|unborn|badbranch|unsafe_config|error>
 #            unsplit <name|limit>
+#            present <社員ID>/<スレッドの鍵>（ほかのスレッドの作業ツリー。片付けの候補の元。D-306 の3）
 #   finish:  merge <リポジトリ> <結果> <合わせる先のブランチか -> <消したら 1>
 #            swept <社員ID>/<スレッドの鍵> <消した数> <残した数>
 #   どちらも: nogit（箱に git がない）、invalid <何が>（受け取った値の形が違う）、done
@@ -31,6 +32,7 @@ ONESHOT="${AICOOP_WT_ONESHOT:-0}"
 SWEEP="${AICOOP_WT_SWEEP:-}"
 MAX_REPOS=20
 MAX_CHANGES=1000
+MAX_PRESENT=100
 NL='
 '
 
@@ -74,13 +76,18 @@ if ! command -v git >/dev/null 2>&1; then
 fi
 
 export LC_ALL=C GIT_TERMINAL_PROMPT=0 GIT_EDITOR=true GIT_MERGE_AUTOEDIT=no GIT_PAGER=cat PAGER=cat
+# D-302 の4：箱の利用者（~/.gitconfig）・システムの git の設定と属性は読まない
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_NAMESPACE \
-  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CEILING_DIRECTORIES 2>/dev/null
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CEILING_DIRECTORIES GIT_CONFIG GIT_CONFIG_PARAMETERS \
+  GIT_CONFIG_COUNT GIT_EXTERNAL_DIFF GIT_ATTR_SOURCE 2>/dev/null
 
-# D-302 の4：フック・fsmonitor を止め、vm の箱の中の持ち主の違いで断られないようにする（守りの境界ではない）
+# D-302 の4：フック・fsmonitor・属性のファイル・サブモジュールへの再帰・署名の確かめを止め、vm の箱の中の
+# 持ち主の違いで断られないようにする（守りの境界ではない。フィルター・merge ドライバーは D-302 の9）
 g() {
   git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c 'safe.directory=*' -c gc.auto=0 \
-    -c maintenance.auto=false -c core.pager=cat -c commit.gpgsign=false -c merge.ff=true "$@"
+    -c maintenance.auto=false -c core.pager=cat -c commit.gpgsign=false -c merge.ff=true \
+    -c core.attributesFile=/dev/null -c merge.verifySignatures=false -c submodule.recurse=false "$@"
 }
 
 # 自動のコミット・合わせの名前（D-304 の1の(b)）
@@ -173,11 +180,30 @@ in_progress() {
 }
 
 has_unmerged() {
-  [ -n "$(g -C "$1" diff --name-only --diff-filter=U 2>/dev/null | head -n 1)" ]
+  [ -n "$(g -C "$1" diff --no-ext-diff --no-textconv --ignore-submodules=all --name-only --diff-filter=U 2>/dev/null | head -n 1)" ]
 }
 
 count_changes() {
-  g -C "$1" status --porcelain -uall 2>/dev/null | head -n $((MAX_CHANGES + 1)) | wc -l | tr -d ' '
+  g -C "$1" status --porcelain -uall --ignore-submodules=all 2>/dev/null | head -n $((MAX_CHANGES + 1)) |
+    wc -l | tr -d ' '
+}
+
+# D-302 の9：コマンドを動かす git の設定（フィルター・merge ドライバー・diff のコマンド・設定の読み込み）か、
+# いちばん上の .gitattributes・info/attributes のフィルターがあるか（$1：リポジトリか作業ツリー）。
+# 読めない・形が分からないときも、あるとみなす（そのリポジトリでは status・add・merge を動かさない）
+UNSAFE_CONFIG='^(filter\..*\.(clean|smudge|process)|merge\..*\.driver|diff\..*\.(textconv|command)|diff\.external|include\.path|includeif\..*\.path)$'
+risky() {
+  g -C "$1" config --get-regexp "$UNSAFE_CONFIG" >/dev/null 2>&1
+  [ "$?" = 1 ] || return 0
+  r_cd=$(g -C "$1" rev-parse --git-common-dir 2>/dev/null) || return 0
+  case "$r_cd" in /*) ;; *) r_cd="$1/$r_cd" ;; esac
+  for r_f in "$1/.gitattributes" "$r_cd/info/attributes"; do
+    [ -L "$r_f" ] && return 0
+    [ -e "$r_f" ] || continue
+    grep -q 'filter=' "$r_f" 2>/dev/null
+    [ "$?" = 1 ] || return 0
+  done
+  return 1
 }
 
 # 空になったフォルダを消す（作業ツリーのフォルダの親。中身があれば消えない）
@@ -287,6 +313,10 @@ create_wt() {
 prep_repo() {
   p_r=$1
   p_wt="$BASE/$p_r"
+  if risky "$p_r"; then
+    skip_line "$p_r" unsafe_config
+    return 0
+  fi
   g -C "$p_r" worktree prune >/dev/null 2>&1
   if [ ! -e "$p_wt" ] && [ ! -L "$p_wt" ]; then
     create_wt "$p_r" "$p_wt" created
@@ -305,6 +335,10 @@ prep_repo() {
       create_wt "$p_r" "$p_wt" recreated
       return 0
     fi
+  fi
+  if risky "$p_wt"; then
+    skip_line "$p_r" unsafe_config
+    return 0
   fi
   p_sb=$(upstream_of "$p_r" "$BR")
   if [ -z "$p_sb" ]; then
@@ -337,6 +371,11 @@ fin_repo() {
     F_TARGET=$(main_branch "$f_r") || F_TARGET=""
     ok_branch "$F_TARGET" || F_TARGET=""
   fi
+  # D-302 の9：コマンドを動かす設定があれば、何も動かさない（status・add・merge もフィルターを動かす）
+  if risky "$f_r" || risky "$f_wt"; then
+    F_STATUS=unsafe_config
+    return 0
+  fi
   # (a) 作業ツリーの状態
   if has_unmerged "$f_wt"; then
     F_STATUS=unresolved
@@ -358,7 +397,7 @@ fin_repo() {
   fi
   if [ "$f_n" != 0 ] || [ -f "$f_gd/MERGE_HEAD" ]; then
     g -C "$f_wt" add -A >/dev/null 2>&1 || return 0
-    if [ -f "$f_gd/MERGE_HEAD" ] || ! g -C "$f_wt" diff --cached --quiet >/dev/null 2>&1; then
+    if [ -f "$f_gd/MERGE_HEAD" ] || ! g -C "$f_wt" diff --no-ext-diff --no-textconv --cached --quiet >/dev/null 2>&1; then
       gi -C "$f_wt" commit -q --no-verify \
         -m "AIcoop: 実行 $RUN の終わりに、コミットしていなかった変更をコミット" >/dev/null 2>&1 ||
         return 0
@@ -419,7 +458,8 @@ remove_oneshot() {
   fi
 }
 
-# D-306 の3：ほかのスレッドの作業ツリーのうち、きれいで合わせ済みのものを消す
+# D-306 の3：ほかのスレッドの作業ツリーのうち、スレッドのブランチにいて、きれいで合わせ済みのものを消す
+# （detached HEAD なら、そこにしかないコミットがありうるので残す。コマンドを動かす設定があれば残す）
 sweep_one() {
   case "$1" in */*/* | /* | */) return 0 ;; */*) ;; *) return 0 ;; esac
   w_m=${1%%/*}
@@ -438,10 +478,11 @@ sweep_one() {
     w_wt="$w_base/$w_r"
     [ -e "$w_wt" ] || [ -L "$w_wt" ] || continue
     w_ok=0
-    if valid_wt "$w_r" "$w_wt"; then
+    if valid_wt "$w_r" "$w_wt" && ! risky "$w_r" && ! risky "$w_wt"; then
       w_gd=$(g -C "$w_wt" rev-parse --absolute-git-dir 2>/dev/null) || w_gd=""
       w_up=$(upstream_of "$w_r" "$w_br")
       if [ -n "$w_gd" ] && [ -n "$w_up" ] && ! in_progress "$w_gd" && [ ! -f "$w_gd/MERGE_HEAD" ] &&
+        [ "$(g -C "$w_wt" symbolic-ref -q --short HEAD 2>/dev/null)" = "$w_br" ] &&
         [ "$(count_changes "$w_wt")" = 0 ] &&
         [ "$(g -C "$w_r" rev-list --count "refs/heads/$w_up..refs/heads/$w_br" 2>/dev/null)" = 0 ]; then
         w_ok=1
@@ -459,6 +500,34 @@ sweep_one() {
   printf 'swept\t%s/%s\t%s\t%s\n' "$w_m" "$w_k" "$w_removed" "$w_kept"
 }
 
+# D-306 の3：ほかのスレッドの作業ツリー `<社員ID>/<スレッドの鍵>` を出す（形の合う名前のフォルダだけ。
+# リンク・. で始まるもの・自分は出さない。制御サーバーは作業フォルダを読まず、これから片付けの候補を選ぶ）
+list_present() {
+  l_root="$W/.worktrees"
+  [ -d "$l_root" ] && [ ! -L "$l_root" ] || return 0
+  l_n=0
+  set +f
+  for l_m in "$l_root"/*; do
+    [ -d "$l_m" ] && [ ! -L "$l_m" ] || continue
+    l_mn=${l_m##*/}
+    ok_member "$l_mn" || continue
+    for l_k in "$l_m"/*; do
+      [ -d "$l_k" ] && [ ! -L "$l_k" ] || continue
+      l_kn=${l_k##*/}
+      ok_key "$l_kn" || continue
+      [ "$l_mn/$l_kn" = "$M/$K" ] && continue
+      if [ "$l_n" -ge "$MAX_PRESENT" ]; then
+        set -f
+        return 0
+      fi
+      l_n=$((l_n + 1))
+      printf 'present\t%s/%s\n' "$l_mn" "$l_kn"
+    done
+  done
+  set -f
+  return 0
+}
+
 # ---- 本体 ----
 
 IFS=$NL
@@ -474,6 +543,8 @@ for r in $REPOS; do
   fi
 done
 IFS=$IFS_ORIG
+
+[ "$PHASE" = prepare ] && list_present
 
 if [ "$PHASE" = finish ]; then
   [ "$ONESHOT" = 1 ] && rmdir_up "$BASE"

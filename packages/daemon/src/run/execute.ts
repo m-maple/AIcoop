@@ -169,12 +169,14 @@ import {
   MERGE_TASK_PURPOSE,
   mergeFailedText,
   mergeTaskContext,
+  mergeUnreadableText,
   rewriteResultFiles,
   runWorktreeScript,
-  sweepCandidates,
+  selectSweep,
   WORKTREE_SCRIPT_TIMEOUT_MS,
   WORKTREE_SERIAL,
   type WorktreePhase,
+  type WorktreeScriptFailure,
   type WorktreeScriptRun,
   type WorktreeScriptVars,
   worktreeScriptEnv,
@@ -351,13 +353,15 @@ class RunExecution {
   #hostToolMissing: string | null = null;
   /**
    * 5.1.9・D-300：このスレッドの作業ツリー（使う部署の実行だけ）。`prepared` は実行の前の台本の結果を
-   * 読めたか（読めたときだけ、終わりに合わせる）
+   * 読めたか（読めたときだけ、終わりに合わせる）。`present` は実行の前の台本が箱の中で見つけた、ほかの
+   * スレッドの作業ツリー（片付けの候補の元。D-306 の3）
    */
   #worktree: {
     readonly vars: WorktreeScriptVars;
     readonly hostWork: string;
     readonly baseEnv: Readonly<Record<string, string>>;
     prepared: boolean;
+    present: readonly string[];
   } | null = null;
 
   constructor(
@@ -1991,7 +1995,13 @@ class RunExecution {
       runId: input.runId,
       oneShot: isOneShotThread(this.#task.thread, this.#task.id),
     };
-    this.#worktree = { vars, hostWork: input.hostWork, baseEnv: input.baseEnv, prepared: false };
+    this.#worktree = {
+      vars,
+      hostWork: input.hostWork,
+      baseEnv: input.baseEnv,
+      prepared: false,
+      present: [],
+    };
     const run = await this.#runWorktreeScript(box, "prepare");
     const out = run === null ? null : parsePrepareOutput(run.lines);
     const reason = this.#worktreeFailure(run, out?.nogit === true, out === null);
@@ -2001,6 +2011,7 @@ class RunExecution {
       return failed;
     }
     this.#worktree.prepared = true;
+    this.#worktree.present = out.present;
     this.#logWorktrees("prepare", {
       ok: true,
       repos: out.repos.map((r) => ({ repo: r.path, state: r.state, branch: r.shared })),
@@ -2027,12 +2038,7 @@ class RunExecution {
     const out = run === null ? null : parseFinishOutput(run.lines);
     const reason = this.#worktreeFailure(run, out?.nogit === true, out === null);
     if (out === null || reason !== null) {
-      this.#logWorktrees("finish", { ok: false, reason, stderr_lines: run?.stderrLines ?? 0 });
-      this.#log.warn(
-        { reason },
-        "作業ツリーを共有のブランチに合わせる台本の結果を読めませんでした",
-      );
-      return outcome;
+      return this.#finishUnreadable(outcome, reason ?? "no_done", run?.stderrLines ?? 0);
     }
     const { memberId, key } = wt.vars;
     // D-303 の4：消した作業ツリーの中の結果のファイルを、共有のツリーのパスに付け替える
@@ -2080,12 +2086,65 @@ class RunExecution {
     return next;
   }
 
+  /**
+   * D-305 の7：終わりの台本の結果を読めなかった（時間切れ・done がない・動かせない）。合わせられたか
+   * 分からないので、合わせ直しのタスクを作る（合わせ直しのタスクなら failed にしてオーナーに知らせる）。
+   * 取り消し・停止で止めたときは作らない。どれも監査ログ（worktree.merge）に理由を書く
+   */
+  #finishUnreadable(
+    outcome: Outcome,
+    failure: WorktreeScriptFailure,
+    stderrLines: number,
+  ): Outcome {
+    const wt = this.#worktree;
+    if (wt === null) return outcome;
+    const { memberId, key } = wt.vars;
+    let next = outcome;
+    let mergeTask: string | null = null;
+    if (failure !== "stopped") {
+      if (this.#task.triggerKind === "merge") {
+        if (outcome.status === "done" || outcome.status === "done_without_report") {
+          next = { status: "failed", error: mergeUnreadableText(memberId, key, failure) };
+        }
+      } else {
+        mergeTask = this.#createMergeTask(wt.vars, [], failure);
+      }
+    }
+    this.#logWorktrees("finish", {
+      ok: false,
+      reason: failure,
+      merge_task: mergeTask,
+      stderr_lines: stderrLines,
+    });
+    this.#log.warn(
+      { reason: failure, mergeTask },
+      "作業ツリーを共有のブランチに合わせる台本の結果を読めませんでした",
+    );
+    if (this.runId !== null) {
+      appendAudit(this.#env.db, {
+        actor: "system",
+        kind: "worktree.merge",
+        subject: this.runId,
+        data: {
+          member: memberId,
+          key,
+          repos: [],
+          failure,
+          merge_task: mergeTask,
+          swept: 0,
+          kept: 0,
+        },
+      });
+    }
+    return next;
+  }
+
   /** 台本が動かなかった理由（動いて結果を読めたら null） */
   #worktreeFailure(
     run: WorktreeScriptRun | null,
     nogit: boolean,
     unreadable: boolean,
-  ): string | null {
+  ): WorktreeScriptFailure | null {
     if (run === null || run.stopped) return "stopped";
     if (run.startFailed) return "start_failed";
     if (run.timedOut) return "timeout";
@@ -2108,12 +2167,13 @@ class RunExecution {
       const release = await WORKTREE_SERIAL.acquire(wt.hostWork, abort.signal);
       if (release === null) return null;
       try {
-        // D-306 の3：片付けの候補は、順番を取ったあとで選ぶ
+        // D-306 の3：片付けの候補は、順番を取ったあとで、prepare が箱の中で見つけた一覧から選ぶ
+        // （ホストは作業フォルダの .worktrees を読まない）
         const sweep =
           phase === "finish"
-            ? sweepCandidates({
+            ? selectSweep({
                 db: this.#env.db,
-                hostWork: wt.hostWork,
+                present: wt.present,
                 self: { memberId: wt.vars.memberId, key: wt.vars.key },
                 maxIdleDays: this.#config.aicoop.sessions.max_idle_days,
                 now: this.#now(),
@@ -2151,6 +2211,7 @@ class RunExecution {
   #createMergeTask(
     vars: WorktreeScriptVars,
     repos: Parameters<typeof mergeTaskContext>[0]["repos"],
+    failure?: WorktreeScriptFailure,
   ): string | null {
     const db = this.#env.db;
     const config = this.#config;
@@ -2183,6 +2244,7 @@ class RunExecution {
           memberId: vars.memberId,
           key: vars.key,
           repos,
+          ...(failure === undefined ? {} : { failure }),
         }),
         contextUntrusted: false,
         replyAs: "file",

@@ -2,7 +2,7 @@
  * 5.1.9・D-300〜D-308：スレッドごとの作業ツリー（実行の前に用意し、終わりに共有のブランチへ合わせる）
  */
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PARALLEL_WORK_NOTE, threadWorktreeKey } from "@aicoop/shared";
@@ -312,6 +312,90 @@ describe("5.1.9 の5・6・D-304・D-305：合わせられなかったとき", (
     expect(listTasks(t.db).filter((x) => x.triggerKind === "merge")).toHaveLength(0);
   });
 
+  /** prepare は分け、finish は眠る（時間切れ）か、done を出さずに終わる */
+  function finishFails(kind: "timeout" | "no_done"): FakeClaude {
+    return async (s) => {
+      if (s.cmd[4] === "prepare") {
+        s.emit("repo\tapp\treused\tmain");
+        s.emit("done");
+        return 0;
+      }
+      if (kind === "no_done") {
+        s.emit("merge\tapp\tmerged\tmain\t0");
+        return 0;
+      }
+      await s.sleep(10_000);
+      return 0;
+    };
+  }
+
+  it("D-305 の7：終わりの台本が時間を超えたら、合わせ直しのタスクを作り、監査ログと実行の記録に理由を書く", async () => {
+    t.driver.script = finishFails("timeout");
+    const r = await run(claudeSeeing({}));
+    expect(r.status).toBe("done");
+    const merges = listTasks(t.db, { status: "queued" }).filter((x) => x.triggerKind === "merge");
+    expect(merges).toHaveLength(1);
+    const m = merges[0] as Task;
+    expect(m).toMatchObject({ memberId: MEMBER, thread: "issue-1", sourceTaskId: r.task.id });
+    expect(m.context).toContain("合わせる台本の結果を読めませんでした（時間切れ）");
+    expect(worktreeLog(r.runId)[1]).toMatchObject({
+      phase: "finish",
+      ok: false,
+      reason: "timeout",
+      merge_task: m.id,
+    });
+    const audit = listAuditLog(t.db).filter((a) => a.kind === "worktree.merge");
+    expect(audit.map((a) => JSON.parse(a.data))).toEqual([
+      {
+        member: MEMBER,
+        key: "issue-1",
+        repos: [],
+        failure: "timeout",
+        merge_task: m.id,
+        swept: 0,
+        kept: 0,
+      },
+    ]);
+  });
+
+  it("D-305 の7：毎回新しいスレッドで終わりの台本に done がなくても、同じスレッドに合わせ直しのタスクを作る", async () => {
+    t.driver.script = finishFails("no_done");
+    const r = await run(claudeSeeing({}), {});
+    const merges = listTasks(t.db, { status: "queued" }).filter((x) => x.triggerKind === "merge");
+    expect(merges.map((x) => x.thread)).toEqual([`task-${r.task.id}`]);
+    expect(merges[0]?.context).toContain("（台本が最後まで動きませんでした）");
+  });
+
+  it("D-305 の7：合わせ直しのタスクで終わりの台本の結果を読めなければ、failed にしてオーナーに知らせる（新しいタスクは作らない）", async () => {
+    t.driver.script = finishFails("no_done");
+    const r = await run(claudeSeeing({}), { thread: "issue-1", triggerKind: "merge" });
+    expect(r.status).toBe("failed");
+    expect(r.task.error).toContain(
+      "作業ツリーを共有のブランチに合わせる台本の結果を読めませんでした（台本が最後まで動きませんでした）",
+    );
+    expect(r.task.error).toContain("オーナーが確かめてください");
+    expect(listTasks(t.db).filter((x) => x.triggerKind === "merge")).toHaveLength(1);
+  });
+
+  it("D-305 の7：終わりの台本のあいだに取り消されたら、合わせ直しのタスクは作らず、監査ログに書く", async () => {
+    t.driver.script = finishFails("timeout");
+    const slow = createStartRun({ stopWaitMs: 2000 });
+    t.driver.claude = claudeSeeing({});
+    const queued = t.queueTask({ memberId: MEMBER, thread: "issue-1" });
+    const handle = slow(t.env, { taskId: queued.id, config: t.config });
+    while ((t.driver.boxes.at(-1)?.execCalls.filter(isScript).length ?? 0) < 2) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    await handle.cancel("cancelled");
+    await handle.done;
+    expect(listTasks(t.db).filter((x) => x.triggerKind === "merge")).toHaveLength(0);
+    const audit = listAuditLog(t.db).filter((a) => a.kind === "worktree.merge");
+    expect(JSON.parse(audit[0]?.data ?? "{}")).toMatchObject({
+      failure: "stopped",
+      merge_task: null,
+    });
+  });
+
   it("D-302 の7：台本を待っているあいだ・動いているあいだに取り消したら、台本を止め、Claude Code を動かさない", async () => {
     t.driver.script = async (s) => {
       await s.sleep(10_000);
@@ -331,14 +415,16 @@ describe("5.1.9 の5・6・D-304・D-305：合わせられなかったとき", (
 });
 
 describe("D-306・D-303 の4：片付けと、消した作業ツリーの中の結果のファイル", () => {
-  it("D-306 の3：ほかのスレッドの作業ツリーのうち、終わっていないタスク・最近のセッションのないものを渡す", async () => {
-    const root = join(t.paths.groupWork("dev"), ".worktrees");
-    for (const d of ["dev-implementer/old", "dev-implementer/busy", "dev-implementer/issue-1"]) {
-      mkdirSync(join(root, d), { recursive: true });
-    }
+  it("D-306 の3：prepare で箱の中の台本が出した一覧（present）から、終わっていないタスク・最近のセッションのないものを選んで渡す", async () => {
     t.queueTask({ memberId: MEMBER, thread: "busy" });
     t.driver.script = script({
-      prepare: ["repo\tapp\treused\tmain", "done"],
+      prepare: [
+        "repo\tapp\treused\tmain",
+        "present\tdev-implementer/old",
+        "present\tdev-implementer/busy",
+        "present\tdev-implementer/issue-1",
+        "done",
+      ],
       finish: ["swept\tdev-implementer/old\t1\t0", "done"],
     });
     const r = await run(claudeSeeing({}));
@@ -346,6 +432,22 @@ describe("D-306・D-303 の4：片付けと、消した作業ツリーの中の�
     expect(finish.env.AICOOP_WT_SWEEP).toBe("dev-implementer/old");
     const audit = listAuditLog(t.db).filter((a) => a.kind === "worktree.merge");
     expect(JSON.parse(audit[0]?.data ?? "{}")).toMatchObject({ swept: 1, kept: 0 });
+  });
+
+  it("D-306 の3：拒否：ホストは作業フォルダの .worktrees を読まない（リンクの先のフォルダの名前を箱へ渡さない）", async (ctx) => {
+    const work = t.paths.groupWork("dev");
+    const outside = join(t.tmp.path, "owner-home");
+    mkdirSync(join(outside, "secret-m", "secret-k"), { recursive: true });
+    mkdirSync(work, { recursive: true });
+    try {
+      symlinkSync(outside, join(work, ".worktrees"), "junction");
+    } catch {
+      ctx.skip();
+    }
+    t.driver.script = script({ prepare: ["repo\tapp\treused\tmain", "done"], finish: ["done"] });
+    const r = await run(claudeSeeing({}));
+    const finish = r.calls.filter(isScript)[1] as FakeExecCall;
+    expect(finish.env.AICOOP_WT_SWEEP).toBe("");
   });
 
   it("D-303 の4：毎回新しいスレッドの作業ツリーを消したら、結果のファイルを共有のツリーのパスに付け替える", async () => {

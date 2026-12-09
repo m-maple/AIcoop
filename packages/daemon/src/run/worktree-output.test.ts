@@ -3,6 +3,7 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  MAX_PRESENT,
   MAX_SCRIPT_LINE_CHARS,
   MAX_SCRIPT_LINES,
   parseFinishOutput,
@@ -27,6 +28,7 @@ describe("D-302 の5：prepare の出力を読む", () => {
       ],
       skipped: [{ path: "docs", reason: "detached" }],
       unsplit: 2,
+      present: [],
     });
   });
 
@@ -36,6 +38,7 @@ describe("D-302 の5：prepare の出力を読む", () => {
       repos: [],
       skipped: [],
       unsplit: 0,
+      present: [],
     });
   });
 
@@ -93,6 +96,35 @@ describe("D-302 の5：prepare の出力を読む", () => {
   it("done のあとの行は読まない", () => {
     expect(parsePrepareOutput(["done", "repo\tapp\tcreated\tmain"])?.repos).toEqual([]);
   });
+
+  it("D-302 の9：コマンドを動かす設定で分けなかったリポジトリ（skip … unsafe_config）を読む", () => {
+    expect(parsePrepareOutput(["skip\tlfs\tunsafe_config", "done"])?.skipped).toEqual([
+      { path: "lfs", reason: "unsafe_config" },
+    ]);
+  });
+
+  it("D-306 の3：箱の中にある、ほかのスレッドの作業ツリー（present）を読む", () => {
+    const out = parsePrepareOutput(["present\tdev-a/issue-9", "present\tqa/task-x", "done"]);
+    expect(out?.present).toEqual(["dev-a/issue-9", "qa/task-x"]);
+  });
+
+  it(`拒否：present は形の合うものだけ、重ねず、${MAX_PRESENT}まで`, () => {
+    const out = parsePrepareOutput([
+      "present\tdev-a/issue-9",
+      "present\tdev-a/issue-9",
+      "present\t../etc/passwd",
+      "present\tDev/issue",
+      "present\tdev/a..b",
+      "present\t.broken/x",
+      "present\tdev/x\textra",
+      "present\tdev",
+      ...Array.from({ length: MAX_PRESENT + 5 }, (_, i) => `present\tdev/t${i}`),
+      "done",
+    ]);
+    expect(out?.present[0]).toBe("dev-a/issue-9");
+    expect(out?.present).toHaveLength(MAX_PRESENT);
+    expect(out?.present.slice(1, 3)).toEqual(["dev/t0", "dev/t1"]);
+  });
 });
 
 describe("D-302 の5・D-304：finish の出力を読む", () => {
@@ -143,5 +175,11 @@ describe("D-302 の5・D-304：finish の出力を読む", () => {
   it("拒否：片付けの行は10まで", () => {
     const lines = [...Array.from({ length: 15 }, (_, i) => `swept\tdev/t${i}\t1\t0`), "done"];
     expect(parseFinishOutput(lines)?.swept).toHaveLength(10);
+  });
+
+  it("D-302 の9：コマンドを動かす設定で合わせなかったリポジトリ（unsafe_config）を読む", () => {
+    expect(parseFinishOutput(["merge\tlfs\tunsafe_config\tmain\t0", "done"])?.repos).toEqual([
+      { path: "lfs", status: "unsafe_config", target: "main", removed: false },
+    ]);
   });
 });
