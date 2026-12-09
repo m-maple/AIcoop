@@ -7,7 +7,8 @@
  * - `exec`：`srt --settings <箱の設定> -- /usr/bin/env -u NO_PROXY -u no_proxy <claude> ...` を子のプロセスで動かす。
  *   srt は箱の中の `NO_PROXY` に `127.0.0.1` を入れるが、箱の中は別のネットワーク名前空間なので、
  *   道具ゲート（`127.0.0.1:<ポート>`）には srt のプロキシを通さないと届かない（D-52、16章 V-5）
- * - 動かせるのは `claude` だけ。作業ディレクトリは書き込めるマウント（作業フォルダ・ホーム）の中だけ
+ * - 動かせるのは `claude` と、中身の SHA-256 が決まった作業ツリーの台本（D-302 の2）だけ。作業ディレクトリは
+ *   書き込めるマウント（作業フォルダ・ホーム）の中だけ
  * - 環境変数は、渡されたものと PATH・LANG だけ。daemon の環境変数は引き継がない。BoxSpec.env と exec の環境変数は、
  *   箱の中のコマンドにだけ（`/usr/bin/env` の引数で）渡し、箱の外で動く srt のプロセスには渡さない（D-216 の7）
  * - 手元の MCP サーバーの箱では、出力の1行（4 MiB）と、読み手に渡す前にためる量（16 MiB）に上限を置き、
@@ -21,6 +22,7 @@
  *   道具ゲートのポートが `null` なら、srt の許可リストにも、資格プロキシの素通しにも入れない
  */
 import { type ChildProcess, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   accessSync,
   chmodSync,
@@ -39,7 +41,15 @@ import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { rootCertificates } from "node:tls";
-import type { Box, BoxDriver, BoxSpec, ExecHandle, ExecLine, StdioHandle } from "@aicoop/shared";
+import {
+  type Box,
+  type BoxDriver,
+  type BoxSpec,
+  type ExecHandle,
+  type ExecLine,
+  type StdioHandle,
+  WORKTREE_SCRIPT_SHA256,
+} from "@aicoop/shared";
 import { type SrtProxy, type SrtProxyOptions, startSrtProxy } from "./proxy.ts";
 import { systemReadPaths } from "./readable.ts";
 import { assertSafePath, buildSrtSettings } from "./settings.ts";
@@ -74,6 +84,11 @@ export interface SrtDriverOptions {
   readonly killWaitMs?: number;
   /** 資格プロキシの判定（`network.onRequest`）・外への送信で例外が起きたときに呼ぶ。ログ用 */
   readonly onProxyError?: (error: unknown) => void;
+  /**
+   * テスト用：動かしてよい作業ツリーの台本の SHA-256（小文字の16進64字。既定は shared の `WORKTREE_SCRIPT_SHA256`。
+   * 形が違えば、どの台本も動かさない。D-302 の2）
+   */
+  readonly worktreeScriptSha256?: string;
   /** テスト用：資格プロキシの名前の引き方・届いてはならないアドレス・信じる CA を差し替える */
   readonly proxy?: Pick<
     SrtProxyOptions,
@@ -109,6 +124,7 @@ const KILLED_EXIT_CODE = 143;
 export function createSrtDriver(options: SrtDriverOptions): BoxDriver {
   const platform = options.platform ?? process.platform;
   const killWaitMs = options.killWaitMs ?? 5000;
+  const worktreeScriptSha256 = options.worktreeScriptSha256 ?? WORKTREE_SCRIPT_SHA256;
   return {
     kind: "srt",
     async create(spec: BoxSpec): Promise<Box> {
@@ -200,6 +216,7 @@ export function createSrtDriver(options: SrtDriverOptions): BoxDriver {
           killWaitMs,
           proxy,
           boxEnv: boxEnv(proxy.placeholders, caPath, bundlePath),
+          worktreeScriptSha256,
         });
       } catch (error) {
         await proxy?.close();
@@ -227,14 +244,20 @@ interface SrtBoxInit {
   readonly proxy: SrtProxy;
   /** ドライバーが箱に入れる環境変数（仮の札・CA・git の資格ヘルパー）。BoxSpec.env より強い */
   readonly boxEnv: Readonly<Record<string, string>>;
+  /** 動かしてよい作業ツリーの台本の SHA-256（D-302 の2） */
+  readonly worktreeScriptSha256: string;
 }
 
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
 /**
- * D-302 の2：作業ツリーの台本の形 `/bin/sh -c <台本> aicoop-worktree prepare|finish`（5つちょうど）。
- * 台本の中身は制御サーバーが決める（同じ箱の中で動くので、claude がコマンドの道具で動かせることより広がらない）
+ * D-302 の2：作業ツリーの台本の形 `/bin/sh -c <台本> aicoop-worktree prepare|finish`（5つちょうど）で、
+ * 台本の中身の SHA-256 が決まった値（`sha256`）と一致するものだけ。同じ箱の中で動くので、claude がコマンドの
+ * 道具で動かせることより広がらないが、制御サーバーの別の道から別の中身が来ても動かさない（多層の守り）
  */
-function isWorktreeScript(cmd: readonly string[]): boolean {
+function isWorktreeScript(cmd: readonly string[], sha256: string): boolean {
   return (
+    SHA256_HEX.test(sha256) &&
     cmd.length === 5 &&
     cmd[0] === "/bin/sh" &&
     cmd[1] === "-c" &&
@@ -242,7 +265,8 @@ function isWorktreeScript(cmd: readonly string[]): boolean {
     cmd[2] !== "" &&
     !cmd[2].includes("\u0000") &&
     cmd[3] === "aicoop-worktree" &&
-    (cmd[4] === "prepare" || cmd[4] === "finish")
+    (cmd[4] === "prepare" || cmd[4] === "finish") &&
+    createHash("sha256").update(cmd[2], "utf8").digest("hex") === sha256
   );
 }
 
@@ -285,7 +309,9 @@ class SrtBox implements Box {
       throw new Error("MCP サーバーの箱では claude を動かせません（spawnStdio を使います。D-216）");
     }
     // D-302 の2：制御サーバーの作業ツリーの台本は、同じ箱の中・同じ設定で、決まった形だけ動かす
-    if (isWorktreeScript(cmd)) return this.#start(cmd, opts, false).handle;
+    if (isWorktreeScript(cmd, this.#init.worktreeScriptSha256)) {
+      return this.#start(cmd, opts, false).handle;
+    }
     if (cmd[0] !== "claude") {
       throw new Error("srt の箱で動かせるのは claude と作業ツリーの台本だけです");
     }

@@ -4,10 +4,13 @@ import {
   isOneShotThread,
   isSharedBranchName,
   isThreadWorktreeKey,
+  isWorktreeOwnerStatus,
   isWorktreeRepoPath,
   threadWorktreeBranch,
   threadWorktreeKey,
   threadWorktreesEnabled,
+  WORKTREE_MERGE_STATUSES,
+  WORKTREE_SCRIPT_SHA256,
 } from "./worktree.ts";
 
 const hash16 = (s: string) => createHash("sha256").update(s, "utf8").digest("hex").slice(0, 16);
@@ -180,5 +183,42 @@ describe("D-304 の2：毎回新しいスレッド", () => {
     expect(isOneShotThread("task-t_01abc", "t_01abc")).toBe(true);
     expect(isOneShotThread("task-t_01abc", "t_02xyz")).toBe(false);
     expect(isOneShotThread("issue-1", "t_01abc")).toBe(false);
+  });
+});
+
+describe("D-305 の8：オーナーが手当てする合わせの結果", () => {
+  it("共有のツリーの状態（main_*）とコマンドを動かす設定（unsafe_config）は、オーナーが手当てする", () => {
+    expect(WORKTREE_MERGE_STATUSES.filter(isWorktreeOwnerStatus)).toEqual([
+      "main_detached",
+      "main_moved",
+      "main_busy",
+      "main_locked",
+      "main_diverged",
+      "main_dirty",
+      "unsafe_config",
+    ]);
+  });
+
+  it("拒否：社員が作業ツリーで手当てできるもの・合わせられたもの・知らない値は、オーナーのものにしない", () => {
+    for (const status of [
+      "merged",
+      "unchanged",
+      "conflict",
+      "unresolved",
+      "busy",
+      "off_branch",
+      "too_many_changes",
+      "error",
+      "main",
+      "",
+    ]) {
+      expect(isWorktreeOwnerStatus(status)).toBe(false);
+    }
+  });
+});
+
+describe("D-302 の2：作業ツリーの台本の SHA-256", () => {
+  it("小文字の16進で64字（中身と一致することは daemon の worktrees.test.ts で確かめる）", () => {
+    expect(WORKTREE_SCRIPT_SHA256).toMatch(/^[0-9a-f]{64}$/);
   });
 });

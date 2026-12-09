@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -12,7 +13,13 @@ import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type Box, type BoxSpec, type ExecLine, isBlockedAddress } from "@aicoop/shared";
+import {
+  type Box,
+  type BoxSpec,
+  type ExecLine,
+  isBlockedAddress,
+  WORKTREE_SCRIPT_SHA256,
+} from "@aicoop/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createSrtDriver, ENV_COMMAND, type SrtDriverOptions } from "./driver.ts";
 import { type FakeUpstream, httpsViaProxy, startFakeUpstream } from "./testing/https.ts";
@@ -333,22 +340,47 @@ describe.skipIf(!POSIX)("5.1.4・5.1.7 の4・D-51・D-52：srt の箱で claude
     }
   });
 
-  it("D-302 の2：作業ツリーの台本（/bin/sh -c <台本> aicoop-worktree prepare|finish）は、同じ箱の中で動かせる", async () => {
-    const box = await create();
+  const TEST_SCRIPT = 'printf "%s %s %s\\n" "$0" "$1" "$AICOOP_WT_TEST"';
+  const sha256 = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+
+  it("D-302 の2：作業ツリーの台本（/bin/sh -c <台本> aicoop-worktree prepare|finish）は、中身の SHA-256 が決まった値のときだけ、同じ箱の中で動かせる", async () => {
+    const box = await create({ worktreeScriptSha256: sha256(TEST_SCRIPT) });
     for (const phase of ["prepare", "finish"]) {
       const { exitCode, lines } = await run(
         box,
-        [
-          "/bin/sh",
-          "-c",
-          'printf "%s %s %s\\n" "$0" "$1" "$AICOOP_WT_TEST"',
-          "aicoop-worktree",
-          phase,
-        ],
+        ["/bin/sh", "-c", TEST_SCRIPT, "aicoop-worktree", phase],
         { AICOOP_WT_TEST: "ok" },
       );
       expect(exitCode).toBe(0);
       expect(lines).toContainEqual({ stream: "stdout", line: `aicoop-worktree ${phase} ok` });
+    }
+  });
+
+  it("D-302 の2：拒否：形が合っていても、中身が決まった台本と違えば動かさない（既定は shared の WORKTREE_SCRIPT_SHA256）", async () => {
+    const pinned = await create({ worktreeScriptSha256: sha256(TEST_SCRIPT) });
+    const byDefault = await create();
+    expect(sha256(TEST_SCRIPT)).not.toBe(WORKTREE_SCRIPT_SHA256);
+    for (const script of [
+      `${TEST_SCRIPT} `,
+      `${TEST_SCRIPT}; id`,
+      TEST_SCRIPT.replace("printf", "echo"),
+      TEST_SCRIPT.toUpperCase(),
+    ]) {
+      expect(() =>
+        pinned.exec(["/bin/sh", "-c", script, "aicoop-worktree", "prepare"], { cwd: work }),
+      ).toThrow(/claude と作業ツリーの台本だけ/);
+    }
+    expect(() =>
+      byDefault.exec(["/bin/sh", "-c", TEST_SCRIPT, "aicoop-worktree", "finish"], { cwd: work }),
+    ).toThrow(/claude と作業ツリーの台本だけ/);
+  });
+
+  it("D-302 の2：拒否：決まった値が SHA-256 の形でなければ、どの台本も動かさない", async () => {
+    for (const bad of ["", sha256(TEST_SCRIPT).toUpperCase(), sha256(TEST_SCRIPT).slice(1), "*"]) {
+      const box = await create({ worktreeScriptSha256: bad });
+      expect(() =>
+        box.exec(["/bin/sh", "-c", TEST_SCRIPT, "aicoop-worktree", "prepare"], { cwd: work }),
+      ).toThrow(/claude と作業ツリーの台本だけ/);
     }
   });
 

@@ -2,7 +2,8 @@
  * 5.1.9・D-302〜D-306：作業ツリーの、制御サーバーの側の仕事
  */
 
-import { type BoxSpec, threadWorktreeKey } from "@aicoop/shared";
+import { createHash } from "node:crypto";
+import { type BoxSpec, threadWorktreeKey, WORKTREE_SCRIPT_SHA256 } from "@aicoop/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { StateDb } from "../db/open.ts";
 import { saveSession, touchSession } from "../db/sessions.ts";
@@ -53,6 +54,12 @@ describe("D-302 の1〜3：台本の命令と環境変数", () => {
       AICOOP_WT_SWEEP: "dev/a\ndev/b",
     });
     expect(WORKTREE_SCRIPT).not.toContain("issue-1");
+  });
+
+  it("D-302 の2：台本の中身（改行を LF にそろえたもの）の SHA-256 は、srt の箱のドライバーが許す値と同じ（台本を変えたら shared の値も変える）", () => {
+    expect(createHash("sha256").update(WORKTREE_SCRIPT, "utf8").digest("hex")).toBe(
+      WORKTREE_SCRIPT_SHA256,
+    );
   });
 
   it("拒否：社員ID・スレッドの鍵・実行の ID の形が違えば作らない", () => {
@@ -281,11 +288,28 @@ describe("D-305：合わせ直しのタスクの文", () => {
     expect(text).toContain(
       "- `/work/app`（作業ツリー `/work/.worktrees/dev/issue-1/app`、共有のブランチ `main`）：共有のブランチと衝突しました。作業ツリーで `git merge main` をして衝突を解き、コミットしてください。",
     );
-    expect(text).toContain("`/work/repos/web`");
-    expect(text).toContain("共有のツリーは書き換えないでください");
     expect(text).toContain("- `/work/docs`（作業ツリー `/work/.worktrees/dev/issue-1/docs`）：");
     expect(text).not.toContain("`/work/lib`");
     expect(MERGE_TASK_DONE_WHEN).toContain("report_result");
+  });
+
+  it("D-305 の8：拒否：オーナーが手当てするもの（共有のツリーの状態・コマンドを動かす設定）は、合わせ直しのタスクにも失敗の理由にも書かない", () => {
+    const owner = [
+      { path: "repos/web", status: "main_dirty" as const, target: "develop", removed: false },
+      { path: "lfs", status: "unsafe_config" as const, target: "main", removed: false },
+      { path: "locked", status: "main_locked" as const, target: "main", removed: false },
+    ];
+    const text = mergeTaskContext({
+      workDir: "/work",
+      memberId: "dev",
+      key: "issue-1",
+      repos: [...repos, ...owner],
+    });
+    for (const r of owner) expect(text).not.toContain(`\`/work/${r.path}\``);
+    expect(text).not.toContain("共有のツリーを進められません");
+    const failed = mergeFailedText("dev", "issue-1", [...repos, ...owner]);
+    expect(failed).toContain("app：共有のブランチと衝突しました");
+    for (const r of owner) expect(failed).not.toContain(`${r.path}：`);
   });
 
   it("また合わせられなかったときの失敗の理由に、リポジトリと結果・残っているものを書く", () => {
@@ -294,19 +318,6 @@ describe("D-305：合わせ直しのタスクの文", () => {
     expect(text).not.toContain("lib：");
     expect(text).toContain(".worktrees/dev/issue-1/");
     expect(text).toContain("aicoop/dev/issue-1");
-  });
-
-  it("D-302 の9：コマンドを動かす設定で合わせなかったリポジトリは、設定を消さずに報告するよう書く", () => {
-    const text = mergeTaskContext({
-      workDir: "/work",
-      memberId: "dev",
-      key: "issue-1",
-      repos: [{ path: "lfs", status: "unsafe_config", target: "main", removed: false }],
-    });
-    expect(text).toContain(
-      "- `/work/lfs`（作業ツリー `/work/.worktrees/dev/issue-1/lfs`、共有のブランチ `main`）：フィルター・merge ドライバー・diff のコマンドを使う git の設定があるので、合わせませんでした。",
-    );
-    expect(text).toContain("報告にその設定のことを書いてください");
   });
 
   it("D-305 の7：終わりの台本の結果を読めなかったときは、理由と、確かめることを書く", () => {

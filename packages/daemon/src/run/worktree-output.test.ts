@@ -182,4 +182,18 @@ describe("D-302 の5・D-304：finish の出力を読む", () => {
       { path: "lfs", status: "unsafe_config", target: "main", removed: false },
     ]);
   });
+
+  it("D-304 の1の(f)：共有のツリーのロック（main_locked）・共有のブランチが先に進んだ（main_diverged）を読む", () => {
+    expect(
+      parseFinishOutput([
+        "merge\ta\tmain_locked\tmain\t0",
+        "merge\tb\tmain_diverged\tmain\t0",
+        "done",
+      ])?.repos,
+    ).toEqual([
+      { path: "a", status: "main_locked", target: "main", removed: false },
+      { path: "b", status: "main_diverged", target: "main", removed: false },
+    ]);
+    expect(parseFinishOutput(["merge\ta\tmain_stale\tmain\t0", "done"])?.repos).toEqual([]);
+  });
 });
