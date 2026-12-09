@@ -7,8 +7,9 @@
  * - オーナーのフォーム：CEO の範囲に加えて、部署・役職を消す、守られた部署・役職の名前などを変える、
  *   部長の採用・解雇・担当の変更（D-128）、トリガーを作る・変える・消す（D-127）
  */
-import type { OrgChange } from "../api-org.ts";
+import type { OrgChange, OrgPermissionItem } from "../api-org.ts";
 import type { CompanyConfig } from "../config/company.ts";
+import { HOST_PARAM, isNamedHostGlob, namedHostProblem } from "../service.ts";
 
 export type OrgActor = "ceo" | "owner";
 
@@ -427,6 +428,40 @@ export function checkOrgScope(
         }
         return;
       }
+    }
+  });
+  errors.push(...checkPermissionHosts(config, changes));
+  return errors;
+}
+
+/**
+ * 5.15 の2（D-311・D-316〜D-318）：変更に書いた許可の項目（部署の ceiling・役職の allow）の宛先のホスト。
+ * Web の操作（host_named）は名前の形だけ、どの操作でも空の一覧は書けない。設定ファイルでは警告（W-006）の
+ * ものも、新しく書く許可では断る（P-3）
+ */
+function checkPermissionHosts(config: CompanyConfig, changes: readonly OrgChange[]): string[] {
+  const errors: string[] = [];
+  changes.forEach((c, i) => {
+    const lists: Array<[string, readonly OrgPermissionItem[] | undefined]> = [
+      ["ceiling", "ceiling" in c ? c.ceiling : undefined],
+      ["allow", "allow" in c ? c.allow : undefined],
+    ];
+    for (const [field, items] of lists) {
+      items?.forEach((item, j) => {
+        const at = `changes[${i}]（${c.type}）の ${field}[${j}]（${item.op}）`;
+        const hosts = item.params?.[HOST_PARAM];
+        if (hosts === undefined) return;
+        if (hosts.length === 0) {
+          errors.push(
+            `${at}：params.host が空の一覧です。宛先のホストを1つ以上書くか、宛先を絞らないなら params.host を消してください（D-318）`,
+          );
+          return;
+        }
+        const op = config.catalog.getOperation(item.op);
+        if (op?.hostNamed !== true) return;
+        const bad = hosts.filter((h) => !isNamedHostGlob(h));
+        if (bad.length > 0) errors.push(`${at}：${namedHostProblem(item.op, bad, op.hostLimited)}`);
+      });
     }
   });
   return errors;

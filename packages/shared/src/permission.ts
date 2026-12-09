@@ -190,12 +190,24 @@ export function isHostNameBound(permission: Pick<EffectivePermission, "params">)
 }
 
 /**
- * D-312・D-313：許可が宛先のホストを名前で絞っているなら（isHostNameBound）、その宛先を言葉にする。
- * 一覧が1つなら「a・b」、役職と上限の両方で絞っていれば一覧ごとに「a・b かつ c」。絞っていなければ null
+ * D-312・D-313・D-319：許可が宛先のホストを名前で絞っているなら（isHostNameBound）、その宛先を言葉にする。
+ * - 一覧が1つなら「a・b」
+ * - 一覧が2つ以上（役職と上限の両方で絞った）で、どれかが具体的な名前だけ（`*` のないもの）なら、その名前のうち
+ *   ほかのどの一覧にも一致する、届くものだけ。1つも残らなければ「なし（どのホストにも届かない）」
+ * - どの一覧も `*` を含むなら、一覧ごとに「a・b かつ c」
+ * 絞っていなければ null
  */
 export function hostScopeText(permission: Pick<EffectivePermission, "params">): string | null {
   if (!isHostNameBound(permission)) return null;
   const lists = permission.params[HOST_PARAM] ?? [];
+  const exact = lists.find((globs) => globs.every((g) => !g.includes("*")));
+  if (lists.length > 1 && exact !== undefined) {
+    const others = lists.filter((globs) => globs !== exact);
+    const reachable = exact.filter((name) =>
+      others.every((globs) => globs.some((g) => matchesGlob(g, name))),
+    );
+    return reachable.length === 0 ? "なし（どのホストにも届かない）" : reachable.join("・");
+  }
   return lists.map((globs) => globs.join("・")).join(" かつ ");
 }
 

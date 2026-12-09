@@ -4,6 +4,7 @@ import {
   effectivePermissions,
   evaluateRequest,
   type GrantInput,
+  hostScopeText,
   type PermissionItemInput,
 } from "./permission.ts";
 import { createServiceCatalog } from "./service.ts";
@@ -570,5 +571,47 @@ describe("evaluateRequest（web.send とホストの制限。5.2.4 の7、D-227�
     expect(
       judge({ method: "GET", host: "github.com", path: "/myorg/app.git/info/refs" }, other),
     ).toMatchObject({ decision: "deny", reason: "not_allowed" });
+  });
+});
+
+// 5.15 の3・6.10 の W-002（D-312・D-319）：絞った宛先を文にする
+describe("hostScopeText（D-319：宛先の文には届く宛先だけを出す）", () => {
+  const text = (...lists: string[][]) => hostScopeText({ params: { host: lists } });
+
+  it("D-312：一覧が1つなら、その名前を「・」でつなぐ", () => {
+    expect(text(["www.boj.or.jp", "api.gdeltproject.org"])).toBe(
+      "www.boj.or.jp・api.gdeltproject.org",
+    );
+  });
+
+  it("D-319 の1：具体的な名前だけの一覧があれば、ほかのどの一覧にも一致する名前だけを出す", () => {
+    expect(text(["www.boj.or.jp", "api.gdeltproject.org"], ["*.boj.or.jp"])).toBe("www.boj.or.jp");
+    // 順番が逆（上限が先）でも同じ
+    expect(text(["*.boj.or.jp"], ["www.boj.or.jp", "api.gdeltproject.org"])).toBe("www.boj.or.jp");
+    // 一覧が3つ（役職・上限・一時権限）でも、すべてに一致するものだけ
+    expect(
+      text(
+        ["www.boj.or.jp", "stat.boj.or.jp"],
+        ["*.boj.or.jp"],
+        ["www.boj.or.jp", "api.gdeltproject.org"],
+      ),
+    ).toBe("www.boj.or.jp");
+  });
+
+  it("拒否側（D-319 の1）：どの一覧にも一致する名前が1つもなければ、届かないと書く", () => {
+    expect(text(["api.gdeltproject.org"], ["*.boj.or.jp"])).toBe("なし（どのホストにも届かない）");
+  });
+
+  it("D-319 の1：どの一覧も * を含むなら、一覧ごとに「かつ」でつなぐ", () => {
+    expect(text(["*.boj.or.jp", "www.e-stat.go.jp"], ["*.or.jp"])).toBe(
+      "*.boj.or.jp・www.e-stat.go.jp かつ *.or.jp",
+    );
+  });
+
+  it("拒否側：宛先を名前で絞っていなければ null（*・*.amazonaws.com・空の一覧）", () => {
+    expect(text(["*"])).toBeNull();
+    expect(text(["*.amazonaws.com"])).toBeNull();
+    expect(text([])).toBeNull();
+    expect(hostScopeText({ params: {} })).toBeNull();
   });
 });

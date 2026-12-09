@@ -209,6 +209,7 @@ export {
   type HttpMethod,
   httpMethodSchema,
   isNamedHostGlob,
+  namedHostProblem,
   type OperationAccess,
   type OperationDefinition,
   type OperationTag,

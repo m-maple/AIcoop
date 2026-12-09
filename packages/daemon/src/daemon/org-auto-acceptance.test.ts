@@ -583,10 +583,10 @@ describe("5.11 の7・D-236：承認が要る案は、今までどおり承認�
     expect(snapshot()).toEqual(before);
   }, 60_000);
 
-  it("拒否側（D-311）：web.read の宛先に *・*.com・IP・*.go.jp を書いた案は invalid_input で、何も書かず、何も残さない", async () => {
+  it("拒否側（D-311・D-316・D-317）：web.read の宛先に *・*.com・IP・*.go.jp・*.amazonaws.com・*.nip.io を書いた案は invalid_input で、何も書かず、何も残さない", async () => {
     const before = snapshot();
     const listBefore = (await owner.get("/org/proposals")).json.proposals.length;
-    for (const host of ["*", "*.com", "1.2.3.4", "*.go.jp"]) {
+    for (const host of ["*", "*.com", "1.2.3.4", "*.go.jp", "*.amazonaws.com", "*.nip.io"]) {
       const { result } = await propose("読む先を試す", [
         {
           type: "role_update",
@@ -599,6 +599,26 @@ describe("5.11 の7・D-236：承認が要る案は、今までどおり承認�
     }
     expect(snapshot()).toEqual(before);
     expect((await owner.get("/org/proposals")).json.proposals.length).toBe(listBefore);
+  }, 60_000);
+
+  it("拒否側（D-316〜D-318）：オーナーの組織の画面からの変更（POST /org/changes）でも、web.read の宛先の *.amazonaws.com・*.nip.io・空の一覧は 422 で、何も書かない", async () => {
+    const before = snapshot();
+    for (const host of [["*.amazonaws.com"], ["*.nip.io"], []]) {
+      const res = await owner.post("/org/changes", {
+        changes: [
+          {
+            type: "role_update",
+            role: "researcher",
+            allow: [{ op: "web.read", params: { host } }],
+          },
+        ],
+      });
+      expect(res.status, JSON.stringify(host)).toBe(422);
+      expect(res.json.message, JSON.stringify(host)).toMatch(
+        /example\.com か \*\.example\.com|空の一覧/,
+      );
+    }
+    expect(snapshot()).toEqual(before);
   }, 60_000);
 });
 

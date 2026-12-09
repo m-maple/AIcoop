@@ -184,4 +184,18 @@ describe("D-314：CEO に、web.read も読むサイトの名前（params.host�
     // 拒否側：host_limited の操作だけが host で絞れるように読める文を残さない
     expect(org.description).not.toContain("host_limited は送り先のホストを params.host で絞る操作");
   });
+
+  it("D-319 の2：host_limited の操作で params.host が要るのは役職の allow だけ（部署の上限では任意）と書き、「必ず書く」とだけは書かない", () => {
+    for (const text of [org.description, item.properties.params.description as string]) {
+      expect(text).toContain("役職の allow");
+      expect(text).toContain("上限（ceiling）では任意");
+      expect(text).not.toMatch(/params\.host を必ず書く）/);
+    }
+  });
+
+  it("D-319 の2：*.example.com は example.com 自身を含まないと書く", () => {
+    for (const text of [org.description, item.properties.params.description as string]) {
+      expect(text).toContain("*.example.com は example.com 自身を含まない");
+    }
+  });
 });

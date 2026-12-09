@@ -440,4 +440,56 @@ describe("isNamedHostGlob（D-227 の3：送り先のホストを名前で絞っ
       expect(isNamedHostGlob(glob), glob).toBe(false);
     }
   });
+
+  it("拒否側（D-316 の1）：下に公開の接尾辞の規則がある名前の *.（ICANN・私的の両方）は名前で絞った形ではない", () => {
+    for (const glob of [
+      // s3.amazonaws.com・*.compute.amazonaws.com などが下にある（* は点をまたぐので attacker.s3.amazonaws.com に届く）
+      "*.amazonaws.com",
+      "*.compute.amazonaws.com",
+      // blob.core.windows.net などが下にある
+      "*.windows.net",
+      "*.core.windows.net",
+      // global.ssl.fastly.net などが下にある
+      "*.fastly.net",
+      "*.herokuapp.com",
+      "*.azurewebsites.net",
+    ]) {
+      expect(isNamedHostGlob(glob), glob).toBe(false);
+    }
+  });
+
+  it("D-316 の1：下に規則がある名前でも、*. のない名前そのもの・持ち主の決まった下の名前は名前で絞った形", () => {
+    for (const glob of [
+      "amazonaws.com",
+      "my-bucket.s3.amazonaws.com",
+      "*.my-bucket.s3.amazonaws.com",
+      "example.blob.core.windows.net",
+      // 下に規則のないよくある名前は今までどおり
+      "*.google.com",
+      "*.github.com",
+      "*.boj.or.jp",
+      "*.gdeltproject.org",
+      "www.e-stat.go.jp",
+    ]) {
+      expect(isNamedHostGlob(glob), glob).toBe(true);
+    }
+  });
+
+  it("拒否側（D-316 の3）：ワイルドカード DNS のサービス（nip.io・sslip.io・xip.io・traefik.me）の名前とその下は名前で絞った形ではない", () => {
+    for (const glob of [
+      "*.nip.io",
+      "nip.io",
+      "1.2.3.4.nip.io",
+      "*.app.nip.io",
+      "*.sslip.io",
+      "1-2-3-4.sslip.io",
+      "*.xip.io",
+      "*.traefik.me",
+      "10-0-0-1.traefik.me",
+    ]) {
+      expect(isNamedHostGlob(glob), glob).toBe(false);
+    }
+    // 名前が似ているだけのものは今までどおり
+    expect(isNamedHostGlob("*.notnip.io")).toBe(true);
+  });
 });

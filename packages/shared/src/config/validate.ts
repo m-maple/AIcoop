@@ -21,6 +21,7 @@ import {
   createServiceCatalog,
   HOST_PARAM,
   isNamedHostGlob,
+  namedHostProblem,
   overrideServices,
   parseServiceDefinition,
   requiresNamedHost,
@@ -545,21 +546,39 @@ class Checker {
       ),
     );
     // 5.2.3 の3・7（D-227）：予約のパラメーター host（宛先のホスト）は、どの操作にも書ける。
-    // host_limited の操作と、hosts が * のサービス（web）の操作は、名前の形だけ（D-311）
+    // host_limited の操作と、hosts が * のサービス（web）の操作は、名前の形だけ（D-311・D-316）。
+    // 今ある設定の web.read の、ホスト名としては読めるが名前の形でないものは W-006（制限なしとして見せる。D-317）
     const namedOnly = requiresNamedHost(service, definition);
     const hosts = item.params?.[HOST_PARAM];
+    if (hosts !== undefined && hosts.length === 0) {
+      // D-318：空の一覧は、どの宛先にも一致しないのに、絞ったように見える
+      this.error(
+        "E-013",
+        src,
+        `${at}.params.${HOST_PARAM}`,
+        `${item.op} の params.host が空の一覧です。宛先のホストを1つ以上書くか、宛先を絞らないなら params.host を消してください（D-318）`,
+      );
+    }
     hosts?.forEach((glob, i) => {
       const named = isNamedHostGlob(glob);
-      if (namedOnly ? named : named || HOST_GLOB.test(glob)) return;
+      const readable = named || HOST_GLOB.test(glob);
+      if (namedOnly ? named : readable) return;
+      if (namedOnly && !definition.host_limited && readable) {
+        this.warn(
+          "W-006",
+          src,
+          `${at}.params.${HOST_PARAM}.${i}`,
+          `${namedHostProblem(item.op, [glob], false)}。いまの許可は、宛先を名前で絞ったことにならないので、組織の画面と要約では「制限なし」と見せます（照合は書いたとおり。新しく書く許可では断ります。D-317）`,
+        );
+        return;
+      }
       this.error(
         "E-013",
         src,
         `${at}.params.${HOST_PARAM}.${i}`,
-        definition.host_limited
-          ? `${item.op} の送り先のホストは、example.com か *.example.com の形で書いてください（${JSON.stringify(glob)} は書けません。* だけ・*.com・途中の *・ポート・大文字・IP アドレス・だれでも下に名前を取れる公開の接尾辞（co.uk・github.io など）とその *. は使えません）`
-          : namedOnly
-            ? `${item.op} の宛先のホストは、example.com か *.example.com の形で書いてください（${JSON.stringify(glob)} は書けません。* だけ・*.com・途中の *・ポート・大文字・IP アドレス・だれでも下に名前を取れる公開の接尾辞（co.uk・go.jp・github.io など）とその *. は使えません。サイトを1つずつ名前で書くか、宛先を絞らないなら params.host を消してください。D-311）`
-            : `params.host には宛先のホスト名（例：docs.example.com、*.example.com）を書いてください（${JSON.stringify(glob)} は読めません。https:// やパス・ポートは書けません）`,
+        namedOnly
+          ? namedHostProblem(item.op, [glob], definition.host_limited)
+          : `params.host には宛先のホスト名（例：docs.example.com、*.example.com）を書いてください（${JSON.stringify(glob)} は読めません。https:// やパス・ポート・大文字は書けません）`,
       );
     });
     if (definition.host_limited && where === "allow" && hosts === undefined) {

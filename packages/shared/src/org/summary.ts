@@ -32,7 +32,13 @@ import {
   resolveMember,
 } from "../config/company.ts";
 import type { ConfigIssue } from "../config-issue.ts";
-import { type EffectivePermission, hostScopeText, type PermissionItem } from "../permission.ts";
+import {
+  type EffectivePermission,
+  hostScopeText,
+  isHostNameBound,
+  type PermissionItem,
+} from "../permission.ts";
+import { HOST_PARAM } from "../service.ts";
 import { type BrainExposure, brainExposures, type LocalBrainUsage } from "./brain-exposure.ts";
 import { memberPromptPath, rolePromptPath } from "./render.ts";
 
@@ -110,11 +116,17 @@ export function permissionView(
 ): OrgEffectivePermissionView {
   const operation = config.catalog.getOperation(p.op);
   const tags = (operation?.tags ?? []) as readonly OrgOperationTag[];
+  // D-317：web.read の宛先が名前の形でない（今ある設定の W-006）なら、宛先を絞っていないのと同じに見せる
+  const looseHost =
+    operation?.hostNamed === true &&
+    !operation.hostLimited &&
+    Object.keys(p.params).every((k) => k === HOST_PARAM) &&
+    !isHostNameBound(p);
   return {
     op: p.op,
     mode: p.mode,
     params: p.params,
-    unrestricted: Object.keys(p.params).length === 0,
+    unrestricted: Object.keys(p.params).length === 0 || looseHost,
     // D-254：サービス定義にない操作（検証で E-001 になるので、ふつうは無い）には書かない
     ...(operation !== undefined && { access: operation.access }),
     tags: [...tags],

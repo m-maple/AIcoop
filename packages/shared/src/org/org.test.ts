@@ -297,7 +297,7 @@ describe("D-96：CEO の提案で、部署・役職を作って雇う", () => {
     ).toBe(true);
   });
 
-  it("D-312：役職と部署の上限の両方で宛先を絞っていれば、一覧ごとに「かつ」でつなぐ", () => {
+  it("D-319：役職と部署の上限の両方で宛先を絞り、役職が具体的な名前だけなら、上限にも一致する届く宛先だけを出す", () => {
     const research: OrgChange[] = [
       {
         type: "group_create",
@@ -325,27 +325,101 @@ describe("D-96：CEO の提案で、部署・役職を作って雇う", () => {
       changes: research,
     });
     const alert = summary.alerts.find((a) => a.includes("rs-a") && a.includes("web.read"));
-    expect(alert).toContain("宛先：www.boj.or.jp・api.gdeltproject.org かつ *.boj.or.jp");
+    expect(alert).toContain("宛先：www.boj.or.jp）");
+    // 拒否側：上限の *.boj.or.jp に一致しない api.gdeltproject.org には届かないので、文に出さない
+    expect(alert).not.toContain("api.gdeltproject.org");
+    expect(alert).not.toContain("かつ");
   });
 
-  it("拒否側（D-311）：CEO の案で web.read の宛先に * や *.go.jp を書くと、重ねた設定の検証に通らない（E-013）", () => {
-    for (const host of ["*", "*.go.jp", "1.2.3.4"]) {
-      const changes: OrgChange[] = [
+  it("D-317：設定ファイルで名前の形でない web.read の host（W-006）は、要約で「制限なし」の ⚠ として見せる", () => {
+    // 範囲の確かめ（checkOrgScope）を通さずに重ねる：今ある設定に書いてあったのと同じ
+    const changes: OrgChange[] = [
+      {
+        type: "group_update",
+        group: "dev",
+        ceiling: [{ op: "github.repo.read", params: { repo: ["me/*"] } }, { op: "web.read" }],
+      },
+      {
+        type: "role_update",
+        role: "implementer",
+        allow: [{ op: "github.repo.read" }, { op: "web.read", params: { host: ["*.go.jp"] } }],
+      },
+    ];
+    const { before, after } = overlay(changes);
+    if (!after.ok) throw new Error(JSON.stringify(after.issues));
+    expect(after.warnings.some((w) => w.code === "W-006")).toBe(true);
+    const summary = summarizeOrgChanges({
+      before: before.config,
+      beforeWarnings: before.warnings,
+      after: after.config,
+      afterWarnings: after.warnings,
+      changes,
+    });
+    const added = summary.permissions.find((p) => p.member_id === "dev-a")?.added;
+    const read = added?.find((p) => p.op === "web.read");
+    expect(read?.unrestricted).toBe(true);
+    const alert = summary.alerts.find((a) => a.includes("（dev-a）が新しく web.read"));
+    expect(alert).toContain("制限なし");
+    expect(alert).not.toContain("宛先：");
+  });
+
+  it("拒否側（D-311・D-316〜D-318）：CEO の案とオーナーの変更で web.read の宛先に名前の形でないもの・空の一覧を書くと、範囲の確かめで断る", () => {
+    for (const actor of ["ceo", "owner"] as const) {
+      for (const host of [
+        "*",
+        "*.go.jp",
+        "1.2.3.4",
+        "*.amazonaws.com",
+        "*.windows.net",
+        "*.nip.io",
+        "WWW.BOJ.OR.JP",
+        "www.boj.or.jp:443",
+      ]) {
+        const changes = [
+          {
+            type: "role_update",
+            role: "implementer",
+            allow: [{ op: "github.repo.read" }, { op: "web.read", params: { host: [host] } }],
+          },
+        ];
+        const errors = scope(changes, actor);
+        expect(errors.join("\n"), `${actor} ${host}`).toContain("example.com か *.example.com");
+      }
+      // 空の文字列は、変更の形の確かめで断る
+      const blank = [
         {
           type: "role_update",
           role: "implementer",
-          allow: [{ op: "github.repo.read" }, { op: "web.read", params: { host: [host] } }],
+          allow: [{ op: "web.read", params: { host: [""] } }],
         },
       ];
-      const { after } = overlay(changes);
-      expect(after.ok, host).toBe(false);
-      if (!after.ok) {
-        expect(
-          after.issues.some((i) => i.code === "E-013" && i.path?.endsWith("params.host.0")),
-          host,
-        ).toBe(true);
-      }
+      expect(scope(blank, actor).join("\n"), actor).toContain("空です");
+      const ceiling = [
+        { type: "group_update", group: "dev", ceiling: [{ op: "web.read", params: { host: [] } }] },
+      ];
+      expect(scope(ceiling, actor).join("\n"), actor).toContain("空の一覧");
     }
+    // 名前の形なら通る
+    expect(
+      scope([
+        {
+          type: "group_update",
+          group: "dev",
+          ceiling: [
+            { op: "github.repo.read", params: { repo: ["me/*"] } },
+            { op: "web.read", params: { host: ["*.boj.or.jp", "*.gdeltproject.org"] } },
+          ],
+        },
+        {
+          type: "role_update",
+          role: "implementer",
+          allow: [
+            { op: "github.repo.read" },
+            { op: "web.read", params: { host: ["www.boj.or.jp", "*.gdeltproject.org"] } },
+          ],
+        },
+      ]),
+    ).toEqual([]);
   });
 
   it("E-005（github.git.push の hold）の案は、重ねた設定の検証に通らない", () => {

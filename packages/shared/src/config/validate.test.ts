@@ -1080,7 +1080,7 @@ describe("6.10 設定の検証", () => {
         expectClean(check({ groups: readGroups(["www.boj.or.jp"]) }));
       });
 
-      it("拒否側：役職の web.read の host に *・*.com・途中の *・IP・公開の接尾辞とその *. は書けない（E-013）", () => {
+      it("D-317：設定ファイルの役職の web.read の host に *・*.com・途中の *・IP・公開の接尾辞とその *.・下に公開の接尾辞のある名前の *.・ワイルドカード DNS を書くと、修理モードでなく W-006", () => {
         for (const host of [
           "*",
           "*.com",
@@ -1092,17 +1092,65 @@ describe("6.10 設定の検証", () => {
           "*.co.uk",
           "*.go.jp",
           "*.github.io",
+          "*.amazonaws.com",
+          "*.windows.net",
+          "*.nip.io",
         ]) {
-          const [issue] = expectError(check({ roles: readRoles([host]) }), "E-013");
+          const result = check({ roles: readRoles([host]) });
+          const [issue] = expectWarning(result, "W-006");
+          expect(
+            codes(result).filter((c) => c.startsWith("E-")),
+            host,
+          ).toEqual([]);
           expect(issue?.path, host).toBe("roles.researcher.allow.0.params.host.0");
           expect(issue?.message, host).toContain("example.com か *.example.com");
-          expect(issue?.message, host).toContain("params.host を消して");
+          expect(issue?.message, host).toContain("制限なし");
         }
       });
 
-      it("拒否側：部署の ceiling の web.read の host も、名前の形でなければ E-013", () => {
-        const [issue] = expectError(check({ groups: readGroups(["*"]) }), "E-013");
+      it("D-317：部署の ceiling の web.read の host も、名前の形でなければ W-006", () => {
+        const [issue] = expectWarning(check({ groups: readGroups(["*"]) }), "W-006");
         expect(issue?.path).toBe("groups.sales.ceiling.0.params.host.0");
+      });
+
+      it("拒否側（D-317 の4）：web.read の host に大文字・ポート・空の文字列・https:// を書くと、今までどおり E-013", () => {
+        for (const host of ["WWW.BOJ.OR.JP", "www.boj.or.jp:443", "", "https://www.boj.or.jp/"]) {
+          const [issue] = expectError(check({ roles: readRoles([host]) }), "E-013");
+          expect(issue?.path, host).toBe("roles.researcher.allow.0.params.host.0");
+        }
+      });
+
+      it("拒否側（D-318）：どの操作の許可でも params.host を空の一覧にすると E-013（web.send の allow の必須も満たさない）", () => {
+        const [read] = expectError(check({ roles: readRoles([]) }), "E-013");
+        expect(read?.path).toBe("roles.researcher.allow.0.params.host");
+        expect(read?.message).toContain("空");
+        const [ceiling] = expectError(check({ groups: readGroups([]) }), "E-013");
+        expect(ceiling?.path).toBe("groups.sales.ceiling.0.params.host");
+        const github = {
+          ...baseRoles,
+          researcher: {
+            name: "調査担当",
+            allow: [{ op: "github.repo.read", params: { repo: ["me/*"], host: [] } }],
+          },
+        } as Record<string, RoleInput>;
+        expectError(check({ roles: github }), "E-013");
+        const send = sendRoles({ op: "web.send", params: { host: [] } });
+        const found = expectError(check({ groups: sendGroups(), roles: send }), "E-013");
+        expect(found.some((i) => i.path === "roles.researcher.allow.1.params.host")).toBe(true);
+      });
+
+      it("拒否側（D-316 の4）：web.send の host に下に公開の接尾辞のある名前の *.・ワイルドカード DNS を書くと、今までの名前の形の誤りと同じく E-013", () => {
+        for (const host of [
+          "*.amazonaws.com",
+          "*.windows.net",
+          "*.fastly.net",
+          "*.nip.io",
+          "1-2-3-4.sslip.io",
+        ]) {
+          const roles = sendRoles({ op: "web.send", params: { host: [host] } });
+          const [issue] = expectError(check({ groups: sendGroups(), roles }), "E-013");
+          expect(issue?.path, host).toBe("roles.researcher.allow.1.params.host.0");
+        }
       });
 
       it("ほかのサービス（hosts を名前で並べたもの）の host は今までどおり（127.0.0.1・* も読める）", () => {
