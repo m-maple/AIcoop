@@ -149,6 +149,8 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 - [x] 社員の要望（ハーネスへの要望）を集め、CEO がときどき見直す（設計書 5.20・5.3.3・5.4.3 の2・5.8 の4 (15)・5.11 の3・6.2・7.2・9.2、D-282〜D-289。2026-12-08 のオーナーの依頼「各セッションに、使うごとにハーネスを進化させて欲しいから『こんなことができたらいいな』を100文字以内で毎回フィードバックさせてまとめ、たまにCEOが見にいくようにして。」）：要望の数え方と伏せ字（`shared/wish.ts`）、`aicoop.yaml` の `wishes`（`shared/config/schema.ts`）、指示の1行と CEO の見直しの決まり（`shared/prompt.ts`）、`report_result` の `wish`（`gateway/report-result.ts`・`gateway/server.ts`）、`send_wish`・`list_wishes`（`gateway/wish-tools.ts`）、実行の中の記録（`run/execute.ts`）、state.db の版17 の `wishes`・`wish_reviews`（`db/migrations.ts`・`db/wishes.ts`）、見直しの起こし方と画面の中身（`wishes/service.ts`・`daemon/start.ts`）、`GET /wishes`・`POST /wishes/review`・`POST /wishes/settings`（`api/routes/wishes.ts`）、通知（`notify/watch.ts`）、`upsertYamlTopMap`（`shared/org/yaml-edit.ts`）、承認アプリの「要望」の画面（`screens/WishesScreen.tsx`）。受け入れは `shared/wish.test.ts`・`config/schema.test.ts`・`prompt.test.ts`・`org/yaml-edit.test.ts`・`db/wishes.test.ts`・`db/open.test.ts`・`gateway/wish-tools.test.ts`・`gateway/server.test.ts`・`run/execute-wish.test.ts`・`wishes/service.test.ts`・`api/routes/wishes.test.ts`・`notify/watch.test.ts`・`screens/WishesScreen.test.tsx`・`lib/router.test.ts`
   - [ ] オーナーの PC の本物の daemon と本物の Claude Code で、仕事の `wish` と会話の `send_wish` が記録され、CEO の見直しのタスクが `list_wishes` を読んでまとめを書くことを確かめる（HW-11）
   - [ ] オーナーの PC の本物の Edge で、「要望」の画面の見え方を確かめる（HW-11）
+- [x] 全体図：会社の構造といまの動きを1枚の図にする（設計書 5.8 の14・5.8 の4 (16)・5.8 の10の1・10の2・5.15、D-320〜D-329。2026-12-10 のオーナーの依頼「Supabase のスキーマの図のように会社の構造を自動で図にし、それぞれが動いているか、だれがだれに何を頼んでいるかを出して」）：道 `#/overview`（`lib/router.ts`）、ナビゲーション（狭い画面は「ホーム」の次。PC だけ。`App.tsx`）とサイドバーの「ホーム」の下（`components/Desk.tsx`・`icons.tsx` の `overview`）、図の中身（札・社員の状態・やりとりの線。`lib/overview.ts`）、並べ方と動かし方（`lib/overview-layout.ts`）、SVG の図（`components/OverviewMap.tsx`）、画面（`screens/OverviewScreen.tsx`）、`listTickets` の状態と件数の絞り込み（`api/client.ts`）、見た目（`styles.css` の `.ov-*`）、`?mock` の見本（`dev/mock-overview.ts`。部署・社員・終わっていないタスク・順番待ちを足した）。新しい API と state.db の変更はない。受け入れは `lib/overview.test.ts`・`lib/overview-layout.test.ts`・`screens/OverviewScreen.test.tsx`・`lib/router.test.ts`・`api/client.test.ts`・`screens/marks.test.tsx`
+  - [ ] オーナーの PC の本物の Edge と本物の daemon で、部署・社員が多いときの全体図の見え方（線の重なり・線の札の位置・暗い表示）と、ホイール・ドラッグ・Ctrl＋ホイールの動かし方を確かめる（OV-8）
 
 ### この先（設計書 14章）
 
@@ -1457,3 +1459,17 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | OS-6 | 設定の画面 | `GET /launch-settings`・`POST /launch-settings/changes`（`daemon/src/settings/launch-settings.ts`・`api/routes/launch-settings.ts`）。書き換えは `upsertYamlTopMap`（要望の設定と同じ）で `approver.open_on_start` だけ。承認アプリは設定の画面に「起動したときに開く」（`components/LaunchSettings.tsx`。ボタン1つで変更を作り、`ConfigChangeReview` で署名）。`App.tsx` のナビゲーションは変えていない。開発用の偽物（`?mock`）には足していない（道がなければ欄を出さない） | D-343 |
 | OS-7 | まだ確かめていないこと | 本物の Windows で、自動起動（`conhost.exe --headless` の中の `wsl.exe`）から `cmd.exe /d /c start` で既定のブラウザが開くこと、フラグメント（`#/local-login?token=…`）が渡ってログインできること。macOS・Linux のデスクトップでも本物のブラウザは開いていない（テストはどれも偽物を差し込む） | オーナーの PC で確かめる。D-344 の3 |
 | OS-8 | オーナーに確かめること | (1) 開くのは既定のブラウザで、Chrome などの決まったブラウザは選べない（D-342 の4）。ブラウザを選ぶ設定（例：`approver.browser: chrome`）が要るか。(2) 制御サーバーがすでに動いていれば開かない（D-340 の2）。自動起動のやり直しでも開いてほしいか。(3) パスキーが要る設定で端末がなければ開かずに案内を出す（D-340 の3）。登録の画面を開くほうがよいか（確認コードを見比べる人がいないので、いまは開かない）。(4) 修理モードでも開く（D-341 の2）。(5) トークンの入った URL は、ランチャーと同じくブラウザを起こす引数に一時的に載る。ログオンの直後にブラウザが開くのが5分より遅れると、ログインできない画面になる（D-344） | 設計書にない判断・残る心配 |
+
+### 全体図（D-320〜D-329）
+
+| # | 内容 | いまの実装 | 理由 |
+|---|---|---|---|
+| OV-1 | 決定の番号 | D-320〜D-329 を使った（D-320 置き場所、D-321 図の形、D-322 社員の状態、D-323 やりとりの線、D-324 描き方、D-325 動かし方、D-326 読むもの、D-327 見た目、D-328 凡例・数・一覧、D-329 費用と残る心配） | 依頼のとおり |
+| OV-2 | 置き場所 | 新しい画面 `#/overview`「全体図」。幅の広い画面はサイドバーの「ホーム」のすぐ下、狭い画面はナビゲーションの「ホーム」の次。ホームの会社の構造の図（D-208）は箱の隔ての図として残した | オーナーが目立つ場所を望んだ。ホームの図は「どの箱で動くか」の図で、目的が違う |
+| OV-3 | 新しい API なし | 相手の一覧・稼働状況（`queue`）・終わっていないタスク・ホームの対応待ち・保留・申請・会話の一覧は、承認アプリがもう読んでいるものを使い、依頼票だけを `GET /tickets?status=pending_review,pending_ceo,accepted&limit=200` で全体図を開いているあいだ足して読む。中継（スマホ）には出さず、開いたら PC だけの案内にして依頼票も読まない | 中継に通さない新しい道（D-202 の3）を増やさずに済む。読むものはどれも PC のブラウザのセッションで読めているもの |
+| OV-4 | 外のライブラリなし | 並べ方は `lib/overview-layout.ts` に手で書き、SVG の属性（x・y・transform）で置いた。@xyflow/react・dagre（どちらも MIT）は入れていない | 決まった段（あなた → 社長室・役員室 → 部署）なので一般の並べ方は要らない。CSP の `style-src 'self'` でインラインの style を使わない今の書き方を守れる。札・線の位置をテストで確かめられる |
+| OV-5 | 線の決まり | 同じ種類で両端が同じものは1本にまとめ、1件なら「依頼：<目的の頭>」、2件以上なら「依頼 3件」（押すと稼働状況・会話の一覧・承認待ちの一覧）。線は札の下を通し、線の札は札・ほかの線の札に重ならない点に置く。トリガー（定時・GitHub・レビュー・保留の結果・合わせ直し）のタスクは線にせず、状態にだけ数える | 線を減らして読めるようにする。押した先は今ある画面 |
+| OV-6 | 受け手のタスク | 依頼票の受け手のタスクは、同じ依頼票で受け手側のスレッド（`ticket.thread`）のもの。依頼元の返しのタスク（同じ依頼票・別のスレッド）とは分けた | 返しのタスクを受け手のものと取り違えないため |
+| OV-7 | 見本 | `?mock` に広報部・調査部・デザイン部と社員6人、営業部長AI を足し（`dev/mock-overview.ts`）、会話の見本（`mock-chat.ts`）もその相手の一覧を使うようにした。依頼票の見本は状態で絞れるようにした | 依頼票の見本の宛先の部署・社員が相手の一覧になく、線が引けなかった |
+| OV-8 | まだ確かめていないこと | オーナーの PC の本物の Edge と本物の daemon での見え方（部署・社員が多いとき、暗い表示）と動かし方。`?mock` では Edge（Claude のブラウザ）で明るい・暗いの両方を見た | 本物の会社の数で、線の札が置き場所を探しきれず重なることがありうる（そのときは図の下の一覧で読める） |
+| OV-9 | オーナーに確かめること | (1) 置き場所はサイドバーの「ホーム」の下の新しい「全体図」でよいか（ホームの図を置き換える案もある）。(2) PC のブラウザだけにした。スマホにも（図でなく一覧だけでも）要るか。(3) 札は決まった位置で、ドラッグで並べ替えはできない。並べ替えと位置の保存が要るか。(4) 定時・GitHub のトリガーのタスクは線にしていない。「トリガー → 社員」の線も要るか。(5) 読み直しは5秒ごと（ほかの画面と同じ）。依頼票は200件まで | 設計書にない好みの判断のため |

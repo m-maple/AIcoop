@@ -35,6 +35,7 @@ import { createMockControl } from "./mock-control.ts";
 import { createMockExtensions } from "./mock-extensions.ts";
 import { createMockLog } from "./mock-log.ts";
 import { createMockModelEndpoints } from "./mock-model-endpoints.ts";
+import { mockOverviewTasks, mockQueue } from "./mock-overview.ts";
 import { createMockPairing } from "./mock-pairing.ts";
 import { createMockQueueSettings } from "./mock-queue-settings.ts";
 import { createMockRepair } from "./mock-repair.ts";
@@ -262,6 +263,8 @@ export function mockFetch(): typeof fetch {
           200,
           status({
             ceo: { member_id: "ceo", name: "CEO AI" },
+            // 5.8 の14：全体図の部署の見出し（動いている n / 同時に m・待ち）
+            queue: mockQueue(),
             // D-203：設定の画面のいちばん上の警告と、そのファイルを開くボタンの見本
             warnings: [
               {
@@ -324,6 +327,8 @@ export function mockFetch(): typeof fetch {
             ended_at: null,
             result_summary: null,
           }),
+          // 5.8 の14：全体図の線（依頼の受け手・CEO の指示・利用枠待ち・道具待ち）
+          ...mockOverviewTasks(Date.now()),
         ];
         const wanted = url.searchParams.get("status")?.split(",");
         return json(200, {
@@ -331,8 +336,15 @@ export function mockFetch(): typeof fetch {
         });
       }
       // 5.6・D-177・D-280：依頼票（ふつうのレビュー・直接の依頼・指定つきでレビューに回ったもの・部署の中の依頼）
-      case "GET /tickets":
-        return json(200, { tickets: mockTickets() });
+      case "GET /tickets": {
+        // 全体図（D-326）は、終わっていない状態だけを読む
+        const wanted = url.searchParams.get("status")?.split(",");
+        const tickets = mockTickets();
+        return json(200, {
+          tickets:
+            wanted === undefined ? tickets : tickets.filter((k) => wanted.includes(k.status)),
+        });
+      }
       case "GET /usage":
         return json(200, { usage: USAGE });
       case "GET /devices":

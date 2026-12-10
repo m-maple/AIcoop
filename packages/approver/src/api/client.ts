@@ -120,6 +120,7 @@ import type {
   StopConversationResponse,
   TaskLogResponse,
   TicketLimitsView,
+  TicketStatus,
   UsageResponse,
   WishSettingsRequest,
   WishState,
@@ -375,7 +376,11 @@ export function createApiClient(options: ApiClientOptions = {}) {
     restoreMemory: (member: string, commit: string) =>
       post<MemoryChangeResponse>(`/memory/${seg(member)}/restore`, { commit }),
     // 9.2・5.6：依頼票の一覧
-    listTickets: () => get<ListTicketsResponse>("/tickets?limit=50"),
+    // 稼働状況の画面は新しい50件。全体図（D-326）は終わっていない状態だけを読む
+    listTickets: (opts: { statuses?: readonly TicketStatus[]; limit?: number } = {}) =>
+      get<ListTicketsResponse>(
+        `/tickets${query({ status: opts.statuses, limit: opts.limit ?? 50 })}`,
+      ),
     approvalIntent: (req: ApprovalIntentRequest) =>
       post<ApprovalIntentResponse>("/approvals/intent", req),
     approvalAssert: (req: ApprovalAssertRequest) =>

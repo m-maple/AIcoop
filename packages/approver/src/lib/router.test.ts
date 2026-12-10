@@ -5,6 +5,19 @@ const H = "h_01JQ0000000000000000000001";
 const G = "g_01JQ0000000000000000000002";
 const T = "t_01JQ0000000000000000000003";
 
+describe("5.8 の14・D-320：全体図の道", () => {
+  test("#/overview は全体図。往復できる", () => {
+    expect(parseRoute("#/overview")).toEqual({ name: "overview" });
+    expect(hrefOf({ name: "overview" })).toBe("#/overview");
+  });
+
+  test("拒否：#/overview の下の道は not-found", () => {
+    for (const bad of ["#/overview/x", "#/overview/dev/1"]) {
+      expect(parseRoute(bad), bad).toMatchObject({ name: "not-found" });
+    }
+  });
+});
+
 describe("ハッシュのルーター（サーバーのルートに依存しない。`#/pending` など）", () => {
   test("5.8 の4 (12)：何もなければホーム", () => {
     expect(parseRoute("")).toEqual({ name: "home" });

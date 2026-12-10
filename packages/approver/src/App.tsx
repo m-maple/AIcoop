@@ -59,6 +59,7 @@ import { LoginScreen } from "./screens/LoginScreen.tsx";
 import { MemoryMemberScreen, MemoryScreen } from "./screens/MemoryScreen.tsx";
 import { NewTaskScreen } from "./screens/NewTaskScreen.tsx";
 import { OrgProposalScreen, OrgScreen } from "./screens/OrgScreen.tsx";
+import { OverviewScreen } from "./screens/OverviewScreen.tsx";
 import { PairScreen } from "./screens/PairScreen.tsx";
 import { PendingScreen } from "./screens/PendingScreen.tsx";
 import { SecretsScreen } from "./screens/SecretsScreen.tsx";
@@ -643,6 +644,7 @@ const NAV_ITEMS: ReadonlyArray<{
   readonly pcOnly?: true;
 }> = [
   { href: "#/home", label: "ホーム", match: ["home"] },
+  { href: "#/overview", label: "全体図", match: ["overview"], pcOnly: true },
   { href: "#/pending", label: "承認待ち", match: ["pending", "hold", "grant", "tool-pin"] },
   { href: "#/status", label: "稼働状況", match: ["status", "task", "new-task"] },
   { href: "#/usage", label: "利用枠", match: ["usage"] },
@@ -760,6 +762,8 @@ function RoutedScreen({ route }: { route: Route }) {
       return <CeoScreen />;
     case "office":
       return <OfficeScreen />;
+    case "overview":
+      return <OverviewScreen />;
     case "chats":
       return <ChatsScreen />;
     case "chat":
