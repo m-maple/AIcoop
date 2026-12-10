@@ -61,6 +61,11 @@ export interface ApprovalPanelProps {
   readonly failText?: { readonly approve: string; readonly reject: string };
   /** 決まったあとに、知らせの下に出すもの（次の判断待ちへのリンク。D-203 の1） */
   readonly afterDone?: ReactNode;
+  /**
+   * 一覧の行の中の小さな形（決めること。D-333）：見出しと説明を出さず、小さなボタンにする。承認だけを止める
+   * 理由（`approveBlocked`）があれば「承認する」を出さない。確かめの窓・署名・確定は、詳細の画面と同じ
+   */
+  readonly compact?: boolean;
 }
 
 const STEP_TEXT: Readonly<Record<SignStep, string>> = {
@@ -139,8 +144,12 @@ export function ApprovalPanel(props: ApprovalPanelProps) {
     if (view.unknownOutcome || !view.retry) props.onSettled(null);
   };
 
+  const compact = props.compact === true;
+
   if (phase.kind === "done") {
     const { response, decision } = phase;
+    // 一覧の行では、結果は一覧の上に出す（親の onSettled。D-333 の3）
+    if (compact) return null;
     return (
       <section className="decide" aria-labelledby="decide-heading">
         <h2 id="decide-heading">{heading}</h2>
@@ -165,44 +174,55 @@ export function ApprovalPanel(props: ApprovalPanelProps) {
   const failureView =
     phase.kind === "failed" ? describeSignFailure(phase.failure, passkeyless) : null;
 
-  return (
-    <section className="decide" aria-labelledby="decide-heading">
-      <h2 id="decide-heading">{heading}</h2>
-      {blocked !== null && (
-        <p className="notice notice-info">
-          <Icon name="info" className="notice-icon" />
-          {blocked}
-        </p>
-      )}
+  const small = compact ? " button-small" : "";
+  const body = (
+    <>
+      {blocked !== null &&
+        (compact ? (
+          <span className="row-sub">{blocked}</span>
+        ) : (
+          <p className="notice notice-info">
+            <Icon name="info" className="notice-icon" />
+            {blocked}
+          </p>
+        ))}
       <div className="decide-actions">
+        {!(compact && props.approveBlocked) && (
+          <button
+            type="button"
+            className={`button-approve${small}`}
+            disabled={approveDisabled}
+            onClick={() => setPhase({ kind: "confirm", decision: "approve" })}
+          >
+            {buttons.approve}
+          </button>
+        )}
         <button
           type="button"
-          className="button-approve"
-          disabled={approveDisabled}
-          onClick={() => setPhase({ kind: "confirm", decision: "approve" })}
-        >
-          {buttons.approve}
-        </button>
-        <button
-          type="button"
-          className="button-reject"
+          className={`button-reject${small}`}
           disabled={busy || blocked !== null}
           onClick={() => setPhase({ kind: "confirm", decision: "reject" })}
         >
           {buttons.reject}
         </button>
       </div>
-      {blocked === null && props.approveBlocked && (
-        <p className="notice notice-warn">
-          <Icon name="alert" className="notice-icon" />
-          {props.approveBlocked}
+      {blocked === null &&
+        props.approveBlocked &&
+        (compact ? (
+          <span className="row-sub">{props.approveBlocked}</span>
+        ) : (
+          <p className="notice notice-warn">
+            <Icon name="alert" className="notice-icon" />
+            {props.approveBlocked}
+          </p>
+        ))}
+      {!compact && (
+        <p className="muted small">
+          {passkeyless
+            ? "承認も却下も、確かめの窓で押したときだけ効きます（この PC では、パスキーは使いません）。確かめの期限は2分です。"
+            : "承認も却下も、この端末のパスキーで署名します。署名の期限は2分です。"}
         </p>
       )}
-      <p className="muted small">
-        {passkeyless
-          ? "承認も却下も、確かめの窓で押したときだけ効きます（この PC では、パスキーは使いません）。確かめの期限は2分です。"
-          : "承認も却下も、この端末のパスキーで署名します。署名の期限は2分です。"}
-      </p>
 
       {phase.kind === "signing" && (
         <p className="notice notice-info" role="status" aria-live="polite">
@@ -247,6 +267,15 @@ export function ApprovalPanel(props: ApprovalPanelProps) {
           {phase.decision === "approve" ? props.approveBody : props.rejectBody}
         </ConfirmDialog>
       )}
+    </>
+  );
+
+  return compact ? (
+    <div className="decide-inline">{body}</div>
+  ) : (
+    <section className="decide" aria-labelledby="decide-heading">
+      <h2 id="decide-heading">{heading}</h2>
+      {body}
     </section>
   );
 }

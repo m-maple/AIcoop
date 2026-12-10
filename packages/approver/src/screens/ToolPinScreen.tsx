@@ -65,7 +65,7 @@ export function ToolPinScreen({ id }: { readonly id: string }) {
   const pending = usePending();
   const res = pending.toolPins;
   const [decidedHere, setDecidedHere] = useState<string | null>(null);
-  const back = <BackLink href="#/pending">承認待ちの一覧へ</BackLink>;
+  const back = <BackLink href="#/pending">決めることの一覧へ</BackLink>;
 
   if (res.data === undefined) {
     return (

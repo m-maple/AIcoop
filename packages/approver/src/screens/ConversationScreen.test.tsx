@@ -81,9 +81,9 @@ describe("5.8 の10・D-100：PC の形（3列）", () => {
     ).toBe("#/talk/group/dev");
     expect(
       within(nav)
-        .getByRole("link", { name: /あなたの判断待ち/ })
+        .getByRole("link", { name: /決めること/ })
         .getAttribute("href"),
-    ).toBe("#/home");
+    ).toBe("#/pending");
     expect(within(nav).getByRole("link", { name: "仕事" }).getAttribute("href")).toBe("#/status");
     expect(within(nav).getByText("そのほか")).toBeTruthy();
     expect(within(nav).getByRole("link", { name: "設定" }).getAttribute("href")).toBe("#/settings");

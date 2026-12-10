@@ -26,7 +26,7 @@ export type Route =
   | { readonly name: "ceo" }
   /** 5.8 の10・D-102：社長室（CEO との会話） */
   | { readonly name: "office" }
-  /** 5.8 の14・D-320：全体図（会社の構造といまの動き。PC のブラウザだけ） */
+  /** 5.8 の15・D-320：全体図（会社の構造といまの動き。PC のブラウザだけ） */
   | { readonly name: "overview" }
   /** 会話の一覧と、新しい会話 */
   | { readonly name: "chats" }

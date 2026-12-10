@@ -5,7 +5,7 @@ const H = "h_01JQ0000000000000000000001";
 const G = "g_01JQ0000000000000000000002";
 const T = "t_01JQ0000000000000000000003";
 
-describe("5.8 の14・D-320：全体図の道", () => {
+describe("5.8 の15・D-320：全体図の道", () => {
   test("#/overview は全体図。往復できる", () => {
     expect(parseRoute("#/overview")).toEqual({ name: "overview" });
     expect(hrefOf({ name: "overview" })).toBe("#/overview");

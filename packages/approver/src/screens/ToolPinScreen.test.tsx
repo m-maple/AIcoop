@@ -62,14 +62,12 @@ function setup(hash: string, pins: ToolPinView[] = [PIN], summarySha?: string) {
 }
 
 describe("5.3.5・D-42：説明文が変わった上流MCPの道具（承認アプリ）", () => {
-  test("承認待ちの一覧に「道具の説明が変わった」として出て、件数に入る", async () => {
+  test("決めることの一覧に「道具の説明が変わった」として出て、件数に入る", async () => {
     setup("#/pending");
     const link = await screen.findByRole("link", { name: /道具の説明が変わった/ });
     expect(link.getAttribute("href")).toBe("#/pending/tool/notion.search");
     expect(link.textContent).toContain("notion");
-    expect(
-      screen.getByRole("heading", { name: /あなたの承認を待っているもの（1件）/ }),
-    ).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "いま決めること（1件）" })).toBeTruthy();
   });
 
   test("ホームの「あなたの判断待ち」に出る", async () => {
@@ -137,12 +135,10 @@ describe("5.3.5・D-42：説明文が変わった上流MCPの道具（承認ア�
     expect(await screen.findByText(/その道具は、承認を待っていません/)).toBeTruthy();
   });
 
-  test("古い制御サーバー（GET /tool-pins がない）でも、承認待ちの一覧はエラーにならない", async () => {
+  test("古い制御サーバー（GET /tool-pins・GET /decisions/worktrees がない）でも、決めることの一覧はエラーにならない", async () => {
     const api = createFakeApi(BASE);
     renderApp({ api, hash: "#/pending" });
-    expect(
-      await screen.findByText("いま、あなたの承認を待っているものはありません。"),
-    ).toBeTruthy();
+    expect(await screen.findByText("いま、あなたが決めることはありません。")).toBeTruthy();
     expect(screen.queryByText(/読み込めませんでした/)).toBeNull();
   });
 });

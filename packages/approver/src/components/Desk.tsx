@@ -35,7 +35,6 @@ const OTHER_ITEMS: ReadonlyArray<{
   readonly label: string;
   readonly match: readonly Route["name"][];
 }> = [
-  { href: "#/pending", label: "承認待ち", match: ["pending", "hold", "grant", "tool-pin"] },
   { href: "#/host-tools", label: "ホストの道具", match: ["host-tools"] },
   { href: "#/usage", label: "利用枠", match: ["usage"] },
   { href: "#/audit", label: "記録", match: ["audit"] },
@@ -137,8 +136,8 @@ export function Sidebar({ route }: { route: Route }) {
   const chat = useChatData();
   const dir = chat?.directory.data;
   const current = useCurrentTarget(route);
-  // D-119：判断待ちと対応待ちは分けて数える（ホームの2つの分類と同じ件数）
-  const decide = board.loading ? null : board.board.decideCount;
+  // D-337：決めること（決めることの画面と同じ件数）と対応待ち（ホームの対応待ちと同じ件数）は分けて数える
+  const decide = board.decisionCount;
   const act = board.loading ? null : board.board.actCount;
   const proposals = usePending().ownerOrgProposals.length;
   const ceo = dir?.ceo_member_id ?? board.status.data?.ceo?.member_id ?? null;
@@ -304,12 +303,12 @@ export function Sidebar({ route }: { route: Route }) {
           <ul className="sb-list">
             <li>
               <NavLink
-                href="#/home"
-                current={false}
+                href="#/pending"
+                current={["pending", "hold", "grant", "tool-pin"].includes(route.name)}
                 lead={lead("clock")}
-                end={<Count n={decide} attention label="件" />}
+                end={<Count n={decide} attention label="件、あなたが決めることがあります" />}
               >
-                あなたの判断待ち
+                決めること
               </NavLink>
             </li>
             <li>

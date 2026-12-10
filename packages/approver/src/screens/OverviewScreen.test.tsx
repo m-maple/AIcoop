@@ -1,5 +1,5 @@
 /**
- * 5.8 の14・D-320〜D-329：全体図（会社の構造といまの動きの図）。PC のブラウザだけ。
+ * 5.8 の15・D-320〜D-329：全体図（会社の構造といまの動きの図）。PC のブラウザだけ。
  */
 import type { TicketView } from "@aicoop/shared/api";
 import { screen, waitFor, within } from "@testing-library/react";
@@ -101,7 +101,7 @@ function links(root: Element): { label: string; href: string }[] {
   }));
 }
 
-describe("5.8 の14・D-320：全体図の置き場所", () => {
+describe("5.8 の15・D-320：全体図の置き場所", () => {
   test("幅の広い画面のサイドバーで「ホーム」のすぐ下に「全体図」", async () => {
     renderApp({ api: base(), wide: true, hash: "#/home" });
     const side = await screen.findByRole("complementary", { name: "サイドバー" });
@@ -138,7 +138,7 @@ describe("5.8 の14・D-320：全体図の置き場所", () => {
   });
 });
 
-describe("5.8 の14・D-321〜D-323・D-328：図と一覧", () => {
+describe("5.8 の15・D-321〜D-323・D-328：図と一覧", () => {
   test("部署の札・社員の状態・やりとりの線を描き、押すと詳しい画面へ", async () => {
     const api = base();
     renderApp({ api, wide: true, hash: "#/overview" });
@@ -232,7 +232,7 @@ describe("5.8 の14・D-321〜D-323・D-328：図と一覧", () => {
   });
 });
 
-describe("5.8 の14の7・D-326：読めないものがあるとき", () => {
+describe("5.8 の15の7・D-326：読めないものがあるとき", () => {
   test("拒否：タスクが読めなければ、読めないことを出し、社員を「待機中」と言い切らず、数を「不明」にする", async () => {
     renderApp({
       api: base({ "GET /tasks": fail(500, "internal", "制御サーバーの中でまちがいが起きました") }),

@@ -4,14 +4,16 @@
  */
 import type {
   ListTasksResponse,
+  ListWorktreeAttentionResponse,
   SetupResponse,
   StatusResponse,
   TaskView,
 } from "@aicoop/shared/api";
 import { createContext, type ReactNode, useCallback, useContext, useMemo, useState } from "react";
-import type { ApiFailure } from "../api/client.ts";
+import { ApiFailure } from "../api/client.ts";
 import { type Board, classifyBoard, createSeenStore } from "./board.ts";
 import { useApp } from "./context.tsx";
+import { buildDecisions, type DecisionItem } from "./decisions.ts";
 import { usePending } from "./pending.tsx";
 import { type Resource, useResource } from "./resource.ts";
 
@@ -33,11 +35,17 @@ export interface BoardValue {
   readonly errors: readonly { readonly what: string; readonly error: ApiFailure }[];
   readonly status: Resource<StatusResponse>;
   readonly setup: Resource<SetupResponse>;
+  /** 作業ツリーの手当て（D-334・D-335） */
+  readonly worktrees: Resource<ListWorktreeAttentionResponse>;
+  /** 5.8 の14「決めること」（D-330〜D-336） */
+  readonly decisions: readonly DecisionItem[];
+  /** 決めることの件数（まだ読めていなければ null。D-337） */
+  readonly decisionCount: number | null;
   /** 終わっていないタスク（右の詳細の「いま動いている仕事」。5.8 の10の4） */
   readonly activeTasks: readonly TaskView[];
   /**
    * 終わっていないタスクと終わったタスクの一覧が、どちらも読めている（読めないうちは activeTasks が空でも
-   * 「何も動いていない」とは言えない。5.8 の14・D-322 の4）
+   * 「何も動いていない」とは言えない。5.8 の15・D-322 の4）
    */
   readonly tasksRead: boolean;
   /** 失敗などを「確認した」（この端末だけ） */
@@ -73,8 +81,20 @@ export function BoardProvider({ children }: { readonly children: ReactNode }) {
     key: "board:status",
     pollWhenHidden: true,
   });
-  // 準備の確認はディスクを見るので、数秒ごとには読まない（ホームを開いたときに読み直す）
+  // 準備の確認はディスクを見るので、数秒ごとには読まない（ホーム・決めることを開いたときに読み直す）
   const setup = useResource(() => app.api.setup(), { key: "board:setup", poll: false });
+  // D-334：作業ツリーの手当て。古い制御サーバーには道がない（404 なら空）
+  const worktrees = useResource(
+    async (): Promise<ListWorktreeAttentionResponse> => {
+      try {
+        return await app.api.listWorktreeAttention();
+      } catch (error) {
+        if (error instanceof ApiFailure && error.status === 404) return { worktrees: [] };
+        throw error;
+      }
+    },
+    { key: "board:worktrees", pollWhenHidden: true },
+  );
 
   const seenStore = useMemo(() => createSeenStore(app.storage, app.now), [app.storage, app.now]);
   const [seenVersion, setSeenVersion] = useState(0);
@@ -95,9 +115,24 @@ export function BoardProvider({ children }: { readonly children: ReactNode }) {
     toolPins: pending.toolPins.data?.tool_pins ?? [],
     orgProposals: pending.orgProposals.data?.proposals ?? [],
     tasks: [...(active.data?.tasks ?? []), ...(ended.data?.tasks ?? [])],
+    worktrees: worktrees.data?.worktrees ?? [],
     warnings: status.data?.warnings.length ?? 0,
     // 読めない（スマホ・PC のブラウザでない）ときは、準備の項目を出さない
     setupReady: setup.data?.ready ?? null,
+    seen,
+    now,
+  });
+
+  const relay = app.relay !== null;
+  const decisions = buildDecisions({
+    holds: pending.holds.data?.holds ?? [],
+    grants: pending.grants.data?.grants ?? [],
+    toolPins: pending.toolPins.data?.tool_pins ?? [],
+    orgProposals: pending.orgProposals.data?.proposals ?? [],
+    // D-336：スマホ（中継）では準備の確認を並べない
+    setup: relay ? null : (setup.data ?? null),
+    worktrees: worktrees.data?.worktrees ?? [],
+    relay,
     seen,
     now,
   });
@@ -122,15 +157,19 @@ export function BoardProvider({ children }: { readonly children: ReactNode }) {
         ["終わっていないタスク", active],
         ["終わったタスク", ended],
         ["稼働状況", status],
+        ["作業ツリーの手当て", worktrees],
       ]),
     ],
     status,
     setup,
+    worktrees,
+    decisions,
+    decisionCount: pending.ownerCount === null ? null : decisions.length,
     activeTasks: active.data?.tasks ?? [],
     tasksRead: active.data !== undefined && ended.data !== undefined,
     markSeen,
     reload: async () => {
-      await Promise.all([active.reload(), ended.reload()]);
+      await Promise.all([active.reload(), ended.reload(), worktrees.reload()]);
     },
   };
   return <BoardContext.Provider value={value}>{children}</BoardContext.Provider>;

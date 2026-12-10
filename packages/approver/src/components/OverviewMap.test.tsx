@@ -1,5 +1,5 @@
 /**
- * 5.8 の14の6・D-325：全体図の図のホバーと描き直し（画面共有越しにチカチカしないこと）
+ * 5.8 の15の6・D-325：全体図の図のホバーと描き直し（画面共有越しにチカチカしないこと）
  */
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -50,7 +50,7 @@ function link(root: HTMLElement, label: string): Element {
 const dimmed = (root: HTMLElement) =>
   root.querySelector("svg.ov-svg")?.classList.contains("has-hot") ?? false;
 
-describe("5.8 の14の6・D-325 の4：カーソルを当てたときの濃い・薄い", () => {
+describe("5.8 の15の6・D-325 の4：カーソルを当てたときの濃い・薄い", () => {
   test("線のない社員の行にカーソルを当てても、図を薄くしない", () => {
     const { container } = render(<OverviewMap {...props(WITH_FLOW)} />);
     fireEvent.mouseEnter(link(container, "実装AI"));
@@ -98,7 +98,7 @@ describe("5.8 の14の6・D-325 の4：カーソルを当てたときの濃い�
   });
 });
 
-describe("5.8 の14の7・D-326：読み直しで描き直すとき", () => {
+describe("5.8 の15の7・D-326：読み直しで描き直すとき", () => {
   test("図を描き直しても、枠のリスナーを付け直さない", () => {
     const { container, rerender } = render(<OverviewMap {...props(WITH_FLOW)} />);
     const frame = container.querySelector(".ov-frame");

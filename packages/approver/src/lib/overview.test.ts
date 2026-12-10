@@ -85,7 +85,7 @@ function grant(over: Partial<GrantView> = {}): GrantView {
   };
 }
 
-describe("5.8 の14の1・D-321：全体図の札", () => {
+describe("5.8 の15の1・D-321：全体図の札", () => {
   test("CEO は社長室、部長は役員室、ほかの部署は設定の順の札にし、社員を設定の順に並べる", () => {
     const m = overviewOf(input());
     expect(m.ceo?.name).toBe("CEO AI");
@@ -157,7 +157,7 @@ function member(m: ReturnType<typeof overviewOf>, id: string) {
   return x;
 }
 
-describe("5.8 の14の3・D-322：社員の状態", () => {
+describe("5.8 の15の3・D-322：社員の状態", () => {
   test("何もなければ「待機中」で点の色なし、動かせない社員には「動かせません」を先に付ける", () => {
     const m = overviewOf(input());
     expect(member(m, "dev-reviewer").stateText).toBe("待機中");
@@ -232,7 +232,7 @@ describe("5.8 の14の3・D-322：社員の状態", () => {
   });
 });
 
-describe("5.8 の14の3・D-322 の4：読めていない材料があるとき", () => {
+describe("5.8 の15の3・D-322 の4：読めていない材料があるとき", () => {
   test("拒否：タスクか承認待ちが読めていなければ「待機中」と言い切らず「読めていません」。数は不明（null）", () => {
     const m = overviewOf(input({ missing: { tasks: true } }));
     expect(member(m, "dev-reviewer").stateText).toBe("読めていません");
@@ -256,7 +256,7 @@ describe("5.8 の14の3・D-322 の4：読めていない材料があるとき",
   });
 });
 
-describe("5.8 の14の4・D-323：やりとりの線", () => {
+describe("5.8 の15の4・D-323：やりとりの線", () => {
   test("依頼票：依頼した社員 → 受け手。まだ決まっていなければ宛先の部署の見出しへ", () => {
     const m = overviewOf(
       input({

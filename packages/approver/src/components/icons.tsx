@@ -72,7 +72,7 @@ const PATHS: Readonly<Record<IconName, ReactNode>> = {
       <path d="M8 5.5v2.5M4 10.5V8h8v2.5" />
     </>
   ),
-  // 全体図（5.8 の14）：札と札をつなぐ線
+  // 全体図（5.8 の15）：札と札をつなぐ線
   overview: (
     <>
       <rect x="1.5" y="2.5" width="5" height="4" rx="1" />

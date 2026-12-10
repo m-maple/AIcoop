@@ -69,7 +69,7 @@ function overlaps(a: Rect, b: Rect): boolean {
   return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 }
 
-describe("5.8 の14の5・D-324：全体図の並べ方", () => {
+describe("5.8 の15の5・D-324：全体図の並べ方", () => {
   test("あなた → 社長室・役員室 → 部署の段に並べ、札は重ならない。あなたと社長室は同じ縦の線の上", () => {
     const l = layoutOverview(overviewOf(input()));
     const owner = card(l.cards, "owner");
@@ -329,7 +329,7 @@ describe("5.8 の14の5・D-324：全体図の並べ方", () => {
   });
 });
 
-describe("5.8 の14の1・D-321 の4：長い文字は札の幅で切る", () => {
+describe("5.8 の15の1・D-321 の4：長い文字は札の幅で切る", () => {
   test("日本語は1文字1em、英数字は0.6em で見積もる", () => {
     expect(textWidth("あいう", 10)).toBe(30);
     expect(textWidth("abc", 10)).toBeCloseTo(18);
@@ -345,7 +345,7 @@ describe("5.8 の14の1・D-321 の4：長い文字は札の幅で切る", () =>
   });
 });
 
-describe("5.8 の14の6・D-325：動かし方", () => {
+describe("5.8 の15の6・D-325：動かし方", () => {
   test("全体を表示：図が枠に入るように縮めるが、1倍より大きくせず、0.3倍より小さくしない", () => {
     const small = fitView({ width: 400, height: 300 }, { width: 1000, height: 600 });
     expect(small.k).toBe(1);

@@ -67,7 +67,7 @@ const SCREENS = [
   "#/sessions/dev-implementer/issue-42",
   "#/sessions/dev-implementer/issue-57",
   "#/chat/new/dev-implementer",
-  // 5.8 の14・D-327：全体図（スマホでは PC だけの案内）
+  // 5.8 の15・D-327：全体図（スマホでは PC だけの案内）
   "#/overview",
   "#/home",
 ];

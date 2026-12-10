@@ -1,19 +1,27 @@
 /**
- * 5.8 の4 (1) 承認待ちの一覧：オーナーの承認を待っている保留（pending_owner）と一時権限の申請。
- * 期限の近いものを先に、目立たせて出す。部長のレビュー待ち（pending_manager）は別に、押せない形で。
+ * 5.8 の14「決めること」（D-330〜D-339。前の 5.8 の4 (1) 承認待ちの一覧）：オーナーが決めるか、オーナーにしか
+ * 手当てできずに止まっているものだけを、1つの一覧に急ぐ順で並べる（並べ方は lib/decisions.ts）。
  *
- * - 見た目は D-200・D-201：ホームと同じ行（種類・中身・期限）。状態は点と言葉、期限は文と色
- * - D-202：「最近決めたもの」（決まった保留・一時権限。aicoop holds --status・aicoop grants --status と同じ）
+ * - 行は Row（D-195・D-201）：種類・何を決めるか・だれが・注意・期限・操作。記号は使わない（D-200）
+ * - 行から決められるのは保留と一時権限の申請だけ。詳細の画面と同じ確かめの窓に、署名の対象の要約の全体を出す（D-333）
+ * - スマホ（中継）では、組織の提案・ログイン・資格を出さない（D-336）
+ * - D-202：「最近決めたもの」は、たたんで出す（開いたときに読む）
  */
 import type {
+  ApprovalView,
   GrantStatusView,
   GrantView,
   HoldStatus,
   HoldView,
   OrgProposalView,
+  SetupItem,
   ToolPinView,
 } from "@aicoop/shared/api";
+import { useEffect, useState } from "react";
+import { ApprovalPanel, type Decidable } from "../components/ApprovalPanel.tsx";
+import { Icon } from "../components/icons.tsx";
 import { Row } from "../components/Row.tsx";
+import { SummarySection } from "../components/Summary.tsx";
 import { SafeText } from "../components/text.tsx";
 import {
   DeadlineShort,
@@ -23,8 +31,12 @@ import {
   StaleNote,
   StatusText,
   TimeText,
+  withoutMark,
 } from "../components/ui.tsx";
+import { WorktreeRow } from "../components/WorktreeRow.tsx";
+import { useBoard } from "../lib/board-data.tsx";
 import { useApp } from "../lib/context.tsx";
+import type { DecisionItem } from "../lib/decisions.ts";
 import { grantParamsText } from "../lib/grant.ts";
 import {
   GRANT_STATUS_LABELS,
@@ -32,20 +44,15 @@ import {
   operationLabel,
   statusLabel,
 } from "../lib/labels.ts";
-import {
-  managerItems,
-  ownerItems,
-  type PendingItem,
-  pendingItemHref,
-  pendingItemId,
-  usePending,
-} from "../lib/pending.tsx";
+import { CHANGE_TYPE_LABELS } from "../lib/org.ts";
+import { usePending } from "../lib/pending.tsx";
+import { useNow } from "../lib/polling.ts";
 import { useResource } from "../lib/resource.ts";
 import { hrefOf } from "../lib/router.ts";
-import { shortSummary } from "../lib/summary.ts";
-import { parseTime } from "../lib/time.ts";
+import { describeSummary, shortSummary } from "../lib/summary.ts";
+import { deadline, parseTime } from "../lib/time.ts";
 
-/** D-202：決まった状態（承認待ちの一覧と分けて読む） */
+/** D-202：決まった状態（決めることの一覧と分けて読む） */
 const DECIDED_HOLDS: readonly HoldStatus[] = [
   "approved",
   "rejected",
@@ -56,6 +63,14 @@ const DECIDED_HOLDS: readonly HoldStatus[] = [
 const DECIDED_GRANTS: readonly GrantStatusView[] = ["active", "rejected", "expired"];
 /** 最近決めたものとして出す数 */
 const RECENT_LIMIT = 30;
+/** D-332 の2：社員・CEO の書いた理由を一覧に出す長さ */
+const REASON_CHARS = 80;
+
+/** 社員・CEO の書いた文の1行目を、ただの文字で短く（D-332 の2） */
+function clipReason(text: string): string {
+  const chars = Array.from(text.split(/\r?\n/)[0] ?? "");
+  return chars.length > REASON_CHARS ? `${chars.slice(0, REASON_CHARS).join("")}…` : chars.join("");
+}
 
 function holdTitle(hold: HoldView) {
   const label = operationLabel(hold.operation);
@@ -90,46 +105,213 @@ function grantTitle(grant: GrantView) {
   );
 }
 
-/** 承認待ち・部長のレビュー待ちの1行（`linked` なら行全体で詳細を開く） */
-function ItemRow({ item, linked }: { readonly item: PendingItem; readonly linked: boolean }) {
-  const href = linked ? pendingItemHref(item) : undefined;
-  const link = href === undefined ? {} : { href };
-  switch (item.kind) {
-    case "hold":
-      return (
-        <Row
-          {...link}
-          kind="保留"
-          title={holdTitle(item.hold)}
-          sub={holdSub(item.hold)}
-          end={<DeadlineShort iso={item.hold.expires_at} />}
-        />
-      );
-    case "grant":
-      return (
-        <Row
-          {...link}
-          kind="一時権限の申請"
-          title={grantTitle(item.grant)}
-          sub={
+/** 一覧の上に出す、行から決めた結果（D-333 の3） */
+type Decided = Pick<ApprovalView, "id" | "subject_type" | "decision">;
+
+function OpenLink({ href }: { readonly href: string }) {
+  return (
+    <a className="button-link button-small" href={href}>
+      開いて決める
+    </a>
+  );
+}
+
+/** 保留の行。押せる条件は詳細の画面と同じ（D-333 の1）。元のリクエストを確かめる決まりなら却下だけ（10.2） */
+function HoldDecision({
+  hold,
+  gone,
+  onStart,
+  onDecided,
+}: {
+  readonly hold: HoldView;
+  readonly gone: boolean;
+  readonly onStart: () => void;
+  readonly onDecided: (d: Decided) => void;
+}) {
+  const app = useApp();
+  const pending = usePending();
+  // 期限の近さは時計で変わる（15秒ごとに描き直し、描くたびに今の時刻で確かめる）
+  useNow(app.now);
+  const now = app.now();
+  const [started, setStarted] = useState(false);
+  const href = hrefOf({ name: "hold", id: hold.id });
+  const summary = describeSummary(hold.summary);
+  const opName = operationLabel(hold.operation) ?? hold.operation;
+  // 承認欄を出すかは、変わらない形だけで決める（要約がある・期限を読める）。始めたら、決まるまで残す
+  const panel = started || (hold.summary !== null && parseTime(hold.expires_at) !== null);
+  // 押せるかは、詳細の画面と同じ条件（D-333 の1）。押せないときも欄は外さず、理由を出す
+  const decidable: Decidable =
+    gone || hold.status !== "pending_owner"
+      ? { ok: false, reason: "この保留は、もうあなたの承認を待っていません" }
+      : deadline(hold.expires_at, now).level === "past"
+        ? {
+            ok: false,
+            reason: "期限が過ぎています（期限切れは却下と同じ扱いです）。承認・却下はできません",
+          }
+        : pending.holds.staleSince !== null
+          ? { ok: false, reason: "最新の状態を確かめられていないので、承認・却下はできません" }
+          : { ok: true };
+  return (
+    <Row
+      kind="保留"
+      title={<a href={href}>{holdTitle(hold)}</a>}
+      sub={holdSub(hold)}
+      end={<DeadlineShort iso={hold.expires_at} />}
+    >
+      {panel && (
+        <ApprovalPanel
+          compact
+          type="hold"
+          id={hold.id}
+          decidable={decidable}
+          onStart={() => {
+            setStarted(true);
+            onStart();
+          }}
+          approveBlocked={
+            summary.requireFullRequest
+              ? "元のリクエストの全体を確かめてから承認します（10.2）。承認は開いて決めてください"
+              : null
+          }
+          displayedSummary={{ value: hold.summary }}
+          approveTitle={`この${opName}を承認しますか？`}
+          approveLabel="承認する"
+          approveBody={
             <>
-              社員 {item.grant.member_id}・申請 <TimeText iso={item.grant.created_at} />
+              <p>
+                承認すると、資格プロキシが本物の資格を付けて、このリクエストを
+                <strong>1回だけ送ります</strong>
+                。送ったものは取り消せません。
+              </p>
+              <dl className="meta">
+                <dt>社員</dt>
+                <dd>
+                  {hold.member_id}（部署 {hold.group_id}）
+                </dd>
+              </dl>
+              <SummarySection summary={summary} />
             </>
           }
+          rejectTitle={`この${opName}を却下しますか？`}
+          rejectLabel="却下する"
+          rejectBody={
+            <>
+              <p>
+                却下すると、このリクエストは送られません。社員の次の実行に「却下」の結果が届きます。
+              </p>
+              <SummarySection summary={summary} />
+            </>
+          }
+          statusText={(s) => statusLabel(HOLD_STATUS_LABELS, s).label}
+          onSettled={(response) => {
+            if (response !== null) onDecided(response.approval);
+            void pending.holds.reload();
+          }}
         />
-      );
-    case "tool_pin":
-      return <ToolPinRow pin={item.pin} {...link} />;
-    case "org_proposal":
-      return <OrgProposalRow proposal={item.proposal} {...link} />;
-  }
+      )}
+      {(!panel || summary.requireFullRequest) && (
+        <span className="row-actions">
+          <OpenLink href={href} />
+        </span>
+      )}
+    </Row>
+  );
+}
+
+/** 一時権限の申請の行（D-332 の2：社員の書いた理由を短く。D-333 の1：行から決める） */
+function GrantDecision({
+  grant,
+  gone,
+  onStart,
+  onDecided,
+}: {
+  readonly grant: GrantView;
+  readonly gone: boolean;
+  readonly onStart: () => void;
+  readonly onDecided: (d: Decided) => void;
+}) {
+  const pending = usePending();
+  const [started, setStarted] = useState(false);
+  const href = hrefOf({ name: "grant", id: grant.id });
+  const params = grantParamsText(grant.params);
+  const panel = started || (typeof grant.summary === "object" && grant.summary !== null);
+  const decidable: Decidable =
+    gone || grant.status !== "pending_owner"
+      ? { ok: false, reason: "この申請は、もうあなたの承認を待っていません" }
+      : pending.grants.staleSince !== null
+        ? { ok: false, reason: "最新の状態を確かめられていないので、承認・却下はできません" }
+        : { ok: true };
+  const reason = clipReason(grant.reason);
+  return (
+    <Row
+      kind="一時権限の申請"
+      title={<a href={href}>{grantTitle(grant)}</a>}
+      sub={
+        <>
+          社員 {grant.member_id}・申請 <TimeText iso={grant.created_at} />
+        </>
+      }
+    >
+      {reason !== "" && (
+        <span className="row-sub">
+          社員の書いた理由：
+          <SafeText text={reason} />
+        </span>
+      )}
+      {panel ? (
+        <ApprovalPanel
+          compact
+          type="grant"
+          id={grant.id}
+          decidable={decidable}
+          onStart={() => {
+            setStarted(true);
+            onStart();
+          }}
+          displayedSummary={{ value: grant.summary }}
+          approveTitle="この一時権限を承認しますか？"
+          approveLabel="承認する"
+          approveBody={
+            <>
+              <p>
+                承認すると、承認した時刻から<strong>{grant.duration_hours}時間</strong>、社員{" "}
+                {grant.member_id} が次の操作を使えるようになります。期限が来たら元に戻ります。
+              </p>
+              <dl className="meta">
+                <dt>パラメーター</dt>
+                <dd>{params ?? <RiskText>制限なし（すべてに効く）</RiskText>}</dd>
+              </dl>
+              <SummarySection summary={describeSummary(grant.summary)} />
+            </>
+          }
+          rejectTitle="この一時権限を却下しますか？"
+          rejectLabel="却下する"
+          rejectBody={
+            <>
+              <p>却下すると、権限は増えません。社員の次の実行に「却下」の結果が届きます。</p>
+              <SummarySection summary={describeSummary(grant.summary)} />
+            </>
+          }
+          statusText={(s) => statusLabel(GRANT_STATUS_LABELS, s).label}
+          onSettled={(response) => {
+            if (response !== null) onDecided(response.approval);
+            void pending.grants.reload();
+          }}
+        />
+      ) : (
+        <span className="row-actions">
+          <OpenLink href={href} />
+        </span>
+      )}
+    </Row>
+  );
 }
 
 /** 5.3.5・D-42：説明文が変わった上流MCPの道具（名前だけ。説明文は詳細で、外から来た文章として見せる） */
-function ToolPinRow({ pin, href }: { readonly pin: ToolPinView; readonly href?: string }) {
+function ToolPinRow({ pin }: { readonly pin: ToolPinView }) {
   return (
     <Row
-      {...(href !== undefined && { href })}
+      href={hrefOf({ name: "tool-pin", id: pin.id })}
       kind="道具"
       title={<>道具の説明が変わった：上流MCP {pin.server_id}</>}
       sub={
@@ -142,38 +324,104 @@ function ToolPinRow({ pin, href }: { readonly pin: ToolPinView; readonly href?: 
   );
 }
 
-/** 5.11 の7・D-119：CEO の組織の提案（変更の数と、先に確かめることの数だけ。中身は詳細で） */
-function OrgProposalRow({
-  proposal: p,
-  href,
-}: {
-  readonly proposal: OrgProposalView;
-  readonly href?: string;
-}) {
-  const alerts = p.summary.alerts.length;
+/** 5.11 の7・D-332：CEO の組織の提案（中身と決定は詳細で） */
+function OrgProposalRow({ proposal: p }: { readonly proposal: OrgProposalView }) {
+  const types = [...new Set(p.changes.map((c) => CHANGE_TYPE_LABELS[c.type] ?? c.type))];
+  const first = p.summary.alerts[0];
+  const more = p.summary.alerts.length - 1;
+  const warnings = p.summary.new_warnings.length;
   return (
     <Row
-      {...(href !== undefined && { href })}
+      href={hrefOf({ name: "org-proposal", id: p.id })}
       kind="CEO の組織の提案"
       title={
         <>
-          <SafeText
-            text={Array.from(p.reason.split(/\r?\n/)[0] ?? "")
-              .slice(0, 80)
-              .join("")}
-          />
-          （変更 {p.changes.length}件）
+          組織の変更 {p.changes.length}件（{types.join("・")}）
         </>
       }
       sub={
         <>
-          出した <TimeText iso={p.created_at} />
-          {alerts > 0 && <span className="row-attention">・先に確かめること {alerts}件</span>}
+          CEO の書いた理由：
+          <SafeText text={clipReason(p.reason)} />
         </>
       }
       end={<DeadlineShort iso={p.expires_at} />}
+    >
+      {(first !== undefined || warnings > 0) && (
+        <span className="row-sub">
+          {first !== undefined && (
+            <RiskText>
+              <SafeText text={withoutMark(first)} />
+            </RiskText>
+          )}
+          {more > 0 && <>・ほか {more}件</>}
+          {warnings > 0 && <span className="row-attention">・新しく出る警告 {warnings}件</span>}
+        </span>
+      )}
+    </Row>
+  );
+}
+
+/** D-330 の2：Claude へのログイン・資格（制御サーバーの準備の確認の文） */
+function SetupRow({ item, kind }: { readonly item: SetupItem; readonly kind: "login" | "secret" }) {
+  return kind === "login" ? (
+    <Row
+      href={hrefOf({ name: "setup" })}
+      kind="ログイン"
+      title="Claude にログインする"
+      sub={
+        <>
+          <SafeText text={item.message} />
+          。ログインするまで、どの社員も動けません。
+        </>
+      }
+    />
+  ) : (
+    <Row
+      href={hrefOf({ name: "secrets" })}
+      kind="資格"
+      title="資格を登録する"
+      sub={
+        <>
+          <SafeText text={item.message} />
+          。登録するまで、その資格を使う操作は届きません。
+        </>
+      }
     />
   );
+}
+
+function DecisionRow({
+  item,
+  gone,
+  onStart,
+  onDecided,
+}: {
+  readonly item: DecisionItem;
+  /** 決め始めたあとに一覧から外れた（決まるまで残している）行 */
+  readonly gone: boolean;
+  readonly onStart: () => void;
+  readonly onDecided: (d: Decided) => void;
+}) {
+  const board = useBoard();
+  switch (item.kind) {
+    case "hold":
+      return <HoldDecision hold={item.hold} gone={gone} onStart={onStart} onDecided={onDecided} />;
+    case "grant":
+      return (
+        <GrantDecision grant={item.grant} gone={gone} onStart={onStart} onDecided={onDecided} />
+      );
+    case "tool_pin":
+      return <ToolPinRow pin={item.pin} />;
+    case "org_proposal":
+      return <OrgProposalRow proposal={item.proposal} />;
+    case "claude_login":
+      return <SetupRow item={item.item} kind="login" />;
+    case "secret":
+      return <SetupRow item={item.item} kind="secret" />;
+    case "worktree":
+      return <WorktreeRow worktree={item.worktree} onSeen={board.markSeen} />;
+  }
 }
 
 /** D-202：最近決めた保留・一時権限の申請（新しい順）。押すと詳細（結果・送信の結果） */
@@ -187,27 +435,29 @@ function RecentDecided() {
     key: "grants:decided",
     poll: false,
   });
-  type Decided =
+  type Recent =
     | { readonly kind: "hold"; readonly at: number; readonly hold: HoldView }
     | { readonly kind: "grant"; readonly at: number; readonly grant: GrantView };
-  const items: Decided[] = [
+  const items: Recent[] = [
     ...(holds.data?.holds ?? [])
       .filter((h) => (DECIDED_HOLDS as readonly string[]).includes(h.status))
-      .map((hold): Decided => ({ kind: "hold", at: parseTime(hold.created_at) ?? 0, hold })),
+      .map((hold): Recent => ({ kind: "hold", at: parseTime(hold.created_at) ?? 0, hold })),
     ...(grants.data?.grants ?? [])
       .filter((g) => (DECIDED_GRANTS as readonly string[]).includes(g.status))
-      .map((grant): Decided => ({ kind: "grant", at: parseTime(grant.created_at) ?? 0, grant })),
+      .map((grant): Recent => ({ kind: "grant", at: parseTime(grant.created_at) ?? 0, grant })),
   ]
     .sort((a, b) => b.at - a.at)
     .slice(0, RECENT_LIMIT);
   const loading = holds.data === undefined && grants.data === undefined;
   return (
-    <section aria-labelledby="recent-heading" className="section">
-      <h2 id="recent-heading">最近決めたもの</h2>
+    <section aria-labelledby="recent-heading">
+      <h2 id="recent-heading" className="sr-only">
+        最近決めたもの
+      </h2>
       <p className="section-note">
         承認・却下・期限切れになった保留と一時権限の申請です（新しい順に{RECENT_LIMIT}件まで）。
       </p>
-      {/* 読めなくても承認待ちの邪魔をしない（目立つ知らせは、上の承認待ちの読み込みだけ） */}
+      {/* 読めなくても決めることの邪魔をしない（目立つ知らせは、上の一覧の読み込みだけ） */}
       {(holds.error ?? grants.error) !== undefined && (
         <p className="empty">
           決まったものを読み込めませんでした（{(holds.error ?? grants.error)?.message}）。
@@ -246,54 +496,92 @@ function RecentDecided() {
   );
 }
 
+const DECIDED_TEXT = { hold: "保留", grant: "一時権限の申請" } as const;
+
 export function PendingScreen() {
+  const app = useApp();
   const pending = usePending();
-  const owner = ownerItems(pending);
-  const manager = managerItems(pending);
-  const loading = pending.holds.loading && pending.grants.loading;
+  const board = useBoard();
+  const relay = app.relay !== null;
+  const [decided, setDecided] = useState<Decided | null>(null);
+  // D-333 の5：行で決め始めたもの。決まる（結果を出す）まで、一覧から外れても行を残す
+  const [started, setStarted] = useState<ReadonlyMap<string, DecisionItem>>(new Map());
+  const [recentOpen, setRecentOpen] = useState(false);
+  const { reload } = board.setup;
+  // D-337 の4：準備の確認（ログイン・資格）は数秒ごとには読まないので、開くたびに読み直す
+  useEffect(() => {
+    if (!relay) void reload();
+  }, [reload, relay]);
+
+  const items = board.decisions;
+  const count = board.decisionCount;
+  const live = new Set(items.map((i) => i.key));
+  const shown = [...items, ...[...started.values()].filter((i) => !live.has(i.key))];
+  const start = (item: DecisionItem) => setStarted((prev) => new Map(prev).set(item.key, item));
+  const settle = (key: string, d: Decided) => {
+    setDecided(d);
+    setStarted((prev) => {
+      const next = new Map(prev);
+      next.delete(key);
+      return next;
+    });
+  };
   const stale = pending.holds.staleSince ?? pending.grants.staleSince;
+  const worktreeError = board.worktrees.error;
 
   return (
     <>
-      <h1>承認待ち</h1>
+      <h1>決めること</h1>
+      <p className="section-note">
+        あなたが決めるか、あなたにしか手当てできずに止まっているものだけです。期限の近いものから並べます。
+      </p>
       <StaleNote since={stale} />
       {pending.errors.map((e) => (
         <LoadFailed key={e.what} error={e.error} what={e.what} />
       ))}
-
-      <section aria-labelledby="owner-heading" className="section section-first">
-        <h2 id="owner-heading">あなたの承認を待っているもの（{loading ? "…" : owner.length}件）</h2>
-        {!loading && owner.length === 0 && (
-          <p className="empty">いま、あなたの承認を待っているものはありません。</p>
-        )}
-        {owner.length > 0 && (
-          <ul className="rows">
-            {owner.map((item) => (
-              <li key={pendingItemHref(item)}>
-                <ItemRow item={item} linked />
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-
-      <section aria-labelledby="manager-heading" className="section">
-        <h2 id="manager-heading">部長のレビュー待ち（{loading ? "…" : manager.length}件）</h2>
-        <p className="section-note">
-          部長（AI）が見ています。部長が「オーナーに回す」と、上の一覧に移ります。ここからは承認できません。
+      {worktreeError !== undefined && (
+        <LoadFailed error={worktreeError} what="作業ツリーの手当て" />
+      )}
+      {decided !== null && (
+        <p className="notice notice-ok" role="status">
+          <Icon name="check" className="notice-icon" />
+          {`${DECIDED_TEXT[decided.subject_type as keyof typeof DECIDED_TEXT] ?? "対象"}を${
+            decided.decision === "approve" ? "承認" : "却下"
+          }しました（記録 ${decided.id}）。`}
         </p>
-        {manager.length > 0 && (
-          <ul className="rows rows-inert">
-            {manager.map((item) => (
-              <li key={pendingItemId(item)}>
-                <ItemRow item={item} linked={false} />
+      )}
+
+      <section aria-labelledby="decisions-heading" className="section section-first">
+        <h2 id="decisions-heading">いま決めること（{count ?? "…"}件）</h2>
+        {count === null && <Loading what="決めること" />}
+        {count !== null && shown.length === 0 && (
+          <p className="empty">いま、あなたが決めることはありません。</p>
+        )}
+        {shown.length > 0 && (
+          <ul className="rows">
+            {shown.map((item) => (
+              <li key={item.key}>
+                <DecisionRow
+                  item={item}
+                  gone={!live.has(item.key)}
+                  onStart={() => start(item)}
+                  onDecided={(d) => settle(item.key, d)}
+                />
               </li>
             ))}
           </ul>
         )}
+        {relay && (
+          <p className="section-note">
+            組織の提案・Claude へのログイン・資格は、PC のブラウザの決めることに出ます。
+          </p>
+        )}
       </section>
 
-      <RecentDecided />
+      <details className="more section" onToggle={(e) => setRecentOpen(e.currentTarget.open)}>
+        <summary>最近決めたもの</summary>
+        {recentOpen && <RecentDecided />}
+      </details>
     </>
   );
 }

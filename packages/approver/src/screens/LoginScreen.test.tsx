@@ -35,7 +35,7 @@ describe("パスキーでのログイン（9.2：/auth/login/options → startAu
     });
     renderApp({ api, me: null });
     fireEvent.click(await screen.findByRole("button", { name: "パスキーでログイン" }));
-    expect(await screen.findByRole("heading", { level: 1, name: /承認待ち/ })).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 1, name: "決めること" })).toBeTruthy();
     expect(webauthn.getCalls).toEqual([
       {
         challenge: "bG9naW4tY2hhbGxlbmdl",

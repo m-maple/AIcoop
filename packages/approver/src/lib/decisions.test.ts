@@ -1,0 +1,178 @@
+import type { SetupItem, SetupResponse, WorktreeAttentionView } from "@aicoop/shared/api";
+import { describe, expect, test } from "vitest";
+import {
+  grantView,
+  HOUR,
+  holdView,
+  id,
+  iso,
+  MAIL_HOLD,
+  MANAGER_GRANT,
+  MANAGER_HOLD,
+  MERGE_HOLD,
+  MIN,
+  NOW,
+  orgProposal,
+  PUSH_GRANT,
+} from "../testing/fixtures.ts";
+import { buildDecisions, type DecisionsInput } from "./decisions.ts";
+
+function setup(items: readonly SetupItem[], others: readonly SetupItem[] = []): SetupResponse {
+  return {
+    ready: items.every((i) => i.ok),
+    steps: [{ id: "claude", ok: items.every((i) => i.ok), items }],
+    others,
+    company: { name: "わたしの会社" },
+    github: {
+      secret_id: "github",
+      secret_kind: null,
+      repositories: [],
+      placeholder: false,
+      uses_gh: false,
+      gh: null,
+    },
+    claude: { supported: true, where: "wsl", login_command: "aicoop login", legacy_secret: false },
+    image_build: null,
+    image_groups: [],
+  };
+}
+
+function worktree(n: number, at: number): WorktreeAttentionView {
+  return {
+    id: `wt-${n}`,
+    member_id: "dev-coder",
+    thread_key: `thread-${n}`,
+    branch: `aicoop/dev-coder/thread-${n}`,
+    repos: [{ repo: "app", status: "main_dirty", text: "共有のツリーの変更と重なります" }],
+    task_id: null,
+    at: iso(at),
+  };
+}
+
+const LOGIN: SetupItem = {
+  id: "claude:login",
+  ok: false,
+  message: "Claude にログインしていません",
+};
+const GMAIL: SetupItem = {
+  id: "secret:gmail",
+  ok: false,
+  message: "Gmail の資格（gmail、google_oauth）が登録されていません（sales-writer が使います）",
+};
+
+function input(over: Partial<DecisionsInput> = {}): DecisionsInput {
+  return {
+    holds: [],
+    grants: [],
+    toolPins: [],
+    orgProposals: [],
+    setup: null,
+    worktrees: [],
+    relay: false,
+    seen: new Set(),
+    now: NOW,
+    ...over,
+  };
+}
+
+const keys = (items: readonly { readonly key: string }[]) => items.map((i) => i.key);
+
+describe("5.8 の14・D-330〜D-331：決めること", () => {
+  test("期限のあるもの（保留・組織の提案）を期限の近い順、次にログイン・資格、次に期限のないものを古い順に並べる", () => {
+    const soon = orgProposal({ id: id("o", 2), expires_at: iso(NOW + 10 * MIN) });
+    const later = orgProposal({ id: id("o", 3), expires_at: iso(NOW + 100 * HOUR) });
+    const oldGrant = grantView({ id: id("g", 7), created_at: iso(NOW - 5 * HOUR) });
+    const items = buildDecisions(
+      input({
+        holds: [holdView(MAIL_HOLD), holdView(MERGE_HOLD)],
+        grants: [PUSH_GRANT, oldGrant],
+        orgProposals: [later, soon],
+        setup: setup([LOGIN], [GMAIL]),
+        worktrees: [worktree(9, NOW - HOUR)],
+      }),
+    );
+    expect(keys(items)).toEqual([
+      soon.id, // 10分後
+      MERGE_HOLD.id, // 30分後
+      MAIL_HOLD.id, // 70時間後
+      later.id, // 100時間後
+      "claude:login",
+      "secret:gmail",
+      oldGrant.id, // 5時間前
+      "wt-9", // 1時間前
+      PUSH_GRANT.id, // 10分前
+    ]);
+  });
+
+  test("D-330 の3：部長のレビュー待ち・決まったもの・期限を過ぎた保留と提案は並べない", () => {
+    const items = buildDecisions(
+      input({
+        holds: [
+          MANAGER_HOLD,
+          { ...holdView(MAIL_HOLD), status: "approved" },
+          { ...holdView(MERGE_HOLD), expires_at: iso(NOW - MIN) },
+        ],
+        grants: [MANAGER_GRANT, grantView({ id: id("g", 8), status: "rejected" })],
+        orgProposals: [
+          orgProposal({ id: id("o", 4), status: "applied" }),
+          orgProposal({ id: id("o", 5), expires_at: iso(NOW - MIN) }),
+        ],
+      }),
+    );
+    expect(items).toEqual([]);
+  });
+
+  test("準備の確認は、Claude へのログインと資格の済んでいないものだけ（会社の名前・your-org・イメージ・前の版の資格・設定のエラーは並べない）", () => {
+    const items = buildDecisions(
+      input({
+        setup: setup(
+          [
+            LOGIN,
+            { id: "company:name", ok: false, message: "会社の名前が雛形のまま" },
+            { id: "placeholder:your-org", ok: false, message: "your-org が残っています" },
+            { id: "image:base", ok: false, message: "イメージがありません" },
+            { id: "secret:github", ok: true, message: "GitHub の資格が登録されています" },
+          ],
+          [
+            GMAIL,
+            { id: "secret:anthropic-legacy", ok: false, message: "前の版のトークンが残っています" },
+            { id: "secret:services", ok: false, message: "設定にエラーがあります" },
+          ],
+        ),
+      }),
+    );
+    expect(keys(items)).toEqual(["claude:login", "secret:gmail"]);
+    expect(items[0]?.kind).toBe("claude_login");
+    expect(items[1]?.kind).toBe("secret");
+  });
+
+  test("D-336：拒否：スマホ（中継）では、組織の提案・ログイン・資格を読めても並べない（保留・申請・作業ツリーは並べる）", () => {
+    const items = buildDecisions(
+      input({
+        relay: true,
+        holds: [holdView(MERGE_HOLD)],
+        grants: [PUSH_GRANT],
+        orgProposals: [orgProposal({ id: id("o", 2), expires_at: iso(NOW + HOUR) })],
+        setup: setup([LOGIN], [GMAIL]),
+        worktrees: [worktree(3, NOW - HOUR)],
+      }),
+    );
+    expect(keys(items)).toEqual([MERGE_HOLD.id, "wt-3", PUSH_GRANT.id]);
+  });
+
+  test("D-335：この端末で「確認した」作業ツリーは並べない", () => {
+    const items = buildDecisions(
+      input({
+        worktrees: [worktree(3, NOW - HOUR), worktree(4, NOW - MIN)],
+        seen: new Set(["wt-3"]),
+      }),
+    );
+    expect(keys(items)).toEqual(["wt-4"]);
+  });
+
+  test("期限の読めない保留は、期限のないものとして残す（拒否側：見落とさせない）", () => {
+    const odd = { ...holdView(MAIL_HOLD), expires_at: "いつか" };
+    const items = buildDecisions(input({ holds: [odd], grants: [PUSH_GRANT] }));
+    expect(keys(items)).toEqual([MAIL_HOLD.id, PUSH_GRANT.id]);
+  });
+});
