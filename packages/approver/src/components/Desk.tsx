@@ -16,6 +16,7 @@ import {
   useChatData,
 } from "../lib/chat-data.tsx";
 import { useApp } from "../lib/context.tsx";
+import { actOutsideDecisions } from "../lib/decisions.ts";
 import { statusLabel, TASK_STATUS_LABELS } from "../lib/labels.ts";
 import { ACCESS_LABELS } from "../lib/org.ts";
 import { usePending } from "../lib/pending.tsx";
@@ -136,9 +137,16 @@ export function Sidebar({ route }: { route: Route }) {
   const chat = useChatData();
   const dir = chat?.directory.data;
   const current = useCurrentTarget(route);
-  // D-337：決めること（決めることの画面と同じ件数）と対応待ち（ホームの対応待ちと同じ件数）は分けて数える
+  // D-337：決めること（決めることの画面と同じ件数）と対応待ちは分けて数える
   const decide = board.decisionCount;
-  const act = board.loading ? null : board.board.actCount;
+  // D-337 の6：決めることに数えたもの（作業ツリー・ログインと資格だけの準備）は、対応待ちに重ねて数えない
+  const act = board.loading
+    ? null
+    : actOutsideDecisions(
+        board.board.act,
+        board.decisions,
+        app.relay === null ? (board.setup.data ?? null) : null,
+      );
   const proposals = usePending().ownerOrgProposals.length;
   const ceo = dir?.ceo_member_id ?? board.status.data?.ceo?.member_id ?? null;
   const company = board.status.data?.company.name;

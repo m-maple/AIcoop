@@ -5,7 +5,7 @@ import type {
   SetupResponse,
   WorktreeAttentionView,
 } from "@aicoop/shared/api";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import { canonicalJson, sha256Base64Url, sha256Hex } from "../lib/canonical.ts";
 import type { RelayClient } from "../lib/relay.ts";
@@ -494,6 +494,57 @@ describe("D-336：スマホ（中継）の決めること", () => {
     // 上のナビゲーションの件数も同じ数
     const nav = screen.getByRole("navigation", { name: "画面" });
     expect(within(nav).getByRole("link", { name: /決めること/ }).textContent).toContain("4");
+  });
+
+  test("D-336：拒否側：スマホの作業ツリーの行は見るだけ。操作はタスクを開くだけで、「確認した」も出さない", async () => {
+    const api = createFakeApi(ALL_ROUTES);
+    renderApp({ api, relay: relayOf(api) });
+    const row = (await list(4))[2] as HTMLElement;
+    expect(within(row).queryAllByRole("button")).toHaveLength(0);
+    expect(within(row).getByRole("link", { name: "タスクを開く" })).toBeTruthy();
+  });
+});
+
+describe("D-334 の6・D-332：作業ツリーの手当ての読み込み", () => {
+  const base = { "GET /holds": ok({ holds: [] }), "GET /grants": ok({ grants: [] }) };
+
+  test("届かない（offline）ときは赤い知らせを出さない（最新でない知らせと重ねない）", async () => {
+    const { api } = renderApp({
+      routes: {
+        ...base,
+        "GET /decisions/worktrees": () => {
+          throw new TypeError("Failed to fetch");
+        },
+      },
+    });
+    await screen.findByRole("region", { name: "いま決めること（0件）" });
+    await waitFor(() => expect(api.count("GET /decisions/worktrees")).toBeGreaterThan(0));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(screen.queryByText(/作業ツリーの手当てを読み込めませんでした/)).toBeNull();
+  });
+
+  test("拒否側：制御サーバーのエラーは、今までどおり読めなかったと言う", async () => {
+    renderApp({
+      routes: {
+        ...base,
+        "GET /decisions/worktrees": fail(500, "internal", "制御サーバーの中でエラーが起きました"),
+      },
+    });
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("作業ツリーの手当てを読み込めませんでした");
+  });
+
+  test("50件を超えて切ったときは、ほかの件数を出す", async () => {
+    renderApp({
+      routes: {
+        ...base,
+        "GET /decisions/worktrees": ok({ worktrees: [WORKTREE], omitted: 5 }),
+      },
+    });
+    const region = await screen.findByRole("region", { name: "いま決めること（1件）" });
+    expect(region.textContent).toContain("作業ツリーの手当てが、ほかに 5 件あります");
   });
 });
 

@@ -17,6 +17,7 @@ import {
 import {
   type ListWorktreeAttentionResponse,
   MAX_WORKTREE_ATTENTION,
+  WORKTREE_ATTENTION_CACHE_MS,
   WORKTREE_ATTENTION_DAYS,
   type WorktreeAttentionView,
 } from "@aicoop/shared/api";
@@ -134,8 +135,10 @@ export function listWorktreeAttention(db: StateDb): ListWorktreeAttentionRespons
       },
     });
   }
+  // D-334 の6：多すぎるときは新しいものを残す（いちばん新しいものほど手当てが要る）。並びは古い順
   found.sort((a, b) => a.seq - b.seq);
-  const picked = found.slice(0, MAX_WORKTREE_ATTENTION);
+  const omitted = Math.max(0, found.length - MAX_WORKTREE_ATTENTION);
+  const picked = found.slice(omitted);
 
   const runIds = [...new Set(picked.map((f) => f.run))];
   const taskOf = new Map<string, string>();
@@ -150,5 +153,24 @@ export function listWorktreeAttention(db: StateDb): ListWorktreeAttentionRespons
   }
   return {
     worktrees: picked.map((f) => ({ ...f.view, task_id: taskOf.get(f.run) ?? null })),
+    omitted,
+  };
+}
+
+/**
+ * D-334 の5：`listWorktreeAttention` の結果を `WORKTREE_ATTENTION_CACHE_MS`（30秒）控える。
+ * どの端末が読み直しても、監査ログを7日分たどるのは30秒に1回まで。state.db の版は変えない
+ * （索引を足すと版が要る。7.1）。時計が戻ったときは控えを使わない。
+ */
+export function createWorktreeAttention(db: StateDb): () => ListWorktreeAttentionResponse {
+  let cached: { readonly at: number; readonly value: ListWorktreeAttentionResponse } | null = null;
+  return () => {
+    const now = db.now().getTime();
+    if (cached !== null && now >= cached.at && now - cached.at < WORKTREE_ATTENTION_CACHE_MS) {
+      return cached.value;
+    }
+    const value = listWorktreeAttention(db);
+    cached = { at: now, value };
+    return value;
   };
 }

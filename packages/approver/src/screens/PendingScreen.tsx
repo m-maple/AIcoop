@@ -527,7 +527,11 @@ export function PendingScreen() {
     });
   };
   const stale = pending.holds.staleSince ?? pending.grants.staleSince;
-  const worktreeError = board.worktrees.error;
+  // 届かない（offline）ときは、上の「最新でない」知らせと重ねない（ホームの読み込みの知らせと同じ）
+  const worktreeError =
+    board.worktrees.error?.code === "offline" ? undefined : board.worktrees.error;
+  // D-334 の6：件数の上限で返さなかった古いもの
+  const omitted = board.worktrees.data?.omitted ?? 0;
 
   return (
     <>
@@ -570,6 +574,12 @@ export function PendingScreen() {
               </li>
             ))}
           </ul>
+        )}
+        {omitted > 0 && (
+          <p className="section-note">
+            作業ツリーの手当てが、ほかに {omitted}{" "}
+            件あります（古いもの。記録の画面の「作業ツリーを共有のブランチに合わせた」で見られます）。
+          </p>
         )}
         {relay && (
           <p className="section-note">

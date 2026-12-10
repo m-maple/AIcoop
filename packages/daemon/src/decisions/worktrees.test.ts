@@ -5,7 +5,7 @@ import type { StateDb } from "../db/open.ts";
 import { createRun } from "../db/runs.ts";
 import { createTask } from "../db/tasks.ts";
 import { memoryDb } from "../testing/state-db.ts";
-import { listWorktreeAttention } from "./worktrees.ts";
+import { createWorktreeAttention, listWorktreeAttention } from "./worktrees.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -175,14 +175,45 @@ describe("5.8 の14・D-334：作業ツリーの手当ての一覧", () => {
     expect(listWorktreeAttention(db).worktrees[0]?.task_id).toBeNull();
   });
 
-  it("50件までにする（古い順の先頭から）", () => {
+  it("D-334 の6：50件を超えたら新しい50件を古い順に返し、切った数を omitted に入れる（新しいものを落とさない）", () => {
     const { db, clock } = memoryDb();
     for (let i = 0; i < 55; i++) {
       merge(db, { key: `t-${i}`, repos: [{ repo: "app", status: "main_dirty" }] });
       clock.advance(10);
     }
-    const out = listWorktreeAttention(db).worktrees;
-    expect(out).toHaveLength(50);
-    expect(out[0]?.thread_key).toBe("t-0");
+    const out = listWorktreeAttention(db);
+    expect(out.worktrees).toHaveLength(50);
+    expect(out.worktrees[0]?.thread_key).toBe("t-5");
+    expect(out.worktrees[49]?.thread_key).toBe("t-54");
+    expect(out.omitted).toBe(5);
+  });
+
+  it("50件までなら omitted は 0", () => {
+    const { db } = memoryDb();
+    merge(db, { key: "only", repos: [{ repo: "app", status: "main_dirty" }] });
+    expect(listWorktreeAttention(db).omitted).toBe(0);
+  });
+});
+
+describe("D-334 の5：作業ツリーの手当ての一覧を30秒控える", () => {
+  it("30秒のあいだは監査ログを読み直さず同じ結果を返し、30秒を過ぎたら読み直す", () => {
+    const { db, clock } = memoryDb();
+    const list = createWorktreeAttention(db);
+    merge(db, { key: "first", repos: [{ repo: "app", status: "main_dirty" }] });
+    expect(list().worktrees.map((w) => w.thread_key)).toEqual(["first"]);
+    merge(db, { key: "second", repos: [{ repo: "app", status: "main_dirty" }] });
+    clock.advance(29_000);
+    expect(list().worktrees.map((w) => w.thread_key)).toEqual(["first"]);
+    clock.advance(1_000);
+    expect(list().worktrees.map((w) => w.thread_key)).toEqual(["first", "second"]);
+  });
+
+  it("拒否側：時計が戻ったら（控えた時刻より前）、控えを使わずに読み直す", () => {
+    const { db, clock } = memoryDb();
+    const list = createWorktreeAttention(db);
+    expect(list().worktrees).toEqual([]);
+    merge(db, { key: "later", repos: [{ repo: "app", status: "main_dirty" }] });
+    clock.advance(-1_000);
+    expect(list().worktrees.map((w) => w.thread_key)).toEqual(["later"]);
   });
 });

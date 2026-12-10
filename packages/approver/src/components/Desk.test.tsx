@@ -199,9 +199,24 @@ describe("D-337：サイドバーの「決めること」", () => {
     const link = within(side).getByRole("link", { name: /^決めること/ });
     expect(link.getAttribute("href")).toBe("#/pending");
     await waitFor(() => expect(link.textContent).toContain("4"));
+    // D-337 の6：作業ツリーと、ログイン・資格だけが残る準備は、対応待ちに重ねて数えない（ホームの対応待ちには出る）
+    const act = within(side).getByRole("link", { name: /^あなたの対応待ち/ });
+    expect(act.querySelector(".count")).toBeNull();
     await go("#/pending");
     expect(await screen.findByRole("region", { name: "いま決めること（4件）" })).toBeTruthy();
     expect(link.getAttribute("aria-current")).toBe("page");
+  });
+
+  test("拒否側：決めることにないもの（うまく終わらなかったタスク）は、対応待ちに数える", async () => {
+    const api = base();
+    api.on(
+      "GET /tasks",
+      ok({ tasks: [task({ id: id("t", 51), status: "failed", purpose: "週報を作る" })] }),
+    );
+    renderApp({ api, wide: true, hash: "#/home" });
+    const side = await sidebar();
+    const act = within(side).getByRole("link", { name: /^あなたの対応待ち/ });
+    await waitFor(() => expect(act.querySelector(".count")?.textContent).toContain("1"));
   });
 });
 

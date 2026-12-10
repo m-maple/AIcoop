@@ -14,8 +14,10 @@ import {
   NOW,
   orgProposal,
   PUSH_GRANT,
+  task,
 } from "../testing/fixtures.ts";
-import { buildDecisions, type DecisionsInput } from "./decisions.ts";
+import { type BoardInput, classifyBoard } from "./board.ts";
+import { actOutsideDecisions, buildDecisions, type DecisionsInput } from "./decisions.ts";
 
 function setup(items: readonly SetupItem[], others: readonly SetupItem[] = []): SetupResponse {
   return {
@@ -174,5 +176,53 @@ describe("5.8 の14・D-330〜D-331：決めること", () => {
     const odd = { ...holdView(MAIL_HOLD), expires_at: "いつか" };
     const items = buildDecisions(input({ holds: [odd], grants: [PUSH_GRANT] }));
     expect(keys(items)).toEqual([MAIL_HOLD.id, PUSH_GRANT.id]);
+  });
+});
+
+describe("D-337 の6：サイドバーの「あなたの対応待ち」は、決めることに数えたものを重ねて数えない", () => {
+  const failed = task({ id: id("t", 60), status: "failed", ended_at: iso(NOW - HOUR) });
+  const board = (over: Partial<BoardInput>) =>
+    classifyBoard({
+      holds: [],
+      grants: [],
+      tasks: [],
+      warnings: 0,
+      setupReady: true,
+      seen: new Set(),
+      now: NOW,
+      ...over,
+    });
+
+  test("作業ツリーの手当ては決めることだけに数える（対応待ちから除く）", () => {
+    const wt = worktree(3, NOW - HOUR);
+    const b = board({ tasks: [failed], worktrees: [wt] });
+    const decisions = buildDecisions(input({ worktrees: [wt] }));
+    expect(b.actCount).toBe(2);
+    expect(actOutsideDecisions(b.act, decisions, null)).toBe(1);
+  });
+
+  test("準備の残りが Claude へのログインと資格だけなら、準備の行は決めることだけに数える", () => {
+    const s = setup([LOGIN, { ...GMAIL, id: "secret:github" }]);
+    const b = board({ setupReady: false });
+    const decisions = buildDecisions(input({ setup: s }));
+    expect(b.actCount).toBe(1);
+    expect(actOutsideDecisions(b.act, decisions, s)).toBe(0);
+  });
+
+  test("拒否側：決めることにない準備の残り（会社の名前など）があれば、準備の行は対応待ちに数える。うまく終わらなかったタスクも数える", () => {
+    const s = setup([LOGIN, { id: "company:name", ok: false, message: "会社の名前が雛形のまま" }]);
+    const b = board({ setupReady: false, tasks: [failed] });
+    const decisions = buildDecisions(input({ setup: s }));
+    expect(actOutsideDecisions(b.act, decisions, s)).toBe(2);
+    // 準備の確認を読めていなければ、重なりを決められないので数える
+    expect(actOutsideDecisions(b.act, decisions, null)).toBe(2);
+  });
+
+  test("拒否側：準備が済んでいないのに残りの項目を読めない（形の違う応答）ときは、準備の行を数える", () => {
+    const s = { ...setup([]), ready: false };
+    const b = board({ setupReady: false });
+    const decisions = buildDecisions(input({ setup: s }));
+    expect(actOutsideDecisions(b.act, decisions, s)).toBe(1);
+    expect(actOutsideDecisions(b.act, decisions, { ...s, steps: undefined } as never)).toBe(1);
   });
 });

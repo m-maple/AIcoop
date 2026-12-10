@@ -32,10 +32,15 @@ export interface WorktreeAttentionView {
   readonly at: string;
 }
 
-/** `GET /decisions/worktrees`（古い順、`MAX_WORKTREE_ATTENTION` 件まで） */
+/** `GET /decisions/worktrees`（新しい `MAX_WORKTREE_ATTENTION` 件を古い順に。D-334 の6） */
 export interface ListWorktreeAttentionResponse {
   readonly worktrees: readonly WorktreeAttentionView[];
+  /** 件数の上限で返さなかった古いものの数（前の版の制御サーバーは返さない） */
+  readonly omitted?: number;
 }
+
+/** 控える長さ（読み直しのたびに監査ログを7日分たどらない。D-334 の5） */
+export const WORKTREE_ATTENTION_CACHE_MS = 30_000;
 
 /** 振り返る長さ（これより古い記録は読まない。D-334 の1） */
 export const WORKTREE_ATTENTION_DAYS = 7;

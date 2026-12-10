@@ -3,7 +3,7 @@
  * ホームの「あなたの対応待ち」と「決めること」で同じ形を使う。
  *
  * - 文は制御サーバーの決まった文（社員・CEO の書いた文は入らない）
- * - 操作は「タスクを開く」と「確認した」（この端末にだけ7日覚える）。CEO には任せられない（D-335 の2）
+ * - 操作は「タスクを開く」と「確認した」（この端末にだけ7日覚える。スマホでは出さない。D-336）。CEO には任せられない（D-335 の2）
  * - スマホ（中継）では見るだけ。手当ては PC で（D-336）
  */
 import type { WorktreeAttentionView } from "@aicoop/shared/api";
@@ -61,9 +61,12 @@ export function WorktreeRow({
             タスクを開く
           </a>
         )}
-        <button type="button" className="button-small button-quiet" onClick={() => onSeen(wt.id)}>
-          確認した
-        </button>
+        {/* D-336：スマホでは見るだけ（操作はタスクを開くだけ） */}
+        {app.relay === null && (
+          <button type="button" className="button-small button-quiet" onClick={() => onSeen(wt.id)}>
+            確認した
+          </button>
+        )}
       </span>
     </Row>
   );
