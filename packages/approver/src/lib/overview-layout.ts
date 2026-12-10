@@ -222,7 +222,8 @@ function placeCard(
   const rect: Rect = { x, y, w, h: cardHeight(spec) };
   const rows: RowLayout[] = [];
   const top = y + spec.headH;
-  const overflow = spec.members.length > LAYOUT.maxRows + 1;
+  // D-324 の4：出すのは12人まで。13人目からは「ほか n 人」の行にまとめる
+  const overflow = spec.members.length > LAYOUT.maxRows;
   const shown = overflow ? spec.members.slice(0, LAYOUT.maxRows) : spec.members;
   shown.forEach((m, i) => {
     const r: Rect = { x, y: top + i * LAYOUT.rowH, w, h: LAYOUT.rowH };
@@ -433,7 +434,8 @@ export function layoutOverview(model: OverviewModel): OverviewLayout {
           title: "社長室",
           meta: ["CEO"],
           href: model.ceo.href,
-          anchor: null,
+          // D-323 の1：部署 ceo あての線は社長室の見出しに（部署 ceo の札が別にあれば、そちら）
+          anchor: model.ceoRoom,
           members: [model.ceo],
           roleOf: (m) => m.roleName,
           emptyText: null,
@@ -449,7 +451,8 @@ export function layoutOverview(model: OverviewModel): OverviewLayout {
           title: model.executives.name,
           meta: ["部長（レビュー役）"],
           href: hrefOf({ name: "org" }),
-          anchor: null,
+          // D-323 の1：役員室あての部屋の会話・受け手の決まっていない依頼票は、役員室の見出しに
+          anchor: model.executives.key,
           members: model.executives.members,
           roleOf: (m) => (m.managesName === null ? m.roleName : `${m.managesName}の担当`),
           emptyText: null,
@@ -486,7 +489,10 @@ export function layoutOverview(model: OverviewModel): OverviewLayout {
     execSpec !== null ? 3 * cardW + 2 * gapX : cardW,
     ...deptRows.map((r) => rowWidth(r.length)),
   );
-  const center = margin + contentW / 2;
+  // D-324 の2：左の外を回る線（膨らみは 40〜120、曲線はその 3/4 まで出る）が図の外に出ず、左の縦の線（幹。
+  // x = margin / 2）とも交わらないように、左に余白をとる
+  const extraLeft = 96;
+  const center = margin + extraLeft + contentW / 2;
   const leftX = center - cardW / 2;
 
   const cards: CardLayout[] = [];
@@ -555,7 +561,7 @@ export function layoutOverview(model: OverviewModel): OverviewLayout {
   for (const f of drawn) pairCount.set(pairKey(f), (pairCount.get(pairKey(f)) ?? 0) + 1);
   const pairSeen = new Map<string, number>();
   const extraRight = 72;
-  const width = margin * 2 + contentW + extraRight;
+  const width = margin * 2 + extraLeft + contentW + extraRight;
   // 札（カード）と、置いた線の札を避ける。置く順は線の鍵（種類・両端）の順にし、ほかの線が動き出す・
   // 止まる・並びが変わるだけでは、どの線も場所を変えない（読み直しのたびに札が跳ばない）
   const avoid: Rect[] = cards.map((c) => c.rect);

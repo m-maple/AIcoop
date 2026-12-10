@@ -169,6 +169,11 @@ export interface Flow {
 
 export interface OverviewModel {
   readonly ceo: OverviewMember | null;
+  /**
+   * 社長室の札が受ける部署の鍵（部署 ceo あての部屋の会話・受け手の決まっていない依頼票。D-323 の1）。
+   * CEO がいないか、部署 ceo に CEO のほかの社員がいて部署の札が別にあれば null（そちらの札が受ける）
+   */
+  readonly ceoRoom: EndpointKey | null;
   /** 役員室（部長）。部署 `executives` に社員がいなければ null */
   readonly executives: OverviewGroup | null;
   readonly groups: readonly OverviewGroup[];
@@ -343,6 +348,10 @@ export function overviewOf(input: OverviewInput): OverviewModel {
   const orphans = dir.members
     .filter((m) => !groupName.has(m.group_id) && m.member_id !== ceoId)
     .map(toMember);
+  const ceoRoom =
+    ceo !== null && groupName.has(CEO_GROUP) && !groups.some((g) => g.id === CEO_GROUP)
+      ? groupKey(CEO_GROUP)
+      : null;
 
   // ---- やりとりの線（D-323） ----
   const items: FlowItem[] = [];
@@ -515,6 +524,7 @@ export function overviewOf(input: OverviewInput): OverviewModel {
 
   return {
     ceo,
+    ceoRoom,
     executives,
     groups,
     orphans,
