@@ -322,3 +322,41 @@ describe("D-34：CEO に任せたタスク", () => {
     expect(ids(classifyBoard(input({ tasks: [failed, cancelled] })).act)).toEqual([failed.id]);
   });
 });
+
+describe("D-335：作業ツリーの手当てをホームの対応待ちに出す", () => {
+  const wt = (n: number, at: number) => ({
+    id: `wt-${n}`,
+    member_id: "dev-coder",
+    thread_key: `thread-${n}`,
+    branch: `aicoop/dev-coder/thread-${n}`,
+    repos: [{ repo: "app", status: "main_dirty" as const, text: "重なります" }],
+    task_id: null,
+    at: iso(at),
+  });
+
+  test("対応待ちに、うまく終わらなかったタスクの前に古い順で入る。件数にも入る", () => {
+    const failed = task({ id: id("t", 60), status: "failed", ended_at: iso(NOW - HOUR) });
+    const b = classifyBoard(
+      input({ tasks: [failed], worktrees: [wt(8, NOW - MIN), wt(7, NOW - 2 * HOUR)] }),
+    );
+    expect(ids(b.act)).toEqual(["wt-7", "wt-8", failed.id]);
+    expect(b.act[0]?.kind).toBe("worktree");
+    expect(b.actCount).toBe(3);
+    expect(b.attention).toBe(3);
+  });
+
+  test("この端末で「確認した」ものは入れない", () => {
+    const b = classifyBoard(input({ worktrees: [wt(7, NOW - HOUR)], seen: new Set(["wt-7"]) }));
+    expect(ids(b.act)).toEqual([]);
+  });
+
+  test("「確認した」は作業ツリーの印も覚える。形の違う印は覚えない（拒否側）", () => {
+    const storage = memoryStorage();
+    const store = createSeenStore(storage, () => NOW);
+    store.add("wt-12");
+    store.add("wt-0");
+    store.add("wt-12x");
+    store.add("wt-../x");
+    expect([...createSeenStore(storage, () => NOW).read()]).toEqual(["wt-12"]);
+  });
+});

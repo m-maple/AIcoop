@@ -1,7 +1,17 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import { createFakeApi, type FakeApi, ok } from "../testing/fake-api.ts";
-import { conversation, DIRECTORY, id, status, task } from "../testing/fixtures.ts";
+import {
+  conversation,
+  DIRECTORY,
+  grantView,
+  HOUR,
+  id,
+  iso,
+  NOW,
+  status,
+  task,
+} from "../testing/fixtures.ts";
 import { go, renderApp } from "../testing/render.tsx";
 
 function base(): FakeApi {
@@ -105,7 +115,7 @@ describe("D-194：背景の絵（幅の広い PC の画面）", () => {
 });
 
 describe("D-195：サイドバーの並び", () => {
-  test("ホーム・新しい会話・社長室が上、部署のあとに判断待ち・対応待ち・仕事・組織・そのほか。ホームは「そのほか」に入れない", async () => {
+  test("ホーム・新しい会話・社長室が上、部署のあとに決めること・対応待ち・仕事・組織・そのほか。ホームと決めることは「そのほか」に入れない（D-337）", async () => {
     renderApp({ api: base(), wide: true, hash: "#/talk/group/dev" });
     const side = await sidebar();
     const nav = within(side).getByRole("navigation", { name: "会話と画面" });
@@ -117,8 +127,8 @@ describe("D-195：サイドバーの並び", () => {
     expect(at(/^ホーム/)).toBeLessThan(at(/^新しい会話/));
     expect(at(/^新しい会話/)).toBeLessThan(at(/^社長室/));
     expect(at(/^社長室/)).toBeLessThan(at(/^部署の部屋/));
-    expect(at(/^部署の部屋/)).toBeLessThan(at(/^あなたの判断待ち/));
-    expect(at(/^あなたの判断待ち/)).toBeLessThan(at(/^あなたの対応待ち/));
+    expect(at(/^部署の部屋/)).toBeLessThan(at(/^決めること/));
+    expect(at(/^決めること/)).toBeLessThan(at(/^あなたの対応待ち/));
     expect(at(/^あなたの対応待ち/)).toBeLessThan(at(/^仕事/));
     expect(at(/^仕事/)).toBeLessThan(at(/^組織/));
     expect(within(nav).getByRole("link", { name: "新しい会話" }).getAttribute("href")).toBe(
@@ -127,9 +137,71 @@ describe("D-195：サイドバーの並び", () => {
     expect(within(nav).getByRole("link", { name: "ホーム" }).getAttribute("href")).toBe("#/home");
     const more = nav.querySelector("details") as HTMLElement;
     expect(within(more).queryByRole("link", { name: "ホーム" })).toBeNull();
-    expect(within(more).getByRole("link", { name: "承認待ち" })).toBeTruthy();
+    expect(within(more).queryByRole("link", { name: /承認待ち|決めること/ })).toBeNull();
     // ログアウトは、名前の付いたアイコンのボタン
     expect(within(side).getByRole("button", { name: "ログアウト" })).toBeTruthy();
+  });
+});
+
+describe("D-337：サイドバーの「決めること」", () => {
+  test("押すと決めることの画面を開き、件数は決めることの画面と同じ（ログイン・資格・作業ツリーも数える）", async () => {
+    const api = base();
+    api.on("GET /grants", ok({ grants: [grantView()] }));
+    api.on(
+      "GET /setup",
+      ok({
+        ready: false,
+        steps: [
+          {
+            id: "claude",
+            ok: false,
+            items: [{ id: "claude:login", ok: false, message: "Claude にログインしていません" }],
+          },
+        ],
+        others: [{ id: "secret:gmail", ok: false, message: "Gmail の資格が登録されていません" }],
+        company: { name: "わたしの会社" },
+        github: {
+          secret_id: "github",
+          secret_kind: null,
+          repositories: [],
+          placeholder: false,
+          uses_gh: false,
+          gh: null,
+        },
+        claude: {
+          supported: true,
+          where: "wsl",
+          login_command: "aicoop login",
+          legacy_secret: false,
+        },
+        image_build: null,
+        image_groups: [],
+      }),
+    );
+    api.on(
+      "GET /decisions/worktrees",
+      ok({
+        worktrees: [
+          {
+            id: "wt-5",
+            member_id: "dev-implementer",
+            thread_key: "fix",
+            branch: "aicoop/dev-implementer/fix",
+            repos: [{ repo: "app", status: "main_dirty", text: "重なります" }],
+            task_id: null,
+            at: iso(NOW - HOUR),
+          },
+        ],
+      }),
+    );
+    renderApp({ api, wide: true, hash: "#/home" });
+    const side = await sidebar();
+    const link = within(side).getByRole("link", { name: /^決めること/ });
+    expect(link.getAttribute("href")).toBe("#/pending");
+    await waitFor(() => expect(link.textContent).toContain("4"));
+    await go("#/pending");
+    expect(await screen.findByRole("region", { name: "いま決めること（4件）" })).toBeTruthy();
+    expect(link.getAttribute("aria-current")).toBe("page");
   });
 });
 

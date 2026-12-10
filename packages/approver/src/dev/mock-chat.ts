@@ -361,12 +361,20 @@ function seedOffice() {
     task_id: nextId("t"),
   });
   const base = orgProposal();
+  // 5.8 の14：決めることの見本（持ち出しの危険 W-002 と、近い期限）
+  const w002 =
+    "グロース部（growth）の上限に web.read と slack.message.send があり、読んだものを外へ送れます";
   const proposal: OrgProposalView = {
     ...base,
     id: nextId("o"),
     conversation_id: ceo.id,
     created_at: now(),
-    expires_at: new Date(Date.now() + 72 * 3600_000).toISOString(),
+    expires_at: new Date(Date.now() + 5 * 3600_000).toISOString(),
+    summary: {
+      ...base.summary,
+      alerts: [...base.summary.alerts, `⚠ 持ち出しの危険（W-002）：${w002}`],
+      new_warnings: [{ code: "W-002", message: w002, source: "groups.yaml" }],
+    },
   };
   store.proposals.push(proposal);
   addMessage({

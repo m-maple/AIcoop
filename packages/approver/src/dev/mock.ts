@@ -225,6 +225,27 @@ export function mockFetch(): typeof fetch {
         return json(200, { holds: [...holds.map(holdView), MANAGER_HOLD] });
       case "GET /grants":
         return json(200, { grants: [PUSH_GRANT] });
+      // 5.8 の14・D-334：作業ツリーの手当て（決めること・ホームの対応待ち）
+      case "GET /decisions/worktrees":
+        return json(200, {
+          worktrees: [
+            {
+              id: "wt-128",
+              member_id: "dev-implementer",
+              thread_key: "fix-readme",
+              branch: "aicoop/dev-implementer/fix-readme",
+              repos: [
+                {
+                  repo: "app",
+                  status: "main_dirty",
+                  text: "共有のツリーのコミットしていない変更・新しいファイルと重なるので、共有のツリーを進められませんでした",
+                },
+              ],
+              task_id: "t_01JQ0000000000000000000011",
+              at: new Date(Date.now() - 2 * 3600_000).toISOString(),
+            },
+          ],
+        });
       // 5.3.5・D-42：説明文が変わった上流MCPの道具
       case "GET /tool-pins":
         return json(200, {
@@ -586,7 +607,15 @@ export function mockFetch(): typeof fetch {
               ],
             },
           ],
-          others: [],
+          // 5.8 の14：決めることの見本（使うサービスの資格がない）
+          others: [
+            {
+              id: "secret:gmail",
+              ok: false,
+              message:
+                "Gmail の資格（gmail、google_oauth）が登録されていません（sales-writer が使います）",
+            },
+          ],
           company: { name: "わたしの会社" },
           github: {
             secret_id: "github",

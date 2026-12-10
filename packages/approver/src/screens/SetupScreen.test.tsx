@@ -163,13 +163,14 @@ describe("5.14 の3：準備の画面", () => {
       hash: "#/pending",
       setup: setupResponse({}, ["company", "claude", "github", "image"]),
     });
-    await waitFor(() => expect(api.count("GET /setup")).toBe(1));
+    // 決めることを開いたときにも読み直す（D-337 の4）
+    await waitFor(() => expect(api.count("GET /setup")).toBe(2));
     expect(window.location.hash).toBe("#/pending");
   });
 
   test("D-104：Claude へのログインが済んでいれば、GitHub・イメージが残っていても案内しない", async () => {
     const { api } = setup({ hash: "#/pending", setup: setupResponse({}, ["claude"]) });
-    await waitFor(() => expect(api.count("GET /setup")).toBe(1));
+    await waitFor(() => expect(api.count("GET /setup")).toBe(2));
     // 読んだ結果で案内するかを決めるまで待つ（ホームの「準備が済んでいません」が出る）
     await act(async () => {
       await new Promise((r) => setTimeout(r, 50));
