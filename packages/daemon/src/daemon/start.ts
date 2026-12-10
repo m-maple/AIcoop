@@ -97,6 +97,7 @@ import {
 import type { GhCli } from "../secrets/gh-cli.ts";
 import { readSecret } from "../secrets/store.ts";
 import { createServicesService } from "../services/service.ts";
+import { createLaunchSettingsService } from "../settings/launch-settings.ts";
 import { createSettings } from "../settings/service.ts";
 import { defaultReadinessHost } from "../setup/host.ts";
 import { createImageBuilds, type ImageBuildRunner } from "../setup/image-build.ts";
@@ -1187,6 +1188,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         }),
         // 5.14 の4の10・D-298：同時に動かす数と順番待ち（aicoop.yaml の値を変える設定の変更）
         queueSettings: createQueueSettingsService({ home, config: cfg, settings }),
+        // 5.14 の4の11・D-343：起動したときに開く（aicoop.yaml の approver.open_on_start）
+        launchSettings: createLaunchSettingsService({ home, config: cfg, settings }),
         ...(options.conversationPingMs !== undefined && {
           conversationPingMs: options.conversationPingMs,
         }),

@@ -169,6 +169,8 @@ export function createTestCli(options: TestCliOptions = {}): TestCli {
     // 本物の /proc・/etc は読まない（D-109）
     readSystemText: () => null,
     launchDetached: async () => false,
+    // 本物の /mnt/c は見ない（D-342）
+    isFile: () => false,
     isWsl: () => false,
     wslNetworkingMode: () => null,
     // 本物の gh は動かさない（D-81）
