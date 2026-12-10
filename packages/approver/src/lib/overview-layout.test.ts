@@ -1,4 +1,8 @@
-import type { ConversationDirectoryResponse, DirectoryMemberView } from "@aicoop/shared/api";
+import type {
+  ConversationDirectoryResponse,
+  DirectoryMemberView,
+  TicketView,
+} from "@aicoop/shared/api";
 import { describe, expect, test } from "vitest";
 import { conversation, DIRECTORY, task } from "../testing/fixtures.ts";
 import { type OverviewInput, overviewOf } from "./overview.ts";
@@ -57,6 +61,68 @@ function withGroups(n: number, membersInFirst = 1): ConversationDirectoryRespons
     members: [...DIRECTORY.members.filter((m) => m.ceo || m.manages !== null), ...members],
     ceo_member_id: "ceo",
   };
+}
+
+/** 依頼票（既定：開発部の実装AI から営業部へ、受け手は未定で CEO が振り先を決めている） */
+function ticket(over: Partial<TicketView> = {}): TicketView {
+  return {
+    id: "k_01JQ0000000000000000000001",
+    from_group: "dev",
+    from_member: "dev-implementer",
+    from_task_id: "t_01JQ0000000000000000000011",
+    from_thread: "x",
+    to_group: "sales",
+    purpose: "調べもの",
+    context: "",
+    done_when: "",
+    reply_as: "file",
+    depth: 1,
+    thread: "ticket-1",
+    status: "pending_ceo",
+    assigned_member: null,
+    manager_comment: null,
+    direct: false,
+    requested_member: null,
+    requested_thread: null,
+    ceo_routed: false,
+    created_at: "2026-11-28T02:00:00.000Z",
+    done_at: null,
+    ...over,
+  };
+}
+
+/** 3次のベジェ曲線（`M x y C x y x y x y`）の上の点 */
+function pointsOf(d: string): { x: number; y: number }[] {
+  const n = d.match(/-?[\d.]+/g)?.map(Number) ?? [];
+  if (n.length !== 8) throw new Error(d);
+  const [x0, y0, x1, y1, x2, y2, x3, y3] = n as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  return Array.from({ length: 101 }, (_, i) => {
+    const t = i / 100;
+    const u = 1 - t;
+    const a = u * u * u;
+    const b = 3 * u * u * t;
+    const c = 3 * u * t * t;
+    const e = t * t * t;
+    return { x: a * x0 + b * x1 + c * x2 + e * x3, y: a * y0 + b * y1 + c * y2 + e * y3 };
+  });
+}
+
+/** 札の見出しの左右の端の点か */
+function onHead(p: { x: number; y: number }, c: CardLayout): boolean {
+  return (
+    (p.x === c.rect.x || p.x === c.rect.x + c.rect.w) &&
+    p.y >= c.rect.y &&
+    p.y <= c.rect.y + c.headH
+  );
 }
 
 function card(cards: readonly CardLayout[], key: string): CardLayout {
@@ -140,6 +206,135 @@ describe("5.8 の15の5・D-324：全体図の並べ方", () => {
       expect(edge.end.y).toBeGreaterThan(more.rect.y);
       expect(edge.end.y).toBeLessThan(more.rect.y + more.rect.h);
     }
+  });
+
+  test("12人ちょうどの部署は12行で「ほか」の行を作らない。13人なら12人と「ほか 1 人」（D-324 の4）", () => {
+    const rowsOf = (n: number) =>
+      card(layoutOverview(overviewOf(input({ directory: withGroups(1, n) }))).cards, "group:g0")
+        .rows;
+    const twelve = rowsOf(12);
+    expect(twelve.filter((r) => r.kind === "member")).toHaveLength(12);
+    expect(twelve.some((r) => r.kind === "more")).toBe(false);
+    const thirteen = rowsOf(13);
+    expect(thirteen.filter((r) => r.kind === "member")).toHaveLength(12);
+    const more = thirteen.at(-1);
+    expect(more?.kind === "more" && more.text).toBe("ほか 1 人");
+    // 行の数（札の高さ）は 13 行ぶん
+    expect(thirteen).toHaveLength(13);
+  });
+
+  test("左の外を回る線も図の中に収まり、組織の左の縦の線（幹）と交わらない（D-324 の2）", () => {
+    // 部署5つ（3つと2つの段）。下の段の左の札から、上の段のいちばん左の札（14人で縦に長い）へ
+    const dir = withGroups(5, 14);
+    const l = layoutOverview(
+      overviewOf(
+        input({
+          directory: dir,
+          tickets: [
+            ticket({
+              from_group: "g3",
+              from_member: "g3-m0",
+              to_group: "g0",
+              status: "accepted",
+              assigned_member: "g0-m0",
+            }),
+          ],
+        }),
+      ),
+    );
+    const edge = l.edges.find((e) => e.flow.kind === "ticket");
+    if (edge === undefined) throw new Error("線がありません");
+    // 左の外を回る線（左の端から出て、左の端に入る）
+    expect(edge.start.x).toBe(card(l.cards, "group:g3").rect.x);
+    expect(edge.end.x).toBe(card(l.cards, "group:g0").rect.x);
+    const trunk = Math.min(
+      ...l.orgLines.map((d) => Number(/^M (-?[\d.]+)/.exec(d)?.[1] ?? Number.POSITIVE_INFINITY)),
+    );
+    const minX = Math.min(...pointsOf(edge.d).map((p) => p.x));
+    expect(minX).toBeGreaterThanOrEqual(0);
+    expect(minX).toBeGreaterThan(trunk + 8);
+    for (const e of l.edges) {
+      for (const p of pointsOf(e.d)) {
+        expect(p.x).toBeGreaterThanOrEqual(0);
+        expect(p.x).toBeLessThanOrEqual(l.width);
+      }
+    }
+  });
+
+  test("役員室あての部屋の会話と、受け手の決まっていない役員室あての依頼票は、役員室の札の見出しにつなぐ（D-323 の1）", () => {
+    const l = layoutOverview(
+      overviewOf(
+        input({
+          conversations: [
+            conversation({
+              id: "v_01JQ0000000000000000000005",
+              kind: "room",
+              member_id: null,
+              group_id: "executives",
+              title: "部長会議",
+              active_turns: 1,
+            }),
+          ],
+          tickets: [ticket({ to_group: "executives" })],
+        }),
+      ),
+    );
+    const exec = card(l.cards, "executives");
+    const conv = l.edges.find((e) => e.flow.kind === "conversation");
+    const tk = l.edges.find((e) => e.flow.kind === "ticket");
+    expect(conv?.flow.to).toBe("group:executives");
+    expect(tk?.flow.to).toBe("group:executives");
+    if (conv === undefined || tk === undefined) throw new Error("線がありません");
+    expect(onHead(conv.end, exec)).toBe(true);
+    expect(onHead(tk.end, exec)).toBe(true);
+  });
+
+  test("社長室（部署 ceo）あての部屋の会話は社長室の札の見出しに。CEO のほかの社員がいれば部署の札の見出しに（D-323 の1）", () => {
+    const room = conversation({
+      id: "v_01JQ0000000000000000000006",
+      kind: "room",
+      member_id: null,
+      group_id: "ceo",
+      title: "社長室の打ち合わせ",
+      active_turns: 1,
+    });
+    const only = layoutOverview(overviewOf(input({ conversations: [room] })));
+    const toCeo = only.edges.find((e) => e.flow.kind === "conversation");
+    if (toCeo === undefined) throw new Error("線がありません");
+    expect(onHead(toCeo.end, card(only.cards, "ceo"))).toBe(true);
+    // 部署 ceo に CEO のほかの社員がいれば、部署 ceo の札が別にあり、そちらにつなぐ
+    const withStaff: ConversationDirectoryResponse = {
+      ...DIRECTORY,
+      members: [
+        ...DIRECTORY.members,
+        { ...base("dev-implementer"), member_id: "ceo-assistant", name: "秘書AI", group_id: "ceo" },
+      ],
+    };
+    const both = layoutOverview(overviewOf(input({ directory: withStaff, conversations: [room] })));
+    const toGroup = both.edges.find((e) => e.flow.kind === "conversation");
+    if (toGroup === undefined) throw new Error("線がありません");
+    expect(onHead(toGroup.end, card(both.cards, "group:ceo"))).toBe(true);
+  });
+
+  test("拒否：宛先の部署が設定にない部屋の会話・依頼票は描かない（図の下の一覧には残る）", () => {
+    const model = overviewOf(
+      input({
+        conversations: [
+          conversation({
+            id: "v_01JQ0000000000000000000007",
+            kind: "room",
+            member_id: null,
+            group_id: "ghost",
+            title: "消えた部署",
+            active_turns: 1,
+          }),
+        ],
+        tickets: [ticket({ to_group: "ghost" })],
+      }),
+    );
+    const l = layoutOverview(model);
+    expect(l.edges.some((e) => e.flow.to === "group:ghost")).toBe(false);
+    expect(model.items.filter((i) => i.to === "group:ghost")).toHaveLength(2);
   });
 
   test("線は、相手が右にあれば右の端から左の端へ。同じ札の中なら右の外を回る（D-324 の2）", () => {
