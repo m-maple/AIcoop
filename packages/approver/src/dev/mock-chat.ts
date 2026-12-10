@@ -29,7 +29,8 @@ import {
   type WorkSessionView,
 } from "@aicoop/shared/api";
 import type { EventSourceLike } from "../lib/conversation-events.ts";
-import { autoOrgProposal, DIRECTORY, ORG, orgProposal, participant } from "../testing/fixtures.ts";
+import { autoOrgProposal, ORG, orgProposal } from "../testing/fixtures.ts";
+import { MOCK_DIRECTORY, mockParticipant as participant } from "./mock-overview.ts";
 
 type Listener = (e: { readonly data: string }) => void;
 
@@ -72,8 +73,8 @@ function addConversation(
   // D-168：相手（社員・部署）が相手の一覧にいなければ orphaned
   const orphaned =
     c.kind === "direct"
-      ? !DIRECTORY.members.some((m) => m.member_id === c.member_id)
-      : !DIRECTORY.groups.some((g) => g.id === c.group_id);
+      ? !MOCK_DIRECTORY.members.some((m) => m.member_id === c.member_id)
+      : !MOCK_DIRECTORY.groups.some((g) => g.id === c.group_id);
   const view: ConversationView = {
     ...c,
     thread: `chat-${c.id}`,
@@ -635,12 +636,14 @@ export function mockOrgFetch(method: string, path: string, url: URL): Response |
 /** 宛先：direct は相手、room は本文の @、なければ受け手 */
 function recipients(c: ConversationView, text: string): string[] {
   if (c.kind === "direct") return c.member_id === null ? [] : [c.member_id];
-  const inRoom = DIRECTORY.members.filter((m) => m.group_id === c.group_id).map((m) => m.member_id);
+  const inRoom = MOCK_DIRECTORY.members
+    .filter((m) => m.group_id === c.group_id)
+    .map((m) => m.member_id);
   const named = [...text.matchAll(/(?:^|\s)@([a-z0-9-]+)/g)]
     .map((m) => m[1] ?? "")
     .filter((id) => inRoom.includes(id));
   if (named.length > 0) return [...new Set(named)].slice(0, 5);
-  const intake = DIRECTORY.groups.find((g) => g.id === c.group_id)?.intake_member;
+  const intake = MOCK_DIRECTORY.groups.find((g) => g.id === c.group_id)?.intake_member;
   return intake === undefined || intake === null ? [] : [intake];
 }
 
@@ -687,7 +690,7 @@ function play(turn: ConversationTurnView, text: string) {
           conversation_id: turn.conversation_id,
           author: "member",
           member_id: turn.member_id,
-          body: `${name}です。「${Array.from(text).slice(0, 40).join("")}」について：\n\n1. いまの状態を確かめました\n2. 次にやることを決めましょう\n\n- 部署：開発部・営業部\n- 社員：${DIRECTORY.members.length}人\n\n必要なら \`aicoop check\` も見てください。`,
+          body: `${name}です。「${Array.from(text).slice(0, 40).join("")}」について：\n\n1. いまの状態を確かめました\n2. 次にやることを決めましょう\n\n- 部署：開発部・営業部\n- 社員：${MOCK_DIRECTORY.members.length}人\n\n必要なら \`aicoop check\` も見てください。`,
           to: null,
           reply_to: turn.message_id,
           task_id: turn.task_id,
@@ -696,7 +699,7 @@ function play(turn: ConversationTurnView, text: string) {
     [5300, () => setTurn(turn, { status: "done", ended_at: now() })],
   ];
   // CEO がオーナーの発言のターンで、部署に仕事を振る（D-121）
-  if (turn.member_id === DIRECTORY.ceo_member_id && !wakeTurns.has(turn.task_id)) {
+  if (turn.member_id === MOCK_DIRECTORY.ceo_member_id && !wakeTurns.has(turn.task_id)) {
     steps.push([5600, () => assignFlow(turn)]);
   }
   timers.set(
@@ -936,7 +939,7 @@ export function mockChatFetch(
     return json(404, { error: "not_found", message: "その道はありません" });
   }
   if (method === "GET" && path === "/conversations/directory") {
-    return json(200, mockPhone ? toDirectoryBrief(DIRECTORY) : DIRECTORY);
+    return json(200, mockPhone ? toDirectoryBrief(MOCK_DIRECTORY) : MOCK_DIRECTORY);
   }
   if (method === "POST" && path === "/conversations/delete") return deleteConversations(body);
   // 5.17 の14・D-246・D-248：社員の仕事のセッションと、分けた会話（スマホ（中継）からは 404）
@@ -944,7 +947,7 @@ export function mockChatFetch(
     if (mockPhone) return json(404, { error: "not_found", message: "その道はありません" });
     if (method === "GET" && path === "/conversations/work-sessions") {
       const member = url.searchParams.get("member") ?? "";
-      if (!DIRECTORY.members.some((m) => m.member_id === member)) {
+      if (!MOCK_DIRECTORY.members.some((m) => m.member_id === member)) {
         return json(404, { error: "not_found", message: `社員「${member}」はいません` });
       }
       const limit = Number(url.searchParams.get("limit") ?? "100");
@@ -980,8 +983,8 @@ export function mockChatFetch(
       return json(200, { conversations: list });
     }
     const req = body as { kind?: string; member?: string; group?: string; title?: string };
-    const member = DIRECTORY.members.find((m) => m.member_id === req.member);
-    const group = DIRECTORY.groups.find((g) => g.id === req.group && g.room);
+    const member = MOCK_DIRECTORY.members.find((m) => m.member_id === req.member);
+    const group = MOCK_DIRECTORY.groups.find((g) => g.id === req.group && g.room);
     if (req.kind === "direct" && member !== undefined) {
       const c = addConversation({
         id: nextId("v"),
@@ -1016,7 +1019,7 @@ export function mockChatFetch(
     const participants =
       c.kind === "direct"
         ? [participant(c.member_id ?? "")]
-        : DIRECTORY.members
+        : MOCK_DIRECTORY.members
             .filter((x) => x.group_id === c.group_id)
             .map((x) => participant(x.member_id));
     return json(200, { conversation: c, participants });

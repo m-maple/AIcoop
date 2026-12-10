@@ -222,6 +222,15 @@ export function Sidebar({ route }: { route: Route }) {
           </li>
           <li>
             <NavLink
+              href={hrefOf({ name: "overview" })}
+              current={route.name === "overview"}
+              lead={lead("overview")}
+            >
+              全体図
+            </NavLink>
+          </li>
+          <li>
+            <NavLink
               href={hrefOf({ name: "chats" })}
               current={route.name === "chats"}
               lead={lead("plus")}
