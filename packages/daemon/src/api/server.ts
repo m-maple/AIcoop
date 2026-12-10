@@ -42,7 +42,7 @@ import { listRunsForTask } from "../db/runs.ts";
 import { tasks } from "../db/schema.ts";
 import { cancelTask, createTask, getTask, InvalidTaskTransitionError } from "../db/tasks.ts";
 import { getUsageState, type UsageState } from "../db/usage.ts";
-import { listWorktreeAttention } from "../decisions/worktrees.ts";
+import { createWorktreeAttention } from "../decisions/worktrees.ts";
 import type { ExtensionsService } from "../extensions/service.ts";
 import type { HostToolInfo, HostToolManager } from "../host-tools/manager.ts";
 import { MemoryHistory } from "../memory/history.ts";
@@ -1018,7 +1018,7 @@ function registerApiRoutes(api: Hono, control: ApiControl): void {
   });
 
   // 5.8 の14・D-334：作業ツリーの手当ての一覧（決めること）。承認アプリのセッションだけ（Bearer は 401）
-  api.route("/", decisionsRoutes({ worktrees: () => listWorktreeAttention(db), logger }));
+  api.route("/", decisionsRoutes({ worktrees: createWorktreeAttention(db), logger }));
 
   // 保留・一時権限（P2。GET /holds・/holds/{id}・/grants）
   registerHoldRoutes(api, { db, paths: control.paths });

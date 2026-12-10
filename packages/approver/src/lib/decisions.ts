@@ -16,8 +16,14 @@ import type {
   ToolPinView,
   WorktreeAttentionView,
 } from "@aicoop/shared/api";
+import type { BoardItem } from "./board.ts";
 import { proposalStatusAt } from "./org.ts";
 import { parseTime } from "./time.ts";
+
+/** 古い制御サーバー・形の違う応答でも落ちないように、配列でないものは空にする */
+function list<T>(v: readonly T[] | undefined): readonly T[] {
+  return Array.isArray(v) ? v : [];
+}
 
 export type DecisionItem =
   | { readonly kind: "hold"; readonly key: string; readonly hold: HoldView }
@@ -116,7 +122,6 @@ export function buildDecisions(input: DecisionsInput): DecisionItem[] {
     if (input.setup !== null) {
       const seenIds = new Set<string>();
       // 古い制御サーバー・形の違う応答でも落ちない（項目のないものは並べない）
-      const list = <T>(v: readonly T[] | undefined): readonly T[] => (Array.isArray(v) ? v : []);
       const items = [
         ...list(input.setup.steps).flatMap((s) => list(s.items)),
         ...list(input.setup.others),
@@ -139,4 +144,35 @@ export function buildDecisions(input: DecisionsInput): DecisionItem[] {
 
   // 同じ段・同じ時刻は、入れた順（安定な並べ替え）
   return out.sort((a, b) => a.tier - b.tier || a.at - b.at).map((s) => s.item);
+}
+
+/**
+ * D-337 の6：サイドバーの「あなたの対応待ち」の件数。決めることに数えたものは重ねて数えない。
+ * - 作業ツリーの手当ては、決めることに並んでいれば対応待ちに数えない
+ * - 準備の行は、準備の残りがどれも決めることに並んでいる（Claude へのログインと資格だけ）なら数えない。
+ *   準備の確認を読めていなければ（null）、重なりを決められないので数える（拒否側：見落とさせない）
+ * ホームの対応待ちの列には、今までどおりどれも出る（ホームは分類の一覧で、件数の重なりを気にしない）
+ */
+export function actOutsideDecisions(
+  act: readonly BoardItem[],
+  decisions: readonly DecisionItem[],
+  setup: SetupResponse | null,
+): number {
+  const listed = new Set(decisions.map((d) => d.key));
+  // 準備の行（`ready` が false）は4つの段階の残りで決まる（`others` は `ready` を変えない）
+  const remaining =
+    setup === null
+      ? []
+      : list(setup.steps)
+          .flatMap((s) => list(s.items))
+          .filter((i) => !i.ok);
+  // 残りが読めない（形の違う応答）ときも、重なりを確かめられないので数える
+  const setupCovered = remaining.length > 0 && remaining.every((i) => listed.has(i.id));
+  let n = 0;
+  for (const item of act) {
+    if (item.kind === "worktree" && listed.has(item.key)) continue;
+    if (item.kind === "setup" && setupCovered) continue;
+    n++;
+  }
+  return n;
 }
