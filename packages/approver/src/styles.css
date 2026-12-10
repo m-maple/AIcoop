@@ -4231,3 +4231,316 @@ main:not(.main-chat) .mentions {
     width: 10rem;
   }
 }
+
+/* ---- 全体図（5.8 の15・D-320〜D-329）：札・線・動かす枠。位置は SVG の属性で書く（CSP） ---- */
+
+.main-page:has(> .ov) {
+  padding-right: 32px;
+  padding-left: 32px;
+}
+
+.ov > .page-head:first-child {
+  margin-top: 0;
+}
+
+.ov-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 32px;
+  margin: 16px 0 12px;
+}
+
+.ov-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 24px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ov-counts li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.ov-count-label {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.ov-count-n {
+  font-family: var(--mono);
+  font-size: 18px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.ov-count-n.is-unknown {
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.ov-counts li.is-attention .ov-count-n {
+  color: var(--attention);
+}
+
+.ov-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  max-width: 560px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.ov-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.ov-legend-sample {
+  flex: none;
+  overflow: visible;
+}
+
+.ov-map {
+  position: relative;
+}
+
+.ov-tools {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ov-tools .button-small {
+  background: var(--surface);
+  box-shadow: var(--raise);
+}
+
+.ov-zoom {
+  min-width: 44px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 12px;
+  text-align: right;
+}
+
+.ov-frame {
+  height: clamp(420px, 70vh, 960px);
+  overflow: hidden;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: var(--glass-solid);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.ov-frame:active {
+  cursor: grabbing;
+}
+
+.ov-svg {
+  display: block;
+}
+
+.ov-box {
+  fill: var(--surface);
+  stroke: var(--line-soft);
+}
+
+.ov-card-owner .ov-box {
+  stroke: var(--line-box);
+}
+
+.ov-rule {
+  fill: none;
+  stroke: var(--hairline);
+}
+
+.ov-head-hit,
+.ov-row-hit {
+  fill: transparent;
+}
+
+.ov-head:hover .ov-head-hit,
+.ov-row:hover .ov-row-hit,
+.ov-row.is-hot .ov-row-hit,
+.ov-head.is-hot .ov-head-hit {
+  fill: var(--hover);
+}
+
+a.ov-head:focus-visible,
+a.ov-row:focus-visible,
+a.ov-flow:focus-visible {
+  outline: none;
+}
+
+.ov-head:focus-visible .ov-head-hit,
+.ov-row:focus-visible .ov-row-hit {
+  stroke: var(--focus);
+  stroke-width: 1.5;
+}
+
+.ov-title {
+  fill: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ov-meta,
+.ov-role {
+  fill: var(--muted);
+  font-size: 11px;
+}
+
+.ov-name {
+  fill: var(--member);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.ov-state {
+  fill: var(--text-2);
+  font-size: 11px;
+}
+
+.ov-state.is-off,
+.ov-more .ov-state,
+.ov-empty {
+  fill: var(--muted);
+  font-size: 11px;
+}
+
+.ov-dot {
+  fill: var(--off);
+}
+
+.ov-dot.tone-active {
+  fill: var(--ok);
+}
+
+.ov-dot.tone-wait {
+  fill: var(--faint);
+}
+
+.ov-dot.tone-bad {
+  fill: var(--bad);
+}
+
+.ov-dot.tone-attention {
+  fill: var(--attention);
+}
+
+.ov-dot.tone-none {
+  fill: none;
+  stroke: var(--off);
+  stroke-width: 1.25;
+}
+
+.ov-org {
+  fill: none;
+  stroke: var(--line-box);
+  stroke-width: 1;
+}
+
+.ov-flow-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 12;
+}
+
+.ov-flow-line {
+  fill: none;
+  stroke-width: 1.5;
+}
+
+.ov-flow.is-active .ov-flow-line,
+.ov-legend-active {
+  stroke: var(--ok);
+  stroke-width: 1.5;
+  stroke-dasharray: 6 4;
+}
+
+.ov-flow.is-active .ov-flow-line {
+  animation: ov-flow 0.9s linear infinite;
+}
+
+.ov-flow.is-attention .ov-flow-line,
+.ov-legend-attention {
+  stroke: var(--attention);
+  stroke-width: 1.5;
+  stroke-dasharray: 2 4;
+  stroke-linecap: round;
+}
+
+.ov-flow.is-waiting .ov-flow-line,
+.ov-legend-waiting {
+  stroke: var(--faint);
+  stroke-width: 1.5;
+  stroke-dasharray: 2 4;
+  stroke-linecap: round;
+}
+
+.ov-flow:hover .ov-flow-line,
+.ov-flow:focus-visible .ov-flow-line,
+.ov-flow.is-hot .ov-flow-line {
+  stroke-width: 2.25;
+}
+
+.ov-flow-tag {
+  fill: var(--surface);
+  stroke: var(--line-soft);
+}
+
+.ov-flow:focus-visible .ov-flow-tag {
+  stroke: var(--focus);
+}
+
+.ov-flow-text {
+  fill: var(--text-2);
+  font-size: 11px;
+}
+
+.ov-flow.is-attention .ov-flow-text {
+  fill: var(--attention);
+}
+
+.has-hot .ov-flow:not(.is-hot) {
+  opacity: 0.2;
+}
+
+.ov-arrow-active {
+  fill: var(--ok);
+}
+
+.ov-arrow-attention {
+  fill: var(--attention);
+}
+
+.ov-arrow-waiting {
+  fill: var(--faint);
+}
+
+/* 頼まれた仕事が動いている線は、向きに沿って流す（動きを減らす設定では、上の prefers-reduced-motion で止まる） */
+@keyframes ov-flow {
+  to {
+    stroke-dashoffset: -10;
+  }
+}

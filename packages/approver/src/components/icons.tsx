@@ -13,6 +13,7 @@ export type IconName =
   | "inbox"
   | "list"
   | "org"
+  | "overview"
   | "more"
   | "logout"
   | "trash"
@@ -69,6 +70,15 @@ const PATHS: Readonly<Record<IconName, ReactNode>> = {
       <rect x="2" y="10.5" width="4" height="3.5" rx="1" />
       <rect x="10" y="10.5" width="4" height="3.5" rx="1" />
       <path d="M8 5.5v2.5M4 10.5V8h8v2.5" />
+    </>
+  ),
+  // 全体図（5.8 の15）：札と札をつなぐ線
+  overview: (
+    <>
+      <rect x="1.5" y="2.5" width="5" height="4" rx="1" />
+      <rect x="1.5" y="9.5" width="5" height="4" rx="1" />
+      <rect x="9.5" y="6" width="5" height="4" rx="1" />
+      <path d="M6.5 4.5h1.5v6.5H6.5M8 8h1.5" />
     </>
   ),
   more: (
