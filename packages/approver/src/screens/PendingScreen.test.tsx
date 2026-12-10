@@ -350,6 +350,129 @@ describe("5.8 の14の4・D-333：一覧の行から決める", () => {
   });
 });
 
+describe("D-333 の1・5：行から決めるときの拒否側と、署名の途中", () => {
+  /** 保留の一覧の読み込みだけを、届かない形で失敗させる */
+  const holdsOffline = () => {
+    throw new TypeError("Failed to fetch");
+  };
+  const buttonsOf = (row: HTMLElement) =>
+    within(row)
+      .queryAllByRole("button")
+      .map((b) => b as HTMLButtonElement);
+
+  test("拒否側：最新の状態を読めていない（stale）行は、承認欄を残したまま押せなくし、理由を出す", async () => {
+    const api = createFakeApi({
+      "GET /holds": ok({ holds: [holdView(MERGE_HOLD)] }),
+      "GET /grants": ok({ grants: [] }),
+    });
+    renderApp({ api, pollMs: 20 });
+    const row = (await list(1))[0] as HTMLElement;
+    expect(buttonsOf(row).every((b) => !b.disabled)).toBe(true);
+    api.on("GET /holds", holdsOffline);
+    await waitFor(() =>
+      expect(row.textContent).toContain(
+        "最新の状態を確かめられていないので、承認・却下はできません",
+      ),
+    );
+    expect(buttonsOf(row).length).toBeGreaterThan(0);
+    expect(buttonsOf(row).every((b) => b.disabled)).toBe(true);
+  });
+
+  test("拒否側：制御サーバーに届かないときは、行の承認・却下を押せない", async () => {
+    const api = createFakeApi({
+      "GET /holds": ok({ holds: [holdView(MERGE_HOLD)] }),
+      "GET /grants": ok({ grants: [PUSH_GRANT] }),
+    });
+    renderApp({ api, pollMs: 20 });
+    const rows = await list(2);
+    api.offline = true;
+    await waitFor(() => expect(rows[0]?.textContent).toContain("届いていないので"));
+    for (const row of rows) {
+      expect(buttonsOf(row).length).toBeGreaterThan(0);
+      expect(buttonsOf(row).every((b) => b.disabled)).toBe(true);
+    }
+  });
+
+  test("拒否側：確かめの窓を開いているあいだに期限が切れたら、窓を閉じ、決めない", async () => {
+    let now = NOW;
+    const api = createFakeApi({
+      "GET /holds": ok({ holds: [holdView(MERGE_HOLD)] }),
+      "GET /grants": ok({ grants: [] }),
+    });
+    renderApp({ api, pollMs: 20, now: () => now });
+    const row = (await list(1))[0] as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: /承認する…/ }));
+    expect(await screen.findByRole("alertdialog")).toBeTruthy();
+    now = NOW + 31 * MIN; // 期限は30分後
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(screen.queryByRole("button", { name: /パスキーで署名して承認する/ })).toBeNull();
+    expect(api.count("POST /approvals/intent")).toBe(0);
+  });
+
+  test("署名の途中で最新を読めなくなっても、承認欄は残り、結果を出す。決めたあとは同じ件を2回押せない", async () => {
+    const webauthn = installFakeWebAuthn();
+    const api = createFakeApi({
+      "GET /holds": ok({ holds: [holdView(MERGE_HOLD)] }),
+      "GET /grants": ok({ grants: [] }),
+    });
+    onIntent(api, { [MERGE_HOLD.id]: MERGE_HOLD.summary });
+    renderApp({ api, pollMs: 20 });
+    const held = webauthn.holdNextGet();
+    const row = (await list(1))[0] as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: /承認する…/ }));
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: /パスキーで署名して承認する/,
+      }),
+    );
+    expect(await within(row).findByText(/2\/3：パスキーで署名してください/)).toBeTruthy();
+    // 署名しているあいだに、保留の一覧の読み込みが届かなくなる
+    api.on("GET /holds", holdsOffline);
+    await waitFor(() =>
+      expect(
+        screen.getAllByRole("status").some((s) => /の時点で受け取った状態/.test(s.textContent)),
+      ).toBe(true),
+    );
+    expect(within(row).getByText(/2\/3：パスキーで署名してください/)).toBeTruthy();
+    api.on("GET /holds", ok({ holds: [holdView(MERGE_HOLD)] }));
+    held.release();
+    expect(await screen.findByText(/保留を承認しました/)).toBeTruthy();
+    expect(api.count("POST /approvals/assert")).toBe(1);
+    // 読み直しで同じ件がまだ待っていると来ても、行に承認・却下は戻らない
+    await waitFor(() => expect(api.count("GET /holds")).toBeGreaterThan(3));
+    const again = (await list(1))[0] as HTMLElement;
+    expect(within(again).queryByRole("button", { name: /承認する|却下する/ })).toBeNull();
+  });
+
+  test("署名の途中で一覧から外れても（期限切れ）、行を残して失敗を出す", async () => {
+    const webauthn = installFakeWebAuthn();
+    let now = NOW;
+    const api = createFakeApi({
+      "GET /holds": ok({ holds: [holdView(MERGE_HOLD)] }),
+      "GET /grants": ok({ grants: [] }),
+    });
+    onIntent(api, { [MERGE_HOLD.id]: MERGE_HOLD.summary });
+    api.on("POST /approvals/assert", fail(409, "not_pending", "この保留は承認を待っていません"));
+    renderApp({ api, pollMs: 20, now: () => now });
+    const held = webauthn.holdNextGet();
+    const row = (await list(1))[0] as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: /承認する…/ }));
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: /パスキーで署名して承認する/,
+      }),
+    );
+    expect(await within(row).findByText(/2\/3：パスキーで署名してください/)).toBeTruthy();
+    now = NOW + 31 * MIN;
+    await screen.findByRole("region", { name: "いま決めること（0件）" });
+    held.release();
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("もうあなたの承認を待っていません");
+    expect(row.isConnected).toBe(true);
+    expect(buttonsOf(row).every((b) => b.disabled)).toBe(true);
+  });
+});
+
 describe("D-336：スマホ（中継）の決めること", () => {
   test("拒否側：組織の提案・ログイン・資格は、読めても並べず数えない。保留・申請・作業ツリー（見るだけ）は並べる", async () => {
     const api = createFakeApi(ALL_ROUTES);

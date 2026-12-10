@@ -18,7 +18,7 @@ import type {
   ToolPinView,
 } from "@aicoop/shared/api";
 import { useEffect, useState } from "react";
-import { ApprovalPanel } from "../components/ApprovalPanel.tsx";
+import { ApprovalPanel, type Decidable } from "../components/ApprovalPanel.tsx";
 import { Icon } from "../components/icons.tsx";
 import { Row } from "../components/Row.tsx";
 import { SummarySection } from "../components/Summary.tsx";
@@ -119,23 +119,38 @@ function OpenLink({ href }: { readonly href: string }) {
 /** 保留の行。押せる条件は詳細の画面と同じ（D-333 の1）。元のリクエストを確かめる決まりなら却下だけ（10.2） */
 function HoldDecision({
   hold,
+  gone,
+  onStart,
   onDecided,
 }: {
   readonly hold: HoldView;
+  readonly gone: boolean;
+  readonly onStart: () => void;
   readonly onDecided: (d: Decided) => void;
 }) {
   const app = useApp();
   const pending = usePending();
-  const now = useNow(app.now);
+  // 期限の近さは時計で変わる（15秒ごとに描き直し、描くたびに今の時刻で確かめる）
+  useNow(app.now);
+  const now = app.now();
+  const [started, setStarted] = useState(false);
   const href = hrefOf({ name: "hold", id: hold.id });
   const summary = describeSummary(hold.summary);
   const opName = operationLabel(hold.operation) ?? hold.operation;
-  const quick =
-    hold.status === "pending_owner" &&
-    hold.summary !== null &&
-    parseTime(hold.expires_at) !== null &&
-    deadline(hold.expires_at, now).level !== "past" &&
-    pending.holds.staleSince === null;
+  // 承認欄を出すかは、変わらない形だけで決める（要約がある・期限を読める）。始めたら、決まるまで残す
+  const panel = started || (hold.summary !== null && parseTime(hold.expires_at) !== null);
+  // 押せるかは、詳細の画面と同じ条件（D-333 の1）。押せないときも欄は外さず、理由を出す
+  const decidable: Decidable =
+    gone || hold.status !== "pending_owner"
+      ? { ok: false, reason: "この保留は、もうあなたの承認を待っていません" }
+      : deadline(hold.expires_at, now).level === "past"
+        ? {
+            ok: false,
+            reason: "期限が過ぎています（期限切れは却下と同じ扱いです）。承認・却下はできません",
+          }
+        : pending.holds.staleSince !== null
+          ? { ok: false, reason: "最新の状態を確かめられていないので、承認・却下はできません" }
+          : { ok: true };
   return (
     <Row
       kind="保留"
@@ -143,12 +158,16 @@ function HoldDecision({
       sub={holdSub(hold)}
       end={<DeadlineShort iso={hold.expires_at} />}
     >
-      {quick && (
+      {panel && (
         <ApprovalPanel
           compact
           type="hold"
           id={hold.id}
-          decidable={{ ok: true }}
+          decidable={decidable}
+          onStart={() => {
+            setStarted(true);
+            onStart();
+          }}
           approveBlocked={
             summary.requireFullRequest
               ? "元のリクエストの全体を確かめてから承認します（10.2）。承認は開いて決めてください"
@@ -190,7 +209,7 @@ function HoldDecision({
           }}
         />
       )}
-      {(!quick || summary.requireFullRequest) && (
+      {(!panel || summary.requireFullRequest) && (
         <span className="row-actions">
           <OpenLink href={href} />
         </span>
@@ -202,19 +221,26 @@ function HoldDecision({
 /** 一時権限の申請の行（D-332 の2：社員の書いた理由を短く。D-333 の1：行から決める） */
 function GrantDecision({
   grant,
+  gone,
+  onStart,
   onDecided,
 }: {
   readonly grant: GrantView;
+  readonly gone: boolean;
+  readonly onStart: () => void;
   readonly onDecided: (d: Decided) => void;
 }) {
   const pending = usePending();
+  const [started, setStarted] = useState(false);
   const href = hrefOf({ name: "grant", id: grant.id });
   const params = grantParamsText(grant.params);
-  const quick =
-    grant.status === "pending_owner" &&
-    typeof grant.summary === "object" &&
-    grant.summary !== null &&
-    pending.grants.staleSince === null;
+  const panel = started || (typeof grant.summary === "object" && grant.summary !== null);
+  const decidable: Decidable =
+    gone || grant.status !== "pending_owner"
+      ? { ok: false, reason: "この申請は、もうあなたの承認を待っていません" }
+      : pending.grants.staleSince !== null
+        ? { ok: false, reason: "最新の状態を確かめられていないので、承認・却下はできません" }
+        : { ok: true };
   const reason = clipReason(grant.reason);
   return (
     <Row
@@ -232,12 +258,16 @@ function GrantDecision({
           <SafeText text={reason} />
         </span>
       )}
-      {quick ? (
+      {panel ? (
         <ApprovalPanel
           compact
           type="grant"
           id={grant.id}
-          decidable={{ ok: true }}
+          decidable={decidable}
+          onStart={() => {
+            setStarted(true);
+            onStart();
+          }}
           displayedSummary={{ value: grant.summary }}
           approveTitle="この一時権限を承認しますか？"
           approveLabel="承認する"
@@ -363,17 +393,24 @@ function SetupRow({ item, kind }: { readonly item: SetupItem; readonly kind: "lo
 
 function DecisionRow({
   item,
+  gone,
+  onStart,
   onDecided,
 }: {
   readonly item: DecisionItem;
+  /** 決め始めたあとに一覧から外れた（決まるまで残している）行 */
+  readonly gone: boolean;
+  readonly onStart: () => void;
   readonly onDecided: (d: Decided) => void;
 }) {
   const board = useBoard();
   switch (item.kind) {
     case "hold":
-      return <HoldDecision hold={item.hold} onDecided={onDecided} />;
+      return <HoldDecision hold={item.hold} gone={gone} onStart={onStart} onDecided={onDecided} />;
     case "grant":
-      return <GrantDecision grant={item.grant} onDecided={onDecided} />;
+      return (
+        <GrantDecision grant={item.grant} gone={gone} onStart={onStart} onDecided={onDecided} />
+      );
     case "tool_pin":
       return <ToolPinRow pin={item.pin} />;
     case "org_proposal":
@@ -467,6 +504,8 @@ export function PendingScreen() {
   const board = useBoard();
   const relay = app.relay !== null;
   const [decided, setDecided] = useState<Decided | null>(null);
+  // D-333 の5：行で決め始めたもの。決まる（結果を出す）まで、一覧から外れても行を残す
+  const [started, setStarted] = useState<ReadonlyMap<string, DecisionItem>>(new Map());
   const [recentOpen, setRecentOpen] = useState(false);
   const { reload } = board.setup;
   // D-337 の4：準備の確認（ログイン・資格）は数秒ごとには読まないので、開くたびに読み直す
@@ -476,6 +515,17 @@ export function PendingScreen() {
 
   const items = board.decisions;
   const count = board.decisionCount;
+  const live = new Set(items.map((i) => i.key));
+  const shown = [...items, ...[...started.values()].filter((i) => !live.has(i.key))];
+  const start = (item: DecisionItem) => setStarted((prev) => new Map(prev).set(item.key, item));
+  const settle = (key: string, d: Decided) => {
+    setDecided(d);
+    setStarted((prev) => {
+      const next = new Map(prev);
+      next.delete(key);
+      return next;
+    });
+  };
   const stale = pending.holds.staleSince ?? pending.grants.staleSince;
   const worktreeError = board.worktrees.error;
 
@@ -504,14 +554,19 @@ export function PendingScreen() {
       <section aria-labelledby="decisions-heading" className="section section-first">
         <h2 id="decisions-heading">いま決めること（{count ?? "…"}件）</h2>
         {count === null && <Loading what="決めること" />}
-        {count !== null && items.length === 0 && (
+        {count !== null && shown.length === 0 && (
           <p className="empty">いま、あなたが決めることはありません。</p>
         )}
-        {items.length > 0 && (
+        {shown.length > 0 && (
           <ul className="rows">
-            {items.map((item) => (
+            {shown.map((item) => (
               <li key={item.key}>
-                <DecisionRow item={item} onDecided={setDecided} />
+                <DecisionRow
+                  item={item}
+                  gone={!live.has(item.key)}
+                  onStart={() => start(item)}
+                  onDecided={(d) => settle(item.key, d)}
+                />
               </li>
             ))}
           </ul>
