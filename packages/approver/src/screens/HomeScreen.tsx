@@ -21,6 +21,7 @@ import {
   StatusText,
   TimeText,
 } from "../components/ui.tsx";
+import { WorktreeRow } from "../components/WorktreeRow.tsx";
 import type { BoardItem, LaneId } from "../lib/board.ts";
 import { useBoard } from "../lib/board-data.tsx";
 import { useApp } from "../lib/context.tsx";
@@ -271,9 +272,17 @@ function Item({ item, lane }: { readonly item: BoardItem; readonly lane: LaneId 
           sub="設定の画面で中身を見て、そのファイルを開いて直してください。"
         />
       );
+    case "worktree":
+      return <WorktreeItem item={item} />;
     case "task":
       return <TaskRow task={item.task} lane={lane} />;
   }
+}
+
+/** D-335：作業ツリーの手当て（「確認した」はこの端末にだけ覚える） */
+function WorktreeItem({ item }: { readonly item: Extract<BoardItem, { kind: "worktree" }> }) {
+  const board = useBoard();
+  return <WorktreeRow worktree={item.worktree} onSeen={board.markSeen} />;
 }
 
 function Lane({ lane, sub = false }: { readonly lane: LaneInfo; readonly sub?: boolean }) {
@@ -295,7 +304,7 @@ function Lane({ lane, sub = false }: { readonly lane: LaneInfo; readonly sub?: b
       {lane.id === "act" && (board.status.data?.ceo ?? null) !== null && (
         <p className="lane-note">
           うまくいかなかったタスクは「CEOに聞いて自動で進める」で CEO
-          に任せられます。準備・設定の警告・道具待ちと、判断待ちの承認は、CEO
+          に任せられます。準備・設定の警告・道具待ち・作業ツリーの手当てと、判断待ちの承認は、CEO
           にはできない（承認・設定の変更はあなただけ）ので、任せられません。
         </p>
       )}

@@ -17,12 +17,12 @@ describe("承認アプリの外枠（5.8）", () => {
     expect(screen.queryByRole("navigation", { name: "画面" })).toBeNull();
   });
 
-  test("ログインしていれば、承認待ちの一覧。ナビゲーションに、あなたの承認を待っている件数", async () => {
+  test("ログインしていれば、決めることの一覧。ナビゲーションに、決めることの件数（D-337）", async () => {
     renderApp({ routes: PENDING });
-    expect(await screen.findByRole("heading", { level: 1, name: /承認待ち/ })).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 1, name: "決めること" })).toBeTruthy();
     const nav = screen.getByRole("navigation", { name: "画面" });
-    const link = within(nav).getByRole("link", { name: /承認待ち/ });
-    await waitFor(() => expect(link.textContent).toBe("承認待ち3件"));
+    const link = within(nav).getByRole("link", { name: /決めること/ });
+    await waitFor(() => expect(link.textContent).toBe("決めること3件"));
     expect(link.getAttribute("aria-current")).toBe("page");
     expect(document.title).toBe("（3）AIcoop 承認");
     expect(screen.getByText(/ログイン中：/).textContent).toContain("自宅のPC（Edge）");
@@ -30,7 +30,7 @@ describe("承認アプリの外枠（5.8）", () => {
 
   test("ナビゲーションで画面を切り替える。いまの画面には aria-current", async () => {
     renderApp({ routes: PENDING });
-    await screen.findByRole("heading", { level: 1, name: /承認待ち/ });
+    await screen.findByRole("heading", { level: 1, name: "決めること" });
     await go("#/host-tools");
     const nav = screen.getByRole("navigation", { name: "画面" });
     expect(

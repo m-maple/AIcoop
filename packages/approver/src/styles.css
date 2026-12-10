@@ -1204,6 +1204,36 @@ pre.data {
   }
 }
 
+/* 決めることの行の中で決める（D-333）：見出しのない小さな承認・却下 */
+.decide-inline {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.decide-inline .decide-actions {
+  gap: 6px;
+  margin: 0;
+}
+
+.decide-inline .decide-actions button {
+  min-width: 0;
+}
+
+@media (max-width: 640px) {
+  .decide-inline {
+    align-items: stretch;
+  }
+
+  .decide-inline .decide-actions button {
+    flex: 1 1 120px;
+    min-height: 40px;
+    font-size: 14px;
+  }
+}
+
 .dialog-backdrop {
   position: fixed;
   inset: 0;

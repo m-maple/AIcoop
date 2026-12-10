@@ -18,6 +18,8 @@ export type { ConfigIssue } from "./config-issue.ts";
 import type { OrgChangeSummary, OrgOperationAccess, OrgProposalView } from "./api-org.ts";
 import type { QueueView } from "./api-queue.ts";
 
+// 決めること（5.8 の14、D-334）：作業ツリーの手当ての一覧
+export * from "./api-decisions.ts";
 export * from "./api-extensions.ts";
 // モデルの接続先の画面（5.4.9、D-260・D-266）
 export * from "./api-model.ts";

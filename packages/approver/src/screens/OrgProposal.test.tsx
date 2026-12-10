@@ -197,14 +197,14 @@ describe("D-119：判断待ちに組織の提案を数える", () => {
     expect(link.getAttribute("href")).toBe(`#/org/proposals/${P.id}`);
   });
 
-  test("サイドバーは判断待ちと対応待ちを分けて数える（判断待ちの件数がホームの判断待ちと同じ）。「組織」に提案の数", async () => {
+  test("サイドバーは決めることと対応待ちを分けて数える（D-337：決めることの件数は決めることの画面と同じ）。「組織」に提案の数", async () => {
     // 準備が済んでいない（対応待ち1件）＋ 組織の提案（判断待ち1件）
     const api = base({
       "GET /setup": ok({ ready: false, steps: [{ id: "claude", ok: false }] }),
     });
     renderApp({ api, wide: true, hash: "#/status" });
     const nav = await screen.findByRole("navigation", { name: "会話と画面" });
-    const decide = within(nav).getByRole("link", { name: /あなたの判断待ち/ });
+    const decide = within(nav).getByRole("link", { name: /^決めること/ });
     await waitFor(() => expect(decide.textContent).toContain("1"));
     const act = within(nav).getByRole("link", { name: /あなたの対応待ち/ });
     await waitFor(() => expect(act.textContent).toContain("1"));
@@ -213,7 +213,7 @@ describe("D-119：判断待ちに組織の提案を数える", () => {
     expect(org.textContent).toContain("1");
   });
 
-  test("承認待ちの一覧にも出す", async () => {
+  test("決めることの一覧にも出す", async () => {
     renderApp({ api: base(), hash: "#/pending" });
     const link = await screen.findByRole("link", { name: /CEO の組織の提案/ });
     expect(link.getAttribute("href")).toBe(`#/org/proposals/${P.id}`);

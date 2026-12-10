@@ -1,67 +1,200 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import type {
+  ApprovalPayload,
+  HoldView,
+  SetupItem,
+  SetupResponse,
+  WorktreeAttentionView,
+} from "@aicoop/shared/api";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
-import { createFakeApi, type FakeRequest, fail, ok } from "../testing/fake-api.ts";
+import { canonicalJson, sha256Base64Url, sha256Hex } from "../lib/canonical.ts";
+import type { RelayClient } from "../lib/relay.ts";
+import { createFakeApi, type FakeApi, type FakeRequest, fail, ok } from "../testing/fake-api.ts";
 import {
+  COMPANY_ID,
   grantView,
+  HOUR,
   holdView,
   id,
+  iso,
   MAIL_HOLD,
   MANAGER_GRANT,
   MANAGER_HOLD,
   MERGE_HOLD,
+  MIN,
+  NOW,
+  orgProposal,
   PUSH_GRANT,
 } from "../testing/fixtures.ts";
 import { renderApp } from "../testing/render.tsx";
+import { installFakeWebAuthn } from "../testing/webauthn.ts";
 
-describe("5.8 の4 (1) 承認待ちの一覧", () => {
-  test("あなたの承認を待っている保留と一時権限の申請を、件数と、誰が・何を・いつまでに、で並べる。期限が近いものを先に・目立たせる", async () => {
-    renderApp({
-      routes: {
-        "GET /holds": ok({ holds: [holdView(MAIL_HOLD), holdView(MERGE_HOLD), MANAGER_HOLD] }),
-        "GET /grants": ok({ grants: [PUSH_GRANT, MANAGER_GRANT] }),
-      },
-    });
-    const owner = await screen.findByRole("region", {
-      name: /あなたの承認を待っているもの（3件）/,
-    });
-    const items = within(owner).getAllByRole("link");
-    expect(items).toHaveLength(3);
-    // 期限が30分後のマージが先頭。文と色（1時間を切ったら強い見た目）で期限の近さを言う。記号は使わない（D-200）
-    expect(items[0]?.getAttribute("href")).toBe(`#/pending/hold/${MERGE_HOLD.id}`);
-    expect(items[0]?.textContent).toContain("PR のマージ");
-    expect(items[0]?.textContent).toContain("myorg/app #12「README の誤字を直す」");
-    expect(items[0]?.textContent).toContain("30分後に期限");
-    expect(items[0]?.querySelector(".deadline.level-urgent")?.textContent).toContain(
-      "30分後に期限",
-    );
-    expect(items[0]?.textContent).not.toMatch(/[⚠◷◔✕]/u);
-    expect(items[0]?.textContent).toContain("dev-implementer");
-    expect(items[1]?.getAttribute("href")).toBe(`#/pending/hold/${MAIL_HOLD.id}`);
-    expect(items[1]?.textContent).toContain("メールの送信");
-    expect(items[1]?.textContent).toContain("宛先 client@example.com・件名「お見積りの件」");
-    expect(items[1]?.textContent).toContain("2日後に期限");
-    expect(items[1]?.textContent).toContain("sales-writer");
-    expect(items[2]?.getAttribute("href")).toBe(`#/pending/grant/${PUSH_GRANT.id}`);
-    expect(items[2]?.textContent).toContain("一時権限の申請");
-    expect(items[2]?.textContent).toContain("github.git.push");
-    expect(items[2]?.textContent).toContain("repo=myorg/new");
-    expect(items[2]?.textContent).toContain("24時間");
+const LOGIN: SetupItem = {
+  id: "claude:login",
+  ok: false,
+  message: "Claude にログインしていません",
+};
+const GMAIL: SetupItem = {
+  id: "secret:gmail",
+  ok: false,
+  message: "Gmail の資格（gmail、google_oauth）が登録されていません（sales-writer が使います）",
+};
+
+function setupResponse(items: readonly SetupItem[], others: readonly SetupItem[]): SetupResponse {
+  return {
+    ready: false,
+    steps: [{ id: "claude", ok: false, items }],
+    others,
+    company: { name: "わたしの会社" },
+    github: {
+      secret_id: "github",
+      secret_kind: null,
+      repositories: [],
+      placeholder: false,
+      uses_gh: false,
+      gh: null,
+    },
+    claude: { supported: true, where: "wsl", login_command: "aicoop login", legacy_secret: false },
+    image_build: null,
+    image_groups: [],
+  };
+}
+
+const WORKTREE: WorktreeAttentionView = {
+  id: "wt-42",
+  member_id: "dev-coder",
+  thread_key: "fix-login",
+  branch: "aicoop/dev-coder/fix-login",
+  repos: [
+    {
+      repo: "app",
+      status: "main_dirty",
+      text: "共有のツリーに、コミットしていない変更があります",
+    },
+  ],
+  task_id: id("t", 9),
+  at: iso(NOW - 3 * HOUR),
+};
+
+const W002_PROPOSAL = orgProposal({
+  id: id("o", 2),
+  expires_at: iso(NOW + 20 * MIN),
+  summary: {
+    ...orgProposal().summary,
+    alerts: [
+      "⚠ SNS AI（growth-sns-ai）が web.read を使えるようになります（制限なし）",
+      "⚠ 新しい警告 W-002：グロース部は web.read で持ち出せます",
+    ],
+    new_warnings: [
+      { code: "W-002", message: "グロース部は web.read で持ち出せます", source: "groups.yaml" },
+    ],
+  },
+});
+
+const ALL_ROUTES = {
+  "GET /holds": ok({ holds: [holdView(MAIL_HOLD), holdView(MERGE_HOLD), MANAGER_HOLD] }),
+  "GET /grants": ok({ grants: [PUSH_GRANT, MANAGER_GRANT] }),
+  "GET /org/proposals": ok({ proposals: [W002_PROPOSAL] }),
+  "GET /setup": ok(setupResponse([LOGIN], [GMAIL])),
+  "GET /decisions/worktrees": ok({ worktrees: [WORKTREE] }),
+};
+
+async function list(count: number): Promise<HTMLElement[]> {
+  const region = await screen.findByRole("region", { name: `いま決めること（${count}件）` });
+  return within(region).getAllByRole("listitem");
+}
+
+function relayOf(api: FakeApi): RelayClient {
+  return {
+    fetch: api.fetch,
+    paired: () => true,
+    beginPairing: () => {},
+    onPaired: () => () => {},
+    subscribePush: async () => {},
+    forget: () => {},
+  };
+}
+
+describe("5.8 の14・D-330〜D-332：決めることの一覧", () => {
+  test("見出しは「決めること」。保留・申請・組織の提案・ログイン・資格・作業ツリーを1つの一覧に、期限の近い順→ログイン→資格→期限のないものの古い順で並べ、件数を出す", async () => {
+    renderApp({ routes: ALL_ROUTES });
+    expect(await screen.findByRole("heading", { level: 1, name: "決めること" })).toBeTruthy();
+    const rows = await list(7);
+    expect(rows.map((r) => r.querySelector(".row-kind")?.textContent)).toEqual([
+      "CEO の組織の提案", // 20分後
+      "保留", // マージ（30分後）
+      "保留", // メール（70時間後）
+      "ログイン",
+      "資格",
+      "作業ツリー", // 3時間前
+      "一時権限の申請", // 10分前
+    ]);
+    expect(rows[1]?.textContent).toContain("myorg/app #12「README の誤字を直す」");
+    expect(rows[1]?.querySelector(".deadline.level-urgent")?.textContent).toContain("30分後に期限");
+    expect(rows[2]?.textContent).toContain("宛先 client@example.com");
+    // 記号・絵文字を使わない（D-193・D-200）
+    for (const row of rows) expect(row.textContent).not.toMatch(/[⚠◷◔✕✓]/u);
+    // 部長のレビュー待ちは並べない（D-330 の3）
+    expect(screen.queryByText(/部長のレビュー待ち/)).toBeNull();
   });
 
-  test("部長のレビュー待ちは別に、押せない形で出す", async () => {
+  test("D-332：組織の提案の行は、先に確かめることの先頭（注意の線のアイコン）とほかの件数・新しく出る警告の数・CEO の書いた理由を出し、押すと組織の提案の詳細を開く（行から決めない）", async () => {
+    renderApp({ routes: ALL_ROUTES });
+    const row = (await list(7))[0];
+    expect(row?.querySelector(".risk .icon-alert")).not.toBeNull();
+    expect(row?.querySelector(".risk")?.textContent).toContain(
+      "SNS AI（growth-sns-ai）が web.read を使えるようになります（制限なし）",
+    );
+    expect(row?.textContent).toContain("ほか 1件");
+    expect(row?.textContent).toContain("新しく出る警告 1件");
+    expect(row?.textContent).toContain(
+      "CEO の書いた理由：SNS で発信するために、グロース部を作って SNS 担当を雇いたいです。",
+    );
+    expect(row?.querySelector("a")?.getAttribute("href")).toBe(`#/org/proposals/${id("o", 2)}`);
+    expect(within(row as HTMLElement).queryAllByRole("button")).toHaveLength(0);
+  });
+
+  test("D-332・D-333 の3：ログイン・資格の行は制御サーバーの文を出し、準備の画面・資格の画面を開く。作業ツリーの行はタスクを開く", async () => {
+    renderApp({ routes: ALL_ROUTES });
+    const rows = await list(7);
+    expect(rows[3]?.textContent).toContain("Claude にログインしていません");
+    expect(rows[3]?.querySelector("a")?.getAttribute("href")).toBe("#/setup");
+    expect(rows[4]?.textContent).toContain("sales-writer が使います");
+    expect(rows[4]?.querySelector("a")?.getAttribute("href")).toBe("#/secrets");
+    expect(rows[5]?.textContent).toContain("共有のツリーに、コミットしていない変更があります");
+    expect(rows[5]?.textContent).toContain("dev-coder");
+    expect(
+      within(rows[5] as HTMLElement)
+        .getByRole("link", { name: "タスクを開く" })
+        .getAttribute("href"),
+    ).toBe(`#/tasks/${id("t", 9)}`);
+  });
+
+  test("D-332 の2：一時権限の申請は、社員の書いた理由を前置きつきで80文字までと、制限なしを注意の線で出す", async () => {
+    const long = "あ".repeat(100);
     renderApp({
       routes: {
-        "GET /holds": ok({ holds: [MANAGER_HOLD] }),
+        "GET /holds": ok({ holds: [] }),
+        "GET /grants": ok({ grants: [grantView({ params: {}, reason: long })] }),
+      },
+    });
+    const row = (await list(1))[0];
+    expect(row?.textContent).toContain(`社員の書いた理由：${"あ".repeat(80)}…`);
+    expect(row?.textContent).not.toContain("あ".repeat(81));
+    expect(row?.querySelector(".risk")?.textContent).toContain("パラメーターの制限なし");
+  });
+
+  test("D-330 の3：部長のレビュー待ち・期限切れ・決まったものだけなら、「いま、あなたが決めることはありません」", async () => {
+    renderApp({
+      routes: {
+        "GET /holds": ok({
+          holds: [MANAGER_HOLD, { ...holdView(MERGE_HOLD), expires_at: iso(NOW - MIN) }],
+        }),
         "GET /grants": ok({ grants: [MANAGER_GRANT] }),
       },
     });
-    const manager = await screen.findByRole("region", { name: /部長のレビュー待ち（2件）/ });
-    expect(within(manager).queryAllByRole("link")).toHaveLength(0);
-    expect(within(manager).queryAllByRole("button")).toHaveLength(0);
-    expect(manager.textContent).toContain("件名「ご挨拶」");
-    expect(manager.textContent).toContain("ここからは承認できません");
-    const owner = screen.getByRole("region", { name: /あなたの承認を待っているもの（0件）/ });
-    expect(owner.textContent).toContain("いま、あなたの承認を待っているものはありません");
+    const region = await screen.findByRole("region", { name: "いま決めること（0件）" });
+    expect(region.textContent).toContain("いま、あなたが決めることはありません");
   });
 
   test("一時権限の申請を読めなくても、保留は出す（読めなかったことを言う）", async () => {
@@ -72,8 +205,8 @@ describe("5.8 の4 (1) 承認待ちの一覧", () => {
       },
     });
     expect(await screen.findByText(/宛先 client@example.com/)).toBeTruthy();
-    expect(screen.getByRole("alert").textContent).toContain("一時権限の申請を読み込めませんでした");
-    expect(screen.getByRole("alert").textContent).toContain("制御サーバーの中でエラーが起きました");
+    const alert = screen.getAllByRole("alert").find((a) => /一時権限の申請/.test(a.textContent));
+    expect(alert?.textContent).toContain("一時権限の申請を読み込めませんでした");
   });
 
   test("一覧の要約の見えない文字は印にする", async () => {
@@ -92,9 +225,156 @@ describe("5.8 の4 (1) 承認待ちの一覧", () => {
     });
     expect(await screen.findByText(/件名「請求\[U\+202E\]書」/)).toBeTruthy();
   });
+
+  test("D-337 の4：決めることを開くと、準備の確認を読み直す", async () => {
+    const { api } = renderApp({ routes: ALL_ROUTES });
+    await list(7);
+    await waitFor(() => expect(api.count("GET /setup")).toBeGreaterThanOrEqual(2));
+  });
 });
 
-describe("D-202：承認待ちの画面の「最近決めたもの」（aicoop holds --status・aicoop grants --status と同じ）", () => {
+/** 承認の intent を、表示した要約の SHA-256 で返す */
+function onIntent(api: FakeApi, summaries: Record<string, unknown>) {
+  api.on("POST /approvals/intent", async (req) => {
+    const body = req.body as { type: "hold" | "grant"; id: string; decision: string };
+    const payload = {
+      ...body,
+      company_id: COMPANY_ID,
+      summary_sha256: await sha256Hex(canonicalJson(summaries[body.id])),
+      issued_at: iso(NOW),
+      expires_at: iso(NOW + 2 * MIN),
+      nonce: "bm9uY2U",
+    } as ApprovalPayload;
+    return ok({
+      payload,
+      options: {
+        challenge: await sha256Base64Url(canonicalJson(payload)),
+        allowCredentials: [{ id: "Y3JlZC0x", type: "public-key" }],
+        userVerification: "required",
+      },
+    });
+  });
+  api.on("POST /approvals/assert", (req: FakeRequest) => {
+    const body = req.body as { payload: { type: string; id: string; decision: string } };
+    return ok({
+      approval: {
+        id: "a_01JQ0000000000000000000009",
+        subject_type: body.payload.type,
+        subject_id: body.payload.id,
+        decision: body.payload.decision,
+        device_id: "d_01JQ0000000000000000000001",
+        verified_at: iso(NOW),
+      },
+      subject_status: body.payload.decision === "approve" ? "active" : "rejected",
+    });
+  });
+}
+
+describe("5.8 の14の4・D-333：一覧の行から決める", () => {
+  test("一時権限の申請を行から承認：詳細と同じ確かめの窓に要約の全体を出し、パスキーで署名し、一覧の上に結果を出す", async () => {
+    const webauthn = installFakeWebAuthn();
+    const api = createFakeApi({
+      "GET /holds": ok({ holds: [] }),
+      "GET /grants": ok({ grants: [PUSH_GRANT] }),
+    });
+    onIntent(api, { [PUSH_GRANT.id]: PUSH_GRANT.summary });
+    renderApp({ api });
+    const row = (await list(1))[0] as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: /承認する…/ }));
+    const dialog = await screen.findByRole("alertdialog", { name: "この一時権限を承認しますか？" });
+    // 署名の対象の要約の全体（詳細の画面の要約の欄と同じもの）
+    expect(within(dialog).getByRole("heading", { name: "要約：一時権限" })).toBeTruthy();
+    expect(
+      within(dialog).getByRole("region", { name: "外から来た文章：理由" }).textContent,
+    ).toContain("初めの版を push したい");
+    expect(dialog.textContent).toContain("24時間");
+    fireEvent.click(within(dialog).getByRole("button", { name: /パスキーで署名して承認する/ }));
+    const done = await screen.findByText(/一時権限の申請を承認しました/);
+    expect(done.closest("[role=status]")?.textContent).toContain("a_01JQ0000000000000000000009");
+    expect(webauthn.getCalls).toHaveLength(1);
+    expect(api.calls.find((c) => c.path === "/approvals/intent")?.body).toEqual({
+      type: "grant",
+      id: PUSH_GRANT.id,
+      decision: "approve",
+    });
+  });
+
+  test("元のリクエストを確かめる決まりのない保留（PR のマージ）は、行から承認できる（確かめの窓には要約の全体）", async () => {
+    installFakeWebAuthn();
+    const api = createFakeApi({
+      "GET /holds": ok({ holds: [holdView(MERGE_HOLD)] }),
+      "GET /grants": ok({ grants: [] }),
+    });
+    onIntent(api, { [MERGE_HOLD.id]: MERGE_HOLD.summary });
+    renderApp({ api });
+    const row = (await list(1))[0] as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: /承認する…/ }));
+    const dialog = await screen.findByRole("alertdialog", {
+      name: "このPR のマージを承認しますか？",
+    });
+    expect(within(dialog).getByRole("heading", { name: /要約：/ })).toBeTruthy();
+    expect(dialog.textContent).toContain("1回だけ送ります");
+    expect(dialog.textContent).toContain("0123456789abcdef0123456789abcdef01234567");
+    fireEvent.click(within(dialog).getByRole("button", { name: /パスキーで署名して承認する/ }));
+    expect(await screen.findByText(/保留を承認しました/)).toBeTruthy();
+  });
+
+  test("拒否側（10.2）：元のリクエストの全体を開くまで承認できない保留（メール）は、行に「承認する」を出さず、却下と「開いて決める」だけ", async () => {
+    renderApp({
+      routes: {
+        "GET /holds": ok({ holds: [holdView(MAIL_HOLD)] }),
+        "GET /grants": ok({ grants: [] }),
+      },
+    });
+    const row = (await list(1))[0] as HTMLElement;
+    expect(within(row).queryByRole("button", { name: /承認する/ })).toBeNull();
+    expect(within(row).getByRole("button", { name: /却下する…/ })).toBeTruthy();
+    expect(within(row).getByRole("link", { name: "開いて決める" }).getAttribute("href")).toBe(
+      `#/pending/hold/${MAIL_HOLD.id}`,
+    );
+  });
+
+  test("拒否側：要約のない保留（この端末の控えだけ）・期限の読めない保留は、行から決められない（開いて決める）", async () => {
+    const noSummary: HoldView = { ...holdView(MERGE_HOLD), summary: null };
+    const oddDeadline: HoldView = { ...holdView(MERGE_HOLD), id: id("h", 7), expires_at: "?" };
+    renderApp({
+      routes: {
+        "GET /holds": ok({ holds: [noSummary, oddDeadline] }),
+        "GET /grants": ok({ grants: [] }),
+      },
+    });
+    for (const row of await list(2)) {
+      expect(within(row).queryAllByRole("button")).toHaveLength(0);
+      expect(within(row).getByRole("link", { name: "開いて決める" })).toBeTruthy();
+    }
+  });
+});
+
+describe("D-336：スマホ（中継）の決めること", () => {
+  test("拒否側：組織の提案・ログイン・資格は、読めても並べず数えない。保留・申請・作業ツリー（見るだけ）は並べる", async () => {
+    const api = createFakeApi(ALL_ROUTES);
+    renderApp({ api, relay: relayOf(api) });
+    const rows = await list(4);
+    expect(rows.map((r) => r.querySelector(".row-kind")?.textContent)).toEqual([
+      "保留",
+      "保留",
+      "作業ツリー",
+      "一時権限の申請",
+    ]);
+    expect(rows[2]?.textContent).toContain(
+      "PC で、共有のツリーとコマンドの設定を手当てしてください",
+    );
+    expect(screen.queryByText(/Claude にログインしていません/)).toBeNull();
+    expect(screen.queryByText(/sales-writer が使います/)).toBeNull();
+    expect(screen.queryByText(/CEO の書いた理由/)).toBeNull();
+    expect(api.count("GET /org/proposals")).toBe(0);
+    // 上のナビゲーションの件数も同じ数
+    const nav = screen.getByRole("navigation", { name: "画面" });
+    expect(within(nav).getByRole("link", { name: /決めること/ }).textContent).toContain("4");
+  });
+});
+
+describe("D-202・D-330 の4：決めることの画面の「最近決めたもの」（たたんで出す）", () => {
   const DECIDED_HOLD = holdView({ ...MERGE_HOLD, id: id("h", 8), status: "replayed" });
   const REJECTED_GRANT = grantView({ id: id("g", 8), status: "rejected" });
   /** 決まった状態を問い合わせたときだけ、決まったものを返す */
@@ -111,9 +391,24 @@ describe("D-202：承認待ちの画面の「最近決めたもの」（aicoop h
       }),
   };
 
-  test("決まった保留・一時権限の申請を、状態（点と言葉）と一緒に並べ、詳細へのリンクにする", async () => {
+  async function openRecent(): Promise<HTMLElement> {
+    const details = (
+      await screen.findByText("最近決めたもの", { selector: "summary *, summary" })
+    ).closest("details") as HTMLDetailsElement;
+    details.open = true;
+    fireEvent(details, new Event("toggle"));
+    return screen.findByRole("region", { name: /最近決めたもの/ });
+  }
+
+  test("開くまで読まない。開くと、決まった保留・一時権限の申請を状態（点と言葉）と一緒に並べ、詳細へのリンクにする", async () => {
     const { api } = renderApp({ routes });
-    const recent = await screen.findByRole("region", { name: /最近決めたもの/ });
+    await list(1);
+    const decidedCalls = () =>
+      api.calls.filter(
+        (c) => c.path === "/holds" && (c.query.get("status") ?? "").includes("approved"),
+      );
+    expect(decidedCalls()).toHaveLength(0);
+    const recent = await openRecent();
     await waitFor(() => expect(within(recent).getAllByRole("link")).toHaveLength(2));
     const links = within(recent).getAllByRole("link");
     expect(links.map((a) => a.getAttribute("href")).sort()).toEqual(
@@ -121,40 +416,19 @@ describe("D-202：承認待ちの画面の「最近決めたもの」（aicoop h
     );
     expect(recent.textContent).toContain("送信済み");
     expect(recent.textContent).toContain("却下");
-    expect(recent.textContent).toContain("PR のマージ");
-    // 決まった状態だけを問い合わせる（承認待ちの読み直しとは別）
-    const decided = api.calls.filter(
-      (c) => c.path === "/holds" && (c.query.get("status") ?? "").includes("approved"),
-    );
-    expect(decided.length).toBeGreaterThan(0);
-    expect(decided[0]?.query.get("status")?.split(",").sort()).toEqual(
+    expect(decidedCalls()[0]?.query.get("status")?.split(",").sort()).toEqual(
       ["approved", "expired", "rejected", "replay_failed", "replayed"].sort(),
     );
-    expect(
-      api.calls.some(
-        (c) => c.path === "/grants" && (c.query.get("status") ?? "").split(",").includes("active"),
-      ),
-    ).toBe(true);
-    // 承認待ちの欄には決まったものが混ざらない
-    const owner = screen.getByRole("region", { name: /あなたの承認を待っているもの/ });
+    // 決めることの一覧には決まったものが混ざらない
+    const owner = screen.getByRole("region", { name: /いま決めること/ });
     expect(owner.textContent).not.toContain("送信済み");
   });
 
   test("スマホ（中継）でも見られる（読むだけ。承認・却下のボタンは出さない）", async () => {
     const api = createFakeApi();
     for (const [route, handler] of Object.entries(routes)) api.on(route, handler);
-    renderApp({
-      api,
-      relay: {
-        fetch: api.fetch,
-        paired: () => true,
-        beginPairing: () => {},
-        onPaired: () => () => {},
-        subscribePush: async () => {},
-        forget: () => {},
-      },
-    });
-    const recent = await screen.findByRole("region", { name: /最近決めたもの/ });
+    renderApp({ api, relay: relayOf(api) });
+    const recent = await openRecent();
     await waitFor(() => expect(within(recent).getAllByRole("link")).toHaveLength(2));
     expect(within(recent).queryAllByRole("button")).toHaveLength(0);
   });

@@ -145,7 +145,7 @@ export function HoldScreen({ id }: { readonly id: string }) {
   if (res.data === undefined) {
     return (
       <>
-        <BackLink href="#/pending">承認待ちの一覧へ</BackLink>
+        <BackLink href="#/pending">決めることの一覧へ</BackLink>
         <h1>保留</h1>
         {res.error !== undefined ? (
           <LoadFailed error={res.error} what="保留" />
@@ -179,7 +179,7 @@ export function HoldScreen({ id }: { readonly id: string }) {
 
   return (
     <>
-      <BackLink href="#/pending">承認待ちの一覧へ</BackLink>
+      <BackLink href="#/pending">決めることの一覧へ</BackLink>
       <h1>
         保留：{opName}
         {opName !== opId && <span className="muted small">（{opId}）</span>}

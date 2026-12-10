@@ -150,6 +150,45 @@ describe("5.8 の4 (12)・5.8 の7 ホーム", () => {
     expect(await screen.findByRole("region", { name: /あなたの対応待ち（0件）/ })).toBeTruthy();
   });
 
+  test("D-335：作業ツリーの手当ては対応待ちに出す。タスクを開く・確認した（この端末だけ）は付けるが、CEO には任せられない", async () => {
+    const storage = memoryStorage();
+    renderApp({
+      hash: "#/home",
+      storage,
+      routes: {
+        ...routes([]),
+        "GET /status": ok(status({ ceo: { member_id: "ceo", name: "CEO AI" } })),
+        "GET /decisions/worktrees": ok({
+          worktrees: [
+            {
+              id: "wt-7",
+              member_id: "dev-coder",
+              thread_key: "fix-login",
+              branch: "aicoop/dev-coder/fix-login",
+              repos: [
+                {
+                  repo: "app",
+                  status: "unsafe_config",
+                  text: "git の設定があるので、合わせませんでした",
+                },
+              ],
+              task_id: id("t", 9),
+              at: iso(NOW - HOUR),
+            },
+          ],
+        }),
+      },
+    });
+    const act = await screen.findByRole("region", { name: /あなたの対応待ち（1件）/ });
+    expect(act.textContent).toContain("git の設定があるので、合わせませんでした");
+    expect(within(act).getByRole("link", { name: "タスクを開く" }).getAttribute("href")).toBe(
+      `#/tasks/${id("t", 9)}`,
+    );
+    expect(within(act).queryByRole("button", { name: /CEO/ })).toBeNull();
+    fireEvent.click(within(act).getByRole("button", { name: "確認した" }));
+    expect(await screen.findByRole("region", { name: /あなたの対応待ち（0件）/ })).toBeTruthy();
+  });
+
   test("読めなかったものは言う。読めたものは分けて出す", async () => {
     renderApp({
       hash: "#/home",

@@ -10,6 +10,7 @@ import type {
   OrgProposalView,
   TaskView,
   ToolPinView,
+  WorktreeAttentionView,
 } from "@aicoop/shared/api";
 import { proposalStatusAt } from "./org.ts";
 import { parseTime } from "./time.ts";
@@ -31,6 +32,8 @@ export type BoardItem =
   | { readonly kind: "org_proposal"; readonly key: string; readonly proposal: OrgProposalView }
   | { readonly kind: "setup"; readonly key: "setup" }
   | { readonly kind: "warnings"; readonly key: "warnings"; readonly count: number }
+  /** D-335：作業ツリーを共有のブランチに合わせられず、オーナーの手当てが要るもの */
+  | { readonly kind: "worktree"; readonly key: string; readonly worktree: WorktreeAttentionView }
   | { readonly kind: "task"; readonly key: string; readonly task: TaskView };
 
 export type Board = Readonly<Record<LaneId, readonly BoardItem[]>> & {
@@ -50,6 +53,8 @@ export interface BoardInput {
   /** 承認を待つ CEO の組織の提案（読めない・スマホなら空） */
   readonly orgProposals?: readonly OrgProposalView[];
   readonly tasks: readonly TaskView[];
+  /** 作業ツリーの手当て（D-335。なければ空） */
+  readonly worktrees?: readonly WorktreeAttentionView[];
   /** 設定の警告の数 */
   readonly warnings: number;
   /** 準備が済んだか。読めない（スマホ・古い daemon）なら null で、出さない */
@@ -110,6 +115,10 @@ export function classifyBoard(input: BoardInput): Board {
 
   if (input.setupReady === false) act.push({ kind: "setup", key: "setup" });
   if (input.warnings > 0) act.push({ kind: "warnings", key: "warnings", count: input.warnings });
+  // D-335：作業ツリーの手当て（古い順。この端末で「確認した」ものは除く）
+  for (const worktree of [...(input.worktrees ?? [])].sort((a, b) => time(a.at) - time(b.at))) {
+    if (!input.seen.has(worktree.id)) act.push({ kind: "worktree", key: worktree.id, worktree });
+  }
 
   // D-34：「CEOに聞いて自動で進める」で CEO に任せた元のタスク（その CEO のタスクが読めているもの）。
   // CEO のタスクは手動（manual）で、source_task_id に元のタスクを持つ。CEO の assign_task で作ったもの
@@ -186,7 +195,8 @@ export function toolPinKey(pin: ToolPinView): string {
 
 const SEEN_KEY = "aicoop.approver.seen";
 const SEEN_MAX = 500;
-const TASK_ID = /^t_[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
+/** 覚えるもの：タスクの ID と、作業ツリーの手当ての印（`wt-<通し番号>`。D-335） */
+const TASK_ID = /^(?:t_[0-7][0-9A-HJKMNP-TV-Z]{25}|wt-[1-9][0-9]{0,15})$/;
 
 export interface SeenStore {
   read(): ReadonlySet<string>;

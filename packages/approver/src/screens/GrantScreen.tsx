@@ -27,7 +27,7 @@ export function GrantScreen({ id }: { readonly id: string }) {
   const app = useApp();
   const res = useResource(() => app.api.listGrants(), { key: `grants-all:${id}` });
   const [decidedHere, setDecidedHere] = useState(false);
-  const back = <BackLink href="#/pending">承認待ちの一覧へ</BackLink>;
+  const back = <BackLink href="#/pending">決めることの一覧へ</BackLink>;
 
   if (res.data === undefined) {
     return (
