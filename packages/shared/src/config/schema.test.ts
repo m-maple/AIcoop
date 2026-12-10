@@ -47,7 +47,7 @@ describe("6.2 aicoop.yaml", () => {
       runtimes: { local_llm: "" },
       model_endpoints: {},
       notifications: { desktop: true },
-      approver: { local_passkey: false },
+      approver: { local_passkey: false, open_on_start: true },
       ceo: { org_changes: "auto_within_ceiling" },
       wishes: { collect: true, auto_review: true, review_count: 20, review_days: 7 },
     });
@@ -155,10 +155,20 @@ describe("6.2 aicoop.yaml", () => {
     expect(c.approver.local_passkey).toBe(true);
   });
 
+  it("5.14 の1・6.2・D-341：approver.open_on_start は既定 true（起動したら承認アプリを開く）。false にすると開かない", () => {
+    expect(ok("aicoop.yaml", { company: COMPANY }).approver.open_on_start).toBe(true);
+    const c = ok("aicoop.yaml", { company: COMPANY, approver: { open_on_start: false } });
+    expect(c.approver.open_on_start).toBe(false);
+    expect(c.approver.local_passkey).toBe(false);
+  });
+
   it.each([
     ["approver.local_passkey", { approver: { local_passkey: "true" } }],
     ["approver.local_passkey", { approver: { local_passkey: 1 } }],
     ["approver", { approver: { localPasskey: true } }],
+    ["approver.open_on_start", { approver: { open_on_start: "false" } }],
+    ["approver.open_on_start", { approver: { open_on_start: 0 } }],
+    ["approver", { approver: { open_on_startup: false } }],
   ])("6.10 E-013：approver の誤り（%s）は黙って無視しない（拒否側）", (path, over) => {
     expectE013("aicoop.yaml", { company: COMPANY, ...over }, path);
   });
@@ -192,7 +202,7 @@ describe("6.2 aicoop.yaml", () => {
       humans: { daily_limit: 3, intake_member: "ceo" },
       runtimes: { local_llm: "" },
       notifications: { desktop: true },
-      approver: { local_passkey: false },
+      approver: { local_passkey: false, open_on_start: true },
       ceo: { org_changes: "auto_within_ceiling" },
       wishes: { collect: true, auto_review: true, review_count: 20, review_days: 7 },
     });

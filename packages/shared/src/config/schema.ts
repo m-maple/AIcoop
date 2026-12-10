@@ -289,8 +289,16 @@ export const aicoopFileSchema = z.strictObject({
     .prefault({}),
   /** 5.8 の8の2：制御サーバーが OS の通知を出すか（D-32） */
   notifications: z.strictObject({ desktop: z.boolean().default(true) }).prefault({}),
-  /** 5.8 の9・D-60：true なら PC のブラウザでもパスキーが要る（既定はパスキーなし） */
-  approver: z.strictObject({ local_passkey: z.boolean().default(false) }).prefault({}),
+  /**
+   * 5.8 の9・D-60：`local_passkey` が true なら PC のブラウザでもパスキーが要る（既定はパスキーなし）。
+   * 5.14 の1・D-341：`open_on_start` が true（既定）なら、`aicoop start` と自動起動のあとで承認アプリを開く
+   */
+  approver: z
+    .strictObject({
+      local_passkey: z.boolean().default(false),
+      open_on_start: z.boolean().default(true),
+    })
+    .prefault({}),
   /**
    * 5.11 の7・D-239：CEO の組織の提案。`auto_within_ceiling`（既定）は部署の上限の中の案を承認なしで効かせ、
    * `approve` はすべての案をオーナーが承認する（D-236）

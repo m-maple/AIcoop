@@ -55,6 +55,7 @@ import type {
   ImageBuildView,
   InstallExtensionRequest,
   InstallExtensionResponse,
+  LaunchSettingsView,
   ListAuditResponse,
   ListConfigFilesResponse,
   ListConversationMessagesResponse,
@@ -433,6 +434,10 @@ export function createApiClient(options: ApiClientOptions = {}) {
     queueSettings: () => get<QueueSettingsView>("/queue-settings"),
     createQueueSettingsChange: (req: QueueSettingsChangeRequest) =>
       post<CreateConfigChangeResponse>("/queue-settings/changes", req),
+    // 5.14 の4の11・D-343：起動したときに開く（aicoop.yaml の approver.open_on_start。変えるのは設定の変更）
+    launchSettings: () => get<LaunchSettingsView>("/launch-settings"),
+    createLaunchSettingsChange: (req: LaunchSettingsView) =>
+      post<CreateConfigChangeResponse>("/launch-settings/changes", req),
     // 5.2.3・D-268〜D-274：サービス（HTTP の API。足す・変える・消すは設定の変更）
     services: () => get<ListServicesResponse>("/services"),
     createServiceChange: (req: ServiceChangeRequest) =>

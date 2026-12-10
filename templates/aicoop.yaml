@@ -106,6 +106,9 @@ approver:
   # true にすると、PC でもパスキーの登録（aicoop pair --local）と署名が要ります。
   # スマホ（中継）は、この設定にかかわらず、いつもパスキーを使います。
   local_passkey: false
+  # aicoop start（Windows のログオン時の自動起動も）で制御サーバーを起こしたら、承認アプリを
+  # 既定のブラウザで開くか。false なら開きません（承認アプリの設定の画面でも切り替えられます）。
+  open_on_start: true
 
 relay:
   # [P3] スマホの承認アプリとつなぐ中継の URL（https:// で始まるもの）。空なら中継を使いません。

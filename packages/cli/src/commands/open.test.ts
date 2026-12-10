@@ -120,6 +120,8 @@ describe("5.14 の2 aicoop open：制御サーバーが動いていて、端末�
   async function setup(options: TestCliOptions = {}) {
     launched = [];
     cli = createTestCli({
+      // D-342 の3：Linux の xdg-open は画面があるときだけ
+      env: { DISPLAY: ":0" },
       ...options,
       deps: {
         launchDetached: async (argv) => {
@@ -269,7 +271,7 @@ describe("5.14 の2 aicoop open：制御サーバーが動いていて、端末�
     expect(paths()).not.toContain("POST /pairing/local");
   });
 
-  it("5.14 の1：macOS は open、WSL は wslview で開く。WSL で wslview がなければ URL を出すだけ（失敗にしない）", async () => {
+  it("5.14 の1・D-342：macOS は open、WSL は wslview で開く。WSL で wslview がなければ Windows の cmd.exe /d /c start で開く。開くコマンドがなければ URL を出すだけ（失敗にしない）", async () => {
     for (const [options, expected] of [
       [{ platform: "darwin" }, ["open"]],
       [{ deps: { isWsl: () => true } }, ["wslview"]],
@@ -277,9 +279,12 @@ describe("5.14 の2 aicoop open：制御サーバーが動いていて、端末�
         {
           deps: { isWsl: () => true, which: (c: string) => (c === "wslview" ? null : `/bin/${c}`) },
         },
-        null,
+        ["/bin/cmd.exe", "/d", "/c", "start"],
       ],
+      [{ deps: { isWsl: () => true, which: () => null } }, null],
       [{ deps: { which: () => null } }, null],
+      // 画面のない Linux（DISPLAY・WAYLAND_DISPLAY がない）では xdg-open を起こさない
+      [{ env: {} }, null],
     ] as const) {
       await setup(options as TestCliOptions);
       routes(daemon, [DEVICE], []);

@@ -56,10 +56,16 @@ export interface CliDeps {
    */
   readonly readSystemText: (path: string) => string | null;
   /**
-   * ブラウザなどを開くコマンド（`xdg-open <url>` など）を、待たずに裏で起こす（aicoop open）。
-   * 起こせたら true。シェルは通さない
+   * ブラウザなどを開くコマンド（`xdg-open <url>` など）を、待たずに裏で起こす（aicoop open・aicoop start）。
+   * 起こせたら true。シェルは通さない。`cwd` は起こす場所、`windowsInterop` は WSL から Windows のプログラムを
+   * 起こすとき（`WSL_INTEROP` を替える。D-342 の2）
    */
-  readonly launchDetached: (argv: readonly string[]) => Promise<boolean>;
+  readonly launchDetached: (
+    argv: readonly string[],
+    options?: { readonly cwd?: string; readonly windowsInterop?: true },
+  ) => Promise<boolean>;
+  /** ふつうのファイルがあるか（WSL の Windows の cmd.exe を探す。D-342 の2） */
+  readonly isFile: (path: string) => boolean;
   /** WSL の中で動いているか（/proc/version に microsoft） */
   readonly isWsl: () => boolean;
   /** `wslinfo --networking-mode` の答え（`nat`・`mirrored` など）。確かめられなければ null（D-57） */

@@ -23,6 +23,7 @@ import {
 import { ExtensionsSettings } from "../components/ExtensionsSettings.tsx";
 import { IssueList } from "../components/IssueList.tsx";
 import { Icon } from "../components/icons.tsx";
+import { LaunchSettings } from "../components/LaunchSettings.tsx";
 import { ModelEndpointsSettings } from "../components/ModelEndpointsSettings.tsx";
 import { QueueSettings } from "../components/QueueSettings.tsx";
 import { ServicesSettings } from "../components/ServicesSettings.tsx";
@@ -221,6 +222,8 @@ export function SettingsScreen({ file }: { readonly file?: string }) {
       {repair === null && <TicketLimitsSettings />}
       {/* 5.14 の4の10・D-298：同時に動かす数と順番待ち（PC のブラウザだけ） */}
       {repair === null && <QueueSettings />}
+      {/* 5.14 の4の11・D-343：起動したときに開く（PC のブラウザだけ） */}
+      {repair === null && <LaunchSettings />}
       <BackgroundSettings />
       {/* 5.16 の2・D-67：制御サーバー（PC のブラウザだけ。スマホは中継から 404） */}
       {app.relay === null && <ServerControlSection />}
