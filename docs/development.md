@@ -1455,3 +1455,18 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | OD-4 | 作業ツリーの手当て | 監査ログ `worktree.merge` から読む `GET /decisions/worktrees` を足した（読むだけ。承認アプリのセッションだけ、Bearer は 401）。（社員, スレッド, リポジトリ）ごとの最後の結果で決めるので、あとで合わせられれば消える。ホームの対応待ちにも出し、「確認した」はこの端末に7日覚える（`createSeenStore` に `wt-<seq>` の形を足した） | D-334・D-335 |
 | OD-5 | 確かめていないこと | 本物の Edge とスマホでの見え方、行からの承認（パスキーあり・なし）、本物の daemon の監査ログからの作業ツリーの行 | テストは偽の API |
 | OD-6 | オーナーに確かめること | (1) 会話の中で社員・CEO がオーナーに聞いたことは、決まった状態がないので入れていない（D-338）。入れるなら「オーナーに聞く」道具と state.db の状態を足すか。(2) 元のリクエストを確かめる決まりのない保留（PR のマージ・一時権限）は、行から要約だけを見て承認できる（窓には要約の全体を出す。D-333・D-339 の3）。詳細の画面でだけ承認する形にするか。(3) Claude のログインが切れたことは、準備の確認を読み直すまで出ない（アプリを開いたとき・ホームと決めることを開いたとき。D-337 の4・D-339 の2）。制御サーバーから知らせる道を足すか。(4) 作業ツリーの行は、共有のツリーを直しても、そのスレッドが次に動くまで消えない（「確認した」か7日。D-339 の1）。WT-10 の4 の「いま合わせる」のボタンを足すか。(5) 部長のレビュー待ちの欄を外した（ホームの「待っているだけ」で見られる）。決めることにも残すか。(6) `GET /decisions/worktrees` は CLI の Bearer で呼べない（CLI は `aicoop audit` で読める）。CLI にも出すか | 設計書にない判断・残る心配 |
+
+### 起動したら承認アプリを開く（D-340〜D-344）
+
+オーナーの依頼（2026-12-10）：「AIcoop が起動したら、ブラウザ（Chrome など）で localhost のアプリが自動で開いてほしい」。細部（下の表）は実装で決めたので、オーナーに確かめる。
+
+| # | 内容 | いまの実装 | 理由 |
+|---|---|---|---|
+| OS-1 | 決定の番号 | D-340〜D-344 を使った（D-340 いつ・何を開くか、D-341 設定と `--no-open`、D-342 ブラウザの開き方、D-343 設定の画面、D-344 残る心配）。state.db は変えない | — |
+| OS-2 | 開くところ | `cli/src/commands/start.ts` の `startOnce` の最後（`openAfterStart`）。制御サーバーを起こしたときだけで、すでに動いていれば開かない。`--autostart` も同じ道を通るので、ログオン時の自動起動のタスク（`install.ps1`）は入れ直さなくてよい（`aicoop` を新しくするだけ） | D-340 の1・2・7 |
+| OS-3 | 開く URL | `aicoop open` の URL の決め方を `cli/src/app-url.ts`（`appEntryUrl`）に移し、`open` と `start` で使う。パスキーなしならトークンの `/app/#/local-login?token=…`、パスキーが要る設定で有効な端末があれば `/app/`、なければ開かず「スタートメニューの「AIcoop」か aicoop open で、この PC の端末を登録してください」。開くコマンドがなければトークンを受け取らない（`canOpenBrowser`）。標準出力・`autostart.log` に出すのは `/app/` だけ | D-340 の3〜6 |
+| OS-4 | 設定 | `aicoop.yaml` の `approver.open_on_start`（既定 `true`。`shared/src/config/schema.ts`）。雛形（`templates/aicoop.yaml`）にも説明つきで足した。修理モードは `openOnStartInRepair`（`false` と書いてあるときだけ開かない）。`aicoop start --no-open` | D-341 |
+| OS-5 | ブラウザの開き方 | `cli/src/browser.ts`：`isOpenableAppUrl`（`^http://localhost:<1〜65535>/app/[A-Za-z0-9/#?=._~-]*$`）を通った URL だけを、どの OS のコマンドにも渡す。WSL は `wslview`、なければ `cmd.exe /d /c start <URL>`（`which("cmd.exe")` か `/mnt/c/Windows/System32/cmd.exe`。`cwd` は cmd.exe のフォルダ、`WSL_INTEROP` は `main.ts` の `wslInteropEnv` で替える）。Linux の `xdg-open` は `DISPLAY`・`WAYLAND_DISPLAY` があるときだけ。`aicoop open` も同じ（WSL で wslview がないと開けなかったのが開けるようになる）。`CliDeps` に `isFile` と、`launchDetached` の `cwd`・`windowsInterop` を足した | D-342。拒否側のテスト（`browser.test.ts`）：ほかのホスト・127.0.0.1・https・ポート 0／65536／先頭0・`&`・`%`・引用符・空白・改行・CR・`^`・括弧・`!`・`\|`・`<`・`>`・`$`・`;`・全角などは、どのコマンドにも渡さない |
+| OS-6 | 設定の画面 | `GET /launch-settings`・`POST /launch-settings/changes`（`daemon/src/settings/launch-settings.ts`・`api/routes/launch-settings.ts`）。書き換えは `upsertYamlTopMap`（要望の設定と同じ）で `approver.open_on_start` だけ。承認アプリは設定の画面に「起動したときに開く」（`components/LaunchSettings.tsx`。ボタン1つで変更を作り、`ConfigChangeReview` で署名）。`App.tsx` のナビゲーションは変えていない。開発用の偽物（`?mock`）には足していない（道がなければ欄を出さない） | D-343 |
+| OS-7 | まだ確かめていないこと | 本物の Windows で、自動起動（`conhost.exe --headless` の中の `wsl.exe`）から `cmd.exe /d /c start` で既定のブラウザが開くこと、フラグメント（`#/local-login?token=…`）が渡ってログインできること。macOS・Linux のデスクトップでも本物のブラウザは開いていない（テストはどれも偽物を差し込む） | オーナーの PC で確かめる。D-344 の3 |
+| OS-8 | オーナーに確かめること | (1) 開くのは既定のブラウザで、Chrome などの決まったブラウザは選べない（D-342 の4）。ブラウザを選ぶ設定（例：`approver.browser: chrome`）が要るか。(2) 制御サーバーがすでに動いていれば開かない（D-340 の2）。自動起動のやり直しでも開いてほしいか。(3) パスキーが要る設定で端末がなければ開かずに案内を出す（D-340 の3）。登録の画面を開くほうがよいか（確認コードを見比べる人がいないので、いまは開かない）。(4) 修理モードでも開く（D-341 の2）。(5) トークンの入った URL は、ランチャーと同じくブラウザを起こす引数に一時的に載る。ログオンの直後にブラウザが開くのが5分より遅れると、ログインできない画面になる（D-344） | 設計書にない判断・残る心配 |

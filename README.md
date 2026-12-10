@@ -75,7 +75,7 @@ powershell -ExecutionPolicy Bypass -File \\wsl.localhost\Ubuntu\home\<ユーザ�
 - `-Distro` を付けなければ、WSL の既定のディストリを使います。Docker Desktop を入れた PC では既定が `docker-desktop` になっていることが多いので、そのときは、ほかの Linux が1つだけならそれを選んで知らせます（2つ以上あれば、`-Distro` で指定してもらいます）。
 
 - 入れるもの：ランチャー（`%LOCALAPPDATA%\AIcoop\aicoop-launcher.ps1`）、スタートメニューの「AIcoop」、ログオン時の自動起動のタスク「AIcoop 自動起動」（あれば置き換えます）。
-- 自動起動は、WSL の中で `aicoop start --autostart` を動かします。設定（`~/.aicoop/aicoop.yaml`）がなければ何もせず、動いていれば何もせず、そうでなければ起動して `~/.aicoop/logs/autostart.log` に書きます。
+- 自動起動は、WSL の中で `aicoop start --autostart` を動かします。設定（`~/.aicoop/aicoop.yaml`）がなければ何もせず、動いていれば何もせず、そうでなければ起動して `~/.aicoop/logs/autostart.log` に書きます。起動したら、承認アプリを Windows の既定のブラウザで開きます（開かないようにするには、承認アプリの設定の画面の「起動したときに開く」か、`aicoop.yaml` の `approver.open_on_start: false`）。
 - WSL の中に `aicoop` がなければ、入れ方を出して止まります。何度実行しても同じ状態になります。消すときは `scripts/windows/uninstall.ps1`（WSL の中の `~/.aicoop` は消しません）。
 
 ```sh
@@ -128,7 +128,7 @@ aicoop open                            # 制御サーバーを起こし、この
 - 前の版（オーナー個人の `~/.claude` のログインを使っていた版）から上げたときは、`aicoop login` で一度ログインしてください。前のログインは写して移しません（設計書 D-91）。
 - 前の版で登録した資格 `anthropic`（`claude setup-token` のトークン）は、もう使いません。`aicoop secret rm anthropic`（か「資格」の画面）で消し、Claude のアカウントの設定で、そのトークンを取り消してください。
 - AI 社員の箱の中からは、AI 社員専用のログインのトークン（更新のトークンを含む）が読め、書き換えもできます。乗っ取りが疑わしいときは、Claude のアカウントの設定で Claude Code のログインを取り消し、`aicoop login --relogin` でログインし直してください（設計書 10.2、D-80・D-90）。
-- `aicoop open` なら、ここまでを1つで行います（設定がなければ雛形を作り、制御サーバーを起動し、承認アプリを開きます。パスキーを使う設定では、端末がなければコードを入れた URL をブラウザで開いて登録から始めます。ブラウザは macOS は `open`、Linux は `xdg-open`、WSL は `wslview` があれば開き、なければ URL を出します）。
+- `aicoop open` なら、ここまでを1つで行います（設定がなければ雛形を作り、制御サーバーを起動し、承認アプリを開きます。パスキーを使う設定では、端末がなければコードを入れた URL をブラウザで開いて登録から始めます。ブラウザは macOS は `open`、Linux は `xdg-open`、WSL は `wslview` があればそれで、なければ Windows の `cmd.exe` の `start` で既定のブラウザを開きます。開けなければ URL を出します）。`aicoop start` も、起動したら承認アプリを開きます（`--no-open` で開きません）。
 - 開き直すときも `aicoop open` から開きます（ログインのリンクは1回限りなので、ブックマークからは入れません）。パスキーを使う設定では `http://localhost:7070/app/` を開き、パスキーでログインします。`127.0.0.1` ではパスキーを使えないので、`localhost` で開いてください。
 - 画面：承認待ち（期限の近いものから）・承認待ちの詳細（要約・部長のコメント・元のリクエスト全体）・稼働状況（手動のタスクもここから）・利用枠・記録（監査ログ）・端末。
 - 送信系の承認は、元のリクエスト全体を開いて確かめるまで「承認する」を押せません（10.2「要約だけを見て承認しない」）。

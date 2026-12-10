@@ -21,6 +21,8 @@ import type { QueueView } from "./api-queue.ts";
 // 決めること（5.8 の14、D-334）：作業ツリーの手当ての一覧
 export * from "./api-decisions.ts";
 export * from "./api-extensions.ts";
+// 設定の画面の「起動したときに開く」（5.14 の4の11、D-343）
+export * from "./api-launch.ts";
 // モデルの接続先の画面（5.4.9、D-260・D-266）
 export * from "./api-model.ts";
 export * from "./api-org.ts";

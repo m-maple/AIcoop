@@ -14,7 +14,10 @@
  *    「いいえ」・中断・期限切れなら有効にしない（取り消す）
  * 6. 有効な端末があれば `http://localhost:<port>/app/` を開く
  *
- * ブラウザ：--launcher なしでは、このコマンドが開く（browser.ts。開けなくても失敗にしない）。
+ * 3・6 の URL の決め方は `app-url.ts`（起動したあとで開く `aicoop start` と同じ。D-340 の3）。
+ *
+ * ブラウザ：--launcher なしでは、このコマンドが開く（browser.ts。WSL で wslview がなければ Windows の cmd.exe。
+ * D-342。開けなくても失敗にしない）。
  * --launcher では開かず、ランチャー（scripts/windows/aicoop-launcher.ps1）が Windows の既定のブラウザで開く。
  *
  * ## --launcher の形（標準出力。UTF-8、1行に JSON を1つ、`\n` で終わる）
@@ -36,10 +39,10 @@
 
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import type { DeviceView, ListDevicesResponse, LocalLoginTokenResponse } from "@aicoop/daemon";
 import { aicoopPaths } from "@aicoop/daemon";
 import { initTemplateFiles, newId } from "@aicoop/shared";
-import { ApiRequestError, apiFailure, DaemonClient, probeDaemon } from "../api/client.ts";
+import { DaemonClient, probeDaemon } from "../api/client.ts";
+import { appEntryUrl } from "../app-url.ts";
 import { openInBrowser } from "../browser.ts";
 import type { CommandInput } from "../command.ts";
 import type { CliContext } from "../context.ts";
@@ -61,8 +64,6 @@ import { DEFAULT_COMPANY_NAME, writeScaffold } from "./init.ts";
 import { launchDaemon, REPAIR_MODE_NOTICE, repairModeLines } from "./start.ts";
 
 const CONFIRM_CODE = /^\d{6}$/;
-/** パスキーなしのログインのトークン（32バイト、base64url。D-61） */
-const LOCAL_TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const DECLINED = "取りやめました（端末は登録していません）";
 
 type Event =
@@ -159,32 +160,6 @@ async function connect(input: CommandInput, ui: Ui): Promise<DaemonClient> {
   return DaemonClient.connect(ctx, home);
 }
 
-/**
- * パスキーなし（D-61）なら、1回限りのトークンを入れた承認アプリの URL。
- * パスキーが要る設定（409）か、トークンの道がない古い制御サーバー（404）なら null（パスキーの流れにする）
- */
-async function localLoginUrl(
-  client: DaemonClient,
-  appUrl: string,
-  home: string,
-): Promise<string | null> {
-  let issued: LocalLoginTokenResponse;
-  try {
-    issued = await client.post<LocalLoginTokenResponse>("/auth/local/token", {});
-  } catch (e) {
-    if (e instanceof ApiRequestError && (e.status === 409 || e.status === 404)) return null;
-    throw apiFailure(e, home);
-  }
-  if (typeof issued?.token !== "string" || !LOCAL_TOKEN.test(issued.token)) {
-    throw new CliError(
-      EXIT.failure,
-      "制御サーバーから届いたログインのトークンが読めないので、承認アプリを開きませんでした",
-      ["aicoop stop のあと、もう一度開いてください"],
-    );
-  }
-  return `${appUrl}#/local-login?token=${issued.token}`;
-}
-
 async function body(input: CommandInput, ui: Ui): Promise<number> {
   const { home, ctx, out } = input;
   const style = out.style;
@@ -198,22 +173,11 @@ async function body(input: CommandInput, ui: Ui): Promise<number> {
   const client = await connect(input, ui);
   const appUrl = `http://localhost:${client.info.port}/app/`;
 
-  // 5.8 の9：PC はパスキーなし（既定）。端末の登録はしない
-  const localUrl = await localLoginUrl(client, appUrl, home);
-  if (localUrl !== null) {
-    await ui.emit({ event: "open", url: localUrl });
-    ui.emit({ event: "done", url: appUrl, device: null });
-    return EXIT.ok;
-  }
-
-  let devices: readonly DeviceView[];
-  try {
-    devices = (await client.get<ListDevicesResponse>("/devices")).devices;
-  } catch (e) {
-    throw apiFailure(e, home);
-  }
-  if (devices.some((d) => d.revoked_at === null)) {
-    await ui.emit({ event: "open", url: appUrl });
+  // 5.8 の9：PC はパスキーなし（既定）ならトークンの URL、パスキーが要る設定でも有効な端末があれば /app/。
+  // どちらも端末の登録はしない
+  const entryUrl = await appEntryUrl(client, appUrl, home);
+  if (entryUrl !== null) {
+    await ui.emit({ event: "open", url: entryUrl });
     ui.emit({ event: "done", url: appUrl, device: null });
     return EXIT.ok;
   }

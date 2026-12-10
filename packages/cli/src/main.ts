@@ -56,6 +56,19 @@ function stdinOf(stream: NodeJS.ReadStream): InputStream {
   };
 }
 
+/** WSL の init の interop のソケット（どのセッションが終わっても残る） */
+const INIT_INTEROP = "/run/WSL/1_interop";
+
+/**
+ * WSL の中から Windows のプログラム（cmd.exe）を起こすための環境変数（D-342 の2。daemon の通知（NT-12）と同じ）。
+ * 引き継いだ `WSL_INTEROP` のソケットが消えていれば（起こした wsl.exe が終わった tmux など）、init のものに替える
+ */
+function wslInteropEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const current = env.WSL_INTEROP;
+  if (current !== undefined && current !== "" && existsSync(current)) return env;
+  return existsSync(INIT_INTEROP) ? { ...env, WSL_INTEROP: INIT_INTEROP } : env;
+}
+
 function which(command: string): string | null {
   const exts =
     process.platform === "win32"
@@ -177,7 +190,7 @@ export const realDeps: CliDeps = {
     }
   },
   which,
-  launchDetached: (argv) =>
+  launchDetached: (argv, options = {}) =>
     new Promise((resolve) => {
       const [command, ...args] = argv;
       if (command === undefined) return resolve(false);
@@ -186,7 +199,8 @@ export const realDeps: CliDeps = {
           detached: true,
           stdio: "ignore",
           windowsHide: true,
-          env: process.env,
+          env: options.windowsInterop === true ? wslInteropEnv(process.env) : process.env,
+          ...(options.cwd !== undefined && { cwd: options.cwd }),
         });
         child.once("spawn", () => {
           child.unref();
@@ -197,6 +211,13 @@ export const realDeps: CliDeps = {
         resolve(false);
       }
     }),
+  isFile: (path) => {
+    try {
+      return statSync(path).isFile();
+    } catch {
+      return false;
+    }
+  },
   isWsl: () => {
     try {
       return /microsoft/i.test(readFileSync("/proc/version", "utf8"));
