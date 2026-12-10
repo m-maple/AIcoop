@@ -46,6 +46,18 @@ export interface OverviewInput {
   /** 終わっていない依頼票（部長のレビュー待ち・CEO が振り先を決めている・受け手が作業中） */
   readonly tickets: readonly TicketView[];
   readonly conversations: readonly ConversationView[];
+  /**
+   * 読めていない材料（読み込みの失敗。D-322 の4）。読めていないものは 0 件とみなさず、「待機中」
+   * 「承認を待つものはありません」と言い切らない
+   */
+  readonly missing?: {
+    /** 終わっていないタスク・終わったタスク */
+    readonly tasks?: boolean;
+    /** 保留・一時権限の申請 */
+    readonly approvals?: boolean;
+    readonly tickets?: boolean;
+    readonly conversations?: boolean;
+  };
 }
 
 export interface MemberActivity {
@@ -164,17 +176,18 @@ export interface OverviewModel {
   readonly flows: readonly Flow[];
   /** 線にしたものを1件ずつ。流れているものを先に、あとは新しい順 */
   readonly items: readonly FlowItem[];
+  /** いまの数。もとが読めていなければ null（不明） */
   readonly totals: {
     /** 作業中の社員の数 */
-    readonly working: number;
+    readonly working: number | null;
     /** 順番待ちのタスクの数 */
-    readonly queued: number;
+    readonly queued: number | null;
     /** あなたの承認を待つ保留と申請の数 */
-    readonly ownerApproval: number;
+    readonly ownerApproval: number | null;
     /** 依頼票（部署の中の依頼を含む）の数 */
-    readonly requests: number;
+    readonly requests: number | null;
     /** 返事を待つ会話の数 */
-    readonly conversations: number;
+    readonly conversations: number | null;
   };
   /** 線の端の表示名（あなた・社員の名前・部署の名前。いなければ ID） */
   readonly nameOf: (key: EndpointKey) => string;
@@ -202,8 +215,12 @@ function by<T extends { readonly member_id: string }>(
   return countBy(list, (x) => (pred(x) ? x.member_id : null));
 }
 
-/** D-322 の1・2：状態の文と、行の頭の点の色 */
-function describe(a: MemberActivity, runnable: boolean): { text: string; tone: Tone | null } {
+/** D-322 の1・2・4：状態の文と、行の頭の点の色。材料が読めていなければ「待機中」と言い切らない */
+function describe(
+  a: MemberActivity,
+  runnable: boolean,
+  unknown: boolean,
+): { text: string; tone: Tone | null } {
   const parts: string[] = [];
   if (!runnable) parts.push("動かせません");
   if (a.ownerApproval > 0) parts.push(`あなたの承認待ち ${a.ownerApproval}`);
@@ -227,7 +244,8 @@ function describe(a: MemberActivity, runnable: boolean): { text: string; tone: T
           : a.waitingLimit + a.blockedTool + a.managerReview + a.queued > 0
             ? "wait"
             : null;
-  return { text: parts.length > 0 ? parts.join("・") : "待機中", tone };
+  const idle = unknown ? "読めていません" : "待機中";
+  return { text: parts.length > 0 ? parts.join("・") : idle, tone };
 }
 
 function newestFirst(a: FlowItem, b: FlowItem): number {
@@ -237,6 +255,8 @@ function newestFirst(a: FlowItem, b: FlowItem): number {
 
 export function overviewOf(input: OverviewInput): OverviewModel {
   const { directory: dir, activeTasks } = input;
+  const missing = input.missing ?? {};
+  const unknownState = missing.tasks === true || missing.approvals === true;
   const groupName = new Map(dir.groups.map((g) => [g.id, g.name]));
   const memberById = new Map(dir.members.map((m) => [m.member_id, m]));
   const ceoId = dir.ceo_member_id ?? dir.members.find((m) => m.ceo)?.member_id ?? null;
@@ -266,7 +286,7 @@ export function overviewOf(input: OverviewInput): OverviewModel {
       managerReview: managerReview.get(id) ?? 0,
       unsuccessful: unsuccessful.get(id) ?? 0,
     };
-    const d = describe(activity, m.runnable);
+    const d = describe(activity, m.runnable, unknownState);
     return {
       id,
       key: memberKey(id),
@@ -501,11 +521,22 @@ export function overviewOf(input: OverviewInput): OverviewModel {
     flows,
     items: [...items].sort(newestFirst),
     totals: {
-      working: everyone.filter((m) => m.activity.running > 0).length,
-      queued: activeTasks.filter((t) => t.status === "queued").length,
-      ownerApproval: approvals.filter((x) => x.status === "pending_owner").length,
-      requests: items.filter((i) => i.kind === "ticket" || i.kind === "same_group").length,
-      conversations: items.filter((i) => i.kind === "conversation").length,
+      working:
+        missing.tasks === true ? null : everyone.filter((m) => m.activity.running > 0).length,
+      queued:
+        missing.tasks === true ? null : activeTasks.filter((t) => t.status === "queued").length,
+      ownerApproval:
+        missing.approvals === true
+          ? null
+          : approvals.filter((x) => x.status === "pending_owner").length,
+      requests:
+        missing.tickets === true
+          ? null
+          : items.filter((i) => i.kind === "ticket" || i.kind === "same_group").length,
+      conversations:
+        missing.conversations === true
+          ? null
+          : items.filter((i) => i.kind === "conversation").length,
     },
     nameOf,
   };

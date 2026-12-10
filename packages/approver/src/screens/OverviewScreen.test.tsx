@@ -5,7 +5,7 @@ import type { TicketView } from "@aicoop/shared/api";
 import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import type { RelayClient } from "../lib/relay.ts";
-import { createFakeApi, type FakeApi, type FakeHandler, ok } from "../testing/fake-api.ts";
+import { createFakeApi, type FakeApi, type FakeHandler, fail, ok } from "../testing/fake-api.ts";
 import { conversation, DIRECTORY, id, iso, MIN, NOW, status, task } from "../testing/fixtures.ts";
 import { renderApp } from "../testing/render.tsx";
 
@@ -229,5 +229,51 @@ describe("5.8 の14・D-321〜D-323・D-328：図と一覧", () => {
       hash: "#/overview",
     });
     expect(await screen.findByText(/一部だけを出しています/)).toBeTruthy();
+  });
+});
+
+describe("5.8 の14の7・D-326：読めないものがあるとき", () => {
+  test("拒否：タスクが読めなければ、読めないことを出し、社員を「待機中」と言い切らず、数を「不明」にする", async () => {
+    renderApp({
+      api: base({ "GET /tasks": fail(500, "internal", "制御サーバーの中でまちがいが起きました") }),
+      wide: true,
+      hash: "#/overview",
+    });
+    expect(await screen.findByText(/終わっていないタスクを読み込めませんでした/)).toBeTruthy();
+    const svg = await map();
+    await waitFor(() =>
+      expect(links(svg).map((l) => l.label)).toContain("実装AI（実装）：読めていません"),
+    );
+    expect(links(svg).some((l) => l.label.includes("待機中"))).toBe(false);
+    const counts = screen.getByRole("list", { name: "いまの数" });
+    expect(within(counts).getByText("作業中の社員").nextSibling?.textContent).toBe("不明");
+    expect(within(counts).getByText("順番待ち").nextSibling?.textContent).toBe("不明");
+  });
+
+  test("拒否：保留が読めなければ、あなたの札に「承認を待つものはありません」と出さない", async () => {
+    renderApp({
+      api: base({ "GET /holds": fail(500, "internal", "制御サーバーの中でまちがいが起きました") }),
+      wide: true,
+      hash: "#/overview",
+    });
+    expect(await screen.findByText(/保留を読み込めませんでした/)).toBeTruthy();
+    const svg = await map();
+    const owner = () => links(svg).find((l) => l.label.startsWith("あなた（オーナー）"))?.label;
+    await waitFor(() => expect(owner()).toBe("あなた（オーナー）：承認待ちを読めていません"));
+    const counts = screen.getByRole("list", { name: "いまの数" });
+    expect(within(counts).getByText("あなたの承認待ち").nextSibling?.textContent).toBe("不明");
+  });
+
+  test("拒否：会話の一覧が読めなければ、読めないことを出し、会話の数を「不明」にする", async () => {
+    renderApp({
+      api: base({
+        "GET /conversations": fail(500, "internal", "制御サーバーの中でまちがいが起きました"),
+      }),
+      wide: true,
+      hash: "#/overview",
+    });
+    expect(await screen.findByText(/会話の一覧を読み込めませんでした/)).toBeTruthy();
+    const counts = screen.getByRole("list", { name: "いまの数" });
+    expect(within(counts).getByText("会話").nextSibling?.textContent).toBe("不明");
   });
 });

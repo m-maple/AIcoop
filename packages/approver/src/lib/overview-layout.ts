@@ -312,11 +312,6 @@ function cubicAt(p0: Point, p1: Point, p2: Point, p3: Point, t: number): Point {
 
 const r1 = (n: number) => Math.round(n * 10) / 10;
 
-/** 札を置く順（動いている線・あなたの承認待ちの線を先に、よい場所に） */
-function rank(f: Flow): number {
-  return f.active ? 0 : f.attention ? 1 : 2;
-}
-
 interface Curve {
   readonly d: string;
   readonly p: readonly [Point, Point, Point, Point];
@@ -415,9 +410,11 @@ export function layoutOverview(model: OverviewModel): OverviewLayout {
     headH: LAYOUT.headH,
     title: "あなた（オーナー）",
     meta: [
-      model.totals.ownerApproval > 0
-        ? `あなたの承認待ち ${model.totals.ownerApproval}`
-        : "承認を待つものはありません",
+      model.totals.ownerApproval === null
+        ? "承認待ちを読めていません"
+        : model.totals.ownerApproval > 0
+          ? `あなたの承認待ち ${model.totals.ownerApproval}`
+          : "承認を待つものはありません",
     ],
     href: hrefOf({ name: "home" }),
     anchor: OWNER,
@@ -559,13 +556,12 @@ export function layoutOverview(model: OverviewModel): OverviewLayout {
   const pairSeen = new Map<string, number>();
   const extraRight = 72;
   const width = margin * 2 + contentW + extraRight;
-  // 札（カード）と、置いた線の札を避ける。動いている線・承認待ちの線から先に置く
+  // 札（カード）と、置いた線の札を避ける。置く順は線の鍵（種類・両端）の順にし、ほかの線が動き出す・
+  // 止まる・並びが変わるだけでは、どの線も場所を変えない（読み直しのたびに札が跳ばない）
   const avoid: Rect[] = cards.map((c) => c.rect);
-  const order = drawn
-    .map((flow, i) => ({ flow, i }))
-    .sort((a, b) => rank(a.flow) - rank(b.flow) || a.i - b.i);
+  const order = [...drawn].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const laid = new Map<Flow, EdgeLayout>();
-  for (const { flow } of order) {
+  for (const flow of order) {
     const a = anchors.get(flow.from) as Anchor;
     const b = anchors.get(flow.to) as Anchor;
     const key = pairKey(flow);

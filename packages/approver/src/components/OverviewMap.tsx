@@ -7,7 +7,7 @@
  *   + と - で拡大・縮小、0 で全体を表示する。どれも枠（div）に直に付ける（マウスとキーを足すだけで、読み上げの対象は
  *   中のリンクとボタン）
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { EndpointKey, Flow, OverviewModel } from "../lib/overview.ts";
 import {
   type CardLayout,
@@ -23,6 +23,8 @@ import { revealedString } from "../lib/visible.ts";
 
 const STEP = 1.25;
 const PAN = 48;
+/** カーソルが離れてから、濃い・薄いを戻すまで（行と行・札と線のあいだを動くときにチカチカさせない） */
+const LEAVE_MS = 100;
 
 /** 線の札とリンクの名前（D-328 の3） */
 function flowName(flow: Flow, nameOf: (k: EndpointKey) => string): string {
@@ -62,20 +64,32 @@ export function OverviewMap({
 }) {
   const frame = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<View>({ x: 0, y: 0, k: 1 });
-  /** 利用者が動かしたら、大きさが変わっても合わせ直さない（D-325 の2） */
+  /** 利用者が動かしたら、大きさが変わっても合わせ直さない（D-325 の3） */
   const touched = useRef(false);
   const drag = useRef<{ id: number; x: number; y: number } | null>(null);
-  const [hot, setHot] = useState<string | null>(null);
-
-  const fit = useCallback(() => {
-    const el = frame.current;
-    if (el === null || el.clientWidth === 0 || el.clientHeight === 0) return;
-    setView(fitView(layout, { width: el.clientWidth, height: el.clientHeight }));
+  const [hotKey, setHot] = useState<string | null>(null);
+  const leaveTimer = useRef<number | null>(null);
+  // 枠のリスナーは1度だけ付ける。図は ref で読む（読み直しのたびに付け直さない）
+  const layoutRef = useRef(layout);
+  useLayoutEffect(() => {
+    layoutRef.current = layout;
   }, [layout]);
 
-  // はじめと、図や枠の大きさが変わったとき（利用者が動かすまで）は、全体が入るように合わせる
+  const fit = useCallback((size?: { readonly width: number; readonly height: number }) => {
+    const el = frame.current;
+    if (el === null || el.clientWidth === 0 || el.clientHeight === 0) return;
+    setView(fitView(size ?? layoutRef.current, { width: el.clientWidth, height: el.clientHeight }));
+  }, []);
+
+  // はじめ（描く前に合わせ、開いたときに跳ばない）と、図の大きさが変わったとき（利用者が動かすまで）は、
+  // 全体が入るように合わせる
+  const { width, height } = layout;
+  useLayoutEffect(() => {
+    if (!touched.current) fit({ width, height });
+  }, [fit, width, height]);
+
+  // 枠の大きさが変わったとき
   useEffect(() => {
-    if (!touched.current) fit();
     const el = frame.current;
     if (el === null || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => {
@@ -186,22 +200,58 @@ export function OverviewMap({
     };
   }, [zoomCenter, reset]);
 
-  const hover = (key: string | null) => ({
-    onMouseEnter: () => setHot(key),
-    onMouseLeave: () => setHot(null),
-    onFocus: () => setHot(key),
-    onBlur: () => setHot(null),
+  // 濃い・薄い（D-325 の4）。入るのはすぐ、離れるのは少し待つ。いまの図にない鍵（読み直しで消えた線・
+  // 社員）は忘れる
+  const enter = useCallback((key: string) => {
+    if (leaveTimer.current !== null) window.clearTimeout(leaveTimer.current);
+    leaveTimer.current = null;
+    setHot(key);
+  }, []);
+  const leave = useCallback(() => {
+    if (leaveTimer.current !== null) window.clearTimeout(leaveTimer.current);
+    leaveTimer.current = window.setTimeout(() => {
+      leaveTimer.current = null;
+      setHot(null);
+    }, LEAVE_MS);
+  }, []);
+  useEffect(
+    () => () => {
+      if (leaveTimer.current !== null) window.clearTimeout(leaveTimer.current);
+    },
+    [],
+  );
+  const hover: Hover = (key) => ({
+    onMouseEnter: () => enter(key),
+    onMouseLeave: leave,
+    onFocus: () => enter(key),
+    onBlur: leave,
   });
 
+  const live = useMemo(() => {
+    const keys = new Set<string>();
+    for (const e of layout.edges) keys.add(e.flow.key);
+    for (const c of layout.cards) {
+      if (c.anchor !== null) keys.add(c.anchor);
+      for (const r of c.rows) if (r.kind === "member") keys.add(r.key);
+    }
+    return keys;
+  }, [layout]);
+  const hot = hotKey !== null && live.has(hotKey) ? hotKey : null;
+  useEffect(() => {
+    if (hotKey !== null && !live.has(hotKey)) setHot(null);
+  }, [hotKey, live]);
+
+  // つながる線がなければ、図を薄くしない（線のない社員の行に当てるだけで全体を点滅させない）
   const connected = new Set<string>();
   if (hot !== null) {
-    for (const f of model.flows) {
+    for (const { flow: f } of layout.edges) {
       if (f.key === hot || f.from === hot || f.to === hot) {
         connected.add(f.from);
         connected.add(f.to);
       }
     }
   }
+  const dim = connected.size > 0;
 
   return (
     <div className="ov-map">
@@ -222,7 +272,7 @@ export function OverviewMap({
       <div ref={frame} className="ov-frame">
         {/* biome-ignore lint/a11y/useSemanticElements: 図の中の札と線のまとまり（フォームの fieldset ではない） */}
         <svg
-          className={hot === null ? "ov-svg" : "ov-svg has-hot"}
+          className={dim ? "ov-svg has-hot" : "ov-svg"}
           width="100%"
           height="100%"
           role="group"
@@ -277,7 +327,7 @@ export function OverviewMap({
   );
 }
 
-type Hover = (key: string | null) => {
+type Hover = (key: string) => {
   onMouseEnter: () => void;
   onMouseLeave: () => void;
   onFocus: () => void;
@@ -373,7 +423,7 @@ function CardRow({
   if (r.kind === "more") {
     return (
       <a href={r.href} aria-label={`${r.text}（組織の画面）`} className="ov-row ov-more">
-        <rect className="ov-row-hit" x={x + 4} y={y + 2} width={w - 8} height={h - 4} rx={6} />
+        <rect className="ov-row-hit" x={x + 1} y={y} width={w - 2} height={h} rx={4} />
         <text className="ov-state" x={x + 26} y={y + 24}>
           {r.text}
         </text>
@@ -390,7 +440,7 @@ function CardRow({
       className={hot ? "ov-row is-hot" : "ov-row"}
       {...hover(r.key)}
     >
-      <rect className="ov-row-hit" x={x + 4} y={y + 2} width={w - 8} height={h - 4} rx={6} />
+      <rect className="ov-row-hit" x={x + 1} y={y} width={w - 2} height={h} rx={4} />
       <circle className={`ov-dot tone-${tone}`} cx={x + 15} cy={y + 13} r={3.5} />
       <text className="ov-name" x={x + 26} y={y + 17}>
         {r.name}

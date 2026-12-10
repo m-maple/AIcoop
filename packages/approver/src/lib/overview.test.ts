@@ -232,6 +232,30 @@ describe("5.8 の14の3・D-322：社員の状態", () => {
   });
 });
 
+describe("5.8 の14の3・D-322 の4：読めていない材料があるとき", () => {
+  test("拒否：タスクか承認待ちが読めていなければ「待機中」と言い切らず「読めていません」。数は不明（null）", () => {
+    const m = overviewOf(input({ missing: { tasks: true } }));
+    expect(member(m, "dev-reviewer").stateText).toBe("読めていません");
+    expect(member(m, "dev-reviewer").tone).toBeNull();
+    // 動かせないことは相手の一覧から分かる
+    expect(member(m, "mgr-dev").stateText).toBe("動かせません");
+    expect(m.totals.working).toBeNull();
+    expect(m.totals.queued).toBeNull();
+    expect(m.totals.ownerApproval).toBe(0);
+    const n = overviewOf(
+      input({ missing: { approvals: true, tickets: true, conversations: true } }),
+    );
+    expect(member(n, "dev-reviewer").stateText).toBe("読めていません");
+    expect(n.totals).toEqual({
+      working: 0,
+      queued: 0,
+      ownerApproval: null,
+      requests: null,
+      conversations: null,
+    });
+  });
+});
+
 describe("5.8 の14の4・D-323：やりとりの線", () => {
   test("依頼票：依頼した社員 → 受け手。まだ決まっていなければ宛先の部署の見出しへ", () => {
     const m = overviewOf(

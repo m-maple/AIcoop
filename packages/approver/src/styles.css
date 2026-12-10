@@ -4260,6 +4260,13 @@ main:not(.main-chat) .mentions {
   font-variant-numeric: tabular-nums;
 }
 
+.ov-count-n.is-unknown {
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+}
+
 .ov-counts li.is-attention .ov-count-n {
   color: var(--attention);
 }

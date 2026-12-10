@@ -35,6 +35,11 @@ export interface BoardValue {
   readonly setup: Resource<SetupResponse>;
   /** 終わっていないタスク（右の詳細の「いま動いている仕事」。5.8 の10の4） */
   readonly activeTasks: readonly TaskView[];
+  /**
+   * 終わっていないタスクと終わったタスクの一覧が、どちらも読めている（読めないうちは activeTasks が空でも
+   * 「何も動いていない」とは言えない。5.8 の14・D-322 の4）
+   */
+  readonly tasksRead: boolean;
   /** 失敗などを「確認した」（この端末だけ） */
   readonly markSeen: (taskId: string) => void;
   /** タスクの一覧を読み直す（CEO に任せたあとなど） */
@@ -122,6 +127,7 @@ export function BoardProvider({ children }: { readonly children: ReactNode }) {
     status,
     setup,
     activeTasks: active.data?.tasks ?? [],
+    tasksRead: active.data !== undefined && ended.data !== undefined,
     markSeen,
     reload: async () => {
       await Promise.all([active.reload(), ended.reload()]);

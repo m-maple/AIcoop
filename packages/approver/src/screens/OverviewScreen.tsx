@@ -57,22 +57,34 @@ function Overview() {
   const conversations = chat?.conversations.data?.conversations;
   const activeTasks = board.activeTasks;
 
-  const model = useMemo(() => {
-    if (directory === undefined) return null;
-    const input: OverviewInput = {
-      directory,
-      queue,
-      activeTasks,
-      unsuccessful: act.flatMap((i) =>
-        i.kind === "task" && i.task.status !== "blocked_host_tool" ? [i.task] : [],
-      ),
-      holds: holds ?? [],
-      grants: grants ?? [],
-      tickets: ticketList ?? [],
-      conversations: conversations ?? [],
-    };
-    return overviewOf(input);
-  }, [directory, queue, activeTasks, act, holds, grants, ticketList, conversations]);
+  // 読めていない材料は 0 件とみなさない（D-322 の4）
+  const input: OverviewInput | null =
+    directory === undefined
+      ? null
+      : {
+          directory,
+          queue,
+          activeTasks,
+          unsuccessful: act.flatMap((i) =>
+            i.kind === "task" && i.task.status !== "blocked_host_tool" ? [i.task] : [],
+          ),
+          holds: holds ?? [],
+          grants: grants ?? [],
+          tickets: ticketList ?? [],
+          conversations: conversations ?? [],
+          missing: {
+            tasks: !board.tasksRead,
+            approvals: holds === undefined || grants === undefined,
+            tickets: ticketList === undefined,
+            conversations: conversations === undefined,
+          },
+        };
+  // 5秒ごとの読み直しで中身が同じなら、図を作り直さない（ホームの分類は描くたびに新しい配列を作る）
+  const signature = input === null ? null : JSON.stringify(input);
+  const model = useMemo(
+    () => (signature === null ? null : overviewOf(JSON.parse(signature) as OverviewInput)),
+    [signature],
+  );
   const layout = useMemo(() => (model === null ? null : layoutOverview(model)), [model]);
 
   const head = (
@@ -99,7 +111,7 @@ function Overview() {
   );
   const partial = activeTasks.length >= TASK_LIMIT || (ticketList?.length ?? 0) >= TICKET_LIMIT;
   const t = model.totals;
-  const counts: readonly [string, number][] = [
+  const counts: readonly [string, number | null][] = [
     ["作業中の社員", t.working],
     ["順番待ち", t.queued],
     ["あなたの承認待ち", t.ownerApproval],
@@ -114,6 +126,13 @@ function Overview() {
         部署と社員、いまのやりとりを1枚の図にしています。5秒ごとに読み直します。札や線を押すと、くわしい画面を開きます。
       </p>
       <StaleNote since={stale.length === 0 ? null : Math.min(...stale)} />
+      {/* D-322 の4：読めないものを黙って 0 件にしない */}
+      {board.errors.map((e) => (
+        <LoadFailed key={e.what} error={e.error} what={e.what} />
+      ))}
+      {chat.conversations.error !== undefined && chat.conversations.error.code !== "offline" && (
+        <LoadFailed error={chat.conversations.error} what="会話の一覧" />
+      )}
       {tickets.error !== undefined && <LoadFailed error={tickets.error} what="依頼票" />}
       {partial && (
         <p className="section-note">
@@ -124,9 +143,14 @@ function Overview() {
       <div className="ov-bar">
         <ul className="ov-counts" aria-label="いまの数">
           {counts.map(([label, n]) => (
-            <li key={label} className={label === "あなたの承認待ち" && n > 0 ? "is-attention" : ""}>
+            <li
+              key={label}
+              className={label === "あなたの承認待ち" && n !== null && n > 0 ? "is-attention" : ""}
+            >
               <span className="ov-count-label">{label}</span>
-              <span className="ov-count-n">{n}</span>
+              <span className={n === null ? "ov-count-n is-unknown" : "ov-count-n"}>
+                {n === null ? "不明" : n}
+              </span>
             </li>
           ))}
         </ul>

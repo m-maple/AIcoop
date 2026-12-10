@@ -1,6 +1,6 @@
 import type { ConversationDirectoryResponse, DirectoryMemberView } from "@aicoop/shared/api";
 import { describe, expect, test } from "vitest";
-import { DIRECTORY, task } from "../testing/fixtures.ts";
+import { conversation, DIRECTORY, task } from "../testing/fixtures.ts";
 import { type OverviewInput, overviewOf } from "./overview.ts";
 import {
   type CardLayout,
@@ -268,6 +268,39 @@ describe("5.8 の14の5・D-324：全体図の並べ方", () => {
       for (const c of l.cards) expect(overlaps(t, c.rect)).toBe(false);
     }
     for (const a of tags) for (const b of tags) if (a !== b) expect(overlaps(a, b)).toBe(false);
+  });
+
+  test("線の札と線の位置は、ほかの線が動き出す・止まるだけでは変わらない（D-324 の2）", () => {
+    // あなた → レビューAI に、あなたの指示（順番待ち）と会話の2本（札の置き場所を取り合う）
+    const conv = conversation({
+      id: "v_01JQ0000000000000000000001",
+      member_id: "dev-reviewer",
+      title: "見直しの相談",
+      active_turns: 1,
+    });
+    const queued = task({
+      id: "t_01JQ0000000000000000000081",
+      member_id: "dev-reviewer",
+      trigger_kind: "manual",
+      status: "queued",
+      ended_at: null,
+    });
+    const turn = task({
+      id: "t_01JQ0000000000000000000082",
+      member_id: "dev-reviewer",
+      trigger_kind: "chat",
+      thread: conv.thread,
+      status: "running",
+      ended_at: null,
+    });
+    const at = (tasks: ReturnType<typeof task>[]) =>
+      Object.fromEntries(
+        layoutOverview(overviewOf(input({ activeTasks: tasks, conversations: [conv] }))).edges.map(
+          (e) => [e.flow.key, { d: e.d, x: e.label.x, y: e.label.y }],
+        ),
+      );
+    // 会話のターンが動き出しても止まっても、どの線も同じ場所
+    expect(at([queued, turn])).toEqual(at([queued]));
   });
 
   test("端の見つからない線（解雇した社員など）は描かない（図の下の一覧には残る）", () => {
