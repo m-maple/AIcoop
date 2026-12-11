@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { IMAGE_METADATA_FILE, IMAGE_RECIPE, imageDir } from "@aicoop/box-gondolin";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
+import { IMAGE_AUTO_FAILURES_FILE } from "../setup/image-auto.ts";
 import type { ImageBuildRunner } from "../setup/image-build.ts";
 import { type Browser, browser } from "../testing/browser.ts";
 import { fakeClaudeLoginNear } from "../testing/claude-login.ts";
@@ -29,7 +30,7 @@ let owner: Browser;
 let fake: FakeStartRun;
 
 /** 偽の aicoop image build に頼んだもの */
-const requests: Array<{ group?: string; claudeVersion?: string }> = [];
+const requests: Array<{ group?: string; claudeVersion?: string; fallbackLatest?: boolean }> = [];
 let finishBuild: ((code: number) => void) | undefined;
 
 /** D-352 の7：止められて残った作りかけ（生きていない pid のもの）と、いま動いているプロセスのもの */
@@ -61,10 +62,11 @@ function packagesOf(): Record<string, string[]> {
 }
 
 /** 作り終えたら、作ったものの記録を書く（部署を選ばなければ、ベースと packages のある部署のすべて） */
-const runImageBuild: ImageBuildRunner = ({ group, claudeVersion }) => {
+const runImageBuild: ImageBuildRunner = ({ group, claudeVersion, fallbackLatest }) => {
   requests.push({
     ...(group !== undefined && { group }),
     ...(claudeVersion !== undefined && { claudeVersion }),
+    ...(fallbackLatest === true && { fallbackLatest }),
   });
   return new Promise((resolve) => {
     finishBuild = (code) => {
@@ -163,7 +165,8 @@ describe("D-346〜D-350：要る箱のイメージを自動で作り、そのあ
 
   it("起動したらベースを（ホストの版で）作り始め、vm の部署のタスクは失敗せずに待つ。作り終えたら自動で始まる", async () => {
     await waitFor("ベースを作り始める", () => (requests.length > 0 ? true : undefined));
-    expect(requests).toEqual([{ claudeVersion: HOST_VERSION }]);
+    // D-385：ホストの版の musl 版がなければ最新を入れるよう頼む
+    expect(requests).toEqual([{ claudeVersion: HOST_VERSION, fallbackLatest: true }]);
 
     const id = await createTask("dev-implementer");
     await new Promise((r) => setTimeout(r, 50));
@@ -210,7 +213,11 @@ describe("D-346〜D-350：要る箱のイメージを自動で作り、そのあ
     await waitFor("部署のイメージを作り始める", () =>
       requests.length > before ? true : undefined,
     );
-    expect(requests.at(-1)).toEqual({ group: "dev", claudeVersion: HOST_VERSION });
+    expect(requests.at(-1)).toEqual({
+      group: "dev",
+      claudeVersion: HOST_VERSION,
+      fallbackLatest: true,
+    });
 
     const dev = await createTask("dev-implementer");
     const sales = await createTask("sales-researcher");
@@ -246,6 +253,9 @@ describe("D-346〜D-350：要る箱のイメージを自動で作り、そのあ
     expect(failed.ready).toBe(false);
     // 15分たつまで、自動ではやり直さない
     expect(requests).toHaveLength(before + 1);
+    // D-384：作れなかった数を images/.auto-build-failures.json に残す（起動し直しても数え直さない）
+    const saved = JSON.parse(read(`images/${IMAGE_AUTO_FAILURES_FILE}`));
+    expect(saved.images["group:dev"]).toMatchObject({ failures: 1 });
 
     // 拒否：Bearer・本文つき・Origin の違うものでは作り直さない
     expect((await bearer({ method: "POST", path: "/images/auto/retry", body: {} })).status).toBe(
@@ -260,7 +270,13 @@ describe("D-346〜D-350：要る箱のイメージを自動で作り、そのあ
     const retried = await owner.post("/images/auto/retry", {});
     expect(retried.status, retried.text).toBe(202);
     await waitFor("作り直し始める", () => (requests.length > before + 1 ? true : undefined));
-    expect(requests.at(-1)).toEqual({ group: "dev", claudeVersion: HOST_VERSION });
+    // もう一度作るで、数を消す（ファイルも消す）
+    expect(existsSync(join(home, "images", IMAGE_AUTO_FAILURES_FILE))).toBe(false);
+    expect(requests.at(-1)).toEqual({
+      group: "dev",
+      claudeVersion: HOST_VERSION,
+      fallbackLatest: true,
+    });
     finishBuild?.(0);
   });
 });

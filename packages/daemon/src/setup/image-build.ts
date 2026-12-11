@@ -27,12 +27,15 @@ import { ApprovalFailure, invalidInput } from "../approvals/errors.ts";
 /**
  * `aicoop image build`（--group なし：ベースと、packages を書いた vm の部署のもの）を動かす。
  * `group`・`claudeVersion` があれば `--group`・`--claude-version` を付ける（確かめた値だけが来る。D-150）。
+ * `fallbackLatest` なら `--fallback-latest` も付ける（自動で作るとき。D-385）。
  * 出力を1行ずつ `onLine` に渡し、終わったら終了コードで解決する。`signal` が来たら止める
  */
 export type ImageBuildRunner = (input: {
   readonly home: string;
   readonly group?: string;
   readonly claudeVersion?: string;
+  /** D-385：`claudeVersion` の musl 版が配布元になければ、最新を入れる */
+  readonly fallbackLatest?: boolean;
   readonly onLine: (line: string) => void;
   readonly signal: AbortSignal;
 }) => Promise<{ readonly exitCode: number | null }>;
@@ -65,9 +68,13 @@ export const IMAGE_BUILD_TIMEOUT_MS = 60 * 60_000;
 export interface ImageBuilds {
   /**
    * 作り始める（202）。本文は空・`{}`・`{ group?, claude_version? }`（D-150）。作っているあいだは 409。
-   * `auto` は制御サーバーが自動で始めたもの（D-346。進み具合の `auto` に出す）
+   * `auto` は制御サーバーが自動で始めたもの（D-346。進み具合の `auto` に出す）。`fallbackLatest` なら、版の musl 版が
+   * 配布元になければ最新を入れる（自動で作るとき。D-385）
    */
-  start(body?: unknown, options?: { readonly auto?: boolean }): ImageBuildView;
+  start(
+    body?: unknown,
+    options?: { readonly auto?: boolean; readonly fallbackLatest?: boolean },
+  ): ImageBuildView;
   current(): ImageBuildView | null;
   /** daemon を止めるとき：作っているものを止めて待つ */
   stop(): Promise<void>;
@@ -91,6 +98,7 @@ interface Build {
   readonly group: string | null;
   readonly claudeVersion: string | null;
   readonly auto: boolean;
+  readonly fallbackLatest: boolean;
 }
 
 export function createImageBuilds(deps: ImageBuildsDeps): ImageBuilds {
@@ -221,6 +229,7 @@ export function createImageBuilds(deps: ImageBuildsDeps): ImageBuilds {
         group: request.group,
         claudeVersion: request.claudeVersion,
         auto: options.auto === true,
+        fallbackLatest: options.fallbackLatest === true,
       };
       build = b;
       logger.info(
@@ -266,6 +275,7 @@ export function createImageBuilds(deps: ImageBuildsDeps): ImageBuilds {
             home: deps.home,
             ...(b.group !== null && { group: b.group }),
             ...(b.claudeVersion !== null && { claudeVersion: b.claudeVersion }),
+            ...(b.claudeVersion !== null && b.fallbackLatest && { fallbackLatest: true }),
             onLine: (line) => addLine(b, line),
             signal: b.abort.signal,
           });

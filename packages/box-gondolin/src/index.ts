@@ -1,5 +1,12 @@
 export { isBlockedAddress } from "./address.ts";
 export {
+  ALPINE_INDEX_MAX_BYTES,
+  AlpinePackagesMissing,
+  alpineIndexUrls,
+  alpineSource,
+  missingAlpinePackages,
+} from "./alpine-index.ts";
+export {
   type CreateVm,
   createGondolinDriver,
   type GondolinDriverOptions,
@@ -16,6 +23,7 @@ export {
   claudeCodePlatform,
   createImageBuildConfig,
   type DownloadClaudeCodeOptions,
+  type DownloadedClaudeCode,
   downloadClaudeCode,
   GIT_CONFIG,
   IMAGE_BROWSER_DIR,

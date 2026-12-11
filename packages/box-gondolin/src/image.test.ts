@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BuildConfig } from "@earendil-works/gondolin";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { AlpinePackagesMissing, alpineIndexUrls } from "./alpine-index.ts";
 import {
   BASE_PACKAGES,
   BROWSER_PACKAGES,
@@ -25,29 +26,51 @@ import {
   IMAGE_RECIPE,
   imageDir,
 } from "./image.ts";
+import { type ApkPackage, apkIndexTarGz } from "./testing/apk-index.ts";
 
 const BINARY = Buffer.from("#!/bin/sh\necho claude\n");
 const SHA = createHash("sha256").update(BINARY).digest("hex");
 
-/** Claude Code の配布元の代わり */
+/** Alpine のミラーにあるパッケージ（D-383。main と community の両方に置く） */
+const ALPINE: readonly ApkPackage[] = [
+  { name: "jq" },
+  { name: "nodejs" },
+  { name: "py3-pip" },
+  { name: "git" },
+];
+
+/** Claude Code の配布元と Alpine のミラーの代わり */
 function fakeFetch(
-  overrides: { version?: string; checksum?: string; binary?: Buffer; status?: number } = {},
+  overrides: {
+    version?: string;
+    checksum?: string;
+    binary?: Buffer;
+    status?: number;
+    /** 版ごとの manifest.json の返し方（HTTP の状態か、musl 版のない manifest） */
+    manifests?: Readonly<Record<string, number | "no-musl">>;
+  } = {},
 ) {
   const calls: string[] = [];
+  const indexes = alpineIndexUrls("x86_64");
   const fetchImpl = async (input: string | URL | Request): Promise<Response> => {
     const url = String(input);
     calls.push(url);
     if (overrides.status !== undefined) return new Response("x", { status: overrides.status });
+    if (indexes.includes(url)) return new Response(new Uint8Array(apkIndexTarGz(ALPINE)));
     if (url === `${CLAUDE_CODE_DOWNLOAD_BASE}/latest`) {
       return new Response(`${overrides.version ?? "2.3.4"}\n`);
     }
     if (url.endsWith("/manifest.json")) {
+      const version = url.slice(CLAUDE_CODE_DOWNLOAD_BASE.length + 1, -"/manifest.json".length);
+      const special = overrides.manifests?.[version];
+      if (typeof special === "number") return new Response("x", { status: special });
+      const entry = { checksum: overrides.checksum ?? SHA, size: BINARY.length };
       return Response.json({
-        version: overrides.version ?? "2.3.4",
-        platforms: {
-          "linux-x64-musl": { checksum: overrides.checksum ?? SHA, size: BINARY.length },
-          "linux-arm64-musl": { checksum: overrides.checksum ?? SHA, size: BINARY.length },
-        },
+        version,
+        platforms:
+          special === "no-musl"
+            ? { "linux-x64": entry, "darwin-arm64": entry }
+            : { "linux-x64-musl": entry, "linux-arm64-musl": entry },
       });
     }
     if (url.endsWith("/claude")) return new Response(overrides.binary ?? BINARY);
@@ -55,6 +78,8 @@ function fakeFetch(
   };
   return { fetchImpl, calls };
 }
+
+const isClaude = (url: string) => url.startsWith(CLAUDE_CODE_DOWNLOAD_BASE);
 
 let dir = "";
 beforeEach(() => {
@@ -148,6 +173,67 @@ describe("5.1.8：Claude Code（公式のネイティブ版、musl 版）を取�
     await expect(
       downloadClaudeCode({ arch: "x86_64", destPath: join(dir, "claude"), fetch: fetchImpl }),
     ).rejects.toThrow();
+  });
+});
+
+describe("D-385：その版の musl 版が配布元になければ、最新を入れる（fallbackToLatest のときだけ）", () => {
+  const download = (fetchImpl: ReturnType<typeof fakeFetch>["fetchImpl"], fallback = true) =>
+    downloadClaudeCode({
+      arch: "x86_64",
+      version: "2.0.1",
+      destPath: join(dir, "claude"),
+      fetch: fetchImpl,
+      ...(fallback && { fallbackToLatest: true }),
+    });
+
+  it("その版の manifest.json が 404 なら、最新の版を最新の manifest で確かめて置き、替えたことを返す", async () => {
+    const { fetchImpl, calls } = fakeFetch({ manifests: { "2.0.1": 404 } });
+    const got = await download(fetchImpl);
+    expect(got).toEqual({ version: "2.3.4", sha256: SHA, fallbackFrom: "2.0.1" });
+    expect(readFileSync(join(dir, "claude"))).toEqual(BINARY);
+    expect(calls).toEqual([
+      `${CLAUDE_CODE_DOWNLOAD_BASE}/2.0.1/manifest.json`,
+      `${CLAUDE_CODE_DOWNLOAD_BASE}/latest`,
+      `${CLAUDE_CODE_DOWNLOAD_BASE}/2.3.4/manifest.json`,
+      `${CLAUDE_CODE_DOWNLOAD_BASE}/2.3.4/linux-x64-musl/claude`,
+    ]);
+  });
+
+  it("その版の manifest に musl 版の SHA-256 がなければ、最新を入れる", async () => {
+    const { fetchImpl } = fakeFetch({ manifests: { "2.0.1": "no-musl" } });
+    expect(await download(fetchImpl)).toMatchObject({ version: "2.3.4", fallbackFrom: "2.0.1" });
+  });
+
+  it("その版があれば、その版を入れる（替えない）", async () => {
+    const { fetchImpl, calls } = fakeFetch();
+    expect(await download(fetchImpl)).toEqual({ version: "2.0.1", sha256: SHA });
+    expect(calls).not.toContain(`${CLAUDE_CODE_DOWNLOAD_BASE}/latest`);
+  });
+
+  it("拒否：fallbackToLatest がなければ（手で選んだ版）、404 なら失敗し、最新を取ってこない", async () => {
+    const { fetchImpl, calls } = fakeFetch({ manifests: { "2.0.1": 404 } });
+    await expect(download(fetchImpl, false)).rejects.toThrow(/HTTP 404/);
+    expect(calls).toEqual([`${CLAUDE_CODE_DOWNLOAD_BASE}/2.0.1/manifest.json`]);
+    expect(existsSync(join(dir, "claude"))).toBe(false);
+  });
+
+  it("拒否：404 でない失敗（503）では最新に替えない", async () => {
+    const { fetchImpl, calls } = fakeFetch({ manifests: { "2.0.1": 503 } });
+    await expect(download(fetchImpl)).rejects.toThrow(/HTTP 503/);
+    expect(calls).not.toContain(`${CLAUDE_CODE_DOWNLOAD_BASE}/latest`);
+  });
+
+  it("拒否：SHA-256 が合わないときは最新に替えない", async () => {
+    const { fetchImpl, calls } = fakeFetch({ binary: Buffer.from("tampered") });
+    await expect(download(fetchImpl)).rejects.toThrow(/SHA-256/);
+    expect(calls).not.toContain(`${CLAUDE_CODE_DOWNLOAD_BASE}/latest`);
+    expect(existsSync(join(dir, "claude"))).toBe(false);
+  });
+
+  it("拒否：最新にも musl 版がなければ失敗する", async () => {
+    const { fetchImpl } = fakeFetch({ manifests: { "2.0.1": 404, "2.3.4": "no-musl" } });
+    await expect(download(fetchImpl)).rejects.toThrow(/linux-x64-musl/);
+    expect(existsSync(join(dir, "claude"))).toBe(false);
   });
 });
 
@@ -420,5 +506,106 @@ describe("5.1.8：aicoop image build から呼ぶ buildImage", () => {
     ).rejects.toThrow(/止め/);
     expect(calls).toEqual([]);
     expect(existsSync(join(dir, "images", "base"))).toBe(false);
+  });
+
+  it("D-383：部署の packages を、Claude Code を取ってくる前に Alpine の索引で確かめてから作る", async () => {
+    const { fetchImpl, calls } = fakeFetch();
+    const { calls: built, buildAssetsImpl } = fakeBuild();
+    await buildImage({
+      outputDir: join(dir, "images", "groups", "dev"),
+      arch: "x86_64",
+      packages: ["nodejs", "jq"],
+      fetch: fetchImpl,
+      buildAssets: buildAssetsImpl,
+      verbose: false,
+    });
+    expect(built).toHaveLength(1);
+    const firstClaude = calls.findIndex(isClaude);
+    expect(calls.slice(0, firstClaude)).toEqual(alpineIndexUrls("x86_64"));
+  });
+
+  it("D-383 拒否：Alpine にない名前があれば、Claude Code を取ってこず、組み立てず、ない名前を書いて失敗する（前のイメージは残す）", async () => {
+    const outputDir = join(dir, "images", "groups", "dev");
+    mkdirSync(outputDir, { recursive: true });
+    writeFileSync(join(outputDir, "old-file"), "old");
+    const { fetchImpl, calls } = fakeFetch();
+    const { calls: built, buildAssetsImpl } = fakeBuild();
+    const error = await buildImage({
+      outputDir,
+      arch: "x86_64",
+      packages: ["nodejs", "nope-not-in-alpine"],
+      fetch: fetchImpl,
+      buildAssets: buildAssetsImpl,
+      verbose: false,
+    }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(AlpinePackagesMissing);
+    expect((error as AlpinePackagesMissing).missing).toEqual(["nope-not-in-alpine"]);
+    expect(calls.some(isClaude)).toBe(false);
+    expect(built).toEqual([]);
+    expect(readFileSync(join(outputDir, "old-file"), "utf8")).toBe("old");
+    expect(readdirSync(join(dir, "images", "groups"))).toEqual(["dev"]);
+  });
+
+  it("D-383 拒否：形の違うパッケージ名は、索引も取ってこずに断る", async () => {
+    const { fetchImpl, calls } = fakeFetch();
+    const { buildAssetsImpl } = fakeBuild();
+    await expect(
+      buildImage({
+        outputDir: join(dir, "images", "groups", "dev"),
+        arch: "x86_64",
+        packages: ["jq;rm -rf /"],
+        fetch: fetchImpl,
+        buildAssets: buildAssetsImpl,
+        verbose: false,
+      }),
+    ).rejects.toThrow(/パッケージ名が不正/);
+    expect(calls).toEqual([]);
+  });
+
+  it("D-383：ベース（部署の packages なし）では、索引を取ってこない", async () => {
+    const { fetchImpl, calls } = fakeFetch();
+    const { buildAssetsImpl } = fakeBuild();
+    await buildImage({
+      outputDir: join(dir, "images", "base"),
+      arch: "x86_64",
+      fetch: fetchImpl,
+      buildAssets: buildAssetsImpl,
+      verbose: false,
+    });
+    expect(calls.every(isClaude)).toBe(true);
+  });
+
+  it("D-385：claudeCodeFallbackLatest なら、その版がないとき最新を入れ、替えたことを返す。記録には入れた版を書く", async () => {
+    const { fetchImpl } = fakeFetch({ manifests: { "2.0.1": 404 } });
+    const { buildAssetsImpl } = fakeBuild();
+    const outputDir = join(dir, "images", "base");
+    const result = await buildImage({
+      outputDir,
+      arch: "x86_64",
+      claudeCodeVersion: "2.0.1",
+      claudeCodeFallbackLatest: true,
+      fetch: fetchImpl,
+      buildAssets: buildAssetsImpl,
+      verbose: false,
+    });
+    expect(result).toMatchObject({ claudeCodeVersion: "2.3.4", claudeCodeFallbackFrom: "2.0.1" });
+    const meta = JSON.parse(readFileSync(join(outputDir, "aicoop-image.json"), "utf8"));
+    expect(meta.claudeCodeVersion).toBe("2.3.4");
+  });
+
+  it("D-385 拒否：claudeCodeFallbackLatest がなければ、その版がないとき作れない", async () => {
+    const { fetchImpl } = fakeFetch({ manifests: { "2.0.1": 404 } });
+    const { calls: built, buildAssetsImpl } = fakeBuild();
+    await expect(
+      buildImage({
+        outputDir: join(dir, "images", "base"),
+        arch: "x86_64",
+        claudeCodeVersion: "2.0.1",
+        fetch: fetchImpl,
+        buildAssets: buildAssetsImpl,
+        verbose: false,
+      }),
+    ).rejects.toThrow(/HTTP 404/);
+    expect(built).toEqual([]);
   });
 });

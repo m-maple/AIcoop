@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  AlpinePackagesMissing,
   type BuildImageOptions,
   ImageBuildAborted,
   imageBuildLockPath,
@@ -526,10 +527,13 @@ describe("9.1 aicoop image build：buildImage でイメージを作る（5.1.8�
   let events: string[];
   /** 止める合図が来るまで終わらない */
   let hang: boolean;
+  /** D-385：最新に替えたことにする（頼まれた版） */
+  let fallbackFrom: string | undefined;
   const alive = new Set<number>();
   beforeEach(async () => {
     builds = [];
     failWith = undefined;
+    fallbackFrom = undefined;
     events = [];
     hang = false;
     alive.clear();
@@ -556,7 +560,9 @@ describe("9.1 aicoop image build：buildImage でイメージを作る（5.1.8�
           }
           return {
             outputDir: options.outputDir,
-            claudeCodeVersion: options.claudeCodeVersion ?? "2.3.4",
+            claudeCodeVersion:
+              fallbackFrom !== undefined ? "2.3.4" : (options.claudeCodeVersion ?? "2.3.4"),
+            ...(fallbackFrom !== undefined && { claudeCodeFallbackFrom: fallbackFrom }),
             packages: ["git", ...(options.packages ?? [])],
           };
         },
@@ -586,6 +592,38 @@ describe("9.1 aicoop image build：buildImage でイメージを作る（5.1.8�
     expect(r.code).toBe(0);
     expect(builds).toHaveLength(1);
     expect(builds[0]).toMatchObject({ packages: ["nodejs", "npm"], claudeCodeVersion: "2.1.3" });
+    // D-385 拒否：--fallback-latest がなければ、選んだ版がないときに最新に替えない
+    expect(builds[0]?.claudeCodeFallbackLatest).toBeUndefined();
+  });
+
+  it("D-385：--fallback-latest を渡し、最新に替えたときは、そのことを出す", async () => {
+    fallbackFrom = "2.1.3";
+    const r = await cli.run([
+      "image",
+      "build",
+      "--group",
+      "dev",
+      "--claude-version",
+      "2.1.3",
+      "--fallback-latest",
+    ]);
+    expect(r.code, r.stderr).toBe(0);
+    expect(builds[0]).toMatchObject({ claudeCodeVersion: "2.1.3", claudeCodeFallbackLatest: true });
+    expect(r.stdout).toContain(
+      "Claude Code 2.1.3 の musl 版が配布元になかったので、最新の 2.3.4 を入れました",
+    );
+  });
+
+  it("D-383：Alpine にない名前で作れなければ、ない名前と直し方（名前の調べ方・packages の直し方）を出す（1）", async () => {
+    failWith = new AlpinePackagesMissing(["nope-not-in-alpine"], "v3.23");
+    const r = await cli.run(["image", "build", "--group", "dev"]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("nope-not-in-alpine");
+    expect(r.stderr).toContain("pkgs.alpinelinux.org");
+    expect(r.stderr).toContain("packages");
+    // 取ってくる先・KVM の案内は出さない（名前の間違いなので）
+    expect(r.stderr).not.toContain("downloads.claude.ai");
+    expect(existsSync(imageBuildLockPath(cli.home))).toBe(false);
   });
 
   it("D-346 の7 拒否：packages のない部署は、ベースを使うと言って作らず、終了コード 1（作れたことにしない）", async () => {

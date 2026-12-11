@@ -132,13 +132,15 @@ export const realDeps: CliDeps = {
     const { cleanupImageLeftovers } = await import("@aicoop/box-gondolin");
     return cleanupImageLeftovers(home, { isAlive: realDeps.isProcessAlive });
   },
-  runImageBuild: ({ home, group, claudeVersion, onLine, signal }) =>
+  runImageBuild: ({ home, group, claudeVersion, fallbackLatest, onLine, signal }) =>
     new Promise((resolve) => {
       // `aicoop image build` と同じことを、子のプロセスで行う（色なし。Gondolin の進み具合は標準エラー）。
       // 部署と版は daemon が確かめた値だけ（D-150）。シェルを通さず、引数の1つずつとして渡す
       const args = [BIN_PATH, "image", "build", "--home", home];
       if (group !== undefined) args.push(`--group=${group}`);
       if (claudeVersion !== undefined) args.push(`--claude-version=${claudeVersion}`);
+      // D-385：自動で作るときは、ホストの版の musl 版がなければ最新を入れる
+      if (claudeVersion !== undefined && fallbackLatest === true) args.push("--fallback-latest");
       // D-352 の7：子を新しいプロセスグループにし、止めるときはグループごと止める（Gondolin が起こしたものも）
       const child = spawn(process.execPath, args, {
         stdio: ["ignore", "pipe", "pipe"],

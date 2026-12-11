@@ -110,6 +110,7 @@ import {
   type AutoImages,
   createAutoImages,
   hostClaudeVersion,
+  imageAutoFailureFile,
   readImageRecord,
 } from "../setup/image-auto.ts";
 import { createImageBuilds, type ImageBuildRunner } from "../setup/image-build.ts";
@@ -1155,6 +1156,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
                 runClaudeCommand(file, args, { PATH: process.env.PATH, HOME: homedir() }),
             })),
         now,
+        // D-384：作れなかった数は images/.auto-build-failures.json に残す（起動し直しても数え直さない）
+        failureStore: imageAutoFailureFile(home),
         logger,
         lockHolder: imageLock,
         // 作り終えたら、イメージを待っていたタスクを始める（D-347 の1）

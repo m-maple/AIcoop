@@ -6,17 +6,20 @@
  * - `createAutoImages`：起動・読み直し・作り終えたとき・1分ごとに `check` を呼ぶと、要るものを1つずつ作る。
  *   作るのは準備の画面と同じ枠（`ImageBuilds`）。ベースが要るときは部署を選ばない `aicoop image build`
  *   （packages のある部署も一緒に作る）、部署だけのときは `--group`。版はホストの Claude Code と同じ（D-348）
- * - 作れなかったら、15分後・60分後に1回ずつだけやり直す（D-349 の1）。数はメモリの中だけ。作り終えたのに記録が
- *   設定と合わないときも数える。数えるのは、作り始めのときと中身が同じイメージだけ
+ * - 作れなかったら、15分後・60分後に1回ずつだけやり直す（D-349 の1）。作り終えたのに記録が設定と合わないときも数える。
+ *   数えるのは、作り始めのときと中身が同じイメージだけ
+ * - 作れなかった数は `images/.auto-build-failures.json` に残し、起動し直しても続ける（D-384）。中身が違う・形が違う行と、
+ *   読めないファイルは使わない（作る側に倒す）。やり直す時刻は単調な時計で持つ（壁時計が戻っても遅れない）
  * - ほかのプロセスが `images/.build.lock` を持っているあいだは作り始めず、そのイメージを作っているものとして扱う（D-346 の3）
- * - `blockedGroups`・`waitOf`：イメージがない・作っている・packages が変わって作り直すのを待っている部署は、
- *   タスクを始めない（D-347）
+ * - `blockedGroups`・`waitOf`：イメージがない・作っている（記録と同じイメージを作り直しているときも。D-382）・
+ *   packages が変わって作り直すのを待っている部署は、タスクを始めない（D-347）
  *
  * 監査ログには書かない（手で作るときと同じ。設定・権限を変えないので。D-346 の6）。
  */
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { IMAGE_METADATA_FILE, IMAGE_RECIPE, type ImageBuildLockHolder } from "@aicoop/box-gondolin";
+import { ID_PATTERN, visibleText } from "@aicoop/shared";
 import {
   CLAUDE_VERSION_PATTERN,
   type ImageAutoReason,
@@ -193,12 +196,135 @@ export interface AutoImagesDeps {
   readonly readRecord: (group: string | null) => ImageRecord | null;
   /** D-348：ホストの Claude Code の版（読めなければ null） */
   readonly claudeVersion: () => Promise<string | null>;
+  /** 壁時計（作れなかった日時・`retry_at` の表示） */
   readonly now: () => Date;
+  /** D-384 の5：単調な時計（ミリ秒。既定は `performance.now()`）。やり直す時刻はこれで持つ */
+  readonly monotonic?: () => number;
+  /** D-384：作れなかった数のファイル（`images/.auto-build-failures.json`）。なければ、メモリの中だけ */
+  readonly failureStore?: ImageAutoFailureStore;
   readonly logger: Logger;
   /** イメージを作り終えたとき（待っていたタスクを始めるため、順番待ちを見直す） */
   readonly onChange?: () => void;
   /** D-346 の3：ほかのプロセスが持っている `images/.build.lock`（なければ null） */
   readonly lockHolder?: () => Pick<ImageBuildLockHolder, "group"> | null;
+}
+
+/** D-384：作れなかった数のファイル。`.build.lock` の隣に置く */
+export const IMAGE_AUTO_FAILURES_FILE = ".auto-build-failures.json";
+/** D-384 の3：これより大きいファイルは読まない */
+const MAX_FAILURE_FILE_BYTES = 256 * 1024;
+/** D-384 の3：理由の文・中身の長さの上限（超える行は使わない） */
+const MAX_FAILURE_MESSAGE_CHARS = 500;
+const MAX_FINGERPRINT_CHARS = 4096;
+const FAILURE_FILE_VERSION = 1;
+const FAILURE_ENTRY_KEYS = "failed_at,failures,fingerprint,message";
+
+/** D-384：作れなかった数のファイルの読み書き（テストでは差し替える） */
+export interface ImageAutoFailureStore {
+  /** 中身。なければ null。読めない・大きすぎるときは例外 */
+  read(): string | null;
+  /** 書く（別の名前に書いてから入れ替える）。null なら消す */
+  write(text: string | null): void;
+}
+
+/** D-384：`<home>/images/.auto-build-failures.json`（0600） */
+export function imageAutoFailureFile(home: string): ImageAutoFailureStore {
+  const dir = join(home, "images");
+  const path = join(dir, IMAGE_AUTO_FAILURES_FILE);
+  return {
+    read() {
+      let size: number;
+      try {
+        size = statSync(path).size;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+        throw error;
+      }
+      if (size > MAX_FAILURE_FILE_BYTES) {
+        throw new Error(`${IMAGE_AUTO_FAILURES_FILE} が大きすぎます（${size} バイト）`);
+      }
+      return readFileSync(path, "utf8");
+    },
+    write(text) {
+      if (text === null) {
+        rmSync(path, { force: true });
+        return;
+      }
+      mkdirSync(dir, { recursive: true });
+      const temp = `${path}.tmp-${process.pid}`;
+      try {
+        writeFileSync(temp, text, { mode: 0o600 });
+        renameSync(temp, path);
+      } finally {
+        rmSync(temp, { force: true });
+      }
+    },
+  };
+}
+
+// 表示に使わない文字（制御文字・書式文字）
+const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+
+/** D-384 の4：ファイルから読んだ理由の文を、画面に出せる文字だけにする */
+const displayable = (message: string) => visibleText(message).replace(UNPRINTABLE, "");
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+interface StoredFailure {
+  readonly fingerprint: string;
+  readonly count: number;
+  /** 最後に作れなかった日時（壁時計のミリ秒） */
+  readonly failedAt: number;
+  readonly message: string;
+}
+
+/** D-384 の3：形の違う行は null（使わない） */
+function storedFailure(key: string, value: unknown): StoredFailure | null {
+  const keyOk =
+    key === BASE_KEY || (key.startsWith("group:") && ID_PATTERN.test(key.slice("group:".length)));
+  if (!keyOk || !isObject(value)) return null;
+  if (Object.keys(value).sort().join(",") !== FAILURE_ENTRY_KEYS) return null;
+  const { fingerprint, failures, failed_at, message } = value;
+  if (typeof fingerprint !== "string" || fingerprint.length > MAX_FINGERPRINT_CHARS) return null;
+  if (
+    typeof failures !== "number" ||
+    !Number.isInteger(failures) ||
+    failures < 1 ||
+    failures > IMAGE_AUTO_RETRY_DELAYS_MS.length + 1
+  ) {
+    return null;
+  }
+  const failedAt = typeof failed_at === "string" ? Date.parse(failed_at) : Number.NaN;
+  if (!Number.isFinite(failedAt)) return null;
+  if (typeof message !== "string" || message.length > MAX_FAILURE_MESSAGE_CHARS) return null;
+  return { fingerprint, count: failures, failedAt, message: displayable(message) };
+}
+
+/**
+ * D-384 の3：ファイルを読む。読めない形（JSON でない・版が違う・知らないキー・大きすぎる）なら null
+ * （ファイルごと使わない）。形の違う行は数えて飛ばす
+ */
+function parseFailureFile(
+  text: string,
+): { readonly failures: ReadonlyMap<string, StoredFailure>; readonly ignored: number } | null {
+  if (Buffer.byteLength(text, "utf8") > MAX_FAILURE_FILE_BYTES) return null;
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isObject(data) || Object.keys(data).sort().join(",") !== "images,version") return null;
+  if (data.version !== FAILURE_FILE_VERSION || !isObject(data.images)) return null;
+  const failures = new Map<string, StoredFailure>();
+  let ignored = 0;
+  for (const [key, value] of Object.entries(data.images)) {
+    const stored = storedFailure(key, value);
+    if (stored === null) ignored++;
+    else failures.set(key, stored);
+  }
+  return { failures, ignored };
 }
 
 export interface AutoImages {
@@ -219,10 +345,8 @@ export interface AutoImages {
   stop(): void;
 }
 
-interface Failure {
-  readonly fingerprint: string;
-  readonly count: number;
-  readonly message: string;
+interface Failure extends StoredFailure {
+  /** 次にやり直す時刻（単調な時計。D-384 の5）。もうやり直さないなら null */
   readonly retryAt: number | null;
 }
 
@@ -244,25 +368,112 @@ const REASON_TEXT: Readonly<Record<ImageAutoReason, string>> = {
 
 export function createAutoImages(deps: AutoImagesDeps): AutoImages {
   const { builds, logger } = deps;
+  const mono = deps.monotonic ?? (() => performance.now());
   let targets: ImageTarget[] = [];
   const failures = new Map<string, Failure>();
   /** 作っているもの（作り終えたときに、作り始めと同じ中身のイメージだけ失敗を数える。D-349 の1） */
   const flights = new Map<string, Flight>();
   let starting: Promise<void> | undefined;
   let stopped = false;
+  /** D-384：最後に書いた（読んだ）ファイルの中身（null はファイルなし、undefined は分からない） */
+  let saved: string | null | undefined;
 
   const active = () => deps.available && deps.enabled() && !stopped;
+  const store = deps.available ? deps.failureStore : undefined;
+
+  /**
+   * D-384：起動したときに、作れなかった数のファイルを読む。やり直す時刻は、最後に作れなかった日時と決まった間から
+   * 残りの待ち時間を出し、0 から決まった間までに収める（壁時計が戻っていても、決まった間より長くは待たない）
+   */
+  const load = () => {
+    if (store === undefined) return;
+    let text: string | null;
+    try {
+      text = store.read();
+    } catch (error) {
+      logger.warn(
+        { err: error },
+        "箱のイメージの作れなかった数のファイルを読めませんでした。ないものとして作ります（D-384）",
+      );
+      return;
+    }
+    if (text === null) {
+      saved = null;
+      return;
+    }
+    const parsed = parseFailureFile(text);
+    if (parsed === null) {
+      logger.warn(
+        "箱のイメージの作れなかった数のファイルの形が違うので、使いません。ないものとして作ります（D-384）",
+      );
+      return;
+    }
+    if (parsed.ignored > 0) {
+      logger.warn(
+        { ignored: parsed.ignored },
+        "箱のイメージの作れなかった数のファイルの、形の違う行を使いませんでした（D-384）",
+      );
+    }
+    const wall = deps.now().getTime();
+    const at = mono();
+    for (const [key, f] of parsed.failures) {
+      const delay = IMAGE_AUTO_RETRY_DELAYS_MS[f.count - 1];
+      const left =
+        delay === undefined ? null : Math.min(delay, Math.max(0, f.failedAt + delay - wall));
+      failures.set(key, { ...f, retryAt: left === null ? null : at + left });
+    }
+  };
+
+  /** D-384：作れなかった数を書く（変わったときだけ。なくなればファイルを消す）。書けなくてもメモリの中では数える */
+  const save = () => {
+    if (store === undefined || stopped) return;
+    const entries = [...failures].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    const text =
+      entries.length === 0
+        ? null
+        : `${JSON.stringify(
+            {
+              version: FAILURE_FILE_VERSION,
+              images: Object.fromEntries(
+                entries.map(([key, f]) => [
+                  key,
+                  {
+                    fingerprint: f.fingerprint,
+                    failures: f.count,
+                    failed_at: new Date(f.failedAt).toISOString(),
+                    message: f.message.slice(0, MAX_FAILURE_MESSAGE_CHARS),
+                  },
+                ]),
+              ),
+            },
+            null,
+            2,
+          )}\n`;
+    if (text === saved) return;
+    saved = text;
+    try {
+      store.write(text);
+    } catch (error) {
+      logger.warn(
+        { err: error },
+        "箱のイメージの作れなかった数を書けませんでした（メモリの中では数えます。D-384）",
+      );
+    }
+  };
 
   const refresh = () => {
     targets = imageTargets(deps.groups(), deps.readRecord);
-    // 中身が変わった・要らなくなった・できたイメージの失敗は消す（D-349 の1）
+    // 中身が変わった・要らなくなった・できたイメージの失敗は消す（D-349 の1。ファイルからも。D-384 の2）
     for (const [key, f] of failures) {
       const t = targets.find((x) => x.key === key);
       if (t === undefined || t.status === "ready" || t.fingerprint !== f.fingerprint) {
         failures.delete(key);
       }
     }
+    save();
   };
+
+  load();
 
   const coverage = (group: string | null): ReadonlySet<string> =>
     group !== null ? new Set([groupKey(group)]) : new Set(targets.map((t) => t.key));
@@ -298,9 +509,10 @@ export function createAutoImages(deps: AutoImagesDeps): AutoImages {
   };
 
   const stateOf = (t: ImageTarget, inBuild: ReadonlySet<string>): ImageAutoState => {
-    if (t.status === "ready") return "ready";
     if (!active()) return t.status;
+    // D-382：記録と同じイメージも、作り直しているあいだは building
     if (inBuild.has(t.key)) return "building";
+    if (t.status === "ready") return "ready";
     if (failureOf(t) !== undefined) return "failed";
     return "queued";
   };
@@ -314,8 +526,10 @@ export function createAutoImages(deps: AutoImagesDeps): AutoImages {
     t: ImageTarget | undefined,
     inBuild: ReadonlySet<string>,
   ): ImageWaitState | undefined => {
-    if (!active() || t === undefined || t.status === "ready") return undefined;
+    if (!active() || t === undefined) return undefined;
+    // D-382：作り終えたときにフォルダを入れ替えるので、記録と同じイメージでも、作っているあいだは待たせる
     if (inBuild.has(t.key)) return "building";
+    if (t.status === "ready") return undefined;
     const f = failureOf(t);
     if (t.reason === "missing") return f === undefined ? "queued" : "failed";
     // 作り方の版だけが違うときは、前のイメージで始める（作っているあいだだけ待たせる。D-347 の2）
@@ -353,10 +567,11 @@ export function createAutoImages(deps: AutoImagesDeps): AutoImages {
           failure: f === undefined || t.status === "ready" ? null : f.message,
           failures: f?.count ?? 0,
           blocking: usedBy(t) && waitFor(t, inBuild) !== undefined,
+          // D-384 の5：いまの壁時計に、残りの待ち時間（単調な時計）を足したもの
           retry_at:
             f === undefined || f.retryAt === null || state === "building"
               ? null
-              : new Date(f.retryAt).toISOString(),
+              : new Date(deps.now().getTime() + Math.max(0, f.retryAt - mono())).toISOString(),
         };
       }),
     };
@@ -379,7 +594,7 @@ export function createAutoImages(deps: AutoImagesDeps): AutoImages {
     if (builds.current()?.state === "running") return;
     // D-346 の3：ほかのプロセスが作っているあいだは作り始めない
     if (lockHolder() !== null) return;
-    const at = deps.now().getTime();
+    const at = mono();
     const waiting = targets.filter((t) => due(t, at));
     if (waiting.length === 0) return;
     const base = waiting.find((t) => t.group === null);
@@ -399,7 +614,8 @@ export function createAutoImages(deps: AutoImagesDeps): AutoImages {
             ...(base === undefined && pick.group !== null && { group: pick.group }),
             ...(version !== null && { claude_version: version }),
           },
-          { auto: true },
+          // D-385：ホストの版の musl 版が配布元になければ、最新を入れる
+          { auto: true, fallbackLatest: true },
         );
         remember(started);
         logger.info(
@@ -435,8 +651,7 @@ export function createAutoImages(deps: AutoImagesDeps): AutoImages {
   };
 
   /** D-347：その部署が使うイメージ */
-  const targetFor = (groupId: string): ImageTarget | undefined => {
-    const group = deps.groups().find((g) => g.id === groupId);
+  const targetFor = (group: AutoImageGroup | undefined): ImageTarget | undefined => {
     if (group === undefined || group.box !== "vm") return undefined;
     const key = keyOf(group);
     return targets.find((t) => t.key === key);
@@ -444,7 +659,7 @@ export function createAutoImages(deps: AutoImagesDeps): AutoImages {
 
   const waitOf = (groupId: string): ImageWaitState | undefined => {
     if (!active()) return undefined;
-    return waitFor(targetFor(groupId), building());
+    return waitFor(targetFor(deps.groups().find((g) => g.id === groupId)), building());
   };
 
   return {
@@ -471,7 +686,9 @@ export function createAutoImages(deps: AutoImagesDeps): AutoImages {
       } catch (error) {
         logger.error({ err: error }, "箱のイメージの記録を確かめられませんでした");
       }
-      const at = deps.now().getTime();
+      // D-384 の5：やり直す時刻は単調な時計で、ファイルに書く日時は壁時計で持つ
+      const at = mono();
+      const wall = deps.now().getTime();
       for (const [key, fingerprint] of flight?.fingerprints ?? []) {
         const t = targets.find((x) => x.key === key);
         // できた・要らなくなった・作っているあいだに中身が変わった（新しい中身として作る）ものは数えない
@@ -488,6 +705,7 @@ export function createAutoImages(deps: AutoImagesDeps): AutoImages {
           message: mismatch
             ? IMAGE_RECORD_MISMATCH
             : (result.message ?? "箱のイメージを作れませんでした"),
+          failedAt: wall,
           retryAt: delay === undefined ? null : at + delay,
         });
         logger.warn(
@@ -499,6 +717,7 @@ export function createAutoImages(deps: AutoImagesDeps): AutoImages {
           }`,
         );
       }
+      save();
       deps.onChange?.();
       void check();
     },
@@ -519,6 +738,7 @@ export function createAutoImages(deps: AutoImagesDeps): AutoImages {
         );
       }
       failures.clear();
+      save();
       void check();
       return view();
     },
@@ -526,8 +746,9 @@ export function createAutoImages(deps: AutoImagesDeps): AutoImages {
     blockedGroups() {
       const blocked = new Set<string>();
       if (!active()) return blocked;
+      const inBuild = building();
       for (const g of deps.groups()) {
-        if (g.box === "vm" && waitOf(g.id) !== undefined) blocked.add(g.id);
+        if (waitFor(targetFor(g), inBuild) !== undefined) blocked.add(g.id);
       }
       return blocked;
     },

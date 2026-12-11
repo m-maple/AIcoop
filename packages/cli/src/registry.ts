@@ -102,7 +102,7 @@ export const COMMANDS: readonly CommandDef[] = [
     name: "image build",
     section: "setup",
     summary: "vm の箱のイメージを作る",
-    usage: ["image build [--group <id>] [--claude-version <版>]"],
+    usage: ["image build [--group <id>] [--claude-version <版>] [--fallback-latest]"],
     description: [
       "ベースイメージ（Alpine + git・ripgrep・Claude Code）を ~/.aicoop/images/base に作ります。",
       "groups.yaml で packages を書いた vm の部署は、その部署のイメージも作ります。",
@@ -120,6 +120,12 @@ export const COMMANDS: readonly CommandDef[] = [
         type: "string",
         value: "<版>",
         description: "入れる Claude Code の版（例：2.1.3。既定：最新）",
+      },
+      {
+        name: "fallback-latest",
+        type: "boolean",
+        description:
+          "--claude-version の版の musl 版が配布元になければ、最新を入れる（制御サーバーが自動で作るときに付ける）",
       },
     ],
     positionals: [],

@@ -1,5 +1,5 @@
 /**
- * `aicoop image build [--group <id>] [--claude-version <版>]`（9.1、5.1.8）。
+ * `aicoop image build [--group <id>] [--claude-version <版>] [--fallback-latest]`（9.1、5.1.8）。
  *
  * - `--group` なし：ベースイメージ（images/base）と、packages を書いた vm の部署のイメージ（images/groups/<id>）
  * - `--group <id>`：その部署のイメージだけ。packages がない部署はベースを使うので、作らずに 1（D-346 の7）
@@ -7,8 +7,10 @@
  * - 進み具合は、Gondolin が標準エラーに出す（verbose）。こちらは段階と結果を出す
  * - D-346 の3：作るあいだは `images/.build.lock` を持つ。ほかのプロセス（制御サーバーの子を含む）が持っていれば作らずに 1
  * - D-352 の7：Ctrl+C・SIGTERM で止めると、作りかけを消して 130。ロックを取ったら、前に止められて残った作りかけを消す
+ * - D-383：部署の packages に Alpine にない名前があれば、Claude Code を取ってくる前に 1（ない名前と直し方を出す）
+ * - D-385：`--fallback-latest` なら、`--claude-version` の版の musl 版が配布元になければ最新を入れる（制御サーバーが付ける）
  */
-import { acquireImageBuildLock, imageDir } from "@aicoop/box-gondolin";
+import { AlpinePackagesMissing, acquireImageBuildLock, imageDir } from "@aicoop/box-gondolin";
 import { loadConfig } from "@aicoop/shared";
 import type { CommandInput } from "../command.ts";
 import { CliError, UsageError } from "../errors.ts";
@@ -121,7 +123,12 @@ export async function run(input: CommandInput): Promise<number> {
   const offInterrupt = ctx.deps.onInterrupt(() => abort.abort());
   try {
     for (const done of await ctx.deps.cleanupImageLeftovers(home)) err.line(err.style.dim(done));
-    return await buildTargets(input, targets, version, abort.signal);
+    return await buildTargets(
+      input,
+      targets,
+      { version, fallbackLatest: values["fallback-latest"] === true },
+      abort.signal,
+    );
   } finally {
     offInterrupt();
     lock.release();
@@ -131,11 +138,13 @@ export async function run(input: CommandInput): Promise<number> {
 async function buildTargets(
   input: CommandInput,
   targets: readonly Target[],
-  version: string | undefined,
+  claude: { readonly version: string | undefined; readonly fallbackLatest: boolean },
   signal: AbortSignal,
 ): Promise<number> {
   const { out, err, ctx } = input;
   const style = out.style;
+  const { version } = claude;
+  const pinned = version !== undefined && version !== "latest";
   for (const [i, target] of targets.entries()) {
     const extra = target.packages ? `（足すパッケージ：${target.packages.join("・")}）` : "";
     err.line(
@@ -148,7 +157,8 @@ async function buildTargets(
       result = await ctx.deps.buildImage({
         outputDir: target.outputDir,
         ...(target.packages !== undefined && { packages: target.packages }),
-        ...(version !== undefined && version !== "latest" && { claudeCodeVersion: version }),
+        ...(pinned && { claudeCodeVersion: version }),
+        ...(pinned && claude.fallbackLatest && { claudeCodeFallbackLatest: true }),
         verbose: true,
         signal,
       });
@@ -158,6 +168,18 @@ async function buildTargets(
           EXIT.interrupted,
           `${target.label}イメージを作るのを止めました。作りかけは消し、前のイメージは残しています`,
           i > 0 ? ["ここまでに作ったイメージは残っています"] : [],
+        );
+      }
+      if (e instanceof AlpinePackagesMissing) {
+        // D-383：名前の間違い。Claude Code はまだ取ってきていない
+        throw new CliError(
+          EXIT.failure,
+          `${target.label}イメージを作れませんでした：${e.message}`,
+          [
+            `名前は https://pkgs.alpinelinux.org/packages（branch ${e.branch}、repository main・community）で確かめられます`,
+            "groups.yaml の packages を直してください（承認アプリの組織の画面か、CEO の組織の提案で）",
+            ...(i > 0 ? ["ここまでに作ったイメージは残っています"] : []),
+          ],
         );
       }
       throw new CliError(
@@ -178,6 +200,12 @@ async function buildTargets(
     out.line(
       `${style.green("✓")} ${target.label}イメージを作りました（Claude Code ${result.claudeCodeVersion}・パッケージ ${result.packages.length}個・${took}）`,
     );
+    if (result.claudeCodeFallbackFrom !== undefined) {
+      // D-385：頼まれた版の musl 版がなく、最新に替えた
+      out.line(
+        `    ${style.dim(`Claude Code ${result.claudeCodeFallbackFrom} の musl 版が配布元になかったので、最新の ${result.claudeCodeVersion} を入れました`)}`,
+      );
+    }
     out.line(`    ${shortPath(result.outputDir, ctx.userHome)}`);
   }
   out.line("");
