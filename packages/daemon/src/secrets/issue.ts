@@ -1,7 +1,10 @@
 /**
  * 実行の開始時に、箱へ渡す本物の資格を用意する（5.2.1 の1、5.2.8 の4、5.4.1）。
  *
- * - 資格の ID は、サービスの ID と同じ（`github`・`gmail`。Claude のログインは `anthropic`）
+ * - 資格の ID は、サービス定義の `secret.id`。書かなければサービスの ID（`github`・`gmail`。
+ *   組み込みの `fred` は `fred-api-key`。D-367）
+ * - `secret.query` のサービス（D-366）は、本物の値が URL にそのまま入る形でなければエラーにし、
+ *   ドライバーにクエリの名前（`queryParam`）を渡す（ヘッダーでは置き換えない）
  * - 渡すのは、有効な許可 E(m) に入っている操作のサービスのうち、`secret` を持つものだけ
  * - 種類ごとの扱い：
  *   - `static_token`：そのまま使う（GitHub の fine-grained PAT もこれで使える）
@@ -23,8 +26,8 @@ import type {
   EffectivePermission,
   ServiceDefinition,
 } from "@aicoop/shared";
-import { allowsPlainHttpSecret, matchesGlob } from "@aicoop/shared";
-import { secretGuideForKind, secretGuideHint } from "@aicoop/shared/api";
+import { allowsPlainHttpSecret, isQuerySecretValue, matchesGlob, secretIdOf } from "@aicoop/shared";
+import { secretGuideForService, secretGuideHint } from "@aicoop/shared/api";
 import type { GhCli, GhTokenResult } from "./gh-cli.ts";
 import { readSecret, type StoredSecret } from "./store.ts";
 
@@ -109,9 +112,10 @@ export async function prepareBoxSecrets(input: PrepareSecretsInput): Promise<Pre
   for (const service of servicesWithSecret(input.config, input.effective)) {
     const secretDef = service.secret;
     if (secretDef === null) continue;
+    const secretId = secretIdOf(service) ?? service.id;
     let stored: StoredSecret | undefined;
     try {
-      stored = readSecret(input.secretsPath, service.id);
+      stored = readSecret(input.secretsPath, secretId);
     } catch (e) {
       // 保管庫のエラーは中身を含まない（store.ts）
       throw new CredentialError(e instanceof Error ? e.message : "資格保管庫を読めません");
@@ -140,6 +144,17 @@ export async function prepareBoxSecrets(input: PrepareSecretsInput): Promise<Pre
       continue;
     }
     const value = await issue(service, stored, input);
+    // D-366 の5：クエリに入れる値は、URL にそのまま入る形だけ（値は文に入れない）
+    if (secretDef.query !== undefined && !isQuerySecretValue(value)) {
+      const guide = secretGuideForService(service);
+      throw new CredentialError(
+        `資格 ${secretId} の中身は、URL のクエリにそのまま入る形（英数字と . _ ~ - の8〜512文字）ではありません。${
+          guide !== null
+            ? `登録し直してください：${secretGuideHint(guide)}`
+            : `aicoop secret set ${secretId} --kind static_token で登録し直してください`
+        }`,
+      );
+    }
     realValues.push(value);
     secrets.push({
       env: secretDef.env,
@@ -147,6 +162,8 @@ export async function prepareBoxSecrets(input: PrepareSecretsInput): Promise<Pre
       value,
       // D-272：network: local で scheme: http のサービスだけ、平文の HTTP でも置き換える
       ...(allowsPlainHttpSecret(service) && { allowHttp: true }),
+      // D-366：クエリのこの名前の項目でだけ置き換える
+      ...(secretDef.query !== undefined && { queryParam: secretDef.query }),
     });
   }
   return { secrets, missing, realValues, ghServices, ghFailures };
@@ -158,6 +175,7 @@ async function issue(
   input: PrepareSecretsInput,
 ): Promise<string> {
   const expected = service.secret?.kind;
+  const secretId = secretIdOf(service) ?? service.id;
   const value = stored.value as Record<string, unknown>;
   switch (stored.kind) {
     case "static_token":
@@ -174,18 +192,18 @@ async function issue(
   }
   if (expected === "gh_cli") {
     throw new CredentialError(
-      `資格 ${service.id} の種類（${stored.kind}）は、サービス ${service.id} には使えません。資格 ${service.id} を消すと GitHub CLI（gh）のログインを使います（または aicoop secret set ${service.id} --kind github_app か static_token で登録し直してください）`,
+      `資格 ${secretId} の種類（${stored.kind}）は、サービス ${service.id} には使えません。資格 ${secretId} を消すと GitHub CLI（gh）のログインを使います（または aicoop secret set ${secretId} --kind github_app か static_token で登録し直してください）`,
     );
   }
   // C2・D-358 の3：作り方のあるサービスは、コマンドでなく資格の画面での登録し直しを案内する
-  const guide = secretGuideForKind(service.id, expected);
+  const guide = secretGuideForService(service);
   if (guide !== null) {
     throw new CredentialError(
-      `資格 ${service.id} の種類（${stored.kind}）は、サービス ${service.id} には使えません。登録し直してください：${secretGuideHint(guide)}`,
+      `資格 ${secretId} の種類（${stored.kind}）は、サービス ${service.id} には使えません。登録し直してください：${secretGuideHint(guide)}`,
     );
   }
   throw new CredentialError(
-    `資格 ${service.id} の種類（${stored.kind}）は、サービス ${service.id} には使えません。aicoop secret set ${service.id} --kind ${expected ?? "static_token"}（または static_token）で登録し直してください`,
+    `資格 ${secretId} の種類（${stored.kind}）は、サービス ${service.id} には使えません。aicoop secret set ${secretId} --kind ${expected ?? "static_token"}（または static_token）で登録し直してください`,
   );
 }
 
@@ -322,7 +340,7 @@ async function issueGithubAppToken(
   }
   if (res.status !== 201) {
     throw new CredentialError(
-      `GitHub App のインストールトークンを発行できませんでした（HTTP ${res.status}）。資格 ${service.id} の app_id・installation_id・private_key と、App がリポジトリにインストールされているか、権限（${Object.keys(body.permissions).join("・")}）が App に付いているかを確かめてください`,
+      `GitHub App のインストールトークンを発行できませんでした（HTTP ${res.status}）。資格 ${secretIdOf(service) ?? service.id} の app_id・installation_id・private_key と、App がリポジトリにインストールされているか、権限（${Object.keys(body.permissions).join("・")}）が App に付いているかを確かめてください`,
     );
   }
   const token = await readTokenField(res, "token");
@@ -361,7 +379,7 @@ async function issueGoogleAccessToken(
   }
   if (res.status !== 200) {
     throw new CredentialError(
-      `Google のアクセストークンを発行できませんでした（HTTP ${res.status}）。資格 ${service.id} の client_id・client_secret・refresh_token を確かめ、必要なら aicoop secret set ${service.id} --kind google_oauth で登録し直してください`,
+      `Google のアクセストークンを発行できませんでした（HTTP ${res.status}）。資格 ${secretIdOf(service) ?? service.id} の client_id・client_secret・refresh_token を確かめ、必要なら aicoop secret set ${secretIdOf(service) ?? service.id} --kind google_oauth で登録し直してください`,
     );
   }
   const token = await readTokenField(res, "access_token");

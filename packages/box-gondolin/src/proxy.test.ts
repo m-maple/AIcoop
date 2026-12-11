@@ -1,6 +1,7 @@
 import type { BoxSecret, ProxiedRequest, ProxyDecision } from "@aicoop/shared";
-import { describe, expect, it, vi } from "vitest";
-import { createProxyHooks, type ProxyHooks } from "./proxy.ts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createProxyHooks, type ProxyHooks, type ProxyHooksInput } from "./proxy.ts";
+import { type FakeReply, type FakeUpstream, startFakeUpstream } from "./testing/https.ts";
 
 const REAL = "ghs_REAL_TOKEN_must_never_be_seen_0123456789";
 const githubSecret: BoxSecret = {
@@ -520,5 +521,309 @@ describe("資格の指定の誤りは作る前に止める", () => {
       expect(String(error)).not.toContain(REAL);
       expect(JSON.stringify(error)).not.toContain(REAL);
     }
+  });
+});
+
+// 5.2.1 の6（D-366）：クエリに入れる資格（FRED の api_key）
+describe("5.2.1 の6：クエリに入れる資格（D-366）", () => {
+  // 本物に見える鍵の形をソースに書かない（実行時に組み立てる）
+  const KEY = "fredtest".repeat(4);
+  const fredSecret: BoxSecret = {
+    env: "FRED_API_KEY",
+    hosts: ["api.stlouisfed.org"],
+    value: KEY,
+    queryParam: "api_key",
+  };
+  const BASE = "https://api.stlouisfed.org/fred/series/observations";
+
+  function fred(onRequest: (req: ProxiedRequest) => Promise<ProxyDecision> = forward) {
+    const s = setup(onRequest, [githubSecret, fredSecret]);
+    return { ...s, ph: s.hooks.placeholders.FRED_API_KEY ?? "" };
+  }
+
+  async function denyReason(out: Request | Response): Promise<string | null> {
+    if (!(out instanceof Response)) return null;
+    expect(out.status).toBe(403);
+    expect(out.headers.get("x-aicoop-decision")).toBe("deny");
+    const body = await out.text();
+    expect(body).not.toContain(KEY);
+    return (JSON.parse(body) as { reason: string }).reason;
+  }
+
+  it("仮の札は GONDOLIN_SECRET_ の形で、本物と違う", () => {
+    const { ph } = fred();
+    expect(ph).toMatch(/^GONDOLIN_SECRET_[0-9a-f]{48}$/);
+    expect(ph).not.toContain(KEY);
+  });
+
+  it("仮の札がどこにもなければ、そのまま判定して送る（置き換えない）", async () => {
+    const { hooks, seen } = fred();
+    const out = await send(hooks, new Request(`${BASE}?series_id=DGS10`));
+    expect((out as Request).url).toBe(`${BASE}?series_id=DGS10`);
+    expect(seen).toHaveLength(1);
+  });
+
+  it("respond のときは置き換えずに、その応答を返す", async () => {
+    const { hooks, ph } = fred(async () => ({
+      action: "respond",
+      status: 403,
+      headers: { "x-aicoop-decision": "deny" },
+      body: '{"aicoop":"deny","operation":null,"reason":"not_allowed"}',
+    }));
+    const out = await send(hooks, new Request(`${BASE}?api_key=${ph}`));
+    expect(out).toBeInstanceOf(Response);
+    expect(await (out as Response).text()).not.toContain(KEY);
+  });
+
+  const misplaced: [string, (ph: string) => string, Record<string, string>][] = [
+    ["api_key が2つ", (ph) => `${BASE}?api_key=${ph}&api_key=${ph}`, {}],
+    ["API_KEY と api_key", (ph) => `${BASE}?API_KEY=x&api_key=${ph}`, {}],
+    ["api%5Fkey と api_key", (ph) => `${BASE}?api%5Fkey=x&api_key=${ph}`, {}],
+    ["仮の札がほかの項目にもある", (ph) => `${BASE}?series_id=${ph}&api_key=${ph}`, {}],
+    ["仮の札がほかの項目にだけある", (ph) => `${BASE}?series_id=${ph}`, {}],
+    ["仮の札がパスにもある", (ph) => `https://api.stlouisfed.org/fred/${ph}?api_key=${ph}`, {}],
+    [
+      "%xx で書いた仮の札がほかの項目にある",
+      (ph) => `${BASE}?api_key=${ph}&x=${ph.replaceAll("_", "%5F")}`,
+      {},
+    ],
+    ["大文字の仮の札がほかの項目にある", (ph) => `${BASE}?api_key=${ph}&x=${ph.toUpperCase()}`, {}],
+    ["値に前後の文字がある", (ph) => `${BASE}?api_key=${ph}x`, {}],
+    ["名前を %xx で書いた", (ph) => `${BASE}?api%5Fkey=${ph}`, {}],
+    ["仮の札がヘッダーにもある", (ph) => `${BASE}?api_key=${ph}`, { "x-api-key": "PH" }],
+    [
+      "仮の札がヘッダーにだけある（Bearer）",
+      () => `${BASE}?series_id=DGS10`,
+      { authorization: "Bearer PH" },
+    ],
+  ];
+  it.each(misplaced)(
+    "拒否側：%s なら、判定に渡さず secret_misplaced で送らない",
+    async (_what, url, headers) => {
+      const { hooks, seen, ph } = fred();
+      const h = Object.fromEntries(
+        Object.entries(headers).map(([k, v]) => [k, v.replace("PH", ph)]),
+      );
+      const out = await send(hooks, new Request(url(ph), { headers: h }));
+      expect(await denyReason(out)).toBe("secret_misplaced");
+      expect(seen).toEqual([]);
+    },
+  );
+
+  it("拒否側：本文がある（POST）なら secret_misplaced", async () => {
+    const { hooks, seen, ph } = fred();
+    const out = await send(
+      hooks,
+      new Request(`${BASE}?api_key=${ph}`, { method: "POST", body: "x=1" }),
+    );
+    expect(await denyReason(out)).toBe("secret_misplaced");
+    expect(seen).toEqual([]);
+  });
+
+  it("D-366 の8：判定には、置き換えると決めた仮の札を querySecretPlaceholder で渡す（保留の保存で使う）。ほかでは渡さない", async () => {
+    const { hooks, seen, ph } = fred(async () => ({
+      action: "respond",
+      status: 428,
+      headers: { "x-aicoop-decision": "hold" },
+      body: "{}",
+    }));
+    await send(hooks, new Request(`${BASE}?series_id=DGS10&api_key=${ph}`));
+    await send(hooks, new Request(`${BASE}?series_id=DGS10`));
+    await send(hooks, new Request(`https://evil.example.com/?api_key=${ph}`));
+    await send(hooks, new Request(`http://api.stlouisfed.org/fred/series?api_key=${ph}`));
+    expect(seen.map((r) => r.querySecretPlaceholder)).toEqual([
+      ph,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("拒否側：ほかのホスト・http には置き換えない（仮の札のまま）", async () => {
+    const { hooks, ph } = fred();
+    const other = await send(hooks, new Request(`https://evil.example.com/?api_key=${ph}`));
+    expect((other as Request).url).toBe(`https://evil.example.com/?api_key=${ph}`);
+    const plain = await send(
+      hooks,
+      new Request(`http://api.stlouisfed.org/fred/series?api_key=${ph}`),
+    );
+    expect(plain instanceof Request ? plain.url : await plain.text()).not.toContain(KEY);
+  });
+
+  it("D-366 の4：転送の2回目（Gondolin が箱の外で追う）の URL・ヘッダーに本物があれば、判定に渡さず redirect_refused", async () => {
+    for (const make of [
+      () => new Request(`${BASE}?api_key=${KEY}`),
+      () => new Request(`https://other.example.com/?k=${KEY.toUpperCase()}`),
+      () =>
+        new Request("https://other.example.com/", {
+          headers: { referer: `${BASE}?api_key=${KEY}` },
+        }),
+    ]) {
+      const { hooks, seen } = fred();
+      const out = await send(hooks, make());
+      expect(await denyReason(out)).toBe("redirect_refused");
+      expect(seen).toEqual([]);
+    }
+  });
+
+  it("D-366 の6：仮の札を無効にしたあとは、置き換えずに not_allowed", async () => {
+    const { hooks, ph } = fred();
+    hooks.revoke();
+    const out = await send(hooks, new Request(`${BASE}?api_key=${ph}`));
+    expect(await denyReason(out)).toBe("not_allowed");
+  });
+
+  it("ヘッダーの資格（GitHub）は今までどおり置き換わる", async () => {
+    const { hooks, placeholder } = fred();
+    const out = (await send(
+      hooks,
+      new Request("https://api.github.com/user", {
+        headers: { authorization: `Bearer ${placeholder}` },
+      }),
+    )) as Request;
+    expect(out.headers.get("authorization")).toBe(`Bearer ${REAL}`);
+  });
+
+  it("拒否側：クエリの名前・値の形が不正な資格は作らない（値はメッセージに出さない）", () => {
+    const make = (secret: BoxSecret) => () =>
+      createProxyHooks({ network: { onRequest: forward }, secrets: [secret] });
+    for (const bad of [
+      { ...fredSecret, queryParam: "API_KEY" },
+      { ...fredSecret, queryParam: "api_key[]" },
+      { ...fredSecret, queryParam: "" },
+      { ...fredSecret, value: `${KEY}&x=1` },
+      { ...fredSecret, value: `${KEY} x` },
+    ]) {
+      expect(make(bad)).toThrow();
+      try {
+        make(bad)();
+      } catch (error) {
+        expect(String(error)).not.toContain(KEY);
+      }
+    }
+  });
+
+  // D-366 の4：鍵を入れるリクエストは、Gondolin に渡さずにフックの中で送り（転送は追わない）、
+  // 応答の状態・理由句・ヘッダーを確かめてから箱へ返す。偽の FRED（偽の HTTPS のサービス）で確かめる
+  describe("鍵を入れるリクエストは、フックの中で送って応答を確かめる（vm。D-366 の4）", () => {
+    let upstream: FakeUpstream;
+    beforeEach(async () => {
+      upstream = await startFakeUpstream();
+    });
+    afterEach(async () => {
+      await upstream.close();
+    });
+
+    function live(over: Partial<ProxyHooksInput> = {}) {
+      const decided: ProxiedRequest[] = [];
+      const onError = vi.fn();
+      const hooks = createProxyHooks({
+        network: {
+          onRequest: async (req) => {
+            decided.push(req);
+            return { action: "forward" };
+          },
+        },
+        secrets: [githubSecret, fredSecret],
+        onError,
+        // 偽のサービスは 127.0.0.1 にいるので、そこだけ届くことにする
+        resolve: async () => ["127.0.0.1"],
+        isBlocked: (ip) => ip !== "127.0.0.1",
+        upstreamCa: [upstream.caPem],
+        ...over,
+      });
+      const ph = hooks.placeholders.FRED_API_KEY ?? "";
+      const url = (query: string) =>
+        `https://api.stlouisfed.org:${upstream.port}/fred/series/observations?${query}`;
+      return { hooks, decided, onError, ph, url };
+    }
+
+    it("forward なら api_key だけを本物にして、確かめたアドレス・本物の証明書の名前（SNI・Host）で送り、応答を Response で返す（Gondolin に渡さない）", async () => {
+      upstream.reply({
+        status: 200,
+        headers: [["content-type", "application/json"]],
+        body: '{"observations":[{"value":"1"}]}',
+      });
+      const { hooks, decided, ph, url } = live();
+      const out = await send(
+        hooks,
+        new Request(url(`series_id=DEXJPUS&api_key=${ph}&file_type=json`)),
+      );
+      expect(out).toBeInstanceOf(Response);
+      const res = out as Response;
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toBe("application/json");
+      expect(await res.text()).toBe('{"observations":[{"value":"1"}]}');
+      expect(upstream.seen).toHaveLength(1);
+      expect(upstream.seen[0]?.host).toBe("api.stlouisfed.org");
+      expect(upstream.seen[0]?.headers.host).toBe(`api.stlouisfed.org:${upstream.port}`);
+      expect(upstream.seen[0]?.url).toBe(
+        `/fred/series/observations?series_id=DEXJPUS&api_key=${KEY}&file_type=json`,
+      );
+      expect(decided[0]?.path).toBe(
+        `/fred/series/observations?series_id=DEXJPUS&api_key=${ph}&file_type=json`,
+      );
+      expect(JSON.stringify(decided)).not.toContain(KEY);
+    });
+
+    it("404・304 は、そのまま箱へ返す（本物は入っていない）", async () => {
+      const { hooks, ph, url } = live();
+      upstream.reply({ status: 404, statusMessage: "Not Found", body: '{"error_code":404}' });
+      const missing = (await send(hooks, new Request(url(`api_key=${ph}`)))) as Response;
+      expect(missing.status).toBe(404);
+      expect(await missing.text()).toBe('{"error_code":404}');
+      upstream.reply({ status: 304, statusMessage: "Not Modified" });
+      const same = (await send(hooks, new Request(url(`api_key=${ph}`)))) as Response;
+      expect(same.status).toBe(304);
+    });
+
+    const echoes: [string, (key: string) => FakeReply][] = [
+      ["300 と Location", (k) => ({ status: 300, headers: [["location", `/x?api_key=${k}`]] })],
+      ["崩れた Location の 302", () => ({ status: 302, headers: [["location", "http://[::1"]] })],
+      ["Location のない 306", () => ({ status: 306, statusMessage: "Switch Proxy" })],
+      ["Location のない 301", () => ({ status: 301 })],
+      [
+        "200 の Content-Location",
+        (k) => ({ status: 200, headers: [["content-location", `/fred/x?api_key=${k}`]] }),
+      ],
+      [
+        "200 の Link",
+        (k) => ({ status: 200, headers: [["link", `</fred/x?api_key=${k}>; rel="next"`]] }),
+      ],
+      [
+        "200 の2つめの Set-Cookie（大文字）",
+        (k) => ({
+          status: 200,
+          headers: [
+            ["set-cookie", "a=1; Path=/"],
+            ["set-cookie", `k=${k.toUpperCase()}; Path=/`],
+          ],
+        }),
+      ],
+      ["200 の理由句", (k) => ({ status: 200, statusMessage: `OK ${k}` })],
+    ];
+    it.each(echoes)("拒否側：%s は、箱へ返さずに redirect_refused", async (_what, make) => {
+      upstream.reply({ ...make(KEY), body: `body ${KEY}` });
+      const { hooks, ph, url } = live();
+      const out = await send(hooks, new Request(url(`api_key=${ph}`)));
+      expect(await denyReason(out)).toBe("redirect_refused");
+      expect(upstream.seen).toHaveLength(1);
+    });
+
+    it("拒否側：引いたアドレスに届いてはならないものがあれば、送らずに blocked_address", async () => {
+      const { hooks, ph, url } = live({ resolve: async () => ["127.0.0.1", "10.0.0.5"] });
+      const out = await send(hooks, new Request(url(`api_key=${ph}`)));
+      expect(await denyReason(out)).toBe("blocked_address");
+      expect(upstream.seen).toHaveLength(0);
+    });
+
+    it("拒否側：証明書を信じられなければ（公開の CA だけを信じる既定）、鍵を送らずに 502", async () => {
+      const { hooks, ph, url, onError } = live({ upstreamCa: undefined });
+      const out = (await send(hooks, new Request(url(`api_key=${ph}`)))) as Response;
+      expect(out.status).toBe(502);
+      expect(await out.text()).not.toContain(KEY);
+      expect(upstream.seen).toHaveLength(0);
+      expect(JSON.stringify(onError.mock.calls.map((c) => String(c[0])))).not.toContain(KEY);
+    });
   });
 });

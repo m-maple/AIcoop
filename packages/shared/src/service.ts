@@ -15,6 +15,10 @@ const OPERATION_NAME = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/;
 const PARAM_NAME = /^[a-z][a-z0-9_]*$/;
 const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
 const HEADER_NAME = /^[A-Za-z0-9-]+$/;
+/** 5.2.1 の6（D-366）：仮の札を入れるクエリの項目の名前（サーバーが読み方を変えない形だけ） */
+const QUERY_NAME = /^[a-z][a-z0-9_]{0,63}$/;
+/** 資格の ID（`aicoop secret set <id>` と同じ形） */
+const SECRET_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const HOST =
   /^(?:\*|(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*)$/i;
 
@@ -163,14 +167,50 @@ export function defaultPortOf(scheme: ServiceScheme): number {
   return scheme === "https" ? 443 : 80;
 }
 
-const secretSchema = z.strictObject({
-  env: z.string().regex(ENV_NAME, "環境変数の名前は英大文字・数字・_ で書いてください"),
-  kind: serviceSecretKindSchema,
-  header: z
-    .string()
-    .regex(HEADER_NAME)
-    .transform((h) => h.toLowerCase()),
-});
+const secretSchema = z
+  .strictObject({
+    /**
+     * 5.2.8 の3（D-367）：資格の ID（`secrets.json`）。書かなければサービスの ID。
+     * 組み込みの `fred` は、オーナーがサービスより先に登録した `fred-api-key` を使う
+     */
+    id: z
+      .string()
+      .regex(SECRET_ID, "資格の ID は英小文字・数字・ハイフンで、40文字までで書いてください")
+      .optional(),
+    env: z.string().regex(ENV_NAME, "環境変数の名前は英大文字・数字・_ で書いてください"),
+    kind: serviceSecretKindSchema,
+    /** 仮の札が入るヘッダー（`query` を書くときは書かない） */
+    header: z
+      .string()
+      .regex(HEADER_NAME)
+      .transform((h) => h.toLowerCase())
+      .optional(),
+    /**
+     * 5.2.1 の6（D-366）：仮の札を、この名前のクエリの項目でだけ置き換える（ヘッダーでは置き換えない）。
+     * 鍵をクエリでしか受けない API（FRED の v1 の `api_key`）のため。`static_token` だけ
+     */
+    query: z
+      .string()
+      .regex(QUERY_NAME, "secret.query は英小文字・数字・_ で書いてください（例：api_key）")
+      .optional(),
+  })
+  .superRefine((secret, ctx) => {
+    if ((secret.header === undefined) === (secret.query === undefined)) {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          "secret には header（仮の札を入れるヘッダー）か query（仮の札を入れるクエリの項目）のどちらか1つを書いてください（D-366）",
+        path: [secret.header === undefined ? "header" : "query"],
+      });
+    }
+    if (secret.query !== undefined && secret.kind !== "static_token") {
+      ctx.addIssue({
+        code: "custom",
+        message: "secret.query を書けるのは kind: static_token だけです（D-366）",
+        path: ["kind"],
+      });
+    }
+  });
 
 export const serviceDefinitionSchema = z
   .strictObject({
@@ -254,10 +294,19 @@ function checkDestination(
     readonly port?: number | undefined;
     readonly scheme?: ServiceScheme | undefined;
     readonly network: ServiceNetwork;
-    readonly secret: { readonly kind: string } | null;
+    readonly secret: { readonly kind: string; readonly query?: string | undefined } | null;
   },
   ctx: z.RefinementCtx,
 ): void {
+  // D-366 の1：クエリに入れる資格は https でだけ置き換える（http では鍵が届かず、暗号なしで URL に載る）
+  if (service.secret?.query !== undefined && service.scheme === "http") {
+    ctx.addIssue({
+      code: "custom",
+      message:
+        "鍵をクエリに入れるサービス（secret.query）には scheme: http を書けません。https でだけ鍵を入れます（D-366）",
+      path: ["scheme"],
+    });
+  }
   const wildcard = service.hosts.includes("*");
   if (wildcard && service.port !== undefined) {
     ctx.addIssue({
@@ -349,9 +398,38 @@ export function overrideServices(
   return [...merged, ...owners.filter((o) => !builtinIds.has(o.id))];
 }
 
+/**
+ * 5.2.8 の3（D-367）：サービスが使う資格の ID（`secrets.json`）。定義の `secret.id`、なければサービスの ID。
+ * 資格を使わないサービスは null
+ */
+export function secretIdOf(service: {
+  readonly id: string;
+  readonly secret: { readonly id?: string | undefined } | null;
+}): string | null {
+  if (service.secret === null) return null;
+  return service.secret.id ?? service.id;
+}
+
 /** サービス定義どうしに関わる設定の検証（6.10 の E-010・E-011） */
 export function validateServiceCatalog(services: readonly ServiceDefinition[]): ConfigIssue[] {
   const issues: ConfigIssue[] = [];
+
+  // E-011（D-367 の3）：1つの資格を2つのサービスで使うと、鍵が両方のサービスの宛先へ届く
+  const bySecret = new Map<string, string>();
+  for (const s of services) {
+    const secretId = secretIdOf(s);
+    if (secretId === null) continue;
+    const first = bySecret.get(secretId);
+    if (first === undefined) {
+      bySecret.set(secretId, s.id);
+      continue;
+    }
+    issues.push({
+      code: "E-011",
+      message: `サービス ${first} と ${s.id} が、同じ資格 ${secretId} を使っています。1つの鍵が両方のサービスの宛先へ届くので、secret.id を分けてください（D-367）`,
+      path: `${s.id}.secret.id`,
+    });
+  }
 
   for (const s of services) {
     if (s.id !== "web" && s.hosts.includes("*")) {

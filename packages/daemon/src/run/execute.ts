@@ -765,7 +765,7 @@ class RunExecution {
       this.#log.warn(
         gh === undefined ? { service } : { service, gh: gh.reason },
         gh === undefined
-          ? `資格 ${service} が登録されていないので、箱に渡しません`
+          ? `サービス ${service} の資格が登録されていないので、箱に渡しません`
           : `資格 ${service} を GitHub CLI（gh）のログインから取れなかったので、箱に渡しません（Ubuntu で gh auth login を実行してください）`,
       );
     }

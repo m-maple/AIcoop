@@ -9,8 +9,8 @@ const ids = (req: RequestTarget) => identifyOperations(catalog, req).map((m) => 
 
 // 組み込みのサービス定義（5.2.3 の6、6.7）
 describe("組み込みのサービス定義", () => {
-  it("D-353：github・gmail・kaggle・web の4つがあり、設定の検証でエラーにならない", () => {
-    expect(definitions.map((d) => d.id)).toEqual(["github", "gmail", "kaggle", "web"]);
+  it("D-353・D-365：fred・github・gmail・kaggle・web の5つがあり、設定の検証でエラーにならない", () => {
+    expect(definitions.map((d) => d.id)).toEqual(["fred", "github", "gmail", "kaggle", "web"]);
     expect(validateServiceCatalog(definitions)).toEqual([]);
   });
 
@@ -19,6 +19,7 @@ describe("組み込みのサービス定義", () => {
       catalog.services.flatMap((s) => s.operations.map((o) => [o.id, o.access])),
     );
     expect(access).toEqual({
+      "fred.read": "read",
       "github.repo.read": "read",
       "github.git.push": "write",
       "github.pr.create": "write",
@@ -294,6 +295,83 @@ describe("組み込みのサービス定義", () => {
     });
   });
 
+  describe("fred（D-365〜D-367）", () => {
+    const API = "api.stlouisfed.org";
+    const get = (path: string) => ids({ method: "GET", host: API, path });
+
+    it("D-365 の1・D-367 の2：宛先は api.stlouisfed.org だけで、資格は fred-api-key（static_token）を環境変数 FRED_API_KEY・クエリの api_key で使う", () => {
+      const fred = definitions.find((d) => d.id === "fred");
+      expect(fred?.hosts).toEqual([API]);
+      expect(fred?.secret).toEqual({
+        id: "fred-api-key",
+        env: "FRED_API_KEY",
+        kind: "static_token",
+        query: "api_key",
+      });
+      expect(fred?.name).toBeUndefined();
+      expect(fred?.port).toBeUndefined();
+      expect(fred?.scheme).toBeUndefined();
+      expect(fred?.network).toBe("internet");
+    });
+
+    it.each([
+      "/fred/series/observations?series_id=DEXJPUS&api_key=x&file_type=json",
+      "/fred/series/observations?series_id=CPIAUCSL&realtime_start=2020-01-01&realtime_end=2020-01-01&api_key=x",
+      "/fred/series/observations?series_id=GDP&vintage_dates=2020-07-30,2021-07-29&output_type=2&api_key=x",
+      "/fred/series?series_id=DGS10&api_key=x",
+      "/fred/series/search?search_text=federal+funds&api_key=x",
+      "/fred/series/vintagedates?series_id=FEDFUNDS&api_key=x",
+      "/fred/series/search/tags?series_search_text=yen&api_key=x",
+      "/fred/category?category_id=125&api_key=x",
+      "/fred/category/series?category_id=125&api_key=x",
+      "/fred/release/dates?release_id=53&api_key=x",
+      "/fred/releases?api_key=x",
+      "/fred/releases/dates?api_key=x",
+      "/fred/source/releases?source_id=1&api_key=x",
+      "/fred/sources?api_key=x",
+      "/fred/tags?api_key=x",
+      "/fred/tags/series?tag_names=japan&api_key=x",
+      "/fred/related_tags?tag_names=monetary+aggregates&api_key=x",
+    ])("D-365 の3：GET %s は fred.read（観測値・ALFRED の版・検索も）", (path) => {
+      expect(get(path)).toEqual(["fred.read"]);
+    });
+
+    it("拒否側（D-365 の3）：v2・地図の API・知らない道・GET でないものは、どの操作にも当たらない", () => {
+      for (const path of [
+        "/fred/v2/release/observations?release_id=53",
+        "/geofred/series/data?series_id=WIPCPI",
+        "/fred",
+        "/fred/",
+        "/fred/unknown",
+        "/",
+        "/fred/related_tags/extra",
+      ]) {
+        expect(get(path), path).toEqual([]);
+      }
+      for (const method of ["POST", "PUT", "DELETE", "HEAD", "OPTIONS"]) {
+        expect(ids({ method, host: API, path: "/fred/series?series_id=DGS10" }), method).toEqual(
+          [],
+        );
+      }
+    });
+
+    it("D-365 の4：fred.read は読む操作で、札は reads_external だけ（sends_external・reads_internal はない）", () => {
+      const read = catalog.getOperation("fred.read");
+      expect(read?.access).toBe("read");
+      expect(read?.tags).toEqual(["reads_external"]);
+      expect(read?.hostLimited).toBe(false);
+      expect(catalog.services.find((s) => s.id === "fred")?.operations.map((o) => o.id)).toEqual([
+        "fred.read",
+      ]);
+    });
+
+    it("D-365 の5：fred.stlouisfed.org（鍵の要らない CSV）は fred でなく web.read", () => {
+      expect(
+        ids({ method: "GET", host: "fred.stlouisfed.org", path: "/graph/fredgraph.csv?id=DGS10" }),
+      ).toEqual(["web.read"]);
+    });
+  });
+
   describe("web", () => {
     it("ほかのホストへの GET・HEAD は web.read", () => {
       expect(ids({ method: "GET", host: "example.com", path: "/news?q=1" })).toEqual(["web.read"]);
@@ -316,18 +394,24 @@ describe("組み込みのサービス定義", () => {
       expect(catalog.getOperation("web.send")?.tags).toEqual(["sends_external"]);
     });
 
-    it.each(["api.github.com", "github.com", "gmail.googleapis.com", "api.kaggle.com"])(
-      "資格を使うサービスのホスト %s には web.send も含まない",
-      (host) => {
-        expect(ids({ method: "POST", host, path: "/x" })).not.toContain("web.send");
-      },
-    );
+    it.each([
+      "api.github.com",
+      "github.com",
+      "gmail.googleapis.com",
+      "api.kaggle.com",
+      "api.stlouisfed.org",
+    ])("資格を使うサービスのホスト %s には web.send も含まない", (host) => {
+      expect(ids({ method: "POST", host, path: "/x" })).not.toContain("web.send");
+    });
 
-    it.each(["api.github.com", "github.com", "gmail.googleapis.com", "api.kaggle.com"])(
-      "資格を使うサービスのホスト %s は含まない（資格の制限を回り道させない。6.7）",
-      (host) => {
-        expect(ids({ method: "GET", host, path: "/zen" })).not.toContain("web.read");
-      },
-    );
+    it.each([
+      "api.github.com",
+      "github.com",
+      "gmail.googleapis.com",
+      "api.kaggle.com",
+      "api.stlouisfed.org",
+    ])("資格を使うサービスのホスト %s は含まない（資格の制限を回り道させない。6.7）", (host) => {
+      expect(ids({ method: "GET", host, path: "/zen" })).not.toContain("web.read");
+    });
   });
 });

@@ -350,6 +350,8 @@ const OPERATION_TEXT: Readonly<Record<string, string>> = {
     "Kaggle にノートブックを送って動かす（SaveKernel。公開か非公開か・ネットを使うかは、送る本文のとおりになる）",
   "kaggle.dataset.push":
     "Kaggle のデータセットを作る・新しい版にする（ファイルの送り先をもらう StartBlobUpload を含む）",
+  "fred.read":
+    "FRED（St. Louis 連銀の経済データ）の系列・観測値・検索と、当時に分かっていた値（ALFRED）を読む（GET だけ。API の v1）",
   "web.read":
     "Web のページを読む（GET・HEAD・OPTIONS）。ほかのサービスの宛先（例：api.github.com）は含まない",
   "web.send":
@@ -376,6 +378,18 @@ function kaggleNotes(push: { readonly kernel: boolean; readonly dataset: boolean
     );
   }
   return lines;
+}
+
+/** D-368：FRED の操作がある社員への案内（鍵はクエリの api_key にだけ入る。D-366） */
+function fredNotes(): string[] {
+  return [
+    "- FRED は、API の v1 を `https://api.stlouisfed.org/fred/<道>?<項目>&api_key=$FRED_API_KEY&file_type=json` への `GET` で読んでください。鍵はクエリの `api_key` に、値を `$FRED_API_KEY` のまま1回だけ入れます（`%` などで書き換えない。ほかの項目・パス・ヘッダーに入れない。そうでないと `secret_misplaced` で拒否されます）。",
+    '- 例（curl）：`curl -sG https://api.stlouisfed.org/fred/series/observations -d series_id=DEXJPUS -d observation_start=2024-01-01 -d file_type=json -d "api_key=$FRED_API_KEY"`',
+    '- 例（Python の標準のライブラリ）：`import json, os, urllib.parse, urllib.request; q = urllib.parse.urlencode({"series_id": "DGS10", "file_type": "json", "api_key": os.environ["FRED_API_KEY"]}); data = json.load(urllib.request.urlopen("https://api.stlouisfed.org/fred/series/observations?" + q))`',
+    "- 当時に分かっていた値（ALFRED）は、同じ道に `realtime_start`・`realtime_end`（`YYYY-MM-DD`）か `vintage_dates` を付けて読みます（`output_type` で並べ方を選べます）。系列が改定された日付は `/fred/series/vintagedates`、系列の検索は `/fred/series/search`（`search_text=…`）です。",
+    "- 使えないもの：v2（`/fred/v2/…`）・地図の API（`/geofred/…`）・`Authorization` ヘッダーでの鍵。鍵の要らない CSV（`fred.stlouisfed.org` の `fredgraph.csv`）を読むには `web.read` が要ります。",
+    "- 鍵は会社で1つで、FRED は1分あたり120回までしか答えません（超えると `429`。続けると一時的に止められます）。系列はまとめて取り、`429` が返ったら1分ほど待ってください。",
+  ];
 }
 
 /** 読む操作か書く操作か（5.2.3 の8、D-255 の1） */
@@ -448,6 +462,15 @@ export function buildToolsAndRules(input: ToolsAndRulesInput): string {
   const kaggleOps = ops.filter(
     (o) => o.service.id === "kaggle" && o.service.secret?.env === "KAGGLE_API_TOKEN",
   );
+  // D-368：組み込みの fred（オーナーが別の形で上書きしていないもの）の使い方
+  const usesFred = ops.some(
+    (o) =>
+      o.service.id === "fred" &&
+      o.service.secret?.env === "FRED_API_KEY" &&
+      o.service.secret.query === "api_key",
+  );
+  // D-366：鍵をクエリに入れるサービスがあれば、その拒否の理由も書く
+  const usesQuerySecret = secrets.some((s) => s.query !== undefined);
 
   const lines: string[] = [];
   lines.push(
@@ -475,6 +498,7 @@ export function buildToolsAndRules(input: ToolsAndRulesInput): string {
         dataset: kaggleOps.some((o) => o.id === "kaggle.dataset.push"),
       }),
     );
+  if (usesFred) lines.push(...fredNotes());
   if (usesGlob) {
     lines.push("- 対象の `*` は、任意の文字列（`/` も含む）に当てはまります。");
   }
@@ -521,6 +545,12 @@ export function buildToolsAndRules(input: ToolsAndRulesInput): string {
     ...(Object.entries(reasons) as [DenyReason, string][]).map(
       ([reason, text]) => `  - \`${reason}\`：${text}。`,
     ),
+    ...(usesQuerySecret
+      ? [
+          "  - `secret_misplaced`：鍵をクエリに入れるサービスで、資格の仮の札を決まった場所（クエリの決まった項目に1回だけ、値はそのまま）でないところに入れたので、送りませんでした。",
+          "  - `redirect_refused`：鍵をクエリに入れて送ったリクエストに、転送（3xx）か、鍵の映った応答（理由句・ヘッダー）が返ったので、鍵が戻らないように止めました。https の正しい道を、そのまま書いてください。",
+        ]
+      : []),
     "  - 同じリクエストを繰り返しても、結果は変わりません。別の宛先や別の書き方で回り道をしようとせず、許可された操作で進めるか、できなかったことを報告に書いてください。",
     `- \`428\` + \`${AICOOP_DECISION_HEADER}: hold\`：重い操作なので、実行せずに保留し、承認を待っています。まだ実行されていません。本文は \`${holdBody}\` です。`,
     "  - 同じ操作を繰り返さないでください。承認されると、保留したリクエストが1回だけ送られます。",
@@ -994,9 +1024,11 @@ function describePermissions(
     lines.push(ACCESS_TEXT[op.access]);
     lines.push(`  - 形：${shapesOf(service, op, loopbackIsBox)}`);
     if (service.secret) {
-      lines.push(
-        `  - 資格：環境変数 ${code(service.secret.env)}（${code(service.secret.header)} ヘッダーに入れて送る）`,
-      );
+      const where =
+        service.secret.query !== undefined
+          ? `クエリの ${code(service.secret.query)} に入れて送る`
+          : `${code(service.secret.header ?? "authorization")} ヘッダーに入れて送る`;
+      lines.push(`  - 資格：環境変数 ${code(service.secret.env)}（${where}）`);
     }
     if (op.tags.includes("reads_external")) {
       lines.push(

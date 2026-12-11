@@ -165,6 +165,10 @@ async function getJson(
   if (!issued.ok) return issued;
   const headers: Record<string, string> = { accept: "application/json", "user-agent": "aicoop" };
   if (issued.credential !== null) {
+    // 要約のために読む API（GitHub・Gmail）は、どれもヘッダーの資格。クエリの資格（D-366）では読まない
+    if (!("header" in issued.credential)) {
+      return { ok: false, message: "クエリに入れる資格のサービスは、保留の要約のために読めません" };
+    }
     headers[issued.credential.header] = `Bearer ${issued.credential.value}`;
   }
   let res: Response;

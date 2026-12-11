@@ -17,6 +17,11 @@
  * - SOCKS・TLS でない CONNECT・`Upgrade` は切る
  * - 素通しでない Anthropic のホスト（`anthropic.com`・`claude.ai`・`claude.com` とその下。ログインのトークンの
  *   更新先 `platform.claude.com` は D-90 で素通しに足す）は、TLS をつながず・判定にも渡さずに `403` で断る（D-79）
+ * - クエリに入れる資格（`queryParam`。5.2.1 の6、D-366）は、ヘッダーでは置き換えない。https の hosts 宛てで、
+ *   判定の前に `placeQuerySecret` で置き場所を確かめ（合わなければ `secret_misplaced`）、判定が `forward` の
+ *   ときだけ、送るパスのその項目を本物にする。箱が本物の値を URL・ヘッダーに入れていれば送らない
+ *   （`secret_misplaced`）。鍵を入れたリクエストの応答が 3xx（304 を除く）か、応答のヘッダーに本物の値があれば、
+ *   箱へ渡さずに `redirect_refused`（リダイレクトを箱へ返すので、`Location` に映った鍵を戻さない）
  */
 import { randomBytes } from "node:crypto";
 import { lookup } from "node:dns/promises";
@@ -34,11 +39,15 @@ import { createSecureContext, rootCertificates, TLSSocket } from "node:tls";
 import {
   type BoxSecret,
   blockedAddressCheck,
+  isQuerySecretValue,
   isUnpassedAnthropicHost,
+  mentionsInRequest,
   type NetworkPolicy,
   type ProxiedRequest,
   type ProxyDecision,
+  placeQuerySecret,
   reserveLoopbackPort,
+  responseEchoesSecret,
 } from "@aicoop/shared";
 import { type BoxCa, createBoxCa } from "./ca.ts";
 
@@ -72,10 +81,21 @@ export interface SrtProxy {
   close(): Promise<void>;
 }
 
-/** 箱のドライバーが拒否したときの理由（5.2.5 の `reason`） */
-export type SrtDenyReason = "proxy_error" | "invalid_request" | "blocked_address" | "not_allowed";
+/**
+ * 箱のドライバーが拒否したときの理由（5.2.5 の `reason`）。
+ * `secret_misplaced`・`redirect_refused` はクエリに入れる資格（D-366）のもの
+ */
+export type SrtDenyReason =
+  | "proxy_error"
+  | "invalid_request"
+  | "blocked_address"
+  | "not_allowed"
+  | "secret_misplaced"
+  | "redirect_refused";
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** クエリの項目の名前（サービス定義の secret.query と同じ形。D-366） */
+const QUERY_NAME = /^[a-z][a-z0-9_]{0,63}$/;
 /** 英小文字・数字・ハイフンのラベルを `.` でつないだホスト名 */
 const HOSTNAME =
   /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
@@ -108,10 +128,14 @@ interface SecretEntry {
   readonly hosts: ReadonlySet<string>;
   /** 平文の HTTP でも置き換える（D-272） */
   readonly allowHttp: boolean;
+  /** クエリのこの名前の項目でだけ置き換える（D-366）。null ならヘッダーで置き換える */
+  readonly queryParam: string | null;
 }
 
 export async function startSrtProxy(options: SrtProxyOptions): Promise<SrtProxy> {
   const entries = prepareSecrets(options.secrets);
+  /** クエリに入れる資格（D-366） */
+  const queryEntries = [...entries.values()].filter((e) => e.queryParam !== null);
   const passthrough = new Set(options.network.passthroughHosts.map((h) => h.toLowerCase()));
   const gatewayPort = options.network.gatewayPort;
   const passthroughPort = options.passthroughPort ?? 443;
@@ -170,6 +194,14 @@ export async function startSrtProxy(options: SrtProxyOptions): Promise<SrtProxy>
       writeDeny(res, "invalid_request");
       return;
     }
+    // D-366 の4：クエリに入れる本物の値を箱が URL・ヘッダーに入れていれば、送らない（どの宛先でも）
+    for (const q of queryEntries) {
+      if (mentionsInRequest(rawPath, headers, q.real) || mentionsInRequest(path, {}, q.real)) {
+        req.resume();
+        writeDeny(res, "secret_misplaced");
+        return;
+      }
+    }
     // 箱が本物の値を知っていても、判定と外へ送るものは仮の札にする（置き換えは宛先が hosts のときだけ）
     maskRealSecrets(headers, entries);
 
@@ -182,6 +214,32 @@ export async function startSrtProxy(options: SrtProxyOptions): Promise<SrtProxy>
       rawTe === undefined
         ? {}
         : { "transfer-encoding": Array.isArray(rawTe) ? rawTe.join(", ") : rawTe };
+
+    // 5.2.1 の6（D-366 の2・3）：判定の前に、クエリの仮の札の置き場所を確かめる（https の hosts 宛てだけ）
+    let injected: {
+      readonly path: string;
+      readonly real: string;
+      readonly placeholder: string;
+    } | null = null;
+    for (const q of queryEntries) {
+      if (target.protocol !== "https" || !q.hosts.has(target.host)) continue;
+      const placed = placeQuerySecret({
+        target: path,
+        headers,
+        hasBody: (length !== undefined && length.trim() !== "0") || rawTe !== undefined,
+        param: q.queryParam ?? "",
+        placeholder: q.placeholder,
+        value: q.real,
+      });
+      if (placed.kind === "reject") {
+        req.resume();
+        writeDeny(res, "secret_misplaced");
+        return;
+      }
+      if (placed.kind === "inject") {
+        injected = { path: placed.target, real: q.real, placeholder: q.placeholder };
+      }
+    }
     let body: Promise<Buffer> | null = null;
     const readBody = () => {
       body ??= collect(req, MAX_READ_BODY_BYTES);
@@ -196,6 +254,8 @@ export async function startSrtProxy(options: SrtProxyOptions): Promise<SrtProxy>
       headers: Object.freeze({ ...headers, ...framing }),
       bodyBytes,
       readBody: async () => new Uint8Array(await readBody()),
+      // D-366 の8：置き換えると決めた仮の札を判定に知らせる（保留に保存するとき、これだけを別の伏せ字にする）
+      ...(injected !== null && { querySecretPlaceholder: injected.placeholder }),
     });
 
     let decision: unknown;
@@ -217,6 +277,11 @@ export async function startSrtProxy(options: SrtProxyOptions): Promise<SrtProxy>
       return;
     }
 
+    // D-366 の6：無効にした札は、クエリでは置き換えない
+    if (injected !== null && revoked) {
+      writeDeny(res, "not_allowed");
+      return;
+    }
     swapPlaceholders(headers, entries, target, revoked);
     let address: string;
     try {
@@ -237,7 +302,8 @@ export async function startSrtProxy(options: SrtProxyOptions): Promise<SrtProxy>
       host: address,
       port: target.port,
       method: proxied.method,
-      path,
+      // D-366：クエリに入れる資格は、判定のあとでだけ本物を入れたパスで送る
+      path: injected?.path ?? path,
       // 箱が Transfer-Encoding で送った本文は、外へも Transfer-Encoding で区切る。区切りがないと、
       // GET・DELETE などの本文が、外のサービスに次のリクエストとして読まれる
       headers: { ...headers, ...framing } as OutgoingHttpHeaders,
@@ -256,6 +322,12 @@ export async function startSrtProxy(options: SrtProxyOptions): Promise<SrtProxy>
       writeUpstreamError(res);
     });
     upstream.on("response", (up) => {
+      // D-366 の4：鍵を入れたリクエストへの転送・本物の値を映したヘッダーは、箱へ渡さない
+      if (injected !== null && echoesSecret(up, injected.real)) {
+        writeDeny(res, "redirect_refused");
+        up.resume();
+        return;
+      }
       res.writeHead(up.statusCode ?? 502, up.statusMessage, responseHeaders(up.rawHeaders));
       up.pipe(res);
       up.on("error", () => res.destroy());
@@ -439,12 +511,21 @@ function prepareSecrets(secrets: readonly BoxSecret[]): Map<string, SecretEntry>
       }
       hosts.add(h);
     }
+    if (secret.queryParam !== undefined) {
+      if (!QUERY_NAME.test(secret.queryParam)) {
+        throw new Error(`資格 ${secret.env} のクエリの名前が不正です`);
+      }
+      if (!isQuerySecretValue(secret.value)) {
+        throw new Error(`資格 ${secret.env} の値が、URL のクエリにそのまま入る形ではありません`);
+      }
+    }
     entries.set(secret.env, {
       real: secret.value,
       // vm と同じ形にする（11.5 の伏せ字・保留の保存がそのまま効く）
       placeholder: `GONDOLIN_SECRET_${randomBytes(24).toString("hex")}`,
       hosts,
       allowHttp: secret.allowHttp === true,
+      queryParam: secret.queryParam ?? null,
     });
   }
   return entries;
@@ -509,7 +590,11 @@ function swapPlaceholders(
   revoked: boolean,
 ): void {
   const list = [...entries.values()].filter(
-    (e) => e.hosts.has(target.host) && (target.protocol === "https" || e.allowHttp),
+    (e) =>
+      // D-366：クエリに入れる資格は、ヘッダーでは置き換えない
+      e.queryParam === null &&
+      e.hosts.has(target.host) &&
+      (target.protocol === "https" || e.allowHttp),
   );
   if (list.length === 0) return;
   rewriteHeaders(headers, (v) =>
@@ -519,6 +604,21 @@ function swapPlaceholders(
       (e) => (revoked ? "" : e.real),
       list,
     ),
+  );
+}
+
+/**
+ * D-366 の4：鍵をクエリに入れて送ったリクエストの応答が、箱へ本物を返しうるか
+ * （3xx（304 を除く）か、理由句・ヘッダーに本物の値がある。vm と同じ `responseEchoesSecret`）
+ */
+function echoesSecret(up: IncomingMessage, real: string): boolean {
+  const headers: [string, string][] = [];
+  for (let i = 0; i + 1 < up.rawHeaders.length; i += 2) {
+    headers.push([up.rawHeaders[i] ?? "", up.rawHeaders[i + 1] ?? ""]);
+  }
+  return responseEchoesSecret(
+    { status: up.statusCode ?? 502, statusText: up.statusMessage ?? "", headers },
+    real,
   );
 }
 
