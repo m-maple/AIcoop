@@ -346,13 +346,21 @@ export function ConversationPane({ conversationId, target, office, start, intro 
   }, [phone, dir, people]);
 
   const isRoom = resolvedTarget?.kind === "group" || conversation?.kind === "room";
+  // D-363 の5：分けられない仕事のセッション（動いている・記録がないなど）。送る欄は消さず（書きかけを残す）、
+  // 理由を出して送るボタンだけ止める。分けられるようになったら、同じ画面のまま送れる
+  const forkBlocked =
+    start?.kind === "fork" && id === null && !start.session.forkable
+      ? (start.session.reason ?? "いまは分けられません")
+      : null;
   const title = office
     ? "社長室"
     : (conversation?.title ??
       (start?.kind === "new-chat"
         ? "新しいチャット"
         : start?.kind === "fork"
-          ? forkHeading(start.session.thread)
+          ? forkBlocked !== null
+            ? `仕事のセッション「${start.session.thread}」`
+            : forkHeading(start.session.thread)
           : resolvedTarget !== null
             ? targetName(dir, resolvedTarget)
             : "会話"));
@@ -627,7 +635,7 @@ export function ConversationPane({ conversationId, target, office, start, intro 
         {id !== null && !loaded && loadError === null && <Loading what="発言" />}
         {empty && office && <OfficeIntro />}
         {empty && !office && intro}
-        {empty && !office && (
+        {empty && !office && forkBlocked === null && (
           <p className="muted chat-empty">
             {start?.kind === "new-chat" && id === null
               ? "最初の発言で新しいチャットを始めます。題は最初の発言の1行目になります。"
@@ -703,6 +711,7 @@ export function ConversationPane({ conversationId, target, office, start, intro 
         onSend={send}
         placeholderName={direct?.name ?? null}
         enterSends={!phone}
+        blocked={forkBlocked}
       />
     </div>
   );
@@ -983,6 +992,7 @@ function Composer({
   onSend,
   placeholderName,
   enterSends = true,
+  blocked = null,
 }: {
   room: boolean;
   people: readonly ConversationParticipantView[];
@@ -992,6 +1002,8 @@ function Composer({
   placeholderName: string | null;
   /** Enter で送るか（スマホでは改行。「送る」で送る。D-162） */
   enterSends?: boolean;
+  /** いま送れない理由（書くことはできる。D-363 の5）。null なら送れる */
+  blocked?: string | null;
 }) {
   const [text, setText] = useState("");
   const [mention, setMention] = useState<MentionQuery | null>(null);
@@ -1002,6 +1014,7 @@ function Composer({
   const ref = useRef<HTMLTextAreaElement>(null);
   const listId = useId();
   const hintId = useId();
+  const blockedId = useId();
   const candidates = room && mention !== null ? filterMentions(people, mention.query) : [];
   const chars = Array.from(text).length;
 
@@ -1026,7 +1039,7 @@ function Composer({
 
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
-    if (busy) return;
+    if (busy || blocked !== null) return;
     const found = messageProblem(text);
     setProblem(found);
     setError(null);
@@ -1119,13 +1132,19 @@ function Composer({
           ))}
         </div>
       )}
+      {blocked !== null && (
+        <p className="notice notice-warn composer-blocked" id={blockedId}>
+          <Icon name="alert" className="notice-icon" />
+          <SafeText text={blocked} />
+        </p>
+      )}
       <div className="composer-field">
         <textarea
           ref={ref}
           value={text}
           rows={enterSends ? 2 : 3}
           aria-label="メッセージ"
-          aria-describedby={hintId}
+          aria-describedby={blocked !== null ? `${blockedId} ${hintId}` : hintId}
           aria-controls={candidates.length > 0 ? listId : undefined}
           aria-activedescendant={candidates.length > 0 ? `${listId}-${pick}` : undefined}
           placeholder={
@@ -1162,15 +1181,19 @@ function Composer({
             <button
               type="submit"
               className="send"
-              disabled={busy}
+              disabled={busy || blocked !== null}
               aria-label={busy ? "送っています…" : "送る"}
-              title="送る"
+              title={blocked ?? "送る"}
             >
               <Icon name="send" />
             </button>
           ) : (
             // スマホは「送る」の文のボタン（Enter は改行。D-162）
-            <button type="submit" className="button-primary send-text" disabled={busy}>
+            <button
+              type="submit"
+              className="button-primary send-text"
+              disabled={busy || blocked !== null}
+            >
               {busy ? "送っています…" : "送る"}
             </button>
           )}

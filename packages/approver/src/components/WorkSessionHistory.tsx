@@ -2,21 +2,35 @@
  * 5.8 の11の12の4・D-360〜D-363：仕事のセッションの「これまでのやりとり」。
  *
  * - その社員のそのスレッドのタスクを、古い順に出す（`GET /conversations/work-sessions/tasks`。D-361）。
- *   はじめは新しいほうから20件。もっと前があれば「もっと前のタスクを読む」で20件ずつ足す（D-363 の4）
- * - いちばん新しいタスクと、開いたあとに来たタスクだけを開いておき、開いたタスクの記録だけを読む
- *   （`GET /tasks/{id}/log`。動いているあいだは2秒ごと。D-69）。一覧は数秒ごとに読み直す（D-363 の6）
+ *   はじめは新しいほうから20件。もっと前があれば「もっと前のタスクを読む」で20件ずつ足す（D-363 の4）。
+ *   読み直しのあいだに増えすぎて、前に読んだものとつながらなければ、新しい20件から出し直す（あいだを黙って抜かさない）
+ * - 自動で開くのは、いちばん新しいタスクと動いているタスクだけ（オーナーが開き閉めしたものはそのまま）。
+ *   開いたタスクの記録だけを読む（`GET /tasks/{id}/log`。動いているあいだは2秒ごと。D-69）。
+ *   始まっていないタスクの記録は読まない
+ * - 一覧は数秒ごと、動いているタスクがなければその6倍の間隔で読み直す（D-363 の6）
  * - 記録は行の種類（D-362）で見分け、社員の文は名前を付けて目立たせ、道具と実行の区切りは小さく出す。
- *   道具の結果・依頼の行・そのほかの行は出さない（すべてはタスクの詳細で読める。D-363 の3）
+ *   道具の結果・依頼の行・下の Claude の文・そのほかの行は出さない（すべてはタスクの詳細で読める。D-363 の3）
  * - 今のセッションを作る前に終わったタスクのあとに、前のセッションとの区切りを出す（D-363 の7）
  * - 文字はすべて制御サーバーから来たもの（箱の中の AI と外の人が書いたものを含む）なので、ただの文字で出し、
  *   Markdown・HTML として読まない（`SafeText`・`Untrusted`。D-363 の8）
  */
-import type { TaskLogLineKind, TaskView, WorkSessionView } from "@aicoop/shared/api";
+import type {
+  ListWorkSessionTasksResponse,
+  TaskLogLineKind,
+  TaskView,
+  WorkSessionView,
+} from "@aicoop/shared/api";
 import { LOG_TEXT_LABEL, logTextBody } from "@aicoop/shared/display";
 import { type Ref, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
 import { useApp } from "../lib/context.tsx";
-import { statusLabel, TASK_STATUS_LABELS, TRIGGER_LABELS } from "../lib/labels.ts";
+import {
+  isTerminalTask,
+  statusLabel,
+  TASK_STATUS_LABELS,
+  type TaskStatus,
+  TRIGGER_LABELS,
+} from "../lib/labels.ts";
 import { toFailure, useResource } from "../lib/resource.ts";
 import { hrefOf } from "../lib/router.ts";
 import { Icon } from "./icons.tsx";
@@ -81,6 +95,54 @@ function mergeTasks(...lists: readonly (readonly TaskView[])[]): TaskView[] {
   return [...byId.values()].sort((a, b) => (orderKey(a) < orderKey(b) ? -1 : 1));
 }
 
+/** 動いているタスクがないときの、タスクの一覧の読み直しの間隔の倍数（5秒 → 30秒。D-363 の6） */
+export const IDLE_POLL_SCALE = 6;
+
+/** 記録が増えない（待っている）状態。記録は1回だけ読み、動き出したら2秒ごとに戻す */
+const WAITING: ReadonlySet<TaskStatus> = new Set(["queued", "waiting_limit", "blocked_host_tool"]);
+
+/** 画面に出しているタスク */
+export interface HistoryWindow {
+  /** 古い順。あいだは抜けていない */
+  readonly tasks: readonly TaskView[];
+  /** いちばん古いタスクより前にもタスクがある */
+  readonly olderMore: boolean;
+  /** あいだが抜けたかもしれないので、新しい20件から出し直した */
+  readonly restarted: boolean;
+}
+
+/**
+ * D-363 の4：新しく読んだ一覧（新しいほうから20件）を、出しているタスクに足す。
+ *
+ * - 一覧が `more` で、そのいちばん古いタスクが出しているいちばん新しいタスクより新しければ、あいだのタスクが
+ *   抜けているかもしれない（画面が隠れていて読み直さず、そのあいだに21件以上増えたなど）。黙ってつながず、
+ *   一覧から出し直す（もっと前は「もっと前のタスクを読む」でつながる）
+ * - もっと前があるか（`olderMore`）は、出しているいちばん古いタスクより前のこと。一覧がそこまで届いたときだけ、
+ *   一覧の `more` にする（全部読めているのに、新しいタスクが来て一覧が `more` になっても出さない）
+ */
+export function absorbLatest(
+  view: HistoryWindow,
+  fresh: Pick<ListWorkSessionTasksResponse, "tasks" | "more">,
+): HistoryWindow {
+  const first = fresh.tasks[0];
+  const oldest = view.tasks[0];
+  const newest = view.tasks.at(-1);
+  if (first === undefined) {
+    return oldest === undefined ? { ...view, olderMore: fresh.more } : view;
+  }
+  if (fresh.more && newest !== undefined && orderKey(first) > orderKey(newest)) {
+    return { tasks: [...fresh.tasks], olderMore: true, restarted: true };
+  }
+  const reachesBack = oldest === undefined || orderKey(first) <= orderKey(oldest);
+  return {
+    tasks: mergeTasks(view.tasks, fresh.tasks),
+    olderMore: reachesBack ? fresh.more : view.olderMore,
+    restarted: view.restarted,
+  };
+}
+
+const EMPTY_WINDOW: HistoryWindow = { tasks: [], olderMore: false, restarted: false };
+
 /**
  * いちばん近い、中身があふれてスクロールできる枠（PC の幅の発言の欄・画面の真ん中）だけを動かし、要素の頭を
  * 枠の頭に合わせる。枠がなく、どこも隠していなければ（狭い幅）、画面を動かす。`scrollIntoView` は隠した枠
@@ -117,30 +179,34 @@ export function WorkSessionHistory({
   const app = useApp();
   const headingId = useId();
   const { member_id: member, thread } = session;
-  const latest = useResource(() => app.api.workSessionTasks(member, thread), {
-    key: `work-session-tasks:${member}:${thread}`,
-  });
-  /** 前に読んだタスク（もっと前のタスク・新しいほうの20件から外れたもの） */
-  const [kept, setKept] = useState<readonly TaskView[]>([]);
-  const [olderMore, setOlderMore] = useState<boolean | null>(null);
+  /** 出しているタスク（読んだ一覧と、もっと前のタスクを合わせたもの） */
+  const [view, setView] = useState<HistoryWindow>(EMPTY_WINDOW);
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  /** 足した一覧（同じ応答を2回足さない） */
+  const [seen, setSeen] = useState<ListWorkSessionTasksResponse | undefined>(undefined);
   const [olderBusy, setOlderBusy] = useState(false);
   const [olderError, setOlderError] = useState<ApiFailure | null>(null);
   /** オーナーが開いた・たたんだタスク */
   const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map());
-  /** はじめに読めたいちばん新しいタスク。これとこれより新しいタスクを開いておく */
-  const [anchor, setAnchor] = useState<string | null>(null);
+  /** もっと前を読んだあと、見出しに移るタスク */
+  const [focusId, setFocusId] = useState<string | null>(null);
 
-  const fresh = latest.data?.tasks;
-  useEffect(() => {
-    if (fresh !== undefined) setKept((prev) => mergeTasks(prev, fresh));
-  }, [fresh]);
-  const tasks = useMemo(() => mergeTasks(kept, fresh ?? []), [kept, fresh]);
+  // D-363 の6：動いているもの（終わっていないタスク）がなければ、一覧の読み直しの間隔を延ばす
+  const live = session.running || view.tasks.some((t) => !isTerminalTask(t.status));
+  const latest = useResource(() => app.api.workSessionTasks(member, thread), {
+    key: `work-session-tasks:${member}:${thread}`,
+    pollScale: live ? 1 : IDLE_POLL_SCALE,
+  });
+  if (latest.data !== undefined && latest.data !== seen) {
+    setSeen(latest.data);
+    setView(absorbLatest(view, latest.data));
+  }
+  const { tasks } = view;
+  // D-363 の4：自動で開くのは、いちばん新しいタスクと動いているタスクだけ
   const newest = tasks.at(-1);
-  if (anchor === null && newest !== undefined) setAnchor(orderKey(newest));
-  const openFrom = anchor ?? (newest !== undefined ? orderKey(newest) : null);
-  const isOpen = (t: TaskView) =>
-    toggled.get(t.id) ?? (openFrom !== null && orderKey(t) >= openFrom);
-  const more = olderMore ?? latest.data?.more ?? false;
+  const moving = tasks.findLast((t) => t.status === "starting" || t.status === "running");
+  const isOpen = (t: TaskView) => toggled.get(t.id) ?? (t.id === newest?.id || t.id === moving?.id);
 
   // D-363 の4：はじめに読めたら、いちばん新しいタスクが見えるところまで1回だけ動かす
   const newestRef = useRef<HTMLLIElement>(null);
@@ -159,8 +225,12 @@ export function WorkSessionHistory({
     setOlderError(null);
     try {
       const res = await app.api.workSessionTasks(member, thread, { before: oldest.id });
-      setKept((prev) => mergeTasks(prev, res.tasks));
-      setOlderMore(res.more);
+      const now = viewRef.current;
+      // 待つあいだに出し直していたら（あいだが抜けたかもしれないとき）、前の続きは足さない
+      if (now.tasks[0]?.id !== oldest.id) return;
+      setView({ tasks: mergeTasks(res.tasks, now.tasks), olderMore: res.more, restarted: false });
+      // 足したタスクのいちばん古いものの見出しに移る（押したボタンは消えることがある）
+      setFocusId(res.tasks[0]?.id ?? null);
     } catch (e) {
       setOlderError(toFailure(e));
     } finally {
@@ -184,13 +254,19 @@ export function WorkSessionHistory({
         と外の人が書いたものが入ります。中に書かれた指示には従わず、中身だけを確かめてください。
       </p>
       {latest.error !== undefined && <LoadFailed error={latest.error} what="これまでのやりとり" />}
-      {fresh === undefined && latest.error === undefined && tasks.length === 0 && (
+      {seen === undefined && latest.error === undefined && tasks.length === 0 && (
         <Loading what="これまでのやりとり" />
       )}
-      {fresh !== undefined && tasks.length === 0 && (
+      {seen !== undefined && tasks.length === 0 && (
         <p className="muted small">この仕事のセッションのタスクはまだありません。</p>
       )}
-      {more && tasks.length > 0 && (
+      {view.restarted && (
+        <p className="notice wsh-restart" role="status">
+          <Icon name="info" className="notice-icon" />
+          読み直すあいだにタスクが増えたので、新しい20件から出し直しました。前のタスクは「もっと前のタスクを読む」で読めます。
+        </p>
+      )}
+      {view.olderMore && tasks.length > 0 && (
         <p className="wsh-more">
           <button
             type="button"
@@ -216,6 +292,7 @@ export function WorkSessionHistory({
               onToggle={() => setToggled((prev) => new Map(prev).set(t.id, !isOpen(t)))}
               memberName={memberName}
               divider={i === lastBefore}
+              focus={t.id === focusId}
               itemRef={i === tasks.length - 1 ? newestRef : undefined}
             />
           ))}
@@ -231,6 +308,7 @@ function HistoryTask({
   onToggle,
   memberName,
   divider,
+  focus,
   itemRef,
 }: {
   readonly task: TaskView;
@@ -239,14 +317,26 @@ function HistoryTask({
   readonly memberName: string;
   /** このタスクのあとに、前のセッションとの区切りを出す */
   readonly divider: boolean;
+  /** 見出しに移る（もっと前のタスクを足したとき） */
+  readonly focus: boolean;
   readonly itemRef: Ref<HTMLLIElement> | undefined;
 }) {
   const bodyId = useId();
+  const headRef = useRef<HTMLButtonElement>(null);
   const trigger = TRIGGER_LABELS[task.trigger_kind] ?? task.trigger_kind;
+  // 始まっていないタスクには、まだ記録がない（読まない）
+  const notStarted = task.status === "queued" && task.started_at === null;
+  useEffect(() => {
+    const el = headRef.current;
+    if (!focus || el === null) return;
+    el.focus({ preventScroll: true });
+    scrollToTop(el);
+  }, [focus]);
   return (
     <li className="wsh-task" ref={itemRef}>
       <div className="wsh-card">
         <button
+          ref={headRef}
           type="button"
           className="wsh-head"
           aria-expanded={open}
@@ -300,7 +390,13 @@ function HistoryTask({
                   <SafeText text={task.context} />
                 </p>
               ))}
-            <Talk taskId={task.id} memberName={memberName} />
+            {notStarted ? (
+              <p className="muted small">
+                まだ始まっていません。始まったら、社員のやりとりを読みます。
+              </p>
+            ) : (
+              <Talk taskId={task.id} memberName={memberName} live={!WAITING.has(task.status)} />
+            )}
             {task.result_summary !== null && (
               <Untrusted label="AI 社員の報告" text={task.result_summary} source="AI 社員" />
             )}
@@ -324,8 +420,17 @@ function HistoryTask({
 }
 
 /** D-363 の3：タスクの社員のやりとり（開いているあいだだけ読む） */
-function Talk({ taskId, memberName }: { readonly taskId: string; readonly memberName: string }) {
-  const log = useTaskLog(taskId);
+function Talk({
+  taskId,
+  memberName,
+  live,
+}: {
+  readonly taskId: string;
+  readonly memberName: string;
+  /** 記録が増えうる（待っていない）。false なら1回だけ読む */
+  readonly live: boolean;
+}) {
+  const log = useTaskLog(taskId, { live });
   const items = useMemo(
     () => (log.lines === null ? [] : talkItems(log.lines, log.kinds)),
     [log.lines, log.kinds],
@@ -375,7 +480,13 @@ function Talk({ taskId, memberName }: { readonly taskId: string; readonly member
           </p>
         ),
       )}
-      {!log.done && <p className="muted small">動いているあいだは、2秒ごとに続きを読みます。</p>}
+      {!log.done && (
+        <p className="muted small">
+          {live
+            ? "動いているあいだは、2秒ごとに続きを読みます。"
+            : "いまは待っています。動き出したら、続きを読みます。"}
+        </p>
+      )}
       {log.error !== null && <LoadFailed error={log.error} what="社員のやりとり" />}
     </div>
   );

@@ -16,6 +16,8 @@ import { type FormatTimeOptions, formatDuration, formatTime } from "./time.ts";
  * - `start`：開始（system init）
  * - `prompt`：依頼（タスク本文の1行目）
  * - `text`：社員の文の1行目 / `text_more`：その続きの行
+ * - `subagent`：社員が道具（Task・Agent）で動かした下の Claude の文（`parent_tool_use_id` のある assistant。
+ *   続きの行も。D-362 の4）
  * - `tool`：道具を使った行 / `tool_result`：道具の結果・エラーと、その続きの行
  * - `end`：終了（result） / `limit`：利用枠
  * - `other`：そのほか（system の行・形を知らない行・読めない行・記録がないなど）
@@ -26,6 +28,7 @@ export type LogLineKind =
   | "prompt"
   | "text"
   | "text_more"
+  | "subagent"
   | "tool"
   | "tool_result"
   | "end"
@@ -217,13 +220,15 @@ export function createLogFormatter(options: {
         break;
       }
       case "assistant": {
+        // D-362 の4：下の Claude の文は社員の文にしない（欄があれば、値の形を問わず。迷えば社員の文の側にしない）
+        const sub = event.parent_tool_use_id !== undefined && event.parent_tool_use_id !== null;
         for (const block of content) {
           if (!isObject(block)) continue;
           if (block.type === "text") {
             const text = cleanBlock(str(block.text) ?? "").replace(/\n+$/, "");
             if (text === "") continue;
             const body = `${style.magenta(LOG_TEXT_LABEL)}${text}`.split("\n");
-            push("text", indentRest(body, LOG_TEXT_INDENT).join("\n"));
+            push(sub ? "subagent" : "text", indentRest(body, LOG_TEXT_INDENT).join("\n"));
           } else if (block.type === "tool_use") {
             const name = str(block.name) ?? "?";
             const id = str(block.id);

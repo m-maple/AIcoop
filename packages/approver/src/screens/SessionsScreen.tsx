@@ -4,6 +4,8 @@
  * 分けられれば続きから分けて話す送る欄）。
  * PC のブラウザだけで使う。スマホ（中継）では、道を直接開いても読まず・作らず、PC で使えると出す（D-250 の5）。
  */
+import type { ListWorkSessionsResponse } from "@aicoop/shared/api";
+import { useRef } from "react";
 import { Icon } from "../components/icons.tsx";
 import {
   ALL_WORK_SESSIONS,
@@ -105,7 +107,15 @@ export function ForkScreen({
 function ForkPage({ member, thread }: { readonly member: string; readonly thread: string }) {
   const name = useMemberName(member);
   const work = useWorkSessions(member, ALL_WORK_SESSIONS);
-  if (work.data === undefined) {
+  // D-363 の6：読み直しが一時的に失敗しても、前に読めた一覧を出し続ける（やりとりと書きかけの文を消さない）
+  const lastGood = useRef<{
+    readonly member: string;
+    readonly data: ListWorkSessionsResponse;
+  } | null>(null);
+  if (work.data !== undefined) lastGood.current = { member, data: work.data };
+  const data =
+    work.data ?? (lastGood.current?.member === member ? lastGood.current.data : undefined);
+  if (data === undefined) {
     return work.error !== undefined ? (
       <>
         <h1>{forkHeading(thread)}</h1>
@@ -115,7 +125,7 @@ function ForkPage({ member, thread }: { readonly member: string; readonly thread
       <Loading what="仕事のセッション" />
     );
   }
-  const session = work.data.sessions.find((s) => s.thread === thread);
+  const session = data.sessions.find((s) => s.thread === thread);
   if (session === undefined) {
     return (
       <div className="sessions-page">
@@ -134,37 +144,10 @@ function ForkPage({ member, thread }: { readonly member: string; readonly thread
       </div>
     );
   }
-  // D-363：これまでのやりとり（分けられないものも読める）
-  const history = (
-    <WorkSessionHistory key={`history:${member}:${thread}`} session={session} memberName={name} />
-  );
-  if (!session.forkable) {
-    // D-248 の3・D-363 の5：動いている・記録がない・社員を動かせないものは分けない（送る欄を出さず、
-    // やりとりは読むだけ）。一覧は数秒ごとに読み直すので、分けられるようになったら送る欄に替わる
-    return (
-      <div className="sessions-page">
-        <h1>
-          <SafeText text={`仕事のセッション「${thread}」`} />
-        </h1>
-        <ForkOrigin session={session} readOnly />
-        {history}
-        <p className="notice notice-warn">
-          <Icon name="alert" className="notice-icon" />
-          <SafeText text={session.reason ?? "いまは分けられません"} />
-        </p>
-        <p className="sessions-actions">
-          <a className="quiet" href={hrefOf({ name: "new-chat", member })}>
-            <Icon name="plus" size={14} />
-            新しいチャット
-          </a>
-          <a className="quiet" href={hrefOf({ name: "sessions", member })}>
-            <Icon name="list" size={14} />
-            セッションの一覧
-          </a>
-        </p>
-      </div>
-    );
-  }
+  // D-363：分けられるものも分けられないものも同じ画面・同じ場所に出す。分けられる・分けられないが替わっても
+  // （一覧は数秒ごとに読み直す）、やりとり（足した・開いたタスク）と送る欄の書きかけの文は残る。
+  // 分けられないもの（動いている・記録がない・社員を動かせないなど。D-248 の3）は、送る欄が理由を出して
+  // 送るボタンだけ止める（D-363 の5）
   return (
     <ConversationPane
       key={`fork:${member}:${thread}`}
@@ -174,8 +157,18 @@ function ForkPage({ member, thread }: { readonly member: string; readonly thread
       start={{ kind: "fork", session }}
       intro={
         <>
-          <ForkOrigin session={session} />
-          {history}
+          {work.data === undefined && work.error !== undefined && (
+            <ErrorBox
+              error={work.error}
+              title="仕事のセッションを読み直せませんでした（前に読めたものを出しています）"
+            />
+          )}
+          <ForkOrigin session={session} readOnly={!session.forkable} />
+          <WorkSessionHistory
+            key={`history:${member}:${thread}`}
+            session={session}
+            memberName={name}
+          />
         </>
       }
     />

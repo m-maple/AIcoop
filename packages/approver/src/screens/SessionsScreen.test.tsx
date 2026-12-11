@@ -141,6 +141,8 @@ const T42_LOG: LogRows = [
   ["text_more", "        ログインの失敗も確かめます。"],
   ["tool", "10:00:06 → Bash：pnpm test"],
   ["tool_result", "10:00:07   ← Bash の結果：道具の結果の中身"],
+  ["subagent", "10:00:08 Claude：下の Claude の文"],
+  ["subagent", "        下の Claude の続き"],
   ["end", "10:00:21 ■ 終了  成功・9ターン・20秒"],
   ["run", "── 2026-11-28 10:00:22 に終わりました・exited・終了コード 0 ──"],
   ["run", ""],
@@ -189,6 +191,7 @@ function openable(api: FakeApi, c: ReturnType<typeof conversation>) {
 }
 
 const textarea = () => screen.getByRole("textbox", { name: "メッセージ" }) as HTMLTextAreaElement;
+const sendButton = () => screen.getByRole("button", { name: "送る" }) as HTMLButtonElement;
 
 /** 会話の画面の見出し（題の h1 を含む header） */
 async function chatHead(title: string): Promise<HTMLElement> {
@@ -465,7 +468,7 @@ describe("5.8 の11の12の2・4・5、D-248〜D-250：社員のセッション�
     expect(order).toEqual(["POST /conversations/fork"]);
   });
 
-  test("拒否：動いている・記録がない仕事のセッションを開いても、理由を出して送る欄を出さない（分けない。やりとりは読むだけ。D-363 の5）", async () => {
+  test("拒否：動いている・記録がない仕事のセッションを開いても分けない。理由を出して送るボタンを止める（書くことはできる。やりとりは読むだけ。D-363 の5）", async () => {
     const api = base();
     renderApp({ api, wide: true, hash: "#/sessions/dev-implementer/issue-50" });
     const origin = await screen.findByRole("region", { name: "仕事のセッション" });
@@ -476,14 +479,22 @@ describe("5.8 の11の12の2・4・5、D-248〜D-250：社員のセッション�
     expect(
       screen.getByRole("heading", { level: 1, name: "仕事のセッション「issue-50」" }),
     ).toBeTruthy();
-    expect(await screen.findByRole("region", { name: "これまでのやりとり" })).toBeTruthy();
+    const history = await screen.findByRole("region", { name: "これまでのやりとり" });
     const main = screen.getByRole("main");
-    expect(within(main).getByText(RUNNING_REASON)).toBeTruthy();
+    const reason = within(main).getByText(RUNNING_REASON);
     expect(within(main).getByRole("link", { name: "新しいチャット" }).getAttribute("href")).toBe(
       "#/chat/new/dev-implementer",
     );
-    expect(screen.queryByRole("textbox", { name: "メッセージ" })).toBeNull();
+    // やりとりの下・送る欄の上に理由。送るボタンは止まり、Enter でも送らない（書いた文は残る）
+    expect(history.compareDocumentPosition(reason) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(
+      reason.compareDocumentPosition(textarea()) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(sendButton().disabled).toBe(true);
+    await send("続きをお願いします");
+    expect(textarea().value).toBe("続きをお願いします");
     expect(api.count("POST /conversations/fork")).toBe(0);
+    expect(api.calls.some((c) => c.method === "POST")).toBe(false);
   });
 
   test("拒否：分けられなかったら（409 など）理由を出し、発言しない。知らないスレッドは「見つかりません」", async () => {
@@ -583,6 +594,8 @@ describe("5.8 の11の12の4・D-360〜D-363：仕事のセッションのやり
     expect(talk.textContent).toContain("■ 終了  成功・9ターン・20秒");
     expect(talk.textContent).not.toContain("道具の結果の中身");
     expect(talk.textContent).not.toContain("依頼：テストを足す");
+    // 下の Claude の文（D-362 の4）は、社員の文として出さない
+    expect(talk.textContent).not.toContain("下の Claude");
     // 結果は外から来た文章として。すべての記録はタスクの詳細で
     const report = within(newest).getByRole("region", { name: "外から来た文章：AI 社員の報告" });
     expect(report.textContent).toContain("PR #43 を出しました。");
@@ -706,9 +719,212 @@ describe("5.8 の11の12の4・D-360〜D-363：仕事のセッションのやり
     const reads = api.calls.filter((c) => c.path === "/conversations/work-sessions/tasks");
     expect(reads.at(-1)?.query.get("before")).toBe(id("t", 105));
     expect(within(history).queryByRole("button", { name: "もっと前のタスクを読む" })).toBeNull();
+    // 読み足したら、足したタスク（いちばん古いもの）の見出しへ（押したボタンは消えた）
+    await waitFor(() => expect(document.activeElement).toBe(toggleOf(items[0] as HTMLElement)));
   });
 
-  test("動いている仕事のセッション：やりとりを読むだけ。記録は2秒ごとに、タスクは数秒ごとに読み直し、終わって分けられるようになったら送る欄に替わる", async () => {
+  test("拒否：全部読めていれば、新しいタスクが来て一覧が more になっても「もっと前のタスクを読む」を出さない", async () => {
+    const all = Array.from({ length: 21 }, (_, i) =>
+      task({
+        id: id("t", 300 + i),
+        thread: "issue-42",
+        purpose: `仕事 ${i + 1}`,
+        created_at: iso(NOW - (30 - i) * HOUR),
+        ended_at: iso(NOW - (30 - i) * HOUR + 10 * MIN),
+      }),
+    );
+    let count = 20;
+    const api = base({
+      "GET /conversations/work-sessions/tasks": () =>
+        ok({
+          member_id: "dev-implementer",
+          thread: "issue-42",
+          tasks: all.slice(0, count).slice(-20),
+          more: count > 20,
+        }),
+    });
+    renderApp({ api, wide: true, pollMs: 300, hash: "#/sessions/dev-implementer/issue-42" });
+    expect(await historyItems()).toHaveLength(20);
+    count = 21;
+    await waitFor(async () => expect(await historyItems()).toHaveLength(21), { timeout: 4000 });
+    const history = screen.getByRole("region", { name: "これまでのやりとり" });
+    expect(within(history).queryByRole("button", { name: "もっと前のタスクを読む" })).toBeNull();
+    const items = await historyItems();
+    expect(items[0]?.textContent).toContain("仕事 1");
+    expect(items[20]?.textContent).toContain("仕事 21");
+  }, 8000);
+
+  test("拒否：読み直しのあいだに21件以上増えても（画面が隠れていたなど）、あいだのタスクを黙って抜かさない。新しい20件から出し直し、「もっと前」でつながる", async () => {
+    const all = Array.from({ length: 46 }, (_, i) =>
+      task({
+        id: id("t", 400 + i),
+        thread: "issue-42",
+        purpose: `仕事 ${i + 1}`,
+        created_at: iso(NOW - (50 - i) * HOUR),
+        ended_at: iso(NOW - (50 - i) * HOUR + 10 * MIN),
+      }),
+    );
+    let count = 20;
+    const api = base({
+      "GET /conversations/work-sessions/tasks": (req) => {
+        const known = all.slice(0, count);
+        const before = req.query.get("before");
+        const upTo = before === null ? known.length : known.findIndex((t) => t.id === before);
+        const from = Math.max(0, upTo - 20);
+        return ok({
+          member_id: "dev-implementer",
+          thread: "issue-42",
+          tasks: known.slice(from, upTo),
+          more: from > 0,
+        });
+      },
+    });
+    renderApp({ api, wide: true, pollMs: 300, hash: "#/sessions/dev-implementer/issue-42" });
+    expect(await historyItems()).toHaveLength(20);
+    // 見えないあいだに26件増えた（次に読めた新しい20件は、前に読んだ20件と重ならない）
+    count = 46;
+    await waitFor(async () => expect((await historyItems())[0]?.textContent).toContain("仕事 27"), {
+      timeout: 4000,
+    });
+    let items = await historyItems();
+    expect(items).toHaveLength(20);
+    expect(toggleOf(items[0] as HTMLElement).textContent).toMatch(/仕事 27$/);
+    expect(toggleOf(items[19] as HTMLElement).textContent).toMatch(/仕事 46$/);
+    const history = screen.getByRole("region", { name: "これまでのやりとり" });
+    expect(within(history).getByText(/新しい20件から出し直しました/)).toBeTruthy();
+    // もっと前を読むと、抜けなくつながる
+    fireEvent.click(within(history).getByRole("button", { name: "もっと前のタスクを読む" }));
+    await waitFor(async () => expect(await historyItems()).toHaveLength(40));
+    fireEvent.click(within(history).getByRole("button", { name: "もっと前のタスクを読む" }));
+    await waitFor(async () => expect(await historyItems()).toHaveLength(46));
+    items = await historyItems();
+    items.forEach((item, i) => {
+      expect(toggleOf(item).textContent).toMatch(new RegExp(`仕事 ${i + 1}$`));
+    });
+    expect(within(history).queryByRole("button", { name: "もっと前のタスクを読む" })).toBeNull();
+  }, 10_000);
+
+  test("D-363 の4：自動で開くのは、いちばん新しいタスクと動いているタスクだけ。前に自動で開いたものはたたみ、オーナーが開いたものは残す。始まっていないタスクの記録は読まない", async () => {
+    const [A, B, C, D] = [id("t", 200), id("t", 201), id("t", 202), id("t", 203)];
+    const at = (n: number) => iso(NOW - (10 - n) * HOUR);
+    const done = (tid: string, n: number) =>
+      task({ id: tid, thread: "issue-50", purpose: `仕事 ${tid}`, created_at: at(n) });
+    const running = (tid: string, n: number) =>
+      task({ ...done(tid, n), status: "running", ended_at: null });
+    const queued = (tid: string, n: number) =>
+      task({ ...done(tid, n), status: "queued", started_at: null, ended_at: null });
+    let phase = 1;
+    const api = base({
+      "GET /conversations/work-sessions/tasks": () =>
+        ok({
+          member_id: "dev-implementer",
+          thread: "issue-50",
+          tasks:
+            phase === 1
+              ? [done(A, 1), running(B, 2)]
+              : phase === 2
+                ? [done(A, 1), running(B, 2), queued(C, 3)]
+                : [done(A, 1), done(B, 2), running(C, 3), queued(D, 4)],
+          more: false,
+        }),
+      [`GET /tasks/${A}/log`]: logOf([["text", "10:00:05 Claude：A の文"]]),
+      [`GET /tasks/${B}/log`]: logOf([], { next: 0, done: false }),
+      [`GET /tasks/${C}/log`]: logOf([], { next: 0, done: false }),
+      [`GET /tasks/${D}/log`]: logOf([], { next: 0, done: false }),
+    });
+    renderApp({ api, wide: true, pollMs: 300, hash: "#/sessions/dev-implementer/issue-50" });
+    const opened = async () =>
+      (await historyItems()).map((i) => toggleOf(i).getAttribute("aria-expanded"));
+    await waitFor(async () => expect(await opened()).toEqual(["false", "true"]));
+    // オーナーが自分で開いたものは、あとも開いたまま
+    fireEvent.click(toggleOf((await historyItems())[0] as HTMLElement));
+
+    phase = 2;
+    await waitFor(async () => expect(await opened()).toEqual(["true", "true", "true"]), {
+      timeout: 4000,
+    });
+    const third = (await historyItems())[2] as HTMLElement;
+    expect(within(third).getByText(/まだ始まっていません/)).toBeTruthy();
+    expect(api.count(`GET /tasks/${C}/log`)).toBe(0);
+
+    phase = 3;
+    // B は終わった（自動で開いていたのでたたむ）。C は動き出し、D はいちばん新しい
+    await waitFor(async () => expect(await opened()).toEqual(["true", "false", "true", "true"]), {
+      timeout: 4000,
+    });
+    await waitFor(() => expect(api.count(`GET /tasks/${C}/log`)).toBeGreaterThan(0));
+    expect(api.count(`GET /tasks/${D}/log`)).toBe(0);
+  }, 12_000);
+
+  test("D-363 の6：動いているタスクがなければ、タスクの一覧の読み直しの間隔を延ばす（索引を足さず、読む回数を減らす）", async () => {
+    const api = base();
+    renderApp({ api, wide: true, pollMs: 300, hash: "#/sessions/dev-implementer/issue-42" });
+    await historyItems();
+    await act(() => new Promise((r) => setTimeout(r, 1200)));
+    expect(api.count("GET /conversations/work-sessions/tasks")).toBe(1);
+    // 仕事のセッションの一覧（動き出したかを知る）は、今までどおり数秒ごと
+    expect(api.count("GET /conversations/work-sessions")).toBeGreaterThan(2);
+  });
+
+  test("D-363 の5・6：分けられる・分けられないが替わっても、やりとり（開いたタスク）と書きかけの文は残る。一覧の読み直しが1回失敗しても、前に読めたものを出し続ける", async () => {
+    let phase = 1;
+    const api = base({
+      "GET /conversations/work-sessions": () =>
+        phase === 3
+          ? fail(500, "internal", "一時的に読めません")
+          : ok({
+              member_id: "dev-implementer",
+              sessions:
+                phase === 2
+                  ? [
+                      {
+                        ...SESSIONS[1],
+                        running: true,
+                        forkable: false,
+                        reason: RUNNING_REASON,
+                      },
+                    ]
+                  : SESSIONS,
+            }),
+    });
+    renderApp({ api, wide: true, pollMs: 300, hash: "#/sessions/dev-implementer/issue-42" });
+    const history = await screen.findByRole("region", { name: "これまでのやりとり" });
+    const first = (await historyItems())[0] as HTMLElement;
+    fireEvent.click(toggleOf(first));
+    fireEvent.change(textarea(), { target: { value: "書きかけの文", selectionStart: 6 } });
+    const still = async () => {
+      expect(screen.getByRole("region", { name: "これまでのやりとり" })).toBe(history);
+      expect(toggleOf((await historyItems())[0] as HTMLElement).getAttribute("aria-expanded")).toBe(
+        "true",
+      );
+      expect(textarea().value).toBe("書きかけの文");
+    };
+
+    // 動き出した：送る欄は消さず、送るボタンだけ止めて理由を出す
+    phase = 2;
+    await waitFor(() => expect(sendButton().disabled).toBe(true), { timeout: 4000 });
+    expect(within(screen.getByRole("main")).getByText(RUNNING_REASON)).toBeTruthy();
+    await still();
+
+    // 一覧の読み直しが失敗：前に読めたものを出したまま、読めなかったと出す
+    phase = 3;
+    await waitFor(
+      () => expect(screen.getByText(/仕事のセッションを読み直せませんでした/)).toBeTruthy(),
+      { timeout: 4000 },
+    );
+    await still();
+    expect(sendButton().disabled).toBe(true);
+
+    // 終わって分けられるようになった：同じ画面のまま送れるようになる
+    phase = 4;
+    await waitFor(() => expect(sendButton().disabled).toBe(false), { timeout: 4000 });
+    expect(screen.queryByText(/仕事のセッションを読み直せませんでした/)).toBeNull();
+    expect(within(screen.getByRole("main")).queryByText(RUNNING_REASON)).toBeNull();
+    await still();
+    expect(api.count("POST /conversations/fork")).toBe(0);
+  }, 15_000);
+
+  test("動いている仕事のセッション：やりとりを読むだけ。記録は2秒ごとに、タスクは数秒ごとに読み直し、終わって分けられるようになったら送れるようになる", async () => {
     const T50 = id("t", 50);
     const T51 = id("t", 51);
     let phase = 1;
@@ -759,21 +975,27 @@ describe("5.8 の11の12の4・D-360〜D-363：仕事のセッションのやり
     expect(toggleOf(item).getAttribute("aria-expanded")).toBe("true");
     const talk = await within(item).findByRole("group", { name: "社員のやりとり" });
     await waitFor(() => expect(talk.textContent).toContain("一つ目"));
-    expect(screen.queryByRole("textbox", { name: "メッセージ" })).toBeNull();
+    // 動いているあいだは送れない（書いておける）
+    expect(sendButton().disabled).toBe(true);
+    fireEvent.change(textarea(), { target: { value: "終わったら続きを", selectionStart: 8 } });
     // 記録は2秒ごと
     await waitFor(() => expect(talk.textContent).toContain("二つ目"), { timeout: 3500 });
 
-    // 新しいタスクが来たら、それも開いて出す
+    // 新しいタスクが来たら、それも開いて出す（始まっていないので記録は読まない）
     phase = 2;
     await waitFor(async () => expect(await historyItems()).toHaveLength(2));
     const items = await historyItems();
     expect(items.map((i) => toggleOf(i).getAttribute("aria-expanded"))).toEqual(["true", "true"]);
     expect(items[1]?.textContent).toContain("次の仕事");
+    expect(items[1]?.textContent).toContain("まだ始まっていません");
+    expect(api.count(`GET /tasks/${T51}/log`)).toBe(0);
 
-    // 終わって分けられるようになったら、送る欄に替わる（やりとりはそのまま上に）
+    // 終わって分けられるようになったら、同じ画面のまま送れるようになる（書いた文もやりとりもそのまま）
+    const history = screen.getByRole("region", { name: "これまでのやりとり" });
     phase = 3;
-    await waitFor(() => expect(screen.getByRole("textbox", { name: "メッセージ" })).toBeTruthy());
-    expect(screen.getByRole("region", { name: "これまでのやりとり" })).toBeTruthy();
+    await waitFor(() => expect(sendButton().disabled).toBe(false));
+    expect(textarea().value).toBe("終わったら続きを");
+    expect(screen.getByRole("region", { name: "これまでのやりとり" })).toBe(history);
     expect(screen.getByRole("region", { name: "元の仕事のセッション" })).toBeTruthy();
     expect(api.count("POST /conversations/fork")).toBe(0);
   }, 12_000);

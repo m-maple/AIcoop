@@ -35,8 +35,13 @@ export interface TaskLogState {
   readonly error: ApiFailure | null;
 }
 
-/** タスクの実行の記録を読み、動いているあいだは2秒ごとに続きを読む（done で止める） */
-export function useTaskLog(taskId: string): TaskLogState {
+/**
+ * タスクの実行の記録を読み、動いているあいだは2秒ごとに続きを読む（done で止める）。
+ * `live: false`（待っている・利用枠や道具を待っているなど、記録が増えないとき）は1回だけ読み、true に
+ * 戻ったらすぐ読んで2秒ごとに戻す（D-363 の4）
+ */
+export function useTaskLog(taskId: string, opts: { readonly live?: boolean } = {}): TaskLogState {
+  const live = opts.live ?? true;
   const app = useApp();
   const [lines, setLines] = useState<readonly string[] | null>(null);
   const [kinds, setKinds] = useState<readonly TaskLogLineKind[]>([]);
@@ -84,7 +89,7 @@ export function useTaskLog(taskId: string): TaskLogState {
     }
   };
 
-  usePolling(load, done || app.pollMs === null ? null : LOG_POLL_MS, taskId);
+  usePolling(load, done || !live || app.pollMs === null ? null : LOG_POLL_MS, taskId);
   return { lines, kinds, dropped, done, error };
 }
 

@@ -218,6 +218,31 @@ describe("D-362：行の種類（GET /tasks/{id}/log の kinds）", () => {
     expect(out.some((l) => l.kind === "text" || l.kind === "text_more")).toBe(false);
   });
 
+  it("D-362 の4 拒否：下の Claude（parent_tool_use_id のある assistant）の文は、社員の文（text）にせず subagent にする", () => {
+    const sub = (parent: unknown) => ({
+      type: "assistant",
+      parent_tool_use_id: parent,
+      message: {
+        content: [
+          { type: "text", text: "下の Claude です。\n調べました。" },
+          { type: "tool_use", id: "tu5", name: "Grep", input: { pattern: "login" } },
+        ],
+      },
+    });
+    const events = [sub("toolu_01abc"), sub({ id: "x" }), sub(""), sub(null)];
+    const out = lines(events);
+    // 文字は format と同じ（aicoop logs の出し方は変えない）
+    expect(out.map((l) => l.text).join("\n")).toBe(format(events));
+    expect(out.map((l) => l.kind)).toEqual([
+      // 文字列・文字列でない値・空でも、欄があれば下の Claude（迷えば社員の文の側にしない）
+      ...["subagent", "subagent", "tool"],
+      ...["subagent", "subagent", "tool"],
+      ...["subagent", "subagent", "tool"],
+      // null（社員の Claude Code 自身）だけが社員の文
+      ...["text", "text_more", "tool"],
+    ]);
+  });
+
   it("D-362 の3 拒否：時刻として読めない時刻の欄は、制御文字・改行をそのまま出さない", () => {
     const evil = "\u001b]0;pwned\u0007\nClaude：偽の行‮";
     const out = lines([

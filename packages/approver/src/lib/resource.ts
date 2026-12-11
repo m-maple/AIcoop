@@ -24,6 +24,8 @@ export interface ResourceOptions<T> {
   readonly key: string;
   /** 読み直すか（既定 true） */
   readonly poll?: boolean;
+  /** 読み直しの間隔の倍数（既定 1。動いているものがないときに延ばす。D-363 の6） */
+  readonly pollScale?: number;
   /** 画面が見えていないあいだも、長い間隔（`hiddenPollMs`）で読み直すか（既定 false。5.8 の8の1） */
   readonly pollWhenHidden?: boolean;
   /** 届かないときの控え。`sanitize` で中身を除いてから書く */
@@ -106,7 +108,7 @@ export function useResource<T>(load: () => Promise<T>, options: ResourceOptions<
 
   usePolling(
     run,
-    options.poll === false ? null : app.pollMs,
+    options.poll === false || app.pollMs === null ? null : app.pollMs * (options.pollScale ?? 1),
     key,
     options.pollWhenHidden === true ? app.hiddenPollMs : null,
   );

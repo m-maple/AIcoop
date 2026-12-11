@@ -1814,7 +1814,7 @@ pre.data {
   overflow: hidden;
 }
 
-/* 仕事のセッションの画面で送る欄がないとき（分けられない。D-363 の5）は、ふつうの画面のように動かす */
+/* 仕事のセッションの画面で送る欄がないとき（見つからない・読めない）は、ふつうの画面のように動かす */
 .main-chat > .sessions-page {
   flex: 1;
   min-height: 0;
@@ -2123,25 +2123,12 @@ a.session-item:hover {
   font-size: 12.5px;
 }
 
-.sessions-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-left: -12px;
-}
-
-/* 分けて話す画面の、元の仕事のセッション（発言がないときに発言の欄に出す） */
+/* 仕事のセッションの画面の、元の仕事のセッション（発言がないときに発言の欄に出す） */
 .fork-origin {
   margin-top: 24px;
   padding: 16px 18px;
   border-radius: 16px;
   background: var(--bubble);
-}
-
-.sessions-page .fork-origin {
-  max-width: 720px;
-  margin-top: 12px;
-  background: var(--fill);
 }
 
 .fork-origin-head {
@@ -2176,13 +2163,8 @@ a.session-item:hover {
   margin-top: 20px;
 }
 
-.sessions-page .wsh {
-  max-width: 720px;
-}
-
 /* 絵の上でも読めるように、淡い白の面に載せる */
-.chat-log > .wsh,
-.sessions-page .wsh {
+.chat-log .wsh {
   padding: 12px 14px 14px;
   border-radius: 16px;
   background: var(--whisper);
@@ -2207,6 +2189,11 @@ a.session-item:hover {
   margin: 0 0 8px;
 }
 
+.wsh-restart {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+}
+
 .wsh-list {
   display: flex;
   flex-direction: column;
@@ -2219,10 +2206,6 @@ a.session-item:hover {
 .wsh-card {
   border-radius: 14px;
   background: var(--bubble);
-}
-
-.sessions-page .wsh-card {
-  background: var(--fill);
 }
 
 button.wsh-head {
@@ -3308,6 +3291,11 @@ button.wsh-head:hover:not(:disabled) {
   max-width: 720px;
   margin-right: auto;
   margin-left: auto;
+}
+
+/* D-363 の5：送れない理由（送る欄の上。書くことはできる） */
+.composer > .composer-blocked {
+  margin-bottom: 8px;
 }
 
 .composer-field {
