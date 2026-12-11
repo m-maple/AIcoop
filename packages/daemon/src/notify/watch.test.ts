@@ -408,6 +408,30 @@ describe("5.8 の8の2：制御サーバーの通知", () => {
     expect([...s.worktrees][0]).toContain("/new");
   });
 
+  it("5.8 の16・D-376 の1：承認を自動にしている種類の承認待ちは、判断待ちに数えない（ほかの種類は数える）", () => {
+    const proposal = createOrgProposal(t.db, {
+      taskId: task(),
+      runId: null,
+      thread: "ceo",
+      conversationId: null,
+      reason: "r",
+      changes: [{ type: "fire", member: "sales-mailer" }],
+      summary: { alerts: [], changes: [], permissions: [], new_warnings: [] },
+    });
+    const hold = t.hold({ status: "pending_owner" });
+    const since = "2000-01-01T00:00:00.000Z";
+    const skipHolds = readAttention(t.db, since, (type) => type === "hold");
+    expect(skipHolds.decide.has(hold.id)).toBe(false);
+    expect(skipHolds.decide.has(proposal.id)).toBe(true);
+    const skipOrg = readAttention(t.db, since, (type) => type === "org_change");
+    expect(skipOrg.decide.has(hold.id)).toBe(true);
+    expect(skipOrg.decide.has(proposal.id)).toBe(false);
+    // 渡さなければ、今までどおりすべて数える（拒否側：黙って消さない）
+    const all = readAttention(t.db, since);
+    expect(all.decide.has(hold.id)).toBe(true);
+    expect(all.decide.has(proposal.id)).toBe(true);
+  });
+
   it("readAttention：うまく終わらなかったタスクは、決まった時刻より後に終わったものだけ", () => {
     const a = task();
     transitionTask(t.db, a, "failed");

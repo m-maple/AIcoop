@@ -53,6 +53,11 @@ export interface RunEnvironment {
    */
   readonly onTaskCreated?: () => void;
   /**
+   * 承認を自動にする設定（5.8 の16、D-378 の4）：オーナーを待つ一時権限の申請を、作ったその場で自動で承認させる。
+   * daemon は、そのときに読み込んでいる設定で決める。なければ自動にしない（daemon の見回りに任せる）
+   */
+  readonly autoApprove?: (type: "hold" | "grant", id: string) => string | null;
+  /**
    * 実行がタスクの状態を変えて終わったとき（done・failed・blocked_host_tool など）。daemon は依頼票を終え
    * （5.6 の5・6）、道具待ちなら CEO にタスクを作る（5.12 の6）。取り消し・再起動で終わったものは、
    * daemon が1分ごとに拾う

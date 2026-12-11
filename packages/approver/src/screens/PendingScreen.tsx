@@ -21,6 +21,7 @@ import {
 } from "@aicoop/shared/api";
 import { useEffect, useState } from "react";
 import { ApprovalPanel, type Decidable } from "../components/ApprovalPanel.tsx";
+import { AutoApproveBanner } from "../components/AutoApprove.tsx";
 import { Icon } from "../components/icons.tsx";
 import { Row } from "../components/Row.tsx";
 import { SummarySection } from "../components/Summary.tsx";
@@ -636,6 +637,8 @@ export function PendingScreen() {
         あなたが決めるか、あなたにしか手当てできずに止まっているものだけです。期限の近いものから並べます。
       </p>
       <StaleNote since={stale} />
+      {/* 5.8 の14の7・D-376 の2：承認を自動にしているあいだは、帯で知らせて止められるようにする */}
+      <AutoApproveBanner />
       {pending.errors.map((e) => (
         <LoadFailed key={e.what} error={e.error} what={e.what} />
       ))}

@@ -47,7 +47,12 @@ import {
 import type { Logger } from "pino";
 import { isRecord } from "../approvals/context.ts";
 import { ApprovalFailure, invalidInput } from "../approvals/errors.ts";
-import type { ApprovalSubject, ApprovalTarget, ApprovalTargets } from "../approvals/types.ts";
+import type {
+  ApprovalBy,
+  ApprovalSubject,
+  ApprovalTarget,
+  ApprovalTargets,
+} from "../approvals/types.ts";
 import { appendAudit } from "../db/audit.ts";
 import type { StateDb } from "../db/open.ts";
 import {
@@ -140,6 +145,16 @@ export interface Settings {
   proposeSecretChange(input: SecretChangeInput): CreateSecretChangeResponse;
   /** 承認の対象（`config_change`・`secret_change`） */
   targets(): ApprovalTargets;
+  /**
+   * 署名なしで、設定の変更をその場で書いて読み直す。権限を狭めるだけの変更（承認を自動にする設定を止める。
+   * D-375 の4）だけが使う。検証・書き換えの確かめ・読み直し・失敗なら戻すは、署名した変更と同じ。
+   * 監査ログ `config.change` に `method` を残す（`approval` の行は作らない）
+   */
+  applyUnsigned(
+    files: readonly ConfigChangeInput[],
+    by: `owner:${string}`,
+    method: "auto_approve_stop",
+  ): { readonly status: string };
 }
 
 interface PendingConfig {
@@ -397,7 +412,11 @@ export function createSettings(deps: SettingsDeps): Settings {
     return p as Extract<Pending, { kind: K }>;
   };
 
-  const applyConfig = (p: PendingConfig, by: `owner:${string}`): { status: string } => {
+  const applyConfig = (
+    p: PendingConfig,
+    by: `owner:${string}`,
+    method?: "auto_approve_stop",
+  ): { status: string } => {
     // 1. 変更を作ったときのままか（5.14 の4の4）
     for (const f of p.files) {
       let current: string | null;
@@ -487,6 +506,7 @@ export function createSettings(deps: SettingsDeps): Settings {
           before_sha256: f.before_sha256,
           after_sha256: f.after_sha256,
         })),
+        ...(method !== undefined && { method }),
       },
     });
     pending.delete(p.id);
@@ -531,10 +551,21 @@ export function createSettings(deps: SettingsDeps): Settings {
     return { status: "applied" };
   };
 
+  /** D-377 の5：設定・資格の変更は、オーナーだけが決める（承認を自動にする設定からは断る） */
+  const ownerOnly = (by: ApprovalBy): `owner:${string}` => {
+    if (by === "auto_approve") {
+      throw new Error(
+        "設定・資格の変更は、承認を自動にする設定では決められません（オーナーが署名します。D-377 の5）",
+      );
+    }
+    return by;
+  };
+
   const configTarget: ApprovalTarget = {
     type: "config_change",
     describe: (id) => describe("config", id),
-    apply(id, decision, by) {
+    apply(id, decision, approver) {
+      const by = ownerOnly(approver);
       const p = take("config", id);
       if (decision === "reject") {
         pending.delete(id);
@@ -548,7 +579,8 @@ export function createSettings(deps: SettingsDeps): Settings {
   const secretTarget: ApprovalTarget = {
     type: "secret_change",
     describe: (id) => describe("secret", id),
-    apply(id, decision, by) {
+    apply(id, decision, approver) {
+      const by = ownerOnly(approver);
       const p = take("secret", id);
       if (decision === "reject") {
         pending.delete(id);
@@ -804,6 +836,11 @@ export function createSettings(deps: SettingsDeps): Settings {
     },
 
     targets: () => ({ config_change: configTarget, secret_change: secretTarget }),
+
+    applyUnsigned(files, by, method) {
+      const created = settings.proposeConfigChange(files);
+      return applyConfig(take("config", created.id), by, method);
+    },
   };
   return settings;
 }

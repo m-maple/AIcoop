@@ -19,6 +19,8 @@ export type { ConfigIssue } from "./config-issue.ts";
 import type { OrgChangeSummary, OrgOperationAccess, OrgProposalView } from "./api-org.ts";
 import type { QueueView } from "./api-queue.ts";
 
+// 承認を自動にする（5.8 の16、D-372〜D-379）
+export * from "./api-auto-approve.ts";
 // 決めること（5.8 の14、D-334）：作業ツリーの手当ての一覧
 export * from "./api-decisions.ts";
 export * from "./api-extensions.ts";

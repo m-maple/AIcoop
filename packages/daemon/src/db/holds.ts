@@ -52,7 +52,8 @@ export function isHoldStatus(value: unknown): value is HoldStatus {
 }
 
 /** 決めた者（7.2 の decided_by、監査ログの by） */
-export type Decider = "system" | `manager:${string}` | `owner:${string}`;
+/** 決めた者。`auto_approve` は承認を自動にする設定（5.8 の16、D-374） */
+export type Decider = "system" | "auto_approve" | `manager:${string}` | `owner:${string}`;
 
 export interface NewHoldInput {
   /** 保留の ID（h_...）。保存するファイルの名前に使うので、呼ぶ側が先に作る */

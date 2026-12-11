@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { pino } from "pino";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ApprovalFailure } from "../approvals/errors.ts";
+import { listAuditLog } from "../db/audit.ts";
 import { type FakeClock, memoryDb, type TempDir, tempDir } from "../testing/state-db.ts";
 import {
   createSettings,
@@ -102,6 +103,87 @@ describe("5.14 の4：設定の変更", () => {
     expect(existsSync(join(dir.path, "prompts", "roles", "new.md"))).toBe(false);
     // 失敗した変更は捨てる
     expect(target?.describe(change.id)).toBeUndefined();
+  });
+});
+
+describe("5.8 の16・D-377 の5：設定・資格の変更は、承認を自動にする設定では決められない", () => {
+  it("拒否側：config_change の apply を者 auto_approve で呼ぶと、書かずに例外（変更は残る）", () => {
+    const change = settings.proposeConfigChange([
+      { path: "prompts/company.md", content: "# 新しい方針\n", base_sha256: sha("# 方針\n") },
+    ]);
+    const target = settings.targets().config_change;
+    expect(() => target?.apply(change.id, "approve", "auto_approve")).toThrow(/自動/);
+    expect(readFileSync(join(dir.path, "prompts", "company.md"), "utf8")).toBe("# 方針\n");
+    expect(target?.describe(change.id)?.awaitingOwner).toBe(true);
+  });
+
+  it("拒否側：secret_change の apply を者 auto_approve で呼ぶと、書かずに例外", () => {
+    const change = settings.proposeSecretChange({ id: "gh", kind: "static_token", value: TOKEN });
+    const target = settings.targets().secret_change;
+    expect(() => target?.apply(change.id, "approve", "auto_approve")).toThrow(/自動/);
+    expect(settings.listSecrets().secrets).toEqual([]);
+  });
+});
+
+describe("5.14 の4の12・D-375 の4：署名なしで、権限を狭める変更をその場で書く（承認を自動にする設定を止める）", () => {
+  const before = `company:\n  id: ${COMPANY_ID}\n`;
+  const after = `${before}auto_approve:\n  holds: false\n`;
+
+  it("書いて読み直し（者はその端末）、監査ログ config.change に method: auto_approve_stop を残す", () => {
+    let reloadedBy: string | undefined;
+    const mem = memoryDb();
+    settings = createSettings({
+      home: dir.path,
+      secretsPath: join(dir.path, "secrets.json"),
+      db: mem.db,
+      logger: pino({ level: "silent" }),
+      now: mem.clock.now,
+      companyId: () => COMPANY_ID,
+      validate: fakeValidate,
+      reload: (by) => {
+        reloadedBy = by;
+        return { ok: true };
+      },
+    });
+    const result = settings.applyUnsigned(
+      [{ path: "aicoop.yaml", content: after, base_sha256: sha(before) }],
+      "owner:d_phone",
+      "auto_approve_stop",
+    );
+    expect(result.status).toBe("applied");
+    expect(readFileSync(join(dir.path, "aicoop.yaml"), "utf8")).toBe(after);
+    expect(reloadedBy).toBe("owner:d_phone");
+    const rows = listAuditLog(mem.db, { limit: 10 });
+    const change = rows.find((r) => r.kind === "config.change");
+    expect(change?.actor).toBe("owner:d_phone");
+    expect(JSON.parse(change?.data ?? "{}")).toMatchObject({ method: "auto_approve_stop" });
+    // 署名ではないので、approval の行は作らない
+    expect(rows.some((r) => r.kind === "approval")).toBe(false);
+  });
+
+  it("拒否側：書いたあとの読み直しに失敗したら、元に戻して 422", () => {
+    make(() => ({ ok: false, issues: [] }));
+    const failure = failureOf(() =>
+      settings.applyUnsigned(
+        [{ path: "aicoop.yaml", content: after, base_sha256: sha(before) }],
+        "owner:local",
+        "auto_approve_stop",
+      ),
+    );
+    expect(failure.status).toBe(422);
+    expect(readFileSync(join(dir.path, "aicoop.yaml"), "utf8")).toBe(before);
+  });
+
+  it("拒否側：読んだあとで書き換えられていれば（base が違えば）、書かずに 409", () => {
+    const failure = failureOf(() =>
+      settings.applyUnsigned(
+        [{ path: "aicoop.yaml", content: after, base_sha256: sha("違う") }],
+        "owner:local",
+        "auto_approve_stop",
+      ),
+    );
+    expect(failure.status).toBe(409);
+    expect(readFileSync(join(dir.path, "aicoop.yaml"), "utf8")).toBe(before);
   });
 });
 

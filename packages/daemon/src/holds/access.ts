@@ -26,7 +26,7 @@ import {
   type PermissionItem,
   resolveMember,
 } from "@aicoop/shared";
-import { createGrant, type Grant } from "../db/grants.ts";
+import { createGrant, type Grant, getGrant } from "../db/grants.ts";
 import { writeTransaction } from "../db/open.ts";
 import { hasUnsafeChar } from "../gateway/report-result.ts";
 import type { HoldDeps } from "./deps.ts";
@@ -232,6 +232,11 @@ export function requestAccess(
     { member: member.id, grant: grant.id, operation: opId, hours: rawDuration },
     "一時権限の申請を受けました",
   );
+  // D-378 の4：オーナーを待つ申請は、承認を自動にしていれば、その場で承認させて答えに出す
+  const auto = grant.status === "pending_owner" ? deps.autoApprove?.("grant", grant.id) : undefined;
+  if (auto !== undefined && auto !== null) {
+    return { ok: true, grant: getGrant(deps.db, grant.id) ?? grant };
+  }
   return { ok: true, grant };
 }
 

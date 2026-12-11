@@ -59,6 +59,7 @@ import type { QueueSettingsService } from "../queue/settings-service.ts";
 import { RelayError, type RelayService } from "../relay/service.ts";
 import type { RunHandle } from "../run/types.ts";
 import type { ServicesService } from "../services/service.ts";
+import type { AutoApproveSettingsService } from "../settings/auto-approve.ts";
 import type { LaunchSettingsService } from "../settings/launch-settings.ts";
 import type { Settings } from "../settings/service.ts";
 import type { Setup } from "../setup/service.ts";
@@ -102,6 +103,7 @@ import {
 } from "./contract.ts";
 import { appRoutes } from "./routes/app.ts";
 import { protectedApprovalRoutes, publicApprovalRoutes } from "./routes/approvals.ts";
+import { autoApproveRoutes } from "./routes/auto-approve.ts";
 import { registerBackgroundRoutes } from "./routes/backgrounds.ts";
 import { registerConversationRoutes } from "./routes/conversations.ts";
 import { decisionsRoutes } from "./routes/decisions.ts";
@@ -215,6 +217,8 @@ export interface ApiControl {
   readonly queueSettings?: QueueSettingsService;
   /** 起動したときに開く（5.14 の4の11、D-343）。なければその道は 404 */
   readonly launchSettings?: LaunchSettingsService;
+  /** 承認を自動にする（5.8 の16、5.14 の4の12、D-375）。なければその道は 404 */
+  readonly autoApprove?: AutoApproveSettingsService;
   /** 社員の要望（5.20、D-288）。なければ要望の道は 404 */
   readonly wishes?: WishService;
   /** 会話の SSE のコメントの行の間隔（ミリ秒。テストで短くする） */
@@ -1107,6 +1111,11 @@ function registerApiRoutes(api: Hono, control: ApiControl): void {
   // 起動したときに開く（5.14 の4の11、D-343）。PC のブラウザのセッションだけ（requireLocalSession）
   if (control.launchSettings !== undefined) {
     api.route("/", launchSettingsRoutes({ launchSettings: control.launchSettings, logger }));
+  }
+
+  // 承認を自動にする（5.8 の16、D-375）。読む・止めるは PC とスマホのセッション、オンにする変更は PC だけ
+  if (control.autoApprove !== undefined) {
+    api.route("/", autoApproveRoutes({ autoApprove: control.autoApprove, logger }));
   }
 
   // 社員の要望（5.20、D-288）。PC のブラウザのセッションだけ（requireLocalSession）

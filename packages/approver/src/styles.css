@@ -698,6 +698,12 @@ details[open]:not(.sb-more) > summary:not(.nav-item)::before {
   background: var(--ok-bg);
 }
 
+/* 5.8 の14の7・D-376 の2：決めることの「承認を自動にしています」の帯 */
+.auto-approve-banner h2 {
+  margin: 0 0 2px;
+  font-size: 14.5px;
+}
+
 .notice-ok .notice-icon {
   color: var(--ok-text);
 }

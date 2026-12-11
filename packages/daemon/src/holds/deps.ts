@@ -41,4 +41,9 @@ export interface HoldDeps {
     config: CompanyConfig,
     memberId: string,
   ) => readonly LocalDestination[];
+  /**
+   * 承認を自動にする設定（5.8 の16、D-378 の4）：オーナーを待つものを作ったその場で、自動で承認させる。
+   * 承認したら変わったあとの状態、自動にしない・できなければ null。なければ自動にしない（制御サーバーの見回りに任せる）
+   */
+  readonly autoApprove?: (type: "hold" | "grant", id: string) => string | null;
 }

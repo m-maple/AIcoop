@@ -86,6 +86,58 @@ describe("5.7.3 の1・2：request_access", () => {
     expect(listTasks(t.db)).toEqual([]);
   });
 
+  it("5.8 の16・D-378 の4：承認を自動にしていれば、pending_owner で作った申請をその場で承認させ、active を返す", () => {
+    const asked: string[] = [];
+    const deps = {
+      ...t.deps,
+      autoApprove: (type: "hold" | "grant", id: string) => {
+        asked.push(`${type}:${id}`);
+        return null;
+      },
+    };
+    const result = requestAccess(deps, "solo-mailer", {
+      service: "gmail",
+      operation: "message.send",
+      reason: "送る",
+    });
+    if (!result.ok) throw new Error(result.message);
+    expect(asked).toEqual([`grant:${result.grant.id}`]);
+    // 自動で承認しなかった（null）なら、作ったままの申請を返す
+    expect(result.grant.status).toBe("pending_owner");
+  });
+
+  it("5.8 の16・D-378 の4：自動で承認されたら、承認したあとの申請（active）を返す", () => {
+    const deps = {
+      ...t.deps,
+      autoApprove: (_type: "hold" | "grant", id: string) => {
+        t.db.sqlite.prepare("UPDATE grants SET status = 'active' WHERE id = ?").run(id);
+        return "active";
+      },
+    };
+    const result = requestAccess(deps, "solo-mailer", {
+      service: "gmail",
+      operation: "message.send",
+      reason: "送る",
+    });
+    if (!result.ok) throw new Error(result.message);
+    expect(result.grant.status).toBe("active");
+  });
+
+  it("D-373 の2（拒否側）：部長がいる部署の申請（pending_manager）は、自動の承認に渡さない", () => {
+    const asked: string[] = [];
+    const deps = {
+      ...t.deps,
+      autoApprove: (type: "hold" | "grant", id: string) => {
+        asked.push(`${type}:${id}`);
+        return "active";
+      },
+    };
+    const result = requestAccess(deps, "dev-implementer", push());
+    if (!result.ok) throw new Error(result.message);
+    expect(result.grant.status).toBe("pending_manager");
+    expect(asked).toEqual([]);
+  });
+
   describe("拒否", () => {
     it("outside_ceiling：部署の上限にない操作（サービス定義にないものも）", () => {
       for (const args of [

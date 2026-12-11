@@ -876,6 +876,36 @@ describe("5.3.3：get_status", () => {
     });
   });
 
+  it("5.8 の16・D-378 の1・2：get_status の auto_approve と CLAUDE.md の「オーナーの承認（自動）」は、実行の始めの設定で書く", async () => {
+    const results: CallToolResult[] = [];
+    await runCeo(callingCeo([["get_status", {}]], results));
+    // 既定（オフ）では、すべて false で、節を書かない（拒否側）
+    expect(parse(results[0] as CallToolResult).auto_approve).toEqual({
+      holds: false,
+      grants: false,
+      tool_pins: false,
+      org_proposals: false,
+    });
+    const off = readFileSync(join(t.paths.memberHome("ceo"), ".claude", "CLAUDE.md"), "utf8");
+    expect(off).not.toContain("## オーナーの承認（自動）");
+
+    t.reloadConfig({
+      ...CEO_FILES,
+      aicoop: { auto_approve: { holds: true, org_proposals: true } },
+    });
+    const again: CallToolResult[] = [];
+    await runCeo(callingCeo([["get_status", {}]], again));
+    expect(parse(again[0] as CallToolResult).auto_approve).toEqual({
+      holds: true,
+      grants: false,
+      tool_pins: false,
+      org_proposals: true,
+    });
+    const on = readFileSync(join(t.paths.memberHome("ceo"), ".claude", "CLAUDE.md"), "utf8");
+    expect(on).toContain("## オーナーの承認（自動）");
+    expect(on).toContain("オーナーに承認を頼まないでください");
+  });
+
   it("D-351 の3：get_status と propose_org_change の説明に、packages で道具を足せることを書く", () => {
     const tools = ceoTools({
       db: t.db,
