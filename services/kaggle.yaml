@@ -42,12 +42,16 @@ operations:
       - { method: POST, path: "/v1/competitions.CompetitionApiService/GetLeaderboard" }
       - { method: POST, path: "/v1/competitions.CompetitionApiService/DownloadLeaderboard" }
     tags: [reads_external, reads_internal]
-  kernel.push: # ノートブックを送って動かす（kaggle kernels push と同じ）。mode: allow で自動にできる（D-355）
+  # ノートブックを送って動かす（kaggle kernels push と同じ）。mode: allow で自動にできる（D-355）。
+  # 既存のノートブックを上書きし、isPrivate: false で公開にもできる（D-354 の5）。アカウントの権限で動く（D-359 の2）
+  kernel.push:
     access: write
     match:
       - { method: POST, path: "/v1/kernels.KernelsApiService/SaveKernel" }
     tags: [sends_external]
-  dataset.push: # データセットを作る・新しい版にする。ファイルの中身の送り先は web.send（D-356 の3）
+  # データセットを作る・新しい版にする。deleteOldVersions で古い版を消せ、isPrivate を書かなければ公開になる
+  # （資格プロキシは本文を見ない）ので、mode: hold を勧める（D-354 の5）。ファイルの中身の送り先は web.send（D-356 の3）
+  dataset.push:
     access: write
     match:
       - { method: POST, path: "/v1/datasets.DatasetApiService/CreateDataset" }

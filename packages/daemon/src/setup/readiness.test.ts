@@ -125,6 +125,8 @@ describe("5.14 の3：準備の確認（aicoop check と同じ判定を daemon �
     expect(item?.hint).toContain("承認アプリの資格の画面");
     expect(item?.hint).toContain("ID kaggle");
     expect(item?.hint).not.toContain("aicoop secret set");
+    // C1：決めることの行・資格の画面が作り方を出してよいことを、項目で伝える
+    expect(item?.secret_guide).toBe("kaggle");
   });
 
   it("D-358 の3：種類の違う Kaggle の資格は登録し直しを案内する（中身は出さない）。登録すれば済み", async () => {
@@ -139,6 +141,7 @@ describe("5.14 の3：準備の確認（aicoop check と同じ判定を daemon �
     expect(wrong?.ok).toBe(false);
     expect(wrong?.hint).toContain("登録し直してください");
     expect(wrong?.hint).toContain("承認アプリの資格の画面");
+    expect(wrong?.secret_guide).toBe("kaggle");
     expect(JSON.stringify(wrong)).not.toContain("KAGGLESECRETVALUE");
 
     setSecret(paths.secrets, "kaggle", "static_token", { token: "KAGGLESECRETVALUE" });
@@ -152,6 +155,34 @@ describe("5.14 の3：準備の確認（aicoop check と同じ判定を daemon �
     const item = byId(await checkHostReadiness(host(), home, config), "secret:lanllm");
     expect(item?.hint).toContain("static_token");
     expect(item?.hint).not.toContain("kaggle");
+    expect(item?.secret_guide).toBeUndefined();
+  });
+
+  it("C1 の拒否：kaggle の定義の資格の種類が作り方と違えば（上書き）、作り方を出さない", async () => {
+    const config = loadTestCompany(home, {
+      ...KAGGLE_FILES,
+      services: {
+        kaggle: {
+          id: "kaggle",
+          hosts: ["api.kaggle.com"],
+          secret: { env: "KAGGLE_KEY", kind: "google_oauth", header: "authorization" },
+          operations: {
+            read: {
+              access: "read",
+              match: [{ method: "POST", path: "/v1/kernels.KernelsApiService/ListKernels" }],
+            },
+            "kernel.push": {
+              access: "write",
+              match: [{ method: "POST", path: "/v1/kernels.KernelsApiService/SaveKernel" }],
+            },
+          },
+        },
+      },
+    });
+    const item = byId(await checkHostReadiness(host(), home, config), "secret:kaggle");
+    expect(item?.ok).toBe(false);
+    expect(item?.secret_guide).toBeUndefined();
+    expect(item?.hint).not.toContain("承認アプリの資格の画面");
   });
 
   it("Windows では vm の箱が動かないことを返す", async () => {

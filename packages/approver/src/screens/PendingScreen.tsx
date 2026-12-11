@@ -374,7 +374,9 @@ function secretIdOf(item: SetupItem): string | undefined {
 function SetupRow({ item, kind }: { readonly item: SetupItem; readonly kind: "login" | "secret" }) {
   // D-358 の2：資格の行は、その資格の ID を入れた資格の画面を開き、作り方のあるサービスなら作る場所を書く
   const secretId = kind === "secret" ? secretIdOf(item) : undefined;
-  const guide = secretId === undefined ? null : secretGuideFor(secretId);
+  // C1：作り方は、制御サーバーが出してよいと言ったとき（定義の資格の種類が作り方と合う）だけ書く
+  const guide =
+    secretId !== undefined && item.secret_guide === secretId ? secretGuideFor(secretId) : null;
   return kind === "login" ? (
     <Row
       href={hrefOf({ name: "setup" })}

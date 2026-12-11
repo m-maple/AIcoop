@@ -1683,6 +1683,11 @@ export interface SetupItem {
   readonly message: string;
   /** 用意のしかた（ok でないとき） */
   readonly hint?: string;
+  /**
+   * 資格の項目（`secret:<ID>`）で、承認アプリが作り方（`SECRET_GUIDES`）を出してよいとき、その資格の ID。
+   * サービス定義の資格の種類が作り方と合うときだけ入る（D-358、C1）
+   */
+  readonly secret_guide?: string;
 }
 
 /** 準備の画面の段階（この順に進める。5.14 の3の1〜4） */

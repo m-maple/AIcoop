@@ -18,6 +18,7 @@ import {
   type SecretGuide,
   type SecretKindName,
   secretGuideFor,
+  secretGuideForKind,
   secretTokenProblem,
 } from "@aicoop/shared/api";
 import { useId, useRef, useState } from "react";
@@ -51,8 +52,16 @@ export function SecretsScreen({ initialId }: { readonly initialId?: string | und
   const kindField = useId();
   const fieldId = useId();
   const guideHeading = useId();
+  // C1：作り方は、サービス定義の資格の種類が作り方と合うサービスだけ（一覧を読めない・読んでいるあいだは出さない）
+  const services = useResource(() => app.api.services(), { key: "services", poll: false });
+  const guides = SECRET_GUIDES.filter(
+    (g) =>
+      services.data?.services.some(
+        (v) => v.id === g.id && secretGuideForKind(g.id, v.secret?.kind) !== null,
+      ) === true,
+  );
   // 作り方は、その資格の ID で、作り方と同じ種類を選んでいるときだけ出す
-  const found = secretGuideFor(secretId);
+  const found = guides.find((g) => g.id === secretId) ?? null;
   const guide = found !== null && found.kind === kind ? found : null;
 
   const pickGuide = (g: SecretGuide) => {
@@ -190,25 +199,27 @@ export function SecretsScreen({ initialId }: { readonly initialId?: string | und
         )}
       </section>
 
-      <section aria-labelledby="secret-guides-heading" className="section">
-        <h2 id="secret-guides-heading">サービスの資格の作り方</h2>
-        <p className="muted">
-          トークンを貼り付けるだけで使える組み込みのサービスです。押すと、下の欄に資格の ID
-          と種類が入り、トークンを作る場所が出ます。ターミナルは使いません。
-        </p>
-        <div className="row-actions">
-          {SECRET_GUIDES.map((g) => (
-            <button
-              key={g.id}
-              type="button"
-              className="button-small button-solid"
-              onClick={() => pickGuide(g)}
-            >
-              {g.service} のトークンを貼り付ける
-            </button>
-          ))}
-        </div>
-      </section>
+      {guides.length > 0 && (
+        <section aria-labelledby="secret-guides-heading" className="section">
+          <h2 id="secret-guides-heading">サービスの資格の作り方</h2>
+          <p className="muted">
+            トークンを貼り付けるだけで使える組み込みのサービスです。押すと、下の欄に資格の ID
+            と種類が入り、トークンを作る場所が出ます。ターミナルは使いません。
+          </p>
+          <div className="row-actions">
+            {guides.map((g) => (
+              <button
+                key={g.id}
+                type="button"
+                className="button-small button-solid"
+                onClick={() => pickGuide(g)}
+              >
+                {g.service} のトークンを貼り付ける
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
       <section aria-labelledby="secret-form-heading" className="section">
         <h2 id="secret-form-heading">登録・置き換え</h2>

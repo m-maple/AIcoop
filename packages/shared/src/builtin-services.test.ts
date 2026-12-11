@@ -266,7 +266,7 @@ describe("組み込みのサービス定義", () => {
       expect([...(kaggle?.hosts ?? [])]).toEqual([API]);
     });
 
-    it("D-356：ダウンロードの転送先 storage.googleapis.com は kaggle の宛先でない（GET は web.read、PUT は web.send）。web.read の宛先に名前で書ける", () => {
+    it("D-356：ダウンロードの転送先 storage.googleapis.com は kaggle の宛先でない（GET は web.read、PUT は web.send。資格は付かない）", () => {
       const signed = "/kagglesdsdata/datasets/1/2/train.csv?GoogleAccessId=x&Signature=y";
       expect(ids({ method: "GET", host: "storage.googleapis.com", path: signed })).toEqual([
         "web.read",
@@ -275,6 +275,7 @@ describe("組み込みのサービス定義", () => {
         "web.send",
       ]);
       expect(catalog.explicitHosts.has("storage.googleapis.com")).toBe(false);
+      // 許可に書ける名前の形ではあるが、GCS の全体の宛先（だれのバケットにも届く）で、Kaggle だけには絞れない（D-356 の2）
       expect(isNamedHostGlob("storage.googleapis.com")).toBe(true);
       // 拒否側：公開の接尾辞（googleapis.com）の *. は名前で絞ったことにならない
       expect(isNamedHostGlob("*.googleapis.com")).toBe(false);

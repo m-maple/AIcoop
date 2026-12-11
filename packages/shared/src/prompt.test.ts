@@ -260,6 +260,12 @@ describe("5.4.3 の2・D-357：Kaggle の使い方", () => {
     expect(text).toMatch(/`kaggle` コマンド.*ログインできません/);
     expect(text).toContain("`storage.googleapis.com`");
     expect(text).toContain("`KAGGLE_API_TOKEN`");
+    // S2：本文の欄は資格プロキシが見ないので、送り方の決まりを書く
+    expect(text).toContain("`isPrivate: true`");
+    expect(text).toContain("`enableInternet`");
+    expect(text).toContain("上書き");
+    // dataset.push がなければ、deleteOldVersions の案内は出さない
+    expect(text).not.toContain("deleteOldVersions");
     // 送る操作は自動（mode: allow）で、説明が付く
     const allow = sectionOf(text, "### そのまま使える操作");
     expect(allow).toContain("`kaggle.kernel.push`：Kaggle にノートブックを送って動かす");
@@ -274,8 +280,22 @@ describe("5.4.3 の2・D-357：Kaggle の使い方", () => {
     });
     const text = buildToolsAndRules({ catalog, effective: pusher, tools: [] });
     expect(text).toContain("`StartBlobUpload`");
+    expect(text).toContain("`deleteOldVersions`");
+    expect(text).toContain("`isPrivate: true`");
     expect(text).toMatch(/`web\.send`/);
     expect(text).toContain("`kaggle.dataset.push`：Kaggle のデータセットを作る");
+  });
+
+  it("読むだけの社員には、送り方の決まり（isPrivate など）を出さない", () => {
+    const reader = effectivePermissions({
+      allow: [{ op: "kaggle.read" }],
+      ceiling: [{ op: "kaggle.read" }],
+      now: NOW,
+    });
+    const text = buildToolsAndRules({ catalog, effective: reader, tools: [] });
+    expect(text).toContain("`kagglesdk`");
+    expect(text).not.toContain("isPrivate");
+    expect(text).not.toContain("deleteOldVersions");
   });
 
   it("拒否側：Kaggle の操作がない社員には、Kaggle の案内を出さない", () => {

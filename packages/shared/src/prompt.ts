@@ -357,14 +357,21 @@ const OPERATION_TEXT: Readonly<Record<string, string>> = {
 };
 
 /** D-357：Kaggle の操作がある社員への案内（公式の kaggle コマンドは仮の札ではログインできない） */
-function kaggleNotes(datasetPush: boolean): string[] {
+function kaggleNotes(push: { readonly kernel: boolean; readonly dataset: boolean }): string[] {
   const lines = [
     "- Kaggle は、`https://api.kaggle.com/v1/<サービス>/<メソッド>` への `POST`（JSON の本文、`Authorization: Bearer $KAGGLE_API_TOKEN`）か、公式の Python のライブラリ `kagglesdk`（`pip install kaggle` で一緒に入ります。`KaggleClient()` が `KAGGLE_API_TOKEN` を読んで同じ形で送ります）で使ってください。読むだけの呼び出しも `POST` です。",
     "- 公式の `kaggle` コマンドは、トークンを本文に入れて持ち主を確かめるので、仮の札ではログインできません（その呼び出しは拒否されます）。`kaggle` コマンドは使わないでください。",
     "- Kaggle のダウンロードは、`storage.googleapis.com` の署名つき URL へ転送されます。転送先を読むには `web.read` が要ります（転送先には資格は付きません）。",
   ];
-  if (datasetPush) {
+  // D-354 の5・S2：資格プロキシは本文の欄を見ないので、公開・ネット・消すことは社員の書き方で決まる
+  if (push.kernel || push.dataset) {
     lines.push(
+      "- Kaggle へ送るときは、`SaveKernel`・`CreateDataset` に必ず `isPrivate: true` を書いてください（書かなければ公開になり、だれでも読めます）。ノートブックの `enableInternet` は、ネットが要るとき以外は `false` にしてください。`SaveKernel` は同じノートブックを上書きします。",
+    );
+  }
+  if (push.dataset) {
+    lines.push(
+      "- `CreateDatasetVersion`・`CreateDatasetVersionById` では `deleteOldVersions` を使わないでください（古い版が消え、戻せません）。",
       "- データセットのファイルの中身は、`StartBlobUpload` が返す URL へ `PUT` で送ります。これは `web.send` なので、送り先のホストを書いた許可が要ります。",
     );
   }
@@ -462,7 +469,12 @@ export function buildToolsAndRules(input: ToolsAndRulesInput): string {
     );
   }
   if (kaggleOps.length > 0)
-    lines.push(...kaggleNotes(kaggleOps.some((o) => o.id === "kaggle.dataset.push")));
+    lines.push(
+      ...kaggleNotes({
+        kernel: kaggleOps.some((o) => o.id === "kaggle.kernel.push"),
+        dataset: kaggleOps.some((o) => o.id === "kaggle.dataset.push"),
+      }),
+    );
   if (usesGlob) {
     lines.push("- 対象の `*` は、任意の文字列（`/` も含む）に当てはまります。");
   }

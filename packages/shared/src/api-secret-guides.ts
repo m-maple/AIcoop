@@ -37,12 +37,12 @@ const KAGGLE: SecretGuide = Object.freeze({
   where:
     "Kaggle の設定の「API」の「Generate New Token」で作ったトークン（KGAT_ で始まる）を貼り付けます",
   steps: Object.freeze([
-    "会社で使う Kaggle のアカウントでログインする",
+    "研究専用の Kaggle のアカウントでログインする（社員が送ったノートブックは、このアカウントの権限で動きます）",
     "Kaggle の設定の API のページを開く（右上のアイコン → Settings の「API」）",
     "「Generate New Token」を押してトークンを作る",
     "出てきたトークン（KGAT_ で始まる）をコピーして、下の「トークン」の欄に貼り付ける",
   ]),
-  note: "トークンは作ったときにしか表示されません。なくしたら作り直して、ここで置き換えてください。「Legacy API Credentials」の古い鍵（kaggle.json）は使えません。",
+  note: "研究専用のアカウントを使い、価値のあるデータや、Kaggle の Secrets に入れたほかの資格を置かないでください（D-359）。トークンは作ったときにしか表示されません。なくしたら作り直して、ここで置き換えてください。「Legacy API Credentials」の古い鍵（kaggle.json）は使えません。",
 });
 
 /** 作り方を出すサービス（組み込みのサービスのうち、トークンを貼り付けるだけのもの） */
@@ -51,6 +51,26 @@ export const SECRET_GUIDES: readonly SecretGuide[] = Object.freeze([KAGGLE]);
 /** その資格の ID の作り方（なければ null） */
 export function secretGuideFor(id: string): SecretGuide | null {
   return SECRET_GUIDES.find((g) => g.id === id) ?? null;
+}
+
+/**
+ * C1：サービス定義の資格の種類（`secret.kind`）が作り方と合うときだけ、その作り方を返す。
+ * 種類が違う・定義に資格がない・作り方のないサービスは null（作り方を出さない）
+ */
+export function secretGuideForKind(
+  id: string,
+  kind: string | null | undefined,
+): SecretGuide | null {
+  const guide = secretGuideFor(id);
+  return guide !== null && guide.kind === kind ? guide : null;
+}
+
+/**
+ * D-358 の3：画面で登録する案内（準備の確認・保留の再送・資格の発行のエラーで使う）。
+ * ターミナルのコマンドは書かない
+ */
+export function secretGuideHint(guide: SecretGuide): string {
+  return `${guide.service} の設定（${guide.url}）の「${guide.button}」で作ったトークンを、承認アプリの資格の画面で ID ${guide.id}・種類 ${guide.kind} として貼り付けてください`;
 }
 
 const KAGGLE_ACCESS_TOKEN = /^KGAT_[0-9a-fA-F]{32}$/;

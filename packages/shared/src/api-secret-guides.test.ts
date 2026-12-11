@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { SECRET_GUIDES, secretGuideFor, secretTokenProblem } from "./api-secret-guides.ts";
+import {
+  SECRET_GUIDES,
+  secretGuideFor,
+  secretGuideForKind,
+  secretGuideHint,
+  secretTokenProblem,
+} from "./api-secret-guides.ts";
 import { loadBuiltinServices } from "./testing/builtin-services.ts";
 
 // 本物に見えるトークンの形をソースに書かない（GitHub の秘密の検出に当たらないように、実行時に組み立てる）
@@ -29,6 +35,34 @@ describe("D-358：サービスの資格の作り方（資格の画面・決め�
       const service = builtins.find((d) => d.id === guide.id);
       expect(service?.secret?.kind, guide.id).toBe(guide.kind);
     }
+  });
+
+  it("D-359：作り方は、研究専用の Kaggle アカウントを使い、価値のあるデータ・ほかの資格を置かないよう勧める", () => {
+    const guide = secretGuideFor("kaggle");
+    const text = [...(guide?.steps ?? []), guide?.note ?? ""].join(" ");
+    expect(text).toContain("研究専用");
+    expect(text).toContain("価値のあるデータ");
+    expect(text).toContain("Secrets");
+  });
+
+  it("D-358 の3：画面での登録の案内（ターミナルのコマンドを含まない）", () => {
+    const guide = secretGuideFor("kaggle");
+    if (guide === null) throw new Error("kaggle がない");
+    const hint = secretGuideHint(guide);
+    expect(hint).toContain("https://www.kaggle.com/settings/api");
+    expect(hint).toContain("Generate New Token");
+    expect(hint).toContain("承認アプリの資格の画面");
+    expect(hint).toContain("ID kaggle");
+    expect(hint).not.toContain("aicoop secret set");
+  });
+
+  it("C1：サービス定義の資格の種類が作り方と合うときだけ、作り方を返す（拒否側：種類が違う・知らない・定義に資格がない）", () => {
+    expect(secretGuideForKind("kaggle", "static_token")?.id).toBe("kaggle");
+    expect(secretGuideForKind("kaggle", "google_oauth")).toBeNull();
+    expect(secretGuideForKind("kaggle", "gh_cli")).toBeNull();
+    expect(secretGuideForKind("kaggle", undefined)).toBeNull();
+    expect(secretGuideForKind("kaggle", null)).toBeNull();
+    expect(secretGuideForKind("github", "static_token")).toBeNull();
   });
 
   it("拒否側：作り方のないサービス・資格の ID の形でないものは null", () => {
