@@ -12,7 +12,8 @@
  * - 「必ず部長を通す」（D-182〜D-184）の見本：組織図の調査部（部長がいないのにオン）と、CEO の案2つ
  *   （会話の中の「開発部：オフ → オン」と、組織の画面だけの「調査部：オン → オフ」の ⚠）
  * - 社員のセッション（5.8 の11の12・D-246〜D-250）：実装AI・レビューAI の仕事のセッション（1つは動いていて
- *   分けられない）と、仕事のセッションから分けた会話。分けると、元のスレッドつきの1対1の会話ができる
+ *   分けられない）と、仕事のセッションから分けた会話。分けると、元のスレッドつきの1対1の会話ができる。
+ *   仕事のセッションのこれまでのやりとり（D-360〜D-363）は mock-work-history.ts
  * - `?mock&phone` はスマホ（中継）の真似：取りに行き（`/updates`。D-158）で流し、SSE・消す・仕事のセッションは 404、
  *   組織の提案の姿は返さない（D-157・D-159・D-162）。会話は作れ、相手の一覧は最小限の形（`toDirectoryBrief`）で
  *   返す（D-188・D-189）
@@ -31,6 +32,7 @@ import {
 import type { EventSourceLike } from "../lib/conversation-events.ts";
 import { autoOrgProposal, ORG, orgProposal } from "../testing/fixtures.ts";
 import { MOCK_DIRECTORY, mockParticipant as participant } from "./mock-overview.ts";
+import { mockThreadTasks } from "./mock-work-history.ts";
 
 type Listener = (e: { readonly data: string }) => void;
 
@@ -846,6 +848,16 @@ function mockWorkSessions(memberId: string): WorkSessionView[] {
         reason: "この仕事のセッションは、いま動いています。終わってから分けてください",
       }),
       session("issue-42", "Issue #42 のログイン画面の不具合を直す", 180, "done", 42),
+      // D-363 の4：定時の仕事（26件。はじめは20件を読む）
+      session("daily-deps", "毎朝の依存の確かめ", 60 * 5 - 4, "done", 0, {
+        created_at: ago(60 * 24 * 26),
+        last_task: {
+          id: "t_01JQ0000000000000000000126",
+          trigger_kind: "cron",
+          status: "done",
+          created_at: ago(300),
+        },
+      }),
       session("readme-typo", "README の誤字を直す", 60 * 26, "done", 12),
       session("release-1", "リリース 1.0 の変更点をまとめる", 60 * 72, "failed", 31),
       session("issue-18", "Issue #18 の古い依存を上げる", 60 * 24 * 9, "done", 18, {
@@ -942,9 +954,32 @@ export function mockChatFetch(
     return json(200, mockPhone ? toDirectoryBrief(MOCK_DIRECTORY) : MOCK_DIRECTORY);
   }
   if (method === "POST" && path === "/conversations/delete") return deleteConversations(body);
-  // 5.17 の14・D-246・D-248：社員の仕事のセッションと、分けた会話（スマホ（中継）からは 404）
-  if (path === "/conversations/work-sessions" || path === "/conversations/fork") {
+  // 5.17 の14・D-246・D-248・D-361：社員の仕事のセッションとそのタスク、分けた会話（スマホ（中継）からは 404）
+  if (
+    path === "/conversations/work-sessions" ||
+    path === "/conversations/work-sessions/tasks" ||
+    path === "/conversations/fork"
+  ) {
     if (mockPhone) return json(404, { error: "not_found", message: "その道はありません" });
+    if (method === "GET" && path === "/conversations/work-sessions/tasks") {
+      const member = url.searchParams.get("member") ?? "";
+      const thread = url.searchParams.get("thread") ?? "";
+      if (!mockWorkSessions(member).some((s) => s.thread === thread)) {
+        return json(404, {
+          error: "not_found",
+          message: `社員「${member}」の仕事のセッション「${thread}」はありません`,
+        });
+      }
+      const listed = mockThreadTasks(
+        member,
+        thread,
+        Number(url.searchParams.get("limit") ?? "20"),
+        url.searchParams.get("before"),
+      );
+      return "error" in listed
+        ? json(400, { error: "invalid_input", message: listed.error })
+        : json(200, { member_id: member, thread, ...listed });
+    }
     if (method === "GET" && path === "/conversations/work-sessions") {
       const member = url.searchParams.get("member") ?? "";
       if (!MOCK_DIRECTORY.members.some((m) => m.member_id === member)) {

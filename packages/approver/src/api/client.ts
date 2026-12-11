@@ -74,6 +74,7 @@ import type {
   ListToolPinsResponse,
   ListWishesResponse,
   ListWorkSessionsResponse,
+  ListWorkSessionTasksResponse,
   ListWorktreeAttentionResponse,
   LocalLoginModeResponse,
   LocalLoginRequest,
@@ -339,6 +340,15 @@ export function createApiClient(options: ApiClientOptions = {}) {
     // 5.17 の14・D-246・D-248：社員の仕事のセッションと、そこから分けた会話（PC だけ。中継からは 404）
     workSessions: (member: string, limit?: number) =>
       get<ListWorkSessionsResponse>(`/conversations/work-sessions${query({ member, limit })}`),
+    // 5.17 の14の11・D-361：仕事のセッションのタスク（新しいほうから limit 個を古い順に。before より前から）
+    workSessionTasks: (
+      member: string,
+      thread: string,
+      opts: { readonly limit?: number; readonly before?: string } = {},
+    ) =>
+      get<ListWorkSessionTasksResponse>(
+        `/conversations/work-sessions/tasks${query({ member, thread, limit: opts.limit, before: opts.before })}`,
+      ),
     forkConversation: (req: ForkConversationRequest) =>
       post<CreateConversationResponse>("/conversations/fork", req),
 

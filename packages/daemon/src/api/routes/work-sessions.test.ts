@@ -186,6 +186,147 @@ describe("5.17 の14の2・D-246：GET /conversations/work-sessions", () => {
   });
 });
 
+describe("5.17 の14の11・D-361：GET /conversations/work-sessions/tasks", () => {
+  const TASKS = "/conversations/work-sessions/tasks?member=dev-implementer&thread=issue-42";
+  /** dev-implementer の issue-42 に、タスクを n 個足す（目的は「続き 1」…） */
+  function addTasks(n: number, over: { memberId?: string; thread?: string } = {}) {
+    return Array.from({ length: n }, (_, i) =>
+      createTask(db, {
+        memberId: over.memberId ?? "dev-implementer",
+        groupId: "dev",
+        triggerKind: "ceo",
+        thread: over.thread ?? "issue-42",
+        purpose: `続き ${i + 1}`,
+        doneWhen: "直した",
+        timeoutMinutes: 30,
+      }),
+    );
+  }
+  type Listed = {
+    tasks: Array<{ id: string; purpose: string; member_id: string; thread: string }>;
+  };
+  const purposes = (json: Record<string, unknown>) =>
+    (json as unknown as Listed).tasks.map((t) => t.purpose);
+
+  it("CLI の Bearer と PC のブラウザ（パスキーあり・なし）から、その社員のそのスレッドのタスクだけを古い順に読める", async () => {
+    addTasks(2);
+    // ほかの社員の同じスレッド・同じ社員のほかのスレッドは入らない
+    addTasks(1, { memberId: "dev-reviewer" });
+    addTasks(1, { thread: "issue-43" });
+    for (const caller of [
+      { kind: "bearer" },
+      { kind: "cookie", session: "pc-session" },
+      { kind: "cookie", session: "local-session" },
+    ] as const) {
+      const res = await call(caller, "GET", TASKS);
+      expect(res.status, JSON.stringify(res.json)).toBe(200);
+      expect(res.json).toMatchObject({ member_id: "dev-implementer", thread: "issue-42" });
+      expect(purposes(res.json)).toEqual(["Issue #42 を直す", "続き 1", "続き 2"]);
+      expect(res.json.more).toBe(false);
+      for (const t of (res.json as unknown as Listed).tasks) {
+        expect(t).toMatchObject({ member_id: "dev-implementer", thread: "issue-42" });
+      }
+    }
+  });
+
+  it("新しいほうから limit 個を古い順に返し、more と before でもっと前を読める（既定は20個）", async () => {
+    addTasks(25);
+    const first = await call({ kind: "bearer" }, "GET", `${TASKS}&limit=3`);
+    expect(purposes(first.json)).toEqual(["続き 23", "続き 24", "続き 25"]);
+    expect(first.json.more).toBe(true);
+    const oldest = (first.json as unknown as Listed).tasks[0]?.id ?? "";
+    const before = await call({ kind: "bearer" }, "GET", `${TASKS}&limit=3&before=${oldest}`);
+    expect(purposes(before.json)).toEqual(["続き 20", "続き 21", "続き 22"]);
+    expect(before.json.more).toBe(true);
+
+    const all = await call({ kind: "bearer" }, "GET", TASKS);
+    expect((all.json as unknown as Listed).tasks).toHaveLength(20);
+    expect(all.json.more).toBe(true);
+    const rest = await call(
+      { kind: "bearer" },
+      "GET",
+      `${TASKS}&before=${(all.json as unknown as Listed).tasks[0]?.id}`,
+    );
+    expect(purposes(rest.json)).toEqual([
+      "Issue #42 を直す",
+      "続き 1",
+      "続き 2",
+      "続き 3",
+      "続き 4",
+      "続き 5",
+    ]);
+    expect(rest.json.more).toBe(false);
+  });
+
+  it("拒否：中継（スマホ。ログインしていても）からは 404、認証なしは 401。どちらもタスクを返さない", async () => {
+    const phone = await call({ kind: "phone", session: "phone-session" }, "GET", TASKS);
+    expect(phone.status).toBe(404);
+    expect(JSON.stringify(phone.json)).not.toContain("Issue #42");
+    const none = await call({ kind: "none" }, "GET", TASKS);
+    expect(none.status).toBe(401);
+    expect(JSON.stringify(none.json)).not.toContain("Issue #42");
+  });
+
+  it("拒否：いない社員・その社員の行がないスレッド（ほかの社員のスレッドも）・会話のスレッドは 404", async () => {
+    // dev-reviewer は issue-42 にタスクがあっても、sessions の行がない
+    addTasks(1, { memberId: "dev-reviewer" });
+    // 会話のスレッド（chat- で始まる）と、トリガー chat のタスクがあるスレッド
+    saveSession(db, { memberId: "dev-implementer", thread: "chat-v_x", sessionId: SID });
+    createTask(db, {
+      memberId: "dev-implementer",
+      groupId: "dev",
+      triggerKind: "chat",
+      thread: "talk-1",
+      purpose: "オーナーからの発言",
+      doneWhen: "答えた",
+      timeoutMinutes: 30,
+    });
+    saveSession(db, { memberId: "dev-implementer", thread: "talk-1", sessionId: SID });
+    for (const query of [
+      "member=ghost&thread=issue-42",
+      "member=dev-reviewer&thread=issue-42",
+      "member=dev-implementer&thread=issue-43",
+      "member=dev-implementer&thread=chat-v_x",
+      "member=dev-implementer&thread=talk-1",
+    ]) {
+      const res = await call(
+        { kind: "bearer" },
+        "GET",
+        `/conversations/work-sessions/tasks?${query}`,
+      );
+      expect(res.status, query).toBe(404);
+      expect(JSON.stringify(res.json), query).not.toContain("tasks");
+    }
+  });
+
+  it("拒否：member・thread がない・形が違う、limit が範囲の外、before が形の違う・そのスレッドのタスクでないものは 400", async () => {
+    const [other] = addTasks(1, { thread: "issue-43" });
+    const [reviewer] = addTasks(1, { memberId: "dev-reviewer" });
+    for (const query of [
+      "thread=issue-42",
+      "member=dev-implementer",
+      "member=..%2Fceo&thread=issue-42",
+      "member=dev-implementer&thread=a%0Ab",
+      `member=dev-implementer&thread=${"x".repeat(201)}`,
+      "member=dev-implementer&thread=issue-42&limit=0",
+      "member=dev-implementer&thread=issue-42&limit=101",
+      "member=dev-implementer&thread=issue-42&limit=abc",
+      "member=dev-implementer&thread=issue-42&before=t_bad",
+      "member=dev-implementer&thread=issue-42&before=v_01JD0000000000000000000000",
+      `member=dev-implementer&thread=issue-42&before=${other?.id}`,
+      `member=dev-implementer&thread=issue-42&before=${reviewer?.id}`,
+      "member=dev-implementer&thread=issue-42&before=t_01JD0000000000000000000000",
+    ]) {
+      const res = await call(
+        { kind: "bearer" },
+        "GET",
+        `/conversations/work-sessions/tasks?${query}`,
+      );
+      expect(res.status, query).toBe(400);
+    }
+  });
+});
+
 describe("5.17 の14の4・D-248：POST /conversations/fork", () => {
   it("CLI の Bearer で分けると 201 で会話を返し、監査ログの actor は owner:cli。PC のブラウザからは、その端末", async () => {
     const res = await call({ kind: "bearer" }, "POST", "/conversations/fork", FORK);

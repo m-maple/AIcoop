@@ -13,7 +13,14 @@ import {
   type RunView,
   type TaskLogResponse,
 } from "@aicoop/shared/api";
-import { cleanLine, createLogFormatter, formatTime, PLAIN_STYLE } from "@aicoop/shared/display";
+import {
+  cleanLine,
+  createLogFormatter,
+  formatTime,
+  type LogLine,
+  type LogLineKind,
+  PLAIN_STYLE,
+} from "@aicoop/shared/display";
 
 const NOT_REGULAR = "この実行の記録は読めません（ふつうのファイルではありません）";
 const MISSING = "記録のファイルがありません";
@@ -76,30 +83,32 @@ function footer(run: RunView, timeZone: string): string[] {
   return [`── ${parts.join("・")} ──`, ""];
 }
 
-/** タスクの実行の記録すべてを、整形した行にする（毎回最初から。D-141） */
+/**
+ * タスクの実行の記録すべてを、整形した行と、その種類（D-362）にする（毎回最初から。D-141）。
+ * 実行の見出しと結びは `run`、記録がない・読めないの文は `other`
+ */
 export function formatTaskLog(opts: {
   readonly runs: readonly RunView[];
   /** 実行の ID から、制御サーバーが書く記録の場所（`AicoopPaths.runLog`） */
   readonly runLog: (runId: string) => string;
   readonly timeZone: string;
-}): string[] {
+}): LogLine[] {
   const formatter = createLogFormatter({ timeZone: opts.timeZone, style: PLAIN_STYLE });
-  const out: string[] = [];
-  opts.runs.forEach((run, i) => {
-    out.push(header(run, i, opts.timeZone));
-    const ended = run.ended_at !== null;
-    const read = readRegular(opts.runLog(run.id));
+  const out: LogLine[] = [];
+  const run = (text: string) => out.push({ kind: "run", text });
+  opts.runs.forEach((r, i) => {
+    run(header(r, i, opts.timeZone));
+    const ended = r.ended_at !== null;
+    const read = readRegular(opts.runLog(r.id));
     if (read.kind === "not_regular") {
-      out.push(NOT_REGULAR);
+      out.push({ kind: "other", text: NOT_REGULAR });
     } else if (read.kind === "missing") {
       // 動いている実行は、まだ書かれていないだけ（あとで行が変わらないよう、何も出さない）
-      if (ended) out.push(MISSING);
+      if (ended) out.push({ kind: "other", text: MISSING });
     } else {
-      for (const raw of completeLines(read.text, ended)) {
-        for (const entry of formatter.format(raw)) out.push(...entry.split("\n"));
-      }
+      for (const raw of completeLines(read.text, ended)) out.push(...formatter.lines(raw));
     }
-    out.push(...footer(run, opts.timeZone));
+    for (const text of footer(r, opts.timeZone)) run(text);
   });
   return out;
 }
@@ -118,30 +127,36 @@ function cutToBytes(line: string, max: number): string {
   return out + CUT_MARK;
 }
 
-/** `after` 行目からの、1回分（1000行・256 KiB まで）。`finished` はタスクが終わっているか */
+/**
+ * `after` 行目からの、1回分（1000行・256 KiB まで）。`finished` はタスクが終わっているか。
+ * `kinds` は `lines` と同じ数・同じ順（D-362）
+ */
 export function sliceTaskLog(
-  lines: readonly string[],
+  lines: readonly LogLine[],
   after: number,
   finished: boolean,
 ): TaskLogResponse {
   const out: string[] = [];
+  const kinds: LogLineKind[] = [];
   let bytes = 0;
   let next = after;
   while (next < lines.length && out.length < MAX_TASK_LOG_LINES) {
-    const line = lines[next] ?? "";
-    const size = Buffer.byteLength(line, "utf8");
+    const line = lines[next] ?? { kind: "other", text: "" };
+    const size = Buffer.byteLength(line.text, "utf8");
     if (bytes + size > MAX_TASK_LOG_BYTES) {
       // 1行だけで上限を超えるなら、切ってでも先へ進む
       if (out.length === 0) {
-        out.push(cutToBytes(line, MAX_TASK_LOG_BYTES));
+        out.push(cutToBytes(line.text, MAX_TASK_LOG_BYTES));
+        kinds.push(line.kind);
         next++;
       }
       break;
     }
-    out.push(line);
+    out.push(line.text);
+    kinds.push(line.kind);
     bytes += size;
     next++;
   }
   const more = next < lines.length;
-  return { lines: out, next: Math.max(next, after), more, done: finished && !more };
+  return { lines: out, kinds, next: Math.max(next, after), more, done: finished && !more };
 }

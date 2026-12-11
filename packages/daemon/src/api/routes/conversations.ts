@@ -15,10 +15,11 @@
  * | `GET /conversations/{id}/events?after=` | Server-Sent Events（message・turn・text・tool・proposal・assignment） |
  * | `GET /conversations/{id}/updates?cursor=&wait=` | 出来事の取りに行き（スマホの中継用。D-158） |
  * | `GET /conversations/work-sessions?member=&limit=` | 社員の仕事のセッション（5.17 の14、D-246） |
+ * | `GET /conversations/work-sessions/tasks?member=&thread=&limit=&before=` | 仕事のセッションのタスク（D-361） |
  * | `POST /conversations/fork` | 仕事のセッションから分けた会話を作る（D-248） |
  *
  * CLI の Bearer と PC のブラウザのセッションからは、すべてを受ける。中継（スマホ）からは、一覧・詳細・発言の一覧・
- * 発言・止める・既読・取りに行き・会話を作る・相手の一覧を受け、SSE・会話を消す・仕事のセッション・分けるは、
+ * 発言・止める・既読・取りに行き・会話を作る・相手の一覧を受け、SSE・会話を消す・仕事のセッション（とそのタスク）・分けるは、
  * 道がないもの（404。`requirePcOwner`）とする（D-157・D-188・D-246）。中継には組織の提案の姿を返さず（D-159）、相手の一覧は最小限の形
  * （`toDirectoryBrief`。社員ごとの許可の要約を含めない）にする（D-189）。スマホからの取りに行きは
  * 端末ごとに同時に4本まで（D-160）。発言の回数の上限は PC と同じ（D-179）。会話を作ったら監査ログ
@@ -36,10 +37,12 @@ import {
   type ListConversationMessagesResponse,
   type ListConversationsResponse,
   type ListWorkSessionsResponse,
+  type ListWorkSessionTasksResponse,
   type PostConversationMessageResponse,
   type SeenConversationResponse,
   type StopConversationResponse,
   toDirectoryBrief,
+  WORK_SESSION_TASKS_LIMIT,
 } from "@aicoop/shared/api";
 import type { Context, Hono } from "hono";
 import { streamSSE } from "hono/streaming";
@@ -52,6 +55,7 @@ import {
 } from "../../conversations/service.ts";
 import { createUpdatesHub } from "../../conversations/updates.ts";
 import { actorOf, callerOf, requirePcOwner } from "../auth.ts";
+import { toTaskView } from "../contract.ts";
 
 export interface ConversationRoutesOptions {
   readonly conversations: ConversationService;
@@ -129,6 +133,24 @@ export function registerConversationRoutes(api: Hono, options: ConversationRoute
     }
     const limit = intParam(c.req.query("limit"), "limit", 500, 100);
     const body: ListWorkSessionsResponse = conversations.workSessions(member, limit);
+    return c.json(body);
+  });
+
+  // 5.17 の14の11・D-361：仕事のセッションのタスク（新しいほうから limit 個を古い順に）。中継からは 404
+  api.get("/conversations/work-sessions/tasks", requirePcOwner, (c) => {
+    const limit = intParam(
+      c.req.query("limit"),
+      "limit",
+      WORK_SESSION_TASKS_LIMIT.max,
+      WORK_SESSION_TASKS_LIMIT.default,
+    );
+    const before = c.req.query("before");
+    const listed = conversations.workSessionTasks(
+      c.req.query("member") ?? "",
+      c.req.query("thread") ?? "",
+      { limit, ...(before !== undefined && before !== "" && { before }) },
+    );
+    const body: ListWorkSessionTasksResponse = { ...listed, tasks: listed.tasks.map(toTaskView) };
     return c.json(body);
   });
 

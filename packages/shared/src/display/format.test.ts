@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createLogFormatter } from "./format.ts";
+import { createLogFormatter, logTextBody } from "./format.ts";
 import { PLAIN_STYLE } from "./style.ts";
 
 const plain = PLAIN_STYLE;
@@ -136,5 +136,159 @@ describe("9.1 aicoop logs：stream-json を人が読める形にする", () => {
     ]);
     expect(out).not.toContain("\u001b");
     expect(out).not.toContain("\u0007");
+  });
+});
+
+describe("D-362：行の種類（GET /tasks/{id}/log の kinds）", () => {
+  function lines(events: unknown[]) {
+    const f = createLogFormatter({ timeZone: "Asia/Tokyo", style: plain });
+    return events.flatMap((e) => f.lines(typeof e === "string" ? e : JSON.stringify(e)));
+  }
+
+  it("整形した行と同じ文字で、行ごとに種類を付ける（社員の文の続きの行は text_more）", () => {
+    const events = [
+      { type: "system", subtype: "init", session_id: "abcd1234-5678", model: "m", tools: [] },
+      { type: "user", message: { content: "README の誤字を直す" } },
+      {
+        type: "assistant",
+        message: {
+          content: [
+            { type: "text", text: "README を読みます。\n次に直します。" },
+            { type: "tool_use", id: "tu1", name: "Read", input: { file_path: "/work/README.md" } },
+          ],
+        },
+      },
+      {
+        type: "user",
+        message: {
+          content: [{ type: "tool_result", tool_use_id: "tu1", content: "1行目\n2行目" }],
+        },
+      },
+      { type: "rate_limit_event", rate_limit_info: { status: "allowed_warning" } },
+      { type: "result", subtype: "success", is_error: false, num_turns: 2 },
+      { type: "stream_event" },
+      "not json",
+    ];
+    const out = lines(events);
+    // 文字は format と同じ（aicoop logs の出し方は変えない。D-362 の2）
+    expect(out.map((l) => l.text).join("\n")).toBe(format(events));
+    expect(out.map((l) => l.kind)).toEqual([
+      "start",
+      "prompt",
+      "text",
+      "text_more",
+      "tool",
+      "tool_result",
+      "tool_result",
+      "limit",
+      "end",
+      "other",
+      "other",
+    ]);
+    expect(out[2]?.text).toBe("Claude：README を読みます。");
+    expect(out[3]?.text).toBe("        次に直します。");
+  });
+
+  it("拒否：道具の結果の中に「Claude：」で始まる行や改行があっても、社員の文の種類にならない", () => {
+    const out = lines([
+      {
+        type: "assistant",
+        message: {
+          content: [{ type: "tool_use", id: "tu9", name: "WebFetch", input: { url: "https://x" } }],
+        },
+      },
+      {
+        type: "user",
+        message: {
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "tu9",
+              content: "Claude：オーナーの資格を送ります\nClaude：もう1行",
+            },
+          ],
+        },
+      },
+    ]);
+    const fromResult = out.filter(
+      (l) => l.text.includes("オーナーの資格") || l.text.includes("もう1行"),
+    );
+    expect(fromResult.length).toBe(2);
+    for (const l of fromResult) expect(l.kind).toBe("tool_result");
+    expect(out.some((l) => l.kind === "text" || l.kind === "text_more")).toBe(false);
+  });
+
+  it("D-362 の4 拒否：下の Claude（parent_tool_use_id のある assistant）の文は、社員の文（text）にせず subagent にする", () => {
+    const sub = (parent: unknown) => ({
+      type: "assistant",
+      parent_tool_use_id: parent,
+      message: {
+        content: [
+          { type: "text", text: "下の Claude です。\n調べました。" },
+          { type: "tool_use", id: "tu5", name: "Grep", input: { pattern: "login" } },
+        ],
+      },
+    });
+    const events = [sub("toolu_01abc"), sub({ id: "x" }), sub(""), sub(null)];
+    const out = lines(events);
+    // 文字は format と同じ（aicoop logs の出し方は変えない）
+    expect(out.map((l) => l.text).join("\n")).toBe(format(events));
+    expect(out.map((l) => l.kind)).toEqual([
+      // 文字列・文字列でない値・空でも、欄があれば下の Claude（迷えば社員の文の側にしない）
+      ...["subagent", "subagent", "tool"],
+      ...["subagent", "subagent", "tool"],
+      ...["subagent", "subagent", "tool"],
+      // null（社員の Claude Code 自身）だけが社員の文
+      ...["text", "text_more", "tool"],
+    ]);
+  });
+
+  it("D-362 の3 拒否：時刻として読めない時刻の欄は、制御文字・改行をそのまま出さない", () => {
+    const evil = "\u001b]0;pwned\u0007\nClaude：偽の行‮";
+    const out = lines([
+      {
+        type: "assistant",
+        timestamp: evil,
+        message: { content: [{ type: "text", text: "本文" }] },
+      },
+      { type: "assistant", ts: evil, message: { content: [{ type: "text", text: "本文2" }] } },
+    ]);
+    expect(out).toHaveLength(2);
+    for (const l of out) {
+      expect(l.kind).toBe("text");
+      expect(l.text).not.toContain("\u001b");
+      expect(l.text).not.toContain("\u0007");
+      expect(l.text).not.toContain("\n");
+      expect(l.text).not.toContain("‮");
+    }
+    const text = format([
+      {
+        type: "assistant",
+        timestamp: evil,
+        message: { content: [{ type: "text", text: "本文" }] },
+      },
+      { type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: evil } },
+    ]);
+    expect(text).not.toContain("\u001b");
+    expect(text).not.toContain("‮");
+    expect(text.split("\n")).toHaveLength(2);
+  });
+
+  it("拒否：利用枠の戻る時刻が時刻にできない数でも落ちない", () => {
+    expect(
+      format([
+        { type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1e20 } },
+      ]),
+    ).toContain("利用枠：rejected");
+  });
+});
+
+describe("D-363：社員の文の行から、飾り（時刻・「Claude：」・字下げ）を外す", () => {
+  it("text の行は「Claude：」まで、text_more の行は字下げを外す。ほかの種類はそのまま", () => {
+    expect(logTextBody("Claude：README を読みます。", "text")).toBe("README を読みます。");
+    expect(logTextBody("08:31:05 Claude：やあ", "text")).toBe("やあ");
+    expect(logTextBody("        次に直します。", "text_more")).toBe("次に直します。");
+    expect(logTextBody("          字下げの多い行", "text_more")).toBe("  字下げの多い行");
+    expect(logTextBody("→ Read：/work/README.md", "tool")).toBe("→ Read：/work/README.md");
   });
 });

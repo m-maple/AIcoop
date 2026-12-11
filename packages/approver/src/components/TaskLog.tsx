@@ -5,7 +5,9 @@
  *   出す。リンクにせず、HTML・Markdown として読まない。見えない文字は印にする（`Untrusted`・`SafeText`）
  * - `more` なら続けて読み、タスクが動いているあいだは2秒ごとに続きを読む（`done` で止める）
  * - 画面に置くのは2万行まで。超えたら古い行から捨てる
+ * - 読み方（`useTaskLog`）は、仕事のセッションのやりとり（D-363）でも使う。行の種類（`kinds`。D-362）も持つ
  */
+import type { TaskLogLineKind } from "@aicoop/shared/api";
 import { useRef, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
 import { useApp } from "../lib/context.tsx";
@@ -21,14 +23,34 @@ export const MAX_SHOWN_LOG_LINES = 20_000;
 /** 1回の読み込みで、続け（more）て読む回数の上限（残りは次の回に） */
 const MAX_PAGES_PER_TICK = 20;
 
-export function TaskLog({ taskId }: { readonly taskId: string }) {
+export interface TaskLogState {
+  /** まだ読めていなければ null */
+  readonly lines: readonly string[] | null;
+  /** 行と同じ数・同じ順の種類（D-362） */
+  readonly kinds: readonly TaskLogLineKind[];
+  /** 画面から外した古い行の数 */
+  readonly dropped: number;
+  /** タスクが終わり、行を出しきった */
+  readonly done: boolean;
+  readonly error: ApiFailure | null;
+}
+
+/**
+ * タスクの実行の記録を読み、動いているあいだは2秒ごとに続きを読む（done で止める）。
+ * `live: false`（待っている・利用枠や道具を待っているなど、記録が増えないとき）は1回だけ読み、true に
+ * 戻ったらすぐ読んで2秒ごとに戻す（D-363 の4）
+ */
+export function useTaskLog(taskId: string, opts: { readonly live?: boolean } = {}): TaskLogState {
+  const live = opts.live ?? true;
   const app = useApp();
   const [lines, setLines] = useState<readonly string[] | null>(null);
+  const [kinds, setKinds] = useState<readonly TaskLogLineKind[]>([]);
   const [dropped, setDropped] = useState(0);
   const [done, setDone] = useState(false);
   const [error, setError] = useState<ApiFailure | null>(null);
   const next = useRef(0);
   const all = useRef<string[]>([]);
+  const allKinds = useRef<TaskLogLineKind[]>([]);
   const finished = useRef(false);
   /** 読んでいるあいだ。同じ after で2回読んで、行を重ねて出さない（StrictMode・間隔の変わり目） */
   const loading = useRef(false);
@@ -40,7 +62,12 @@ export function TaskLog({ taskId }: { readonly taskId: string }) {
     try {
       for (let page = 0; page < MAX_PAGES_PER_TICK; page++) {
         const res = await app.api.taskLog(taskId, next.current);
-        all.current.push(...res.lines);
+        // 種類のない応答でも、行と数をそろえる（分からない行は other）
+        const got = (res.kinds as readonly TaskLogLineKind[] | undefined) ?? [];
+        res.lines.forEach((line, i) => {
+          all.current.push(line);
+          allKinds.current.push(got[i] ?? "other");
+        });
         next.current = res.next;
         finished.current = res.done;
         if (!res.more) break;
@@ -48,9 +75,11 @@ export function TaskLog({ taskId }: { readonly taskId: string }) {
       const over = all.current.length - MAX_SHOWN_LOG_LINES;
       if (over > 0) {
         all.current = all.current.slice(over);
+        allKinds.current = allKinds.current.slice(over);
         setDropped((d) => d + over);
       }
       setLines([...all.current]);
+      setKinds([...allKinds.current]);
       setDone(finished.current);
       setError(null);
     } catch (e) {
@@ -60,8 +89,12 @@ export function TaskLog({ taskId }: { readonly taskId: string }) {
     }
   };
 
-  usePolling(load, done || app.pollMs === null ? null : LOG_POLL_MS, taskId);
+  usePolling(load, done || !live || app.pollMs === null ? null : LOG_POLL_MS, taskId);
+  return { lines, kinds, dropped, done, error };
+}
 
+export function TaskLog({ taskId }: { readonly taskId: string }) {
+  const { lines, dropped, done, error } = useTaskLog(taskId);
   return (
     <section aria-labelledby="log-heading" className="section">
       <h2 id="log-heading">実行の記録</h2>

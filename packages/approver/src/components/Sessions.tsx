@@ -1,6 +1,7 @@
 /**
  * 5.8 の11の12・D-246〜D-250：社員のセッション（その社員との1対1の会話と、その社員の仕事のセッション）の一覧。
- * 右の詳細（5つずつ）と、社員のセッションの画面（すべて）で使う。仕事のセッションは PC のブラウザだけで読む
+ * 右の詳細（5つずつ）と、社員のセッションの画面（すべて）で使う。仕事のセッションは、どれも押すと仕事のセッションの
+ * 画面（これまでのやりとりと、分けられれば送る欄。D-363）を開く。仕事のセッションは PC のブラウザだけで読む
  * （中継からは 404。D-246）。題・スレッドは制御サーバーから来た文字列なので、`SafeText` で出す。
  */
 import {
@@ -110,7 +111,7 @@ export function ConversationSessionList({
 
 /**
  * 仕事のセッションの行（題・スレッド・いちばん新しいタスクの状態・最後に使った時刻・動いていれば印）。
- * 分けられるものは分けて話す画面へのリンク、分けられないもの（D-248 の3）は押せない行にして理由を出す
+ * どれも仕事のセッションの画面へのリンク（D-363 の1）。分けられないもの（D-248 の3）は理由も出す
  */
 export function WorkSessionList({
   sessions,
@@ -160,19 +161,13 @@ export function WorkSessionList({
         );
         return (
           <li key={s.thread}>
-            {s.forkable ? (
-              <a
-                className="session-item"
-                href={hrefOf({ name: "fork", member: memberId, thread: s.thread })}
-                aria-current={on ? "page" : undefined}
-              >
-                {body}
-              </a>
-            ) : (
-              <div className="session-item session-item-off" aria-disabled="true">
-                {body}
-              </div>
-            )}
+            <a
+              className={s.forkable ? "session-item" : "session-item session-item-off"}
+              href={hrefOf({ name: "fork", member: memberId, thread: s.thread })}
+              aria-current={on ? "page" : undefined}
+            >
+              {body}
+            </a>
           </li>
         );
       })}
@@ -273,7 +268,7 @@ export function AllMemberSessions({ memberId }: { readonly memberId: string }) {
       <section className="sessions-sec" aria-labelledby={workId}>
         <h2 id={workId}>仕事のセッション</h2>
         <p className="muted small">
-          押すと、その仕事の続きから新しい会話として話せます（元の仕事のセッションには書き込みません）。動いているものは、終わってから分けられます。
+          押すと、その仕事のこれまでのやりとりを読めます。続きから新しい会話として話すこともできます（元の仕事のセッションには書き込みません）。動いているものは、終わってから話せます。
         </p>
         <WorkSessionsBlock work={work} memberId={memberId} current={null} />
       </section>
@@ -281,13 +276,22 @@ export function AllMemberSessions({ memberId }: { readonly memberId: string }) {
   );
 }
 
-/** 分けて話す画面の、元の仕事のセッション（5.8 の11の12の4・D-250 の2） */
-export function ForkOrigin({ session }: { readonly session: WorkSessionView }) {
+/**
+ * 仕事のセッションの画面の、上の仕事のセッション（5.8 の11の12の4・D-250 の2・D-363 の2）。
+ * 分けられないもの（`readOnly`）は「仕事のセッション」とし、分ける説明を出さない
+ */
+export function ForkOrigin({
+  session,
+  readOnly = false,
+}: {
+  readonly session: WorkSessionView;
+  readonly readOnly?: boolean;
+}) {
   const headingId = useId();
   return (
     <section className="fork-origin" aria-labelledby={headingId}>
       <h2 id={headingId} className="fork-origin-head">
-        元の仕事のセッション
+        {readOnly ? "仕事のセッション" : "元の仕事のセッション"}
       </h2>
       <p className="fork-origin-title">
         <SafeText text={session.title} />
@@ -304,13 +308,18 @@ export function ForkOrigin({ session }: { readonly session: WorkSessionView }) {
         ・最後に使った <TimeText iso={session.last_used_at} />
         {session.last_task !== null && (
           <>
-            ・<a href={hrefOf({ name: "task", id: session.last_task.id })}>元のタスク</a>
+            ・
+            <a href={hrefOf({ name: "task", id: session.last_task.id })}>
+              {readOnly ? "いちばん新しいタスク" : "元のタスク"}
+            </a>
           </>
         )}
       </p>
-      <p className="fork-origin-note">
-        この仕事のセッションの続きから、新しい会話として話します。元の仕事のセッションには書き込みません。
-      </p>
+      {!readOnly && (
+        <p className="fork-origin-note">
+          この仕事のセッションの続きから、新しい会話として話します。元の仕事のセッションには書き込みません。
+        </p>
+      )}
     </section>
   );
 }

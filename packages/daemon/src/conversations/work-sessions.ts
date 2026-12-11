@@ -7,12 +7,14 @@
  *   ことがあるので、見えない文字・向きを変える文字は `?` にする）
  * - 分けられないもの（D-248 の3）：社員を動かせない・そのスレッドが動いている・前の部署のもの（いちばん新しい
  *   タスクがない・その部署がいまの部署と違う）・元のセッションの記録がない・読めない
+ * - 記録（D-361）：そのスレッドのその社員のタスクを、新しいほうから少しずつ古い順に返す
  */
 import type { WorkSessionTaskView, WorkSessionView } from "@aicoop/shared/api";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lt, or } from "drizzle-orm";
 import type { StateDb } from "../db/open.ts";
 import { tasks } from "../db/schema.ts";
 import { listMemberSessions, type Session } from "../db/sessions.ts";
+import type { Task } from "../db/tasks.ts";
 import { hasChatTask, isChatThreadName, threadTitle } from "../tickets/threads.ts";
 import type { SessionFileState } from "./session-files.ts";
 
@@ -128,6 +130,38 @@ export function forkProblem(db: StateDb, session: Session, checks: ForkChecks): 
   if (transcript === "unreadable") return { status: 409, message: FORK_UNREADABLE_TEXT };
   if (transcript === "missing") return { status: 409, message: FORK_NO_TRANSCRIPT_TEXT };
   return null;
+}
+
+/**
+ * 5.17 の14の11・D-361：その社員のそのスレッドのタスクを、作った順（作った時刻と ID の順）の新しいほうから
+ * `limit` 個、古い順に並べて返す。`before` があれば、そのタスクより前から。`more` はもっと前があるか
+ */
+export function listThreadTasks(
+  db: StateDb,
+  memberId: string,
+  thread: string,
+  opts: { readonly limit: number; readonly before?: Task },
+): { tasks: Task[]; more: boolean } {
+  const { before } = opts;
+  const rows = db.orm
+    .select()
+    .from(tasks)
+    .where(
+      and(
+        eq(tasks.memberId, memberId),
+        eq(tasks.thread, thread),
+        before === undefined
+          ? undefined
+          : or(
+              lt(tasks.createdAt, before.createdAt),
+              and(eq(tasks.createdAt, before.createdAt), lt(tasks.id, before.id)),
+            ),
+      ),
+    )
+    .orderBy(desc(tasks.createdAt), desc(tasks.id))
+    .limit(opts.limit + 1)
+    .all();
+  return { tasks: rows.slice(0, opts.limit).reverse(), more: rows.length > opts.limit };
 }
 
 /** その社員の仕事のセッション（最後に使った順。`limit` 個まで） */
