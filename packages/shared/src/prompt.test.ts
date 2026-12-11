@@ -338,6 +338,8 @@ describe("5.4.3 の2・D-368：FRED の使い方", () => {
     // 拒否の理由（クエリに入れる資格のサービスがあるときだけ）
     expect(text).toContain("`secret_misplaced`");
     expect(text).toContain("`redirect_refused`");
+    // D-366 の4：転送だけでなく、鍵の映った応答（理由句・ヘッダー）も止めると書く
+    expect(text).toContain("転送（3xx）か、鍵の映った応答");
     // 操作の行は、ヘッダーでなくクエリに入れると書く
     const allow = sectionOf(text, "### そのまま使える操作");
     expect(allow).toContain("`fred.read`：FRED");

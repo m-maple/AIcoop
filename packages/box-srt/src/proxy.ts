@@ -47,6 +47,7 @@ import {
   type ProxyDecision,
   placeQuerySecret,
   reserveLoopbackPort,
+  responseEchoesSecret,
 } from "@aicoop/shared";
 import { type BoxCa, createBoxCa } from "./ca.ts";
 
@@ -215,7 +216,11 @@ export async function startSrtProxy(options: SrtProxyOptions): Promise<SrtProxy>
         : { "transfer-encoding": Array.isArray(rawTe) ? rawTe.join(", ") : rawTe };
 
     // 5.2.1 の6（D-366 の2・3）：判定の前に、クエリの仮の札の置き場所を確かめる（https の hosts 宛てだけ）
-    let injected: { readonly path: string; readonly real: string } | null = null;
+    let injected: {
+      readonly path: string;
+      readonly real: string;
+      readonly placeholder: string;
+    } | null = null;
     for (const q of queryEntries) {
       if (target.protocol !== "https" || !q.hosts.has(target.host)) continue;
       const placed = placeQuerySecret({
@@ -231,7 +236,9 @@ export async function startSrtProxy(options: SrtProxyOptions): Promise<SrtProxy>
         writeDeny(res, "secret_misplaced");
         return;
       }
-      if (placed.kind === "inject") injected = { path: placed.target, real: q.real };
+      if (placed.kind === "inject") {
+        injected = { path: placed.target, real: q.real, placeholder: q.placeholder };
+      }
     }
     let body: Promise<Buffer> | null = null;
     const readBody = () => {
@@ -247,6 +254,8 @@ export async function startSrtProxy(options: SrtProxyOptions): Promise<SrtProxy>
       headers: Object.freeze({ ...headers, ...framing }),
       bodyBytes,
       readBody: async () => new Uint8Array(await readBody()),
+      // D-366 の8：置き換えると決めた仮の札を判定に知らせる（保留に保存するとき、これだけを別の伏せ字にする）
+      ...(injected !== null && { querySecretPlaceholder: injected.placeholder }),
     });
 
     let decision: unknown;
@@ -314,7 +323,7 @@ export async function startSrtProxy(options: SrtProxyOptions): Promise<SrtProxy>
     });
     upstream.on("response", (up) => {
       // D-366 の4：鍵を入れたリクエストへの転送・本物の値を映したヘッダーは、箱へ渡さない
-      if (injected !== null && echoesSecret(up.statusCode ?? 502, up.rawHeaders, injected.real)) {
+      if (injected !== null && echoesSecret(up, injected.real)) {
         writeDeny(res, "redirect_refused");
         up.resume();
         return;
@@ -600,19 +609,17 @@ function swapPlaceholders(
 
 /**
  * D-366 の4：鍵をクエリに入れて送ったリクエストの応答が、箱へ本物を返しうるか
- * （3xx の転送（304 を除く）か、応答のヘッダーに本物の値がある）
+ * （3xx（304 を除く）か、理由句・ヘッダーに本物の値がある。vm と同じ `responseEchoesSecret`）
  */
-function echoesSecret(status: number, rawHeaders: readonly string[], real: string): boolean {
-  if (status >= 300 && status < 400 && status !== 304) return true;
-  const headers: Record<string, string> = {};
-  for (let i = 0; i + 1 < rawHeaders.length; i += 2) {
-    const name = (rawHeaders[i] ?? "").toLowerCase();
-    headers[name] =
-      headers[name] === undefined
-        ? (rawHeaders[i + 1] ?? "")
-        : `${headers[name]}, ${rawHeaders[i + 1] ?? ""}`;
+function echoesSecret(up: IncomingMessage, real: string): boolean {
+  const headers: [string, string][] = [];
+  for (let i = 0; i + 1 < up.rawHeaders.length; i += 2) {
+    headers.push([up.rawHeaders[i] ?? "", up.rawHeaders[i + 1] ?? ""]);
   }
-  return mentionsInRequest("", headers, real);
+  return responseEchoesSecret(
+    { status: up.statusCode ?? 502, statusText: up.statusMessage ?? "", headers },
+    real,
+  );
 }
 
 // ---- HTTP の形 ----

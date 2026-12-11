@@ -118,6 +118,28 @@ export function mentionsInRequest(
   return Object.entries(headers).some(([name, value]) => headerMentions(name, value, needle));
 }
 
+/** 外のサービスの応答の、状態・理由句・ヘッダー（[名前, 値] の並び。同じ名前の重なりもそのまま） */
+export interface UpstreamResponseHead {
+  readonly status: number;
+  readonly statusText: string;
+  readonly headers: readonly (readonly [string, string])[];
+}
+
+/**
+ * D-366 の4：鍵をクエリに入れて送ったリクエストへの応答を、箱へ返してはならないか。
+ * 3xx（304 を除く。`Location` がない・崩れている・規格にない番号でも、箱が追えば鍵が戻りうる）か、
+ * 理由句・ヘッダーの名前か値（`Location`・`Content-Location`・`Link`・`Set-Cookie` などすべて）に本物の値が
+ * あれば true。本文は探さない（D-366 の9）
+ */
+export function responseEchoesSecret(response: UpstreamResponseHead, real: string): boolean {
+  if (response.status >= 300 && response.status < 400 && response.status !== 304) return true;
+  if (real === "") return false;
+  if (mentions(response.statusText, real)) return true;
+  return response.headers.some(
+    ([name, value]) => mentions(name, real) || headerMentions(name, value, real),
+  );
+}
+
 interface QuerySegment {
   readonly raw: string;
   readonly name: string;

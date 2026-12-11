@@ -4,6 +4,7 @@ import {
   mentionsInRequest,
   placeQuerySecret,
   type QuerySecretInput,
+  responseEchoesSecret,
 } from "./query-secret.ts";
 
 const PH = "GONDOLIN_SECRET_0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -203,5 +204,46 @@ describe("5.2.1 の6（D-366 の4・5）：本物の値を探す・値の形", (
     ]) {
       expect(isQuerySecretValue(bad), bad).toBe(false);
     }
+  });
+});
+
+describe("D-366 の4：鍵をクエリに入れて送ったリクエストへの応答を、箱へ返してはならないか", () => {
+  const headers: [string, string][] = [["content-type", "application/json"]];
+  const ok = { status: 200, statusText: "OK", headers };
+
+  it("ふつうの応答（200・404・304）は返してよい", () => {
+    expect(responseEchoesSecret(ok, REAL)).toBe(false);
+    expect(responseEchoesSecret({ ...ok, status: 404, statusText: "Not Found" }, REAL)).toBe(false);
+    expect(responseEchoesSecret({ ...ok, status: 304, statusText: "Not Modified" }, REAL)).toBe(
+      false,
+    );
+  });
+
+  it("拒否側：3xx（304 を除く）は、Location がなくても・崩れていても・規格にない番号でも返さない", () => {
+    for (const status of [300, 301, 302, 303, 305, 306, 307, 308, 399]) {
+      const res = { status, statusText: "", headers: [] };
+      expect(responseEchoesSecret(res, REAL), String(status)).toBe(true);
+    }
+    const broken = { status: 302, statusText: "Found", headers: [["location", "::not a url"]] };
+    expect(responseEchoesSecret(broken as typeof ok, REAL)).toBe(true);
+  });
+
+  it.each([
+    ["location", `https://api.stlouisfed.org/fred/series?api_key=${REAL}`],
+    ["content-location", `/fred/series?api_key=${REAL}`],
+    ["link", `<https://api.stlouisfed.org/fred/series?api_key=${REAL}>; rel="next"`],
+    ["set-cookie", `last=${REAL.toUpperCase()}; Path=/`],
+    ["x-debug", `api_key%3D${REAL}`],
+  ])(
+    "拒否側：200 でも、ヘッダー %s に本物の値（大文字・符号にした形も）があれば返さない",
+    (name, value) => {
+      const many: [string, string][] = [...headers, ["set-cookie", "a=1"], [name, value]];
+      expect(responseEchoesSecret({ ...ok, headers: many }, REAL)).toBe(true);
+    },
+  );
+
+  it("拒否側：理由句・ヘッダーの名前に本物の値があれば返さない", () => {
+    expect(responseEchoesSecret({ ...ok, statusText: `bad key ${REAL}` }, REAL)).toBe(true);
+    expect(responseEchoesSecret({ ...ok, headers: [[`x-${REAL}`, "1"]] }, REAL)).toBe(true);
   });
 });

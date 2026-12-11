@@ -340,7 +340,7 @@ async function issueGithubAppToken(
   }
   if (res.status !== 201) {
     throw new CredentialError(
-      `GitHub App のインストールトークンを発行できませんでした（HTTP ${res.status}）。資格 ${service.id} の app_id・installation_id・private_key と、App がリポジトリにインストールされているか、権限（${Object.keys(body.permissions).join("・")}）が App に付いているかを確かめてください`,
+      `GitHub App のインストールトークンを発行できませんでした（HTTP ${res.status}）。資格 ${secretIdOf(service) ?? service.id} の app_id・installation_id・private_key と、App がリポジトリにインストールされているか、権限（${Object.keys(body.permissions).join("・")}）が App に付いているかを確かめてください`,
     );
   }
   const token = await readTokenField(res, "token");
@@ -379,7 +379,7 @@ async function issueGoogleAccessToken(
   }
   if (res.status !== 200) {
     throw new CredentialError(
-      `Google のアクセストークンを発行できませんでした（HTTP ${res.status}）。資格 ${service.id} の client_id・client_secret・refresh_token を確かめ、必要なら aicoop secret set ${service.id} --kind google_oauth で登録し直してください`,
+      `Google のアクセストークンを発行できませんでした（HTTP ${res.status}）。資格 ${secretIdOf(service) ?? service.id} の client_id・client_secret・refresh_token を確かめ、必要なら aicoop secret set ${secretIdOf(service) ?? service.id} --kind google_oauth で登録し直してください`,
     );
   }
   const token = await readTokenField(res, "access_token");

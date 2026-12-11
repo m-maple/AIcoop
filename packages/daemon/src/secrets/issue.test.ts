@@ -1,7 +1,10 @@
 import { generateKeyPairSync, verify } from "node:crypto";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { type CompanyConfig, effectivePermissionsFor } from "@aicoop/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import { FRED_FILES, KAGGLE_FILES, loadTestCompany } from "../testing/company-config.ts";
 import { type TempDir, tempDir } from "../testing/state-db.ts";
 import type { GhCli } from "./gh-cli.ts";
@@ -15,6 +18,7 @@ import {
 import { setSecret } from "./store.ts";
 
 const NOW = new Date("2026-11-28T00:00:00.000Z");
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const PEM = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
 
@@ -522,6 +526,55 @@ describe("5.2.8：本物の資格を、実行の開始時に用意する（資�
     await expect(run).rejects.toThrow(/GitHub App.*401/);
     await expect(run).rejects.not.toThrow(/ghs_LEAK|PRIVATE KEY|Bearer/);
   });
+
+  it.each([
+    [
+      "github",
+      "github_app",
+      { app_id: 1, installation_id: 2, private_key: PEM },
+      "dev-implementer",
+      /GitHub App/,
+    ],
+    [
+      "gmail",
+      "google_oauth",
+      { client_id: "c", client_secret: "s", refresh_token: "r" },
+      "sales-researcher",
+      /Google/,
+    ],
+  ] as const)(
+    "D-367 の1：%s の資格を secret.id（別の名前）で定義したら、発行のエラーの文もその ID を書く",
+    async (service, kind, value, member, message) => {
+      const builtin = parse(
+        readFileSync(join(REPO_ROOT, "services", `${service}.yaml`), "utf8"),
+      ) as { secret: Record<string, unknown> };
+      const secretId = `${service}-main`;
+      const config = devConfig({
+        groups: {
+          dev: { name: "開発部", box: "vm", ceiling: [{ op: "github.repo.read" }] },
+          sales: { name: "営業部", box: "vm", ceiling: [{ op: "gmail.message.read" }] },
+        },
+        roles: {
+          implementer: { name: "実装担当", allow: [{ op: "github.repo.read" }] },
+          reviewer: { name: "レビュー担当", allow: [{ op: "github.repo.read" }] },
+          researcher: { name: "調査担当", allow: [{ op: "gmail.message.read" }] },
+        },
+        services: { [service]: { ...builtin, secret: { ...builtin.secret, id: secretId } } },
+      });
+      setSecret(secretsPath, secretId, kind, value);
+      const { fetch } = fakeFetch(() => json(401, { message: "Bad credentials" }));
+      const run = prepareBoxSecrets({
+        config,
+        effective: effective(config, member),
+        secretsPath,
+        fetch,
+        now: NOW,
+      });
+      await expect(run).rejects.toThrow(message);
+      await expect(run).rejects.toThrow(new RegExp(`資格 ${secretId} の`));
+      await expect(run).rejects.not.toThrow(new RegExp(`資格 ${service} の`));
+    },
+  );
 
   it.each([
     ["github_app", { app_id: 1, installation_id: 2, private_key: PEM }, "github", /GitHub App/],

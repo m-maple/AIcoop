@@ -50,7 +50,7 @@ import { checkDestination, pinnedDispatcher } from "../proxy/address.ts";
 import { PLACEHOLDER_MASK } from "../run/redact.ts";
 import { issueForOperation } from "./credentials.ts";
 import type { HoldDeps } from "./deps.ts";
-import { readHoldFile, type SavedHoldRequest } from "./hold-file.ts";
+import { QUERY_SECRET_MASK, readHoldFile, type SavedHoldRequest } from "./hold-file.ts";
 import { createOnHoldResolvedTask } from "./resolved.ts";
 
 /** 残す本文の上限（5.2.6 の3） */
@@ -211,9 +211,12 @@ export async function replayHold(
     // 4. 結果を残す
     let wrote = false;
     try {
-      const head = await readHead(res, MAX_RESPONSE_BYTES);
-      // D-366 の8：残す本文は社員の次の実行に渡るので、クエリに入れた本物の値を伏せる
-      const body = queryValue === null ? head : maskValue(head, queryValue);
+      // D-366 の8：残す本文は社員の次の実行に渡るので、クエリに入れた本物の値を伏せる（1 MiB で切る前に）
+      const head = await readHead(
+        res,
+        MAX_RESPONSE_BYTES + (queryValue === null ? 0 : Math.max(queryValue.length - 1, 0)),
+      );
+      const body = queryValue === null ? head : maskedHead(head, queryValue, MAX_RESPONSE_BYTES);
       mkdirSync(deps.paths.holdsDir, { recursive: true });
       writeFileSync(responseFile, body, { mode: 0o600 });
       wrote = true;
@@ -311,8 +314,9 @@ function checkStillAllowed(deps: HoldDeps, hold: Hold, saved: SavedHoldRequest):
 }
 
 /**
- * D-366 の8：保存した URL（伏せ字の仮の札入り）の、`param` の項目の伏せ字だけを本物にした URL。
- * 決まり（5.2.1 の6）に合わなければ null。仮の札がどこにもなければ、そのまま（鍵を付けずに送る）
+ * D-366 の8：保存した URL の、`param` の項目の伏せ字 `QUERY_SECRET_MASK` だけを本物にした URL。
+ * 実行のときに置き換えると決まっていないリクエスト（`querySecret` なし）は、そのまま（鍵を付けずに送る。
+ * 実行のときも置き換わらない）。決まっているのに決まり（5.2.1 の6）に合わなければ null
  */
 function placeInSavedUrl(
   saved: SavedHoldRequest,
@@ -320,26 +324,37 @@ function placeInSavedUrl(
   param: string,
   value: string,
 ): string | null {
-  const m = /^(https?:\/\/[^/?#]+)(.*)$/.exec(saved.url);
+  if (saved.querySecret !== true) return saved.url;
+  const m = /^(https:\/\/[^/?#]+)(.*)$/.exec(saved.url);
   if (m === null) return null;
   const placed = placeQuerySecret({
     target: m[2] ?? "",
     headers,
     hasBody: saved.body.byteLength > 0,
     param,
-    placeholder: PLACEHOLDER_MASK,
+    placeholder: QUERY_SECRET_MASK,
     value,
   });
-  if (placed.kind === "reject") return null;
-  return placed.kind === "inject" ? `${m[1]}${placed.target}` : saved.url;
+  return placed.kind === "inject" ? `${m[1]}${placed.target}` : null;
 }
 
-/** 本文の中の `value`（ASCII。大文字・小文字を問わない）を `****` にする */
-function maskValue(body: Uint8Array, value: string): Uint8Array {
-  const text = Buffer.from(body).toString("latin1");
+/**
+ * D-366 の8：残す本文を、先頭 `max` バイトまでにして、本物の値（ASCII。大文字・小文字を問わない）を `****` にする。
+ * 切る前に伏せる（`head` は `max + value.length - 1` バイトまで読んだもの）ので、切れ目にまたがる値も一部が残らない
+ */
+function maskedHead(head: Uint8Array, value: string, max: number): Uint8Array {
+  const text = Buffer.from(head).toString("latin1");
+  if (value === "") return new Uint8Array(Buffer.from(text.slice(0, max), "latin1"));
   const pattern = new RegExp(value.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&"), "gi");
-  if (!pattern.test(text)) return body;
-  return new Uint8Array(Buffer.from(text.replace(pattern, "****"), "latin1"));
+  let out = "";
+  let from = 0;
+  for (const m of text.matchAll(pattern)) {
+    if (m.index >= max) break;
+    out += `${text.slice(from, m.index)}****`;
+    from = m.index + m[0].length;
+  }
+  if (from < max) out += text.slice(from, max);
+  return new Uint8Array(Buffer.from(out, "latin1"));
 }
 
 async function readHead(res: Response, max: number): Promise<Uint8Array> {

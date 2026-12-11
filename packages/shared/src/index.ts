@@ -180,6 +180,8 @@ export {
   type QuerySecretInput,
   type QuerySecretPlacement,
   type QuerySecretProblem,
+  responseEchoesSecret,
+  type UpstreamResponseHead,
 } from "./query-secret.ts";
 export {
   QUEUE_REVIEW_THREAD_PREFIX,

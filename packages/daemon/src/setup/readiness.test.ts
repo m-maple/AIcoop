@@ -572,6 +572,51 @@ describe("5.14 の3の3・D-81〜D-84：GitHub CLI（gh）のログイン", () =
     expect(JSON.stringify(items)).not.toContain("SECRETVALUE");
   });
 
+  it("D-367 の1：gh_cli のサービスも、資格は定義の secret.id で引く（サービスの ID で登録したものは使わない）", async () => {
+    mkdirSync(join(home, "services"), { recursive: true });
+    writeFileSync(
+      join(home, "services", "github.yaml"),
+      readFileSync(join(REPO_ROOT, "services", "github.yaml"), "utf8").replace(
+        "secret: { env: GITHUB_TOKEN,",
+        "secret: { id: gh-main, env: GITHUB_TOKEN,",
+      ),
+    );
+    setSecret(aicoopPaths(home).secrets, "gh-main", "static_token", { token: "ghp_SECRETVALUE" });
+    let asked = 0;
+    const counting: Pick<GhCli, "status"> = {
+      status: async () => {
+        asked++;
+        return { installed: false, loggedIn: false, login: null, scopes: null };
+      },
+    };
+    const items = await checkHostReadiness(host({ gh: counting }), home, loadTestCompany(home));
+    expect(byId(items, "secret:gh-main")).toMatchObject({ ok: true });
+    expect(byId(items, "secret:gh-main")?.message).toContain("gh-main");
+    expect(byId(items, "secret:github")).toBeUndefined();
+    expect(asked).toBe(0);
+    // 拒否側：サービスの ID（github）で登録した資格では済まない（gh のログインを確かめに行く）
+    const other = tempDir();
+    try {
+      const otherHome = join(other.path, ".aicoop");
+      writeCompanyFiles(otherHome);
+      mkdirSync(join(otherHome, "services"), { recursive: true });
+      writeFileSync(
+        join(otherHome, "services", "github.yaml"),
+        readFileSync(join(home, "services", "github.yaml"), "utf8"),
+      );
+      setSecret(aicoopPaths(otherHome).secrets, "github", "static_token", { token: "ghp_X" });
+      const items2 = await checkHostReadiness(
+        host({ gh: counting }),
+        otherHome,
+        loadTestCompany(otherHome),
+      );
+      expect(byId(items2, "secret:gh-main")?.ok).toBe(false);
+      expect(asked).toBe(1);
+    } finally {
+      other.cleanup();
+    }
+  });
+
   it("D-81 拒否側：gh_cli のサービスに合わない種類の資格（anthropic_oauth）は済んでいない", async () => {
     setSecret(aicoopPaths(home).secrets, "github", "anthropic_oauth", { token: "sk-ant-oat01-X" });
     const items = await checkHostReadiness(host({ gh: gh() }), home, loadTestCompany(home));

@@ -21,7 +21,12 @@ export interface FakeUpstream {
   readonly caPem: string;
   readonly seen: SeenRequest[];
   /** 次から返す応答を変える */
-  reply(status: number, headers?: Record<string, string>, body?: string): void;
+  reply(
+    status: number,
+    headers?: Record<string, string>,
+    body?: string,
+    statusMessage?: string,
+  ): void;
   close(): Promise<void>;
 }
 
@@ -29,7 +34,12 @@ export interface FakeUpstream {
 export async function startFakeUpstream(): Promise<FakeUpstream> {
   const ca: BoxCa = createBoxCa();
   const seen: SeenRequest[] = [];
-  let response = { status: 200, headers: {} as Record<string, string>, body: "upstream-ok" };
+  let response = {
+    status: 200,
+    headers: {} as Record<string, string>,
+    body: "upstream-ok",
+    statusMessage: undefined as string | undefined,
+  };
   const server: Server = createHttpsServer(
     {
       ...ca.leafFor("localhost"),
@@ -46,7 +56,8 @@ export async function startFakeUpstream(): Promise<FakeUpstream> {
           headers: req.headers,
           body: Buffer.concat(chunks).toString("utf8"),
         });
-        res.writeHead(response.status, response.headers);
+        if (response.statusMessage === undefined) res.writeHead(response.status, response.headers);
+        else res.writeHead(response.status, response.statusMessage, response.headers);
         res.end(response.body);
       });
     },
@@ -56,8 +67,8 @@ export async function startFakeUpstream(): Promise<FakeUpstream> {
     port: (server.address() as AddressInfo).port,
     caPem: ca.certPem,
     seen,
-    reply(status, headers = {}, body = "") {
-      response = { status, headers, body };
+    reply(status, headers = {}, body = "", statusMessage = undefined) {
+      response = { status, headers, body, statusMessage };
     },
     close: () =>
       new Promise<void>((r) => {

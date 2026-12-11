@@ -247,24 +247,26 @@ async function ghCliItems(
   secrets: SecretsView,
   config: CompanyConfig,
   serviceId: string,
+  /** D-367 の1：資格の ID（定義の secret.id、なければサービスの ID） */
+  secretId: string,
   label: string,
   options: ReadinessOptions,
   members: readonly string[],
 ): Promise<ReadinessItem[]> {
-  const itemId = `secret:${serviceId}`;
-  const stored = secrets.ok ? secrets.kinds.get(serviceId) : undefined;
+  const itemId = `secret:${secretId}`;
+  const stored = secrets.ok ? secrets.kinds.get(secretId) : undefined;
   if (!secrets.ok || stored !== undefined) {
     if (stored === "static_token" || stored === "github_app") {
       return [
         {
           id: itemId,
           ok: true,
-          message: `${label} の資格（${serviceId}、${stored}）が登録されています（GitHub CLI のログインではなく、これを使います）`,
+          message: `${label} の資格（${secretId}、${stored}）が登録されています（GitHub CLI のログインではなく、これを使います）`,
         },
         ...selfTriggerItems(config, stored),
       ];
     }
-    return [secretItem(secrets, serviceId, "gh_cli", label, options, members)];
+    return [secretItem(secrets, secretId, "gh_cli", label, options, members)];
   }
   const users = members.length > 0 ? `（${members.join("・")} が使います）` : "";
   let status: GhStatus | null = null;
@@ -803,6 +805,7 @@ export async function checkHostReadiness(
             secrets,
             config,
             serviceId,
+            secretIdOf(service) ?? serviceId,
             SERVICE_LABEL[serviceId] ?? serviceId,
             options,
             members,

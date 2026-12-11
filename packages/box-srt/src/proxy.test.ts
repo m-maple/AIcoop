@@ -1003,15 +1003,39 @@ describe("5.2.1 の6：クエリに入れる資格（D-366。FRED_API_KEY。置�
     expect(upstream.seen).toHaveLength(0);
   });
 
+  it("D-366 の8：判定には、置き換えると決めた仮の札を querySecretPlaceholder で渡す（保留の保存で使う）。ほかでは渡さない", async () => {
+    const { proxy, ph } = await startFred();
+    await viaProxy(proxy, { host: FRED_API, path: `${OBS}?series_id=DGS10&api_key=${ph}` });
+    await viaProxy(proxy, { host: FRED_API, path: `${OBS}?series_id=DGS10` });
+    await viaProxy(proxy, { host: OTHER, path: `/x?api_key=${ph}` });
+    expect(decided.map((r) => r.querySecretPlaceholder)).toEqual([ph, undefined, undefined]);
+  });
+
   it("拒否：ほかのホスト・平文の HTTP では api_key の仮の札は置き換わらない（ただの文字のまま）", async () => {
     const { proxy, ph } = await startFred();
     await viaProxy(proxy, { host: OTHER, path: `/x?api_key=${ph}` });
     expect(upstream.seen[0]?.url).toBe(`/x?api_key=${ph}`);
-    const plain = await httpViaProxy({
-      proxyPort: proxy.port,
-      url: `http://${FRED_API}:${upstream.port}${OBS}?api_key=${ph}`,
-    }).catch(() => null);
-    expect(JSON.stringify(plain ?? {})).not.toContain(KEY);
+    // 平文の HTTP の偽の FRED：届いた URL に、仮の札がそのまま入っている
+    const plainSeen: string[] = [];
+    const plain = createServer((req, res) => {
+      plainSeen.push(req.url ?? "");
+      res.end("plain-ok");
+    });
+    await new Promise<void>((r) => plain.listen(0, "127.0.0.1", r));
+    try {
+      const port = (plain.address() as AddressInfo).port;
+      const res = await httpViaProxy({
+        proxyPort: proxy.port,
+        url: `http://${FRED_API}:${port}${OBS}?series_id=DGS10&api_key=${ph}`,
+      });
+      expect(res.status).toBe(200);
+      expect(res.body).toBe("plain-ok");
+      expect(plainSeen).toEqual([`${OBS}?series_id=DGS10&api_key=${ph}`]);
+      expect(decided.at(-1)?.protocol).toBe("http");
+    } finally {
+      plain.closeAllConnections();
+      await new Promise<void>((r) => plain.close(() => r()));
+    }
     expect(JSON.stringify(upstream.seen)).not.toContain(KEY);
   });
 
@@ -1037,6 +1061,24 @@ describe("5.2.1 の6：クエリに入れる資格（D-366。FRED_API_KEY。置�
     expect(reasonOf(res)).toBe("redirect_refused");
     expect(JSON.stringify(res)).not.toContain(KEY.toUpperCase());
   });
+
+  it.each([
+    ["300 と Location", 300, { location: `/x?api_key=${KEY}` }, undefined],
+    ["Location のない 306", 306, {}, "Switch Proxy"],
+    ["200 の Content-Location", 200, { "content-location": `/fred/x?api_key=${KEY}` }, undefined],
+    ["200 の Link", 200, { link: `</fred/x?api_key=${KEY}>; rel="next"` }, undefined],
+    ["200 の Set-Cookie", 200, { "set-cookie": `k=${KEY}; Path=/` }, undefined],
+    ["200 の理由句（D-366 の4）", 200, {}, `OK ${KEY}`],
+  ] as const)(
+    "D-366 の4 の拒否：%s は、箱へ渡さず redirect_refused",
+    async (_what, status, headers, statusMessage) => {
+      const { proxy, ph } = await startFred();
+      upstream.reply(status, { ...headers }, `body ${KEY}`, statusMessage);
+      const res = await viaProxy(proxy, { host: FRED_API, path: `${OBS}?api_key=${ph}` });
+      expect(reasonOf(res)).toBe("redirect_refused");
+      expect(JSON.stringify(res)).not.toContain(KEY);
+    },
+  );
 
   it("鍵を入れていないリクエストの転送は、今までどおり箱へ返す（304 も）", async () => {
     const { proxy, ph } = await startFred();

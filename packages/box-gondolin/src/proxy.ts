@@ -1,6 +1,13 @@
 import { randomBytes } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import type { IncomingMessage, OutgoingHttpHeaders } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { isIP } from "node:net";
+import { Readable } from "node:stream";
+import { rootCertificates } from "node:tls";
 import {
   type BoxSecret,
+  blockedAddressCheck,
   isBlockedAddressFor,
   isQuerySecretValue,
   isUnpassedAnthropicHost,
@@ -10,6 +17,7 @@ import {
   type ProxiedRequest,
   type ProxyDecision,
   placeQuerySecret,
+  responseEchoesSecret,
 } from "@aicoop/shared";
 import { createHttpHooks, type HttpHooks, type SecretDefinition } from "@earendil-works/gondolin";
 
@@ -37,9 +45,12 @@ import { createHttpHooks, type HttpHooks, type SecretDefinition } from "@earendi
  *
  * クエリに入れる資格（`queryParam`。5.2.1 の6、D-366）は Gondolin に渡さない（Gondolin のクエリの置き換えは、
  * どの資格もどの名前の項目でも置き換えるため）。仮の札は同じ形でこちらで作り、判定の前に `placeQuerySecret` で
- * 置き場所を確かめ（合わなければ `secret_misplaced`）、判定が `forward` のときだけ、URL を置き換えた
- * リクエストを返す。Gondolin が箱の外で追うリダイレクトの次の URL・ヘッダーに本物があれば、判定に渡さずに
- * `redirect_refused` で止める（本物を箱へ返さない）。
+ * 置き場所を確かめる（合わなければ `secret_misplaced`）。判定が `forward` で鍵を入れるリクエストは、Gondolin に
+ * 渡さず、このフックの中で送る（D-366 の4）：名前を引いて届いてはならないアドレスがあれば断り（`blocked_address`）、
+ * 確かめたアドレスに、本物の証明書を名前（SNI・Host）で確かめてつなぎ、転送は追わない。応答が 3xx（304 を除く）か、
+ * 理由句・ヘッダーに本物の値があれば、箱へ返さずに `redirect_refused`（srt と同じ決まり。`responseEchoesSecret`）。
+ * それ以外の応答は Response として Gondolin に返す（Gondolin は 64 MiB までためてから箱へ渡す）。
+ * 念のため、Gondolin が呼ぶ次のリクエストの URL・ヘッダーに本物があれば、判定に渡さずに `redirect_refused`。
  */
 export interface ProxyHooks {
   /** Gondolin の VM に渡すフック */
@@ -58,18 +69,40 @@ export interface ProxyHooksInput {
   readonly secrets: readonly BoxSecret[];
   /** 判定が例外を投げたときに呼ぶ（ログ用） */
   readonly onError?: (error: unknown) => void;
+  /** テスト用：鍵をクエリに入れて自分で送るときに名前を引く（既定 `dns.lookup` の全部） */
+  readonly resolve?: (host: string) => Promise<readonly string[]>;
+  /** テスト用：届いてはならないアドレスか（既定は宛先ごとの `isBlockedAddressFor`） */
+  readonly isBlocked?: (ip: string) => boolean;
+  /** テスト用：自分で送るときに、Node.js の同梱のルート証明書に足して信じる CA（PEM） */
+  readonly upstreamCa?: readonly string[] | undefined;
 }
 
 /**
  * 拒否の理由（5.2.5 の `reason`）。資格プロキシの判定ではなく、箱のドライバーが拒否したもの。
- * `secret_misplaced`・`redirect_refused` はクエリに入れる資格（D-366）のもの
+ * `secret_misplaced`・`redirect_refused`・`blocked_address` はクエリに入れる資格（D-366）のもの
+ * （ほかのリクエストの届いてはならないアドレスは、Gondolin が断る）
  */
 export type DriverDenyReason =
   | "proxy_error"
   | "invalid_request"
   | "not_allowed"
+  | "blocked_address"
   | "secret_misplaced"
   | "redirect_refused";
+
+/** 中継で取り除くヘッダー（RFC 9110 の 7.6.1 と、プロキシ向けのもの） */
+const HOP_BY_HOP = new Set([
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+]);
+const UPSTREAM_TIMEOUT_MS = 120_000;
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** クエリの項目の名前（サービス定義の secret.query と同じ形。D-366） */
@@ -110,12 +143,15 @@ export function createProxyHooks(input: ProxyHooksInput): ProxyHooks {
   const passthrough = [...(input.network.passthroughHosts ?? [])];
   const localDestinations = [...(input.network.localDestinations ?? [])];
   const localOnly = [...(input.network.localOnlyDestinations ?? [])];
+  const resolve = input.resolve ?? defaultResolve;
+  const upstreamCa =
+    input.upstreamCa === undefined ? undefined : [...rootCertificates, ...input.upstreamCa];
   // createHttpHooks の結果（仮の札）が決まってから埋める
   const pairs: { readonly real: string; readonly placeholder: string }[] = [];
 
   const onRequest = async (request: Request): Promise<Request | Response | undefined> => {
     try {
-      // D-366 の4：クエリに入れる本物が URL・ヘッダーにある（Gondolin が追う転送の次）なら、送らない
+      // D-366 の4：クエリに入れる本物が URL・ヘッダーにある（ヘッダーの資格の転送を Gondolin が追った次など）なら、送らない
       if (querySecrets.length > 0) {
         const raw: Record<string, string> = {};
         request.headers.forEach((value, name) => {
@@ -130,7 +166,11 @@ export function createProxyHooks(input: ProxyHooksInput): ProxyHooks {
       if (proxied === null) return denyResponse("invalid_request");
       if (isUnpassedAnthropicHost(proxied.host, passthrough)) return denyResponse("not_allowed");
       // 5.2.1 の6（D-366 の2・3）：判定の前に、クエリの仮の札の置き場所を確かめる（https の hosts 宛てだけ）
-      let injected: string | null = null;
+      let injected: {
+        readonly target: string;
+        readonly real: string;
+        readonly placeholder: string;
+      } | null = null;
       for (const q of querySecrets) {
         if (proxied.protocol !== "https" || !q.hosts.has(proxied.host)) continue;
         const placed = placeQuerySecret({
@@ -142,16 +182,30 @@ export function createProxyHooks(input: ProxyHooksInput): ProxyHooks {
           value: q.real,
         });
         if (placed.kind === "reject") return denyResponse("secret_misplaced");
-        if (placed.kind === "inject") injected = placed.target;
+        if (placed.kind === "inject") {
+          injected = { target: placed.target, real: q.real, placeholder: q.placeholder };
+        }
       }
-      const decision: unknown = await input.network.onRequest(proxied);
+      // D-366 の8：置き換えると決めた仮の札を判定に知らせる（保留に保存するとき、これだけを別の伏せ字にする）
+      const decision: unknown = await input.network.onRequest(
+        injected === null ? proxied : { ...proxied, querySecretPlaceholder: injected.placeholder },
+      );
       if (isForward(decision)) {
         if (injected === null) return undefined;
         // D-366 の6：無効にした札は置き換えない
         if (queryRevoked) return denyResponse("not_allowed");
-        return new Request(`${new URL(request.url).origin}${injected}`, {
-          method: request.method,
-          headers: request.headers,
+        // D-366 の4：Gondolin に渡さず、ここで送って応答を確かめる
+        return await sendWithQuerySecret(request, proxied, injected, {
+          resolve,
+          isBlocked:
+            input.isBlocked ??
+            blockedAddressCheck(
+              { host: proxied.host, port: proxied.port },
+              localDestinations,
+              localOnly,
+            ),
+          ca: upstreamCa,
+          onError: (error) => input.onError?.(error),
         });
       }
       if (isRespond(decision)) {
@@ -210,6 +264,127 @@ function hasBody(request: Request): boolean {
   if (length !== null && length.trim() !== "0") return true;
   if (request.headers.get("transfer-encoding") !== null) return true;
   return request.body !== null;
+}
+
+async function defaultResolve(host: string): Promise<readonly string[]> {
+  if (isIP(host) !== 0) return [host];
+  const found = await lookup(host, { all: true, verbatim: true });
+  return found.map((a) => a.address);
+}
+
+interface SendDeps {
+  readonly resolve: (host: string) => Promise<readonly string[]>;
+  readonly isBlocked: (ip: string) => boolean;
+  readonly ca: readonly string[] | undefined;
+  readonly onError: (error: unknown) => void;
+}
+
+/** 外のサービスにつなげなかったとき（srt の資格プロキシと同じ言葉） */
+function upstreamError(): Response {
+  return new Response("外のサービスにつなげませんでした", {
+    status: 502,
+    headers: { "content-type": "text/plain; charset=utf-8" },
+  });
+}
+
+/**
+ * D-366 の4：鍵をクエリに入れたリクエストを、Gondolin に渡さずにここで送る。
+ * 名前を引いて、届いてはならないアドレスが1つでもあれば送らない。確かめたアドレスにつなぎ、TLS は本物の
+ * 証明書を名前で確かめる。転送は追わない。応答の状態・理由句・ヘッダーに本物が戻りうれば、箱へ返さない
+ */
+async function sendWithQuerySecret(
+  request: Request,
+  proxied: ProxiedRequest,
+  injected: { readonly target: string; readonly real: string },
+  deps: SendDeps,
+): Promise<Response> {
+  let address: string;
+  try {
+    const addresses = isIP(proxied.host) !== 0 ? [proxied.host] : await deps.resolve(proxied.host);
+    if (addresses.length === 0 || addresses.some((a) => deps.isBlocked(a))) {
+      return denyResponse("blocked_address");
+    }
+    address = addresses[0] ?? "";
+  } catch (error) {
+    deps.onError(error);
+    return upstreamError();
+  }
+
+  const drop = new Set(HOP_BY_HOP);
+  for (const name of (request.headers.get("connection") ?? "").split(",")) {
+    if (name.trim() !== "") drop.add(name.trim().toLowerCase());
+  }
+  const headers: OutgoingHttpHeaders = {};
+  request.headers.forEach((value, name) => {
+    const key = name.toLowerCase();
+    if (!drop.has(key) && key !== "host") headers[key] = value;
+  });
+  const hostName = proxied.host.includes(":") ? `[${proxied.host}]` : proxied.host;
+  headers.host = proxied.port === 443 ? hostName : `${hostName}:${proxied.port}`;
+
+  let up: IncomingMessage;
+  try {
+    up = await new Promise<IncomingMessage>((resolve, reject) => {
+      const req = httpsRequest({
+        host: address,
+        port: proxied.port,
+        method: proxied.method,
+        path: injected.target,
+        headers,
+        agent: false,
+        timeout: UPSTREAM_TIMEOUT_MS,
+        rejectUnauthorized: true,
+        ...(isIP(proxied.host) === 0 && { servername: proxied.host }),
+        ...(deps.ca !== undefined && { ca: [...deps.ca] }),
+      });
+      req.on("timeout", () => req.destroy(new Error("外のサービスが時間内に答えません")));
+      req.on("error", reject);
+      req.on("response", resolve);
+      req.end();
+    });
+  } catch (error) {
+    deps.onError(error);
+    return upstreamError();
+  }
+
+  try {
+    const status = up.statusCode ?? 502;
+    const pairs: [string, string][] = [];
+    for (let i = 0; i + 1 < up.rawHeaders.length; i += 2) {
+      pairs.push([up.rawHeaders[i] ?? "", up.rawHeaders[i + 1] ?? ""]);
+    }
+    const statusText = up.statusMessage ?? "";
+    if (responseEchoesSecret({ status, statusText, headers: pairs }, injected.real)) {
+      up.destroy();
+      return denyResponse("redirect_refused");
+    }
+    if (status < 200 || status > 599) {
+      up.destroy();
+      return upstreamError();
+    }
+    const dropResponse = new Set(HOP_BY_HOP);
+    for (const [name, value] of pairs) {
+      if (name.toLowerCase() !== "connection") continue;
+      for (const n of value.split(",")) dropResponse.add(n.trim().toLowerCase());
+    }
+    const out = new Headers();
+    for (const [name, value] of pairs) {
+      if (!dropResponse.has(name.toLowerCase())) out.append(name, value);
+    }
+    const noBody =
+      proxied.method.toUpperCase() === "HEAD" || status === 204 || status === 205 || status === 304;
+    if (noBody) up.resume();
+    const body = noBody ? null : (Readable.toWeb(up) as unknown as ReadableStream<Uint8Array>);
+    return new Response(body, {
+      status,
+      // 理由句は表示できる ASCII のときだけ渡す（ほかは Response が受けない）
+      statusText: /^[\t\x20-\x7e]*$/.test(statusText) ? statusText : "",
+      headers: out,
+    });
+  } catch (error) {
+    up.destroy();
+    throw error;
+  }
 }
 
 function validateQuerySecret(secret: BoxSecret): void {
