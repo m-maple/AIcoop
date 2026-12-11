@@ -607,7 +607,22 @@ export function mockFetch(): typeof fetch {
               id: "image",
               ok: false,
               items: [
-                { id: "image:base", ok: false, message: "vm の箱のイメージがありません" },
+                // D-350 の2：自動で作っているあいだは working（準備の残りに数えない）
+                {
+                  id: "image:base",
+                  ok: false,
+                  working: true,
+                  message:
+                    "vm の箱のイメージを、制御サーバーが自動で作っています（数分かかります）",
+                },
+                // D-349：自動で作れなかったもの（決めることにも出る）
+                {
+                  id: "image:dev",
+                  ok: false,
+                  message:
+                    "部署 dev の箱のイメージを自動で作れませんでした：箱のイメージを作れませんでした（終了コード 1）",
+                  hint: "「もう一度作る」を押してください（自動ではもうやり直しません）",
+                },
                 // D-229 の3：ブラウザを使う社員がいるときだけ出る
                 {
                   id: "browser:chromium",
@@ -646,7 +661,42 @@ export function mockFetch(): typeof fetch {
           image_build: null,
           // D-150：イメージを作る部署として選べるもの
           image_groups: [{ id: "dev", name: "開発部", packages: ["nodejs", "npm"] }],
+          // D-350 の1：自動で作る状態
+          image_auto: {
+            enabled: true,
+            available: true,
+            targets: [
+              {
+                group: null,
+                name: null,
+                packages: [],
+                state: "building",
+                reason: "missing",
+                claude_code_version: null,
+                built_at: null,
+                failure: null,
+                failures: 0,
+                blocking: true,
+                retry_at: null,
+              },
+              {
+                group: "dev",
+                name: "開発部",
+                packages: ["nodejs", "npm"],
+                state: "failed",
+                reason: "packages",
+                claude_code_version: "2.1.300",
+                built_at: "2026-12-01T00:00:00.000Z",
+                failure: "箱のイメージを作れませんでした（終了コード 1）",
+                failures: 3,
+                blocking: false,
+                retry_at: null,
+              },
+            ],
+          },
         });
+      case "POST /images/auto/retry":
+        return json(202, { enabled: true, available: true, targets: [] });
       case "GET /images/build":
         return json(200, { build: imageBuild });
       case "POST /images/build": {
@@ -668,6 +718,7 @@ export function mockFetch(): typeof fetch {
           message: null,
           group: body.group ?? null,
           claude_version: body.claude_version ?? null,
+          auto: false,
         };
         return json(202, imageBuild);
       }

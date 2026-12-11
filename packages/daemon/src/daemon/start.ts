@@ -22,7 +22,12 @@ import { readFileSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
-import { createGondolinDriver } from "@aicoop/box-gondolin";
+import {
+  cleanupImageLeftovers,
+  createGondolinDriver,
+  imageDir,
+  readImageBuildLock,
+} from "@aicoop/box-gondolin";
 import {
   type AuditActor,
   type BoxDriver,
@@ -55,6 +60,7 @@ import {
   checkClaudeLogin,
   claudeLoginItem,
   findClaudeCommand,
+  runClaudeCommand,
 } from "../claude/login.ts";
 import { type ConversationService, createConversationService } from "../conversations/service.ts";
 import { appendAudit, pruneAuditLog } from "../db/audit.ts";
@@ -100,6 +106,12 @@ import { createServicesService } from "../services/service.ts";
 import { createLaunchSettingsService } from "../settings/launch-settings.ts";
 import { createSettings } from "../settings/service.ts";
 import { defaultReadinessHost } from "../setup/host.ts";
+import {
+  type AutoImages,
+  createAutoImages,
+  hostClaudeVersion,
+  readImageRecord,
+} from "../setup/image-auto.ts";
 import { createImageBuilds, type ImageBuildRunner } from "../setup/image-build.ts";
 import { type LoginTerminal, NO_LOGIN_TERMINAL } from "../setup/login-terminal.ts";
 import type { ReadinessHost } from "../setup/readiness.ts";
@@ -141,6 +153,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const LOCK_FILE = "daemon.lock";
 /** 保留・一時権限の期限を見る間隔 */
 const HOLD_EXPIRY_INTERVAL_MS = 60 * 1000;
+/** 箱のイメージを待っている部署がないとき */
+const NO_GROUPS: ReadonlySet<string> = new Set();
 /** 会話から振った仕事の状態を見る間隔（D-121） */
 const ASSIGNMENT_SYNC_INTERVAL_MS = 3 * 1000;
 
@@ -270,6 +284,11 @@ export interface SetupOptions {
    * （4.4）ので、CLI の `aicoop daemon` が差し込む。なければ、準備の画面からはイメージを作れない
    */
   readonly runImageBuild?: ImageBuildRunner;
+  /**
+   * D-348：自動で作るイメージの Claude Code の版（テスト用）。なければ、ホストの `claude --version`
+   * （読めなければ null で、最新で作る）
+   */
+  readonly claudeVersion?: () => Promise<string | null>;
 }
 
 export interface DaemonHandle {
@@ -393,6 +412,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
   let assignmentTimer: TimerHandle | undefined;
   let stopNotifications: () => void = () => {};
   let stopSetup: () => Promise<void> = async () => {};
+  /** 箱のイメージを自動で作るもの（D-346。ふつうに動き始めたら作る） */
+  let autoImages: AutoImages | undefined;
   let hostTools: HostToolManager | undefined;
   let conversations: ConversationService | undefined;
   let orgService: OrgService | undefined;
@@ -620,6 +641,13 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       void stop();
     };
 
+    /** D-346 の1：要る箱のイメージを確かめ、作っていなければ作り始める（失敗しても止めない） */
+    const checkImages = (): void => {
+      void autoImages?.check().catch((error: unknown) => {
+        logger.error({ err: error }, "箱のイメージを確かめられませんでした");
+      });
+    };
+
     /** D-196 の5：groups.yaml にない部署の背景の割り当てを消す（失敗しても、起動・読み直しは止めない） */
     const pruneBackgrounds = (service: BackgroundService): void => {
       try {
@@ -697,6 +725,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       }
       triggers.stop();
       if (buildTriggers !== undefined) triggers = buildTriggers();
+      // D-346 の1：packages が変わった・vm の部署が増えたなら、要るイメージを作り始める（待つ部署も決める）
+      checkImages();
       scheduler?.kick();
       logger.info("設定を読み直しました");
       return { ok: true, warnings, files: next.fileHashes };
@@ -916,6 +946,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         org: () => orgService,
         // 5.18 の3・D-198：CEO の set_group_background と get_org の backgrounds
         backgrounds: () => backgrounds,
+        // D-351 の1：CEO の get_status の images（自動で作る状態）
+        images: () => autoImages?.view(),
         // D-121：CEO が会話のターンで振った仕事を、その会話に出す
         onTaskAssigned: (sourceTaskId, task) => {
           conversations?.noticeAssignment(sourceTaskId, task);
@@ -965,6 +997,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         logger,
         // D-293 の4：空いた部署に届ける・終える仕事を済ませ、残っている部署では新しい実行を始めない
         drain: (idle) => drainHostWork(holdDeps, idle),
+        // D-347：箱のイメージを待っている部署では、新しい実行を始めない
+        imageBlocked: () => autoImages?.blockedGroups() ?? NO_GROUPS,
         // D-292 の5：その社員の実行がなくなったら、あとに回した記憶の記録を1回する
         onRunEnded: (handle, stillActive) =>
           memoryAfterRuns.settle(
@@ -1073,6 +1107,60 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
           }),
         ...options.setup?.host,
       };
+      const groupsForImages = () =>
+        Object.entries(cfg().groups).map(([id, g]) => ({
+          id,
+          name: g.name,
+          box: g.box,
+          packages: g.packages,
+        }));
+      // D-352 の7：止められて残った作りかけ（名前の pid が生きていないもの）を消し、入れ替えの途中のものを戻す
+      if (host.platform !== "win32") {
+        try {
+          for (const done of cleanupImageLeftovers(home, { tmpDir: null })) logger.warn(done);
+        } catch (error) {
+          logger.warn({ err: error }, "箱のイメージの作りかけを確かめられませんでした");
+        }
+      }
+      // D-346 の3：ほかのプロセス（手で動かした aicoop image build）が作っているか
+      const imageLock = () => readImageBuildLock(home);
+      const imageBuilds = createImageBuilds({
+        home,
+        platform: host.platform,
+        ...(options.setup?.runImageBuild !== undefined && {
+          runner: options.setup.runImageBuild,
+        }),
+        groups: groupsForImages,
+        now,
+        logger,
+        lockHolder: imageLock,
+        // D-349 の1：作り始めの対象と中身を覚え、作り終えたら（手で作ったものも）、次を作るか・失敗を数えるかを決める
+        onStarted: (view) => autoImages?.started(view),
+        onFinished: (view) => autoImages?.finished(view),
+      });
+      // D-346：要る箱のイメージを自動で作る。Windows・イメージを作る部品のない制御サーバーでは作らない
+      const images = createAutoImages({
+        builds: imageBuilds,
+        enabled: () => cfg().aicoop.images.auto_build,
+        available: host.platform !== "win32" && options.setup?.runImageBuild !== undefined,
+        groups: groupsForImages,
+        readRecord: (group) => readImageRecord(imageDir(home, group ?? undefined)),
+        claudeVersion:
+          options.setup?.claudeVersion ??
+          (() =>
+            hostClaudeVersion({
+              claude: findClaudeCommand((command) => baseHost.which(command), homedir()),
+              // 版を聞くだけなので、資格の入った環境変数は渡さない
+              run: (file, args) =>
+                runClaudeCommand(file, args, { PATH: process.env.PATH, HOME: homedir() }),
+            })),
+        now,
+        logger,
+        lockHolder: imageLock,
+        // 作り終えたら、イメージを待っていたタスクを始める（D-347 の1）
+        onChange: () => tasks.kick(),
+      });
+      autoImages = images;
       const setup = createSetup({
         home,
         secretsPath: paths.secrets,
@@ -1082,23 +1170,11 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         loginTerminal: options.loginTerminal ?? NO_LOGIN_TERMINAL,
         // 5.14 の4の7・D-266 の3：役職が頭にしている接続先が答えるかも出す
         modelEndpoints: { ...(options.lookup !== undefined && { lookup: options.lookup }) },
-        images: createImageBuilds({
-          home,
-          platform: host.platform,
-          ...(options.setup?.runImageBuild !== undefined && {
-            runner: options.setup.runImageBuild,
-          }),
-          groups: () =>
-            Object.entries(cfg().groups).map(([id, g]) => ({
-              id,
-              box: g.box,
-              packages: g.packages,
-            })),
-          now,
-          logger,
-        }),
+        images: imageBuilds,
+        autoImages: images,
       });
       stopSetup = async () => {
+        images.stop();
         await setup.images.stop();
       };
 
@@ -1207,6 +1283,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         relay.refresh();
         triggers.stop();
         triggers = buildTriggers?.() ?? triggers;
+        // D-346 の1：起動したら、要る箱のイメージを確かめる（待つ部署を、最初の見直しの前に決める）
+        checkImages();
         tasks.start();
         tasks.kick();
         scheduleMaintenance();
@@ -1260,6 +1338,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
           }
           // 社員の要望の見直し（5.20、D-286 の3・D-287 の5）：取り消し・再起動で終わった見直しも拾う
           checkWishes();
+          // D-346 の1・D-349 の1：1分ごとに、要る箱のイメージと、やり直す時刻を確かめる
+          checkImages();
           holdTimer = timers.setTimeout(checkHoldExpiry, HOLD_EXPIRY_INTERVAL_MS);
         };
         checkHoldExpiry();

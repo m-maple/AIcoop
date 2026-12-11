@@ -7,6 +7,7 @@
  */
 
 import type { BoxDriver, BoxKind, CompanyConfig, TaskStatus } from "@aicoop/shared";
+import type { ImageAutoView } from "@aicoop/shared/api";
 import type { Logger } from "pino";
 import type { BackgroundService } from "../backgrounds/service.ts";
 import type { HostBrowserResult } from "../browser/host.ts";
@@ -100,6 +101,10 @@ export interface RunEnvironment {
   readonly org?: () => OrgService | undefined;
   /** 部署の背景（CEO の set_group_background・get_org の backgrounds。5.18、D-198）。なければ、その道具は not_allowed */
   readonly backgrounds?: () => BackgroundService | undefined;
+  /**
+   * 箱のイメージを自動で作る状態（CEO の get_status の images。D-351 の1）。なければ、イメージの記録を読んで出す
+   */
+  readonly images?: () => ImageAutoView | undefined;
   /**
    * CEO が assign_task でタスクを作ったとき（D-121）。daemon は、CEO のタスクが会話のターンなら、
    * その会話に「頼みました」を出す

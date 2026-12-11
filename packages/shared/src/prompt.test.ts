@@ -1297,6 +1297,41 @@ describe("5.11・5.4.3 の2：CEO の使える道具とルール（D-33）", () 
     expect(text).toContain(EXTERNAL_TEXT_BEGIN);
     expect(text).toContain(EXTERNAL_TEXT_END);
   });
+
+  it("D-351 の2：組織の提案が出せるなら「部署の箱の道具」の節で、packages・自動で作り直すこと・取ってくる先の許可を書く", () => {
+    const tools = ["assign_task", "get_status", "propose_org_change"];
+    const section = sectionOf(buildCeoToolsAndRules({ tools, workDir: "/w" }), "## 部署の箱の道具");
+    expect(section).toContain("`packages`");
+    expect(section).toContain("Alpine");
+    expect(section).toContain("`py3-pip`");
+    expect(section).toContain("オーナーの承認を待ち");
+    expect(section).toContain("制御サーバーがその部署の箱のイメージを自動で作り直し");
+    expect(section).toContain("その部署の仕事は待ちます");
+    // ベースに入っているもの
+    for (const tool of ["Claude Code", "git", "python3", "uv", "nodejs", "Chromium"]) {
+      expect(section).toContain(tool);
+    }
+    // 箱の中で入れるには、取ってくる先が役職の許可に要る
+    expect(section).toContain("`web.read`");
+    expect(section).toContain("`pypi.org`");
+    expect(section).toContain("`files.pythonhosted.org`");
+    expect(section).toContain("`registry.npmjs.org`");
+    expect(section).toContain("srt");
+    expect(section).toContain("`images`");
+    // 自動で作らない設定なら、オーナーが作り直すと書く
+    const manual = sectionOf(
+      buildCeoToolsAndRules({ tools, workDir: "/w", autoImageBuild: false }),
+      "## 部署の箱の道具",
+    );
+    expect(manual).toContain("オーナーが準備の画面で作り直します");
+    expect(manual).not.toContain("自動で作り直し");
+  });
+
+  it("D-351 の2：組織の提案が出せないなら「部署の箱の道具」の節を書かない", () => {
+    expect(
+      buildCeoToolsAndRules({ tools: ["assign_task", "get_status"], workDir: "/w" }),
+    ).not.toContain("## 部署の箱の道具");
+  });
 });
 
 describe("5.17 の3・D-92：会話のターンのタスク本文と、仕事の終え方", () => {

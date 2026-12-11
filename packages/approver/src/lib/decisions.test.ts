@@ -1,4 +1,9 @@
-import type { SetupItem, SetupResponse, WorktreeAttentionView } from "@aicoop/shared/api";
+import type {
+  ImageAutoTargetView,
+  SetupItem,
+  SetupResponse,
+  WorktreeAttentionView,
+} from "@aicoop/shared/api";
 import { describe, expect, test } from "vitest";
 import {
   grantView,
@@ -78,6 +83,36 @@ function input(over: Partial<DecisionsInput> = {}): DecisionsInput {
 }
 
 const keys = (items: readonly { readonly key: string }[]) => items.map((i) => i.key);
+
+function imageTarget(over: Partial<ImageAutoTargetView>): ImageAutoTargetView {
+  return {
+    group: null,
+    name: null,
+    packages: [],
+    state: "failed",
+    reason: "missing",
+    claude_code_version: null,
+    built_at: null,
+    failure: "箱のイメージを作れませんでした（終了コード 1）",
+    failures: 3,
+    blocking: true,
+    retry_at: null,
+    ...over,
+  };
+}
+
+/** 準備の確認に、自動で作るイメージの状態（D-350 の1）を足したもの */
+function withImages(
+  base: SetupResponse,
+  targets: readonly ImageAutoTargetView[],
+  items: readonly SetupItem[] = [],
+): SetupResponse {
+  return {
+    ...base,
+    steps: [...base.steps, { id: "image", ok: items.every((i) => i.ok || i.working), items }],
+    image_auto: { enabled: true, available: true, targets },
+  };
+}
 
 describe("5.8 の14・D-330〜D-331：決めること", () => {
   test("期限のあるもの（保留・組織の提案）を期限の近い順、次にログイン・資格、次に期限のないものを古い順に並べる", () => {
@@ -172,6 +207,37 @@ describe("5.8 の14・D-330〜D-331：決めること", () => {
     expect(keys(items)).toEqual(["wt-4"]);
   });
 
+  test("D-349 の2：自動で作れなかった箱のイメージを、資格の次・期限のないものの前に並べる（作っている・待っているものは並べない）", () => {
+    const items = buildDecisions(
+      input({
+        grants: [PUSH_GRANT],
+        setup: withImages(setup([LOGIN], [GMAIL]), [
+          imageTarget({ group: null }),
+          imageTarget({ group: "dev", name: "開発部", packages: ["jq"], reason: "packages" }),
+          imageTarget({ group: "ops", state: "building" }),
+          imageTarget({ group: "lab", state: "queued" }),
+          imageTarget({ group: "web", state: "ready", reason: null }),
+        ]),
+      }),
+    );
+    expect(keys(items)).toEqual([
+      "claude:login",
+      "secret:gmail",
+      "image:base",
+      "image:dev",
+      PUSH_GRANT.id,
+    ]);
+    expect(items[2]).toMatchObject({ kind: "image", target: { group: null } });
+    expect(items[3]).toMatchObject({ kind: "image", target: { group: "dev", packages: ["jq"] } });
+  });
+
+  test("D-349 の2・D-336：拒否：スマホ（中継）では、作れなかった箱のイメージを並べない", () => {
+    const items = buildDecisions(
+      input({ relay: true, setup: withImages(setup([]), [imageTarget({ group: null })]) }),
+    );
+    expect(items).toEqual([]);
+  });
+
   test("期限の読めない保留は、期限のないものとして残す（拒否側：見落とさせない）", () => {
     const odd = { ...holdView(MAIL_HOLD), expires_at: "いつか" };
     const items = buildDecisions(input({ holds: [odd], grants: [PUSH_GRANT] }));
@@ -216,6 +282,29 @@ describe("D-337 の6：サイドバーの「あなたの対応待ち」は、決
     expect(actOutsideDecisions(b.act, decisions, s)).toBe(2);
     // 準備の確認を読めていなければ、重なりを決められないので数える
     expect(actOutsideDecisions(b.act, decisions, null)).toBe(2);
+  });
+
+  test("D-350 の2：自動で作っている箱のイメージ（working）は準備の残りに数えず、作れなかったものは決めることだけに数える", () => {
+    const building: SetupItem = {
+      id: "image:base",
+      ok: false,
+      working: true,
+      message: "vm の箱のイメージを、制御サーバーが自動で作っています",
+    };
+    const failedImage: SetupItem = {
+      id: "image:dev",
+      ok: false,
+      message: "部署 dev の箱のイメージを自動で作れませんでした",
+    };
+    const s = withImages(
+      setup([LOGIN]),
+      [imageTarget({ group: null, state: "building" }), imageTarget({ group: "dev" })],
+      [building, failedImage],
+    );
+    const b = board({ setupReady: false });
+    const decisions = buildDecisions(input({ setup: s }));
+    expect(keys(decisions)).toEqual(["claude:login", "image:dev"]);
+    expect(actOutsideDecisions(b.act, decisions, s)).toBe(0);
   });
 
   test("拒否側：準備が済んでいないのに残りの項目を読めない（形の違う応答）ときは、準備の行を数える", () => {

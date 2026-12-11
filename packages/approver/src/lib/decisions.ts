@@ -3,13 +3,14 @@
  * 1つの一覧にする。承認アプリの中だけで、読み直すたびに作り直す（daemon の状態は変えない）。
  *
  * - 並べる：承認を待つ保留・一時権限の申請・説明文が変わった道具・組織の提案、Claude へのログイン、
- *   使うサービスの資格、作業ツリーの手当て（D-330 の2）
- * - 並び：期限のあるものを期限の近い順 → ログイン → 資格 → 期限のないものを古い順（D-331）
- * - スマホ（中継）では、組織の提案・ログイン・資格を並べない（D-336）
+ *   使うサービスの資格、作業ツリーの手当て（D-330 の2）、自動で作れなかった箱のイメージ（D-349 の2）
+ * - 並び：期限のあるものを期限の近い順 → ログイン → 資格 → 箱のイメージ → 期限のないものを古い順（D-331・D-349）
+ * - スマホ（中継）では、組織の提案・ログイン・資格・箱のイメージを並べない（D-336）
  */
 import type {
   GrantView,
   HoldView,
+  ImageAutoTargetView,
   OrgProposalView,
   SetupItem,
   SetupResponse,
@@ -34,7 +35,9 @@ export type DecisionItem =
   | { readonly kind: "claude_login"; readonly key: string; readonly item: SetupItem }
   /** 使うサービスの資格が登録されていない・種類が違う（準備の確認の `secret:<サービス>`） */
   | { readonly kind: "secret"; readonly key: string; readonly item: SetupItem }
-  | { readonly kind: "worktree"; readonly key: string; readonly worktree: WorktreeAttentionView };
+  | { readonly kind: "worktree"; readonly key: string; readonly worktree: WorktreeAttentionView }
+  /** 自動で作れなかった箱のイメージ（D-349 の2。キーは準備の確認と同じ `image:base`・`image:<部署ID>`） */
+  | { readonly kind: "image"; readonly key: string; readonly target: ImageAutoTargetView };
 
 export interface DecisionsInput {
   readonly holds: readonly HoldView[];
@@ -58,7 +61,8 @@ const NOT_SECRET: ReadonlySet<string> = new Set(["secret:services", "secret:anth
 const TIER_DEADLINE = 0;
 const TIER_LOGIN = 1;
 const TIER_SECRET = 2;
-const TIER_REST = 3;
+const TIER_IMAGE = 3;
+const TIER_REST = 4;
 
 interface Sorted {
   readonly item: DecisionItem;
@@ -139,6 +143,12 @@ export function buildDecisions(input: DecisionsInput): DecisionItem[] {
           });
         }
       }
+      // D-349 の2：自動で作れなかった箱のイメージ（作っている・待っているものは、オーナーのすることがない）
+      for (const target of list(input.setup.image_auto?.targets)) {
+        if (target.state !== "failed") continue;
+        const key = target.group === null ? "image:base" : `image:${target.group}`;
+        out.push({ item: { kind: "image", key, target }, tier: TIER_IMAGE, at: out.length });
+      }
     }
   }
 
@@ -149,7 +159,8 @@ export function buildDecisions(input: DecisionsInput): DecisionItem[] {
 /**
  * D-337 の6：サイドバーの「あなたの対応待ち」の件数。決めることに数えたものは重ねて数えない。
  * - 作業ツリーの手当ては、決めることに並んでいれば対応待ちに数えない
- * - 準備の行は、準備の残りがどれも決めることに並んでいる（Claude へのログインと資格だけ）なら数えない。
+ * - 準備の行は、準備の残りがどれも決めることに並んでいる（Claude へのログイン・資格・作れなかった箱のイメージだけ）
+ *   なら数えない。自動で作っている箱のイメージ（`working`）は、準備の残りに数えない（D-350 の2）。
  *   準備の確認を読めていなければ（null）、重なりを決められないので数える（拒否側：見落とさせない）
  * ホームの対応待ちの列には、今までどおりどれも出る（ホームは分類の一覧で、件数の重なりを気にしない）
  */
@@ -165,7 +176,7 @@ export function actOutsideDecisions(
       ? []
       : list(setup.steps)
           .flatMap((s) => list(s.items))
-          .filter((i) => !i.ok);
+          .filter((i) => !i.ok && i.working !== true);
   // 残りが読めない（形の違う応答）ときも、重なりを確かめられないので数える
   const setupCovered = remaining.length > 0 && remaining.every((i) => listed.has(i.id));
   let n = 0;

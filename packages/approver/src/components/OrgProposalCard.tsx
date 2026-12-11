@@ -189,6 +189,30 @@ export function PermissionLine({ p }: { readonly p: OrgEffectivePermissionView }
   );
 }
 
+/**
+ * 箱のイメージの作り直しの知らせ（D-133・D-350 の5）。制御サーバーが自動で作り直すので、オーナーのすることはない。
+ * 自動で作らない設定のときだけ、準備の画面で作り直す
+ */
+export function ImageRebuildNotice({
+  groups,
+  when,
+}: {
+  readonly groups: readonly string[] | undefined;
+  /** 「効いたら」（提案）・「保存したら」（オーナーのフォーム） */
+  readonly when: string;
+}) {
+  if (groups === undefined || groups.length === 0) return null;
+  return (
+    <p className="notice">
+      <Icon name="info" className="notice-icon" />
+      部署 {groups.join("・")} の箱のパッケージが変わります。{when}
+      、制御サーバーがこの部署の箱のイメージを自動で作り直します（数分。そのあいだ、この部署の仕事は待ちます）。
+      自動で作らない設定（images.auto_build: false）なら、<a href="#/setup">準備の画面</a>
+      で作り直してください。
+    </p>
+  );
+}
+
 /** 組織の変更の要約（先に確かめること → 変更 → 許可の前後 → 新しい警告） */
 export function OrgSummaryView({
   summary,
@@ -205,13 +229,7 @@ export function OrgSummaryView({
     <div className="org-summary">
       <Alerts alerts={summary.alerts} />
       {afterAlerts}
-      {summary.image_rebuild !== undefined && summary.image_rebuild.length > 0 && (
-        <p className="notice notice-warn">
-          <Icon name="alert" className="notice-icon" />
-          部署 {summary.image_rebuild.join("・")} の箱のパッケージが変わります。効いたら、
-          <a href="#/setup">準備の画面</a>で、この部署の箱のイメージを作り直してください。
-        </p>
-      )}
+      <ImageRebuildNotice groups={summary.image_rebuild} when="効いたら" />
       {reason !== undefined && (
         <Untrusted label="CEO の書いた理由" source="CEO（AI）" text={reason} />
       )}

@@ -45,11 +45,11 @@ groups:
     # 外への通信は、vm と同じく資格プロキシのルールで判定されます。
     #
     # もっと強く閉じ込めたい部署は box: vm（microVM。ホストとカーネルが別）にします。
-    # vm には QEMU と、Linux では KVM が要り、aicoop image build で箱のイメージを作ります。
+    # vm には QEMU と、Linux では KVM が要ります。箱のイメージは、制御サーバーが自動で作ります。
     # box: vm
     # memory_mib: 3072           # vm の箱のメモリ（MiB。512〜16384）
     # cpus: 2                    # vm の箱の CPU の数（1〜8）
-    # packages: ["nodejs", "npm"] # vm のイメージに足す Alpine Linux のパッケージ
+    # packages: ["nodejs", "npm"] # vm のイメージに足す Alpine Linux のパッケージ（変えたら自動で作り直します）
 
     # [P4] ほかの部署からの依頼票を受ける社員（この部署の社員から選ぶ）
     intake_member: "dev-implementer"

@@ -40,6 +40,11 @@ export interface CliDeps {
   readonly createDrivers: (home: string, platform: NodeJS.Platform) => Promise<BoxDrivers>;
   readonly buildImage: (options: BuildImageOptions) => Promise<BuildImageResult>;
   /**
+   * D-352 の7：止められて残った作りかけ（名前の pid が生きていないもの）を消す。消した・戻したものを文で返す。
+   * `aicoop image build` がロックを取ったあとに呼ぶ
+   */
+  readonly cleanupImageLeftovers: (home: string) => Promise<readonly string[]>;
+  /**
    * 準備の画面（5.14 の3の4）から、`aicoop image build` を子のプロセスで動かす（`aicoop daemon` が daemon に差し込む）。
    * 出力を1行ずつ渡す
    */

@@ -9,6 +9,8 @@
  * - 「ログインの窓を開く」（D-105・D-106）：WSL2 なら制御サーバーが Windows の側に窓を開く。開いたら3秒ごとに
  *   準備の確認を読み直し（10分まで）、済んだら次の段へ移る（D-107）
  * - GitHub の資格の欄は type=password で、React の状態に入れず、送る前に空にする（資格の画面と同じ。ST-25）
+ * - 箱のイメージは、要るものを制御サーバーが自動で作る（D-346）。この段は、イメージごとの状態と進み具合を出し、
+ *   作れなかったものに「もう一度作る」を出す（D-349・D-350 の3）。手で作り直すこともできる（D-150）
  * - PC のブラウザだけ（5.14 の6）
  */
 import {
@@ -16,6 +18,9 @@ import {
   CLAUDE_VERSION_PATTERN,
   type CreateConfigChangeResponse,
   type CreateSecretChangeResponse,
+  type ImageAutoState,
+  type ImageAutoTargetView,
+  type ImageAutoView,
   type ImageBuildRequest,
   type ImageBuildView,
   type ImageGroupView,
@@ -27,6 +32,7 @@ import {
   type SetupClaudeView,
   type SetupItem,
   type SetupResponse,
+  type SetupStep,
   type SetupStepId,
 } from "@aicoop/shared/api";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
@@ -34,8 +40,9 @@ import type { ApiFailure } from "../api/client.ts";
 import { ConfigChangeReview, SecretChangeReview } from "../components/ChangeReview.tsx";
 import { Icon } from "../components/icons.tsx";
 import { SafeText } from "../components/text.tsx";
-import { ErrorBox, LoadFailed, Loading, StatusText } from "../components/ui.tsx";
+import { ErrorBox, LoadFailed, Loading, StatusText, TimeText } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
+import type { StatusLabel } from "../lib/labels.ts";
 import { toFailure, useResource } from "../lib/resource.ts";
 import { kindLabel, SECRET_FIELDS, secretValue } from "../lib/secret-form.ts";
 import { signPhrase } from "../lib/sign-words.ts";
@@ -52,32 +59,57 @@ const PLACEHOLDER_COMPANY_NAME = "わたしの会社";
 
 const CONTROL = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
-/** 段の「済み・まだ」（D-200：点と言葉。記号は使わない） */
-function StepMark({ ok }: { readonly ok: boolean }) {
+/**
+ * 段の「済み・まだ」（D-200：点と言葉。記号は使わない）。制御サーバーが自動で進めているだけのもの
+ * （箱のイメージを作っている。D-350 の2）は「作っています」
+ */
+function StepMark({ ok, working = false }: { readonly ok: boolean; readonly working?: boolean }) {
   return (
-    <StatusText status={ok ? { label: "済み", tone: "ok" } : { label: "まだ", tone: "wait" }} />
+    <StatusText
+      status={
+        working
+          ? { label: "作っています", tone: "active" }
+          : ok
+            ? { label: "済み", tone: "ok" }
+            : { label: "まだ", tone: "wait" }
+      }
+    />
   );
 }
+
+/** D-350 の2：段が、自動で進めているだけで済んでいる（オーナーのすることはない） */
+const stepWorking = (step: SetupStep | undefined) =>
+  step?.ok === true && step.items.some((i) => !i.ok && i.working === true);
 
 function Items({ items }: { readonly items: readonly SetupItem[] }) {
   if (items.length === 0) return null;
   return (
     <ul className="setup-items">
-      {items.map((item) => (
-        <li key={item.id} className={item.ok ? "setup-item is-ok" : "setup-item"}>
-          <span className="status-dot" aria-hidden="true" />
-          <span>
-            <span className="sr-only">{item.ok ? "済み：" : "まだ："}</span>
-            <SafeText text={item.message} />
-            {!item.ok && item.hint !== undefined && (
-              <span className="muted small">
-                {" "}
-                （<SafeText text={item.hint} />）
+      {items.map((item) => {
+        const working = !item.ok && item.working === true;
+        return (
+          <li
+            key={item.id}
+            className={
+              item.ok ? "setup-item is-ok" : working ? "setup-item is-working" : "setup-item"
+            }
+          >
+            <span className="status-dot" aria-hidden="true" />
+            <span>
+              <span className="sr-only">
+                {item.ok ? "済み：" : working ? "作っています：" : "まだ："}
               </span>
-            )}
-          </span>
-        </li>
-      ))}
+              <SafeText text={item.message} />
+              {!item.ok && item.hint !== undefined && (
+                <span className="muted small">
+                  {" "}
+                  （<SafeText text={item.hint} />）
+                </span>
+              )}
+            </span>
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -98,7 +130,7 @@ function Step({
   return (
     <section className="setup-step" aria-labelledby={headingId}>
       <h2 id={headingId} tabIndex={-1}>
-        {n}. {STEP_TITLE[id]} <StepMark ok={step?.ok ?? false} />
+        {n}. {STEP_TITLE[id]} <StepMark ok={step?.ok ?? false} working={stepWorking(step)} />
       </h2>
       <Items items={step?.items ?? []} />
       {children}
@@ -153,7 +185,7 @@ export function SetupScreen() {
                   >
                     <span className="setup-jump-n">{i + 1}</span>
                     <span className="setup-jump-label">{STEP_TITLE[s.id]}</span>
-                    <StepMark ok={s.ok} />
+                    <StepMark ok={s.ok} working={stepWorking(s)} />
                   </button>
                 </li>
               ))}
@@ -173,7 +205,12 @@ export function SetupScreen() {
             <GitHubForms data={data} onSaved={reload} />
           </Step>
           <Step n={4} id="image" data={data}>
-            <ImageBuild initial={data.image_build} groups={data.image_groups} onFinished={reload} />
+            <ImageBuild
+              initial={data.image_build}
+              groups={data.image_groups}
+              auto={data.image_auto}
+              onFinished={reload}
+            />
           </Step>
           {data.others.length > 0 && (
             <section aria-labelledby="setup-others-heading">
@@ -838,16 +875,160 @@ const SHOWN_LINES = 30;
 /** 「作るイメージ」の既定（ベースと、packages のある部署のすべて。D-150） */
 const ALL_GROUPS = "";
 
+/** 自動で作るイメージの状態の言葉（D-350 の1） */
+const IMAGE_AUTO_LABEL: Readonly<Record<ImageAutoState, StatusLabel>> = {
+  ready: { label: "できています", tone: "ok" },
+  missing: { label: "ありません", tone: "wait" },
+  stale: { label: "作り直しが要ります", tone: "wait" },
+  queued: { label: "作るのを待っています", tone: "muted" },
+  building: { label: "作っています", tone: "active" },
+  failed: { label: "作れませんでした", tone: "bad" },
+};
+
+/** 違う理由（D-346 の2） */
+const IMAGE_AUTO_REASON: Readonly<Record<string, string>> = {
+  missing: "まだありません",
+  packages: "部署の packages が変わりました",
+  recipe: "作り方が新しくなりました（今のイメージは、作り直すまで使えます）",
+};
+
+/** D-349・D-350 の3：自動で作る箱のイメージの、イメージごとの状態。作れなかったものには「もう一度作る」 */
+function AutoImages({
+  auto,
+  onRetried,
+}: {
+  readonly auto: ImageAutoView;
+  readonly onRetried: () => void;
+}) {
+  const app = useApp();
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<ApiFailure | null>(null);
+  const targets: readonly ImageAutoTargetView[] = Array.isArray(auto.targets) ? auto.targets : [];
+  const failed = targets.some((t) => t.state === "failed");
+  const retry = async () => {
+    setBusy(true);
+    setFailure(null);
+    try {
+      await app.api.retryImageAuto();
+      onRetried();
+    } catch (e) {
+      setFailure(toFailure(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      {auto.enabled ? (
+        <p>
+          要る箱のイメージ（vm の部署があればベース、packages のある部署ごとのもの）は、ない・部署の
+          packages
+          が変わったときに、制御サーバーが自動で作ります（数分かかります）。あなたのすることはありません。作っているあいだ、そのイメージを使う部署の仕事は待ち、できたら自動で始まります。
+        </p>
+      ) : (
+        <p className="notice">
+          <Icon name="info" className="notice-icon" />
+          aicoop.yaml の images.auto_build が false
+          なので、制御サーバーは自動では作りません。下の「作り直す」で作ってください。
+        </p>
+      )}
+      {auto.enabled && !auto.available && (
+        <p className="notice notice-warn">
+          <Icon name="alert" className="notice-icon" />
+          この制御サーバーは箱のイメージを作れません（Windows では、WSL2 の中で aicoop start
+          で起こした制御サーバーが作ります）。
+        </p>
+      )}
+      {targets.length > 0 && (
+        <ul className="setup-items" aria-label="自動で作る箱のイメージ">
+          {targets.map((t) => (
+            <li
+              key={t.group ?? "(base)"}
+              className={t.state === "ready" ? "setup-item is-ok" : "setup-item"}
+            >
+              <span className="status-dot" aria-hidden="true" />
+              <span>
+                {t.group === null ? (
+                  "ベース"
+                ) : (
+                  <>
+                    <SafeText text={t.name ?? t.group} />（<SafeText text={t.group} />
+                    {t.packages.length > 0 && (
+                      <>
+                        。
+                        <SafeText text={t.packages.join("・")} />
+                      </>
+                    )}
+                    ）
+                  </>
+                )}
+                ：<StatusText status={IMAGE_AUTO_LABEL[t.state] ?? IMAGE_AUTO_LABEL.missing} />
+                {t.claude_code_version !== null && (
+                  <span className="muted small">
+                    {" "}
+                    Claude Code <SafeText text={t.claude_code_version} />
+                  </span>
+                )}
+                {t.state !== "ready" && t.reason !== null && t.state !== "failed" && (
+                  <span className="muted small">（{IMAGE_AUTO_REASON[t.reason] ?? t.reason}）</span>
+                )}
+                {t.state === "failed" && (
+                  <span className="small">
+                    {" "}
+                    <SafeText text={t.failure ?? "箱のイメージを作れませんでした"} />
+                    {t.retry_at !== null ? (
+                      <>
+                        。<TimeText iso={t.retry_at} /> にもう一度、自動で作ります
+                      </>
+                    ) : (
+                      "。自動ではもうやり直しません"
+                    )}
+                  </span>
+                )}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {failed && auto.enabled && (
+        <p>
+          <button
+            type="button"
+            className="button-primary"
+            disabled={busy}
+            onClick={() => void retry()}
+          >
+            もう一度作る
+          </button>{" "}
+          <span className="muted small">
+            ネットワーク・ディスクの空き・KVM を確かめてから押してください。部署の packages
+            の名前の打ち間違い（Alpine にないもの）でも作れません。
+          </span>
+        </p>
+      )}
+      {failure !== null && <ErrorBox error={failure} title="もう一度作れませんでした" />}
+    </>
+  );
+}
+
 function ImageBuild({
   initial,
   groups,
+  auto,
   onFinished,
 }: {
   readonly initial: ImageBuildView | null;
   readonly groups: readonly ImageGroupView[];
+  /** 自動で作る状態（前の版の制御サーバーは書かない。D-350 の1） */
+  readonly auto: ImageAutoView | undefined;
   readonly onFinished: () => void;
 }) {
   const app = useApp();
+  /** 自動で作っている・作るのを待っているものがあれば、進み具合を見続ける（D-350 の3） */
+  const autoActive =
+    auto !== undefined &&
+    Array.isArray(auto.targets) &&
+    auto.targets.some((t) => t.state === "building" || t.state === "queued");
   const [started, setStarted] = useState<ImageBuildView | null>(null);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
   const [group, setGroup] = useState(ALL_GROUPS);
@@ -857,17 +1038,21 @@ function ImageBuild({
   const versionId = useId();
   const [busy, setBusy] = useState(false);
   const running = (started ?? initial)?.state === "running";
-  const lastState = useRef<ImageBuildView["state"] | null>(null);
+  const lastState = useRef<ImageBuildView["state"] | null>(initial?.state ?? null);
+  const lastId = useRef<string | null>(initial?.id ?? null);
   const progress = useResource(
     async () => {
       const { build } = await app.api.imageBuild();
-      if (lastState.current === "running" && build !== null && build.state !== "running") {
-        onFinished();
-      }
+      // 作り終えた・次のイメージ（自動で作るもの）を作り始めたら、準備の確認を読み直す
+      const finished =
+        lastState.current === "running" && build !== null && build.state !== "running";
+      const next = build !== null && lastId.current !== null && build.id !== lastId.current;
+      if (finished || next) onFinished();
       lastState.current = build?.state ?? null;
+      lastId.current = build?.id ?? lastId.current;
       return build;
     },
-    { key: `image-build-${started?.id ?? "none"}`, poll: running },
+    { key: `image-build-${started?.id ?? "none"}`, poll: running || autoActive },
   );
   const build = progress.data ?? started ?? initial;
 
@@ -898,9 +1083,11 @@ function ImageBuild({
 
   return (
     <>
+      {auto !== undefined && <AutoImages auto={auto} onRetried={onFinished} />}
+      <h3>手で作り直す</h3>
       <p>
-        AI 社員が仕事をする箱（vm）の中身を作ります（<code>aicoop image build</code>{" "}
-        と同じこと。数分かかります）。部署の packages を変えたときも、作り直します。
+        作り直したいとき（Claude Code の版を変えたいときなど）は、ここから作れます（
+        <code>aicoop image build</code> と同じこと。数分かかります）。
       </p>
       <div className="field">
         <label htmlFor={groupId}>作るイメージ</label>
@@ -946,7 +1133,7 @@ function ImageBuild({
         disabled={busy || build?.state === "running"}
         onClick={() => void start()}
       >
-        {build?.state === "running" ? "イメージを作っています…" : "イメージを作る"}
+        {build?.state === "running" ? "イメージを作っています…" : "作り直す"}
       </button>
       {failure !== null && <ErrorBox error={failure} title="イメージを作り始められませんでした" />}
       {build !== null && build !== undefined && (

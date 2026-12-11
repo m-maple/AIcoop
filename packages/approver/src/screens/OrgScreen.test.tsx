@@ -666,7 +666,7 @@ describe("5.15 の7・D-126〜D-134：部長とトリガーのフォーム", () 
     });
   });
 
-  test("D-133：要約に image_rebuild があれば、準備の画面へのリンクを出す", async () => {
+  test("D-133・D-350 の5：要約に image_rebuild があれば、制御サーバーが自動で作り直すことと、自動で作らないときの準備の画面へのリンクを出す", async () => {
     const api = base();
     const change: CreateConfigChangeResponse = {
       ...CHANGE,
@@ -686,7 +686,10 @@ describe("5.15 の7・D-126〜D-134：部長とトリガーのフォーム", () 
     fireEvent.change(within(form).getByLabelText(/名前/), { target: { value: "開発部2" } });
     fireEvent.click(within(form).getByRole("button", { name: "変更を作る" }));
     const review = await screen.findByRole("region", { name: "変更の確かめ" });
-    expect(review.textContent).toContain("箱のイメージを作り直してください");
+    expect(review.textContent).toContain(
+      "効いたら、制御サーバーがこの部署の箱のイメージを自動で作り直します（数分。そのあいだ、この部署の仕事は待ちます）",
+    );
+    expect(review.textContent).toContain("自動で作らない設定（images.auto_build: false）なら");
     expect(within(review).getByRole("link", { name: "準備の画面" }).getAttribute("href")).toBe(
       "#/setup",
     );

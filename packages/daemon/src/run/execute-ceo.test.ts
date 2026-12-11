@@ -9,7 +9,9 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { IMAGE_METADATA_FILE, IMAGE_RECIPE, imageDir } from "@aicoop/box-gondolin";
 import { EXTERNAL_TEXT_BEGIN, EXTERNAL_TEXT_END, TRIGGER_PRIORITY } from "@aicoop/shared";
+import type { ImageAutoTargetView } from "@aicoop/shared/api";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createBackgroundService } from "../backgrounds/service.ts";
@@ -18,8 +20,8 @@ import { listAuditLog } from "../db/audit.ts";
 import { listRunsForTask } from "../db/runs.ts";
 import { getTask, listTasks, recordTaskResult, type Task, transitionTask } from "../db/tasks.ts";
 import { createTicket, getTicket } from "../db/tickets.ts";
-import { MAX_RESULT_TEXT_BYTES, readResultFiles } from "../gateway/ceo-tools.ts";
-import { CEO_FILES } from "../testing/company-config.ts";
+import { ceoTools, MAX_RESULT_TEXT_BYTES, readResultFiles } from "../gateway/ceo-tools.ts";
+import { CEO_FILES, DEFAULT_GROUPS } from "../testing/company-config.ts";
 import { FakeBoxDriver, type FakeClaude, fakeEvents } from "../testing/fake-box.ts";
 import { createTestRunEnv, TEST_ANTHROPIC_TOKEN, type TestRunEnv } from "../testing/run-env.ts";
 import { createStartRun } from "./execute.ts";
@@ -777,6 +779,120 @@ describe("5.3.3：get_status", () => {
     const results: CallToolResult[] = [];
     await runCeo(callingCeo([["get_status", { all: true }]], results));
     expect(parse(results[0] as CallToolResult).error).toBe("invalid_input");
+  });
+
+  const target = (over: Partial<ImageAutoTargetView>): ImageAutoTargetView => ({
+    group: null,
+    name: null,
+    packages: [],
+    state: "ready",
+    reason: null,
+    claude_code_version: "2.1.300",
+    built_at: "2026-12-01T00:00:00.000Z",
+    failure: null,
+    failures: 0,
+    blocking: false,
+    retry_at: null,
+    ...over,
+  });
+
+  it("D-351 の1：images に、vm の部署ごとの packages・使うイメージ・状態・版を出す（自動で作るものの状態を使う）", async () => {
+    t.reloadConfig({
+      ...CEO_FILES,
+      groups: { ...CEO_FILES.groups, dev: { ...DEFAULT_GROUPS.dev, packages: ["py3-pip", "jq"] } },
+    });
+    t.env = {
+      ...t.env,
+      images: () => ({
+        enabled: true,
+        available: true,
+        targets: [
+          target({ group: null }),
+          target({
+            group: "dev",
+            name: "開発部",
+            packages: ["jq", "py3-pip"],
+            state: "building",
+            reason: "packages",
+            failure: "社内の秘密：外に出さない",
+          }),
+        ],
+      }),
+    };
+    const results: CallToolResult[] = [];
+    await runCeo(callingCeo([["get_status", {}]], results));
+    const value = parse(results[0] as CallToolResult) as { images: unknown };
+    expect(value.images).toEqual({
+      auto_build: true,
+      groups: [
+        {
+          group: "dev",
+          packages: ["jq", "py3-pip"],
+          image: "group",
+          state: "building",
+          claude_code_version: "2.1.300",
+          built_at: "2026-12-01T00:00:00.000Z",
+        },
+        {
+          group: "sales",
+          packages: [],
+          image: "base",
+          state: "ready",
+          claude_code_version: "2.1.300",
+          built_at: "2026-12-01T00:00:00.000Z",
+        },
+        {
+          group: "executives",
+          packages: [],
+          image: "base",
+          state: "ready",
+          claude_code_version: "2.1.300",
+          built_at: "2026-12-01T00:00:00.000Z",
+        },
+      ],
+    });
+    // 数と ID と決まった値だけ（失敗の文は入れない）
+    expect(JSON.stringify(value.images)).not.toContain("秘密");
+  });
+
+  it("D-351 の1：自動で作るものがなければ、イメージの記録を読んで出す（box: none の部署は出さない）", async () => {
+    const base = imageDir(t.paths.home);
+    mkdirSync(base, { recursive: true });
+    writeFileSync(
+      join(base, IMAGE_METADATA_FILE),
+      JSON.stringify({ recipe: IMAGE_RECIPE, groupPackages: [], claudeCodeVersion: "2.1.9" }),
+    );
+    const results: CallToolResult[] = [];
+    await runCeo(callingCeo([["get_status", {}]], results));
+    const value = parse(results[0] as CallToolResult) as {
+      images: { auto_build: boolean; groups: Array<Record<string, unknown>> };
+    };
+    expect(value.images.auto_build).toBe(true);
+    expect(value.images.groups.map((g) => g.group)).toEqual(["dev", "sales", "executives"]);
+    expect(value.images.groups[0]).toMatchObject({
+      image: "base",
+      state: "ready",
+      claude_code_version: "2.1.9",
+    });
+  });
+
+  it("D-351 の3：get_status と propose_org_change の説明に、packages で道具を足せることを書く", () => {
+    const tools = ceoTools({
+      db: t.db,
+      paths: t.paths,
+      config: () => t.config,
+      memberId: "ceo",
+      roleId: "ceo",
+      taskId: "t_x",
+      canRun: () => true,
+      active: () => true,
+      org: () => undefined,
+    });
+    const text = (name: string) => tools.find((x) => x.name === name)?.description ?? "";
+    expect(text("get_status")).toContain("images");
+    expect(text("get_status")).toContain("packages");
+    expect(text("propose_org_change")).toContain("packages");
+    expect(text("propose_org_change")).toContain("Alpine");
   });
 });
 

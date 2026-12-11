@@ -197,6 +197,7 @@ export {
 } from "./setup/login-terminal.ts";
 // 準備の確認（aicoop check の後半と、準備の画面の GET /setup。5.14 の3）
 export {
+  autoBuildsImages,
   checkHostReadiness,
   type ReadinessHost,
   type ReadinessItem,

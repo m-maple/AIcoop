@@ -17,9 +17,8 @@
  *
  * 資格の中身は読まない（種類だけを見る）。項目の文にも入れない（5.2.8、11.5）。
  */
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { IMAGE_METADATA_FILE, imageDir } from "@aicoop/box-gondolin";
+import { existsSync } from "node:fs";
+import { imageDir } from "@aicoop/box-gondolin";
 import { DARWIN_REQUIRED_COMMANDS, LINUX_REQUIRED_COMMANDS } from "@aicoop/box-srt";
 import {
   BROWSER_TOOL,
@@ -45,6 +44,7 @@ import type { HostLookup } from "../proxy/address.ts";
 import { broadGhScopes, type GhCli, type GhStatus } from "../secrets/gh-cli.ts";
 import { GH_HOSTNAME } from "../secrets/issue.ts";
 import { listSecrets, SecretStoreError } from "../secrets/store.ts";
+import { type AutoImageGroup, imageTargets, readImageRecord } from "./image-auto.ts";
 
 export type ReadinessItem = SetupItem;
 
@@ -417,70 +417,87 @@ export function placeholderLocations(config: CompanyConfig): string[] {
   return found;
 }
 
-interface ImageMeta {
-  readonly claudeCodeVersion?: string;
-  readonly packages?: readonly string[];
-  readonly builtAt?: string;
+/**
+ * D-350 の4：制御サーバーが、要る箱のイメージを自動で作るか（`images.auto_build` が true で、イメージを作れる OS）。
+ * 設定が読めないときは既定（true）とみなす
+ */
+export function autoBuildsImages(
+  config: CompanyConfig | undefined,
+  platform: NodeJS.Platform,
+): boolean {
+  return (
+    (config?.aicoop.images.auto_build ?? true) && (platform === "linux" || platform === "darwin")
+  );
 }
 
-function readImageMeta(dir: string): ImageMeta | null {
-  try {
-    return JSON.parse(readFileSync(join(dir, IMAGE_METADATA_FILE), "utf8")) as ImageMeta;
-  } catch {
-    return null;
-  }
+/** D-350 の4：自動で作るときの直し方（手で aicoop image build を打つことは勧めない。D-346 の3 のロックで止まるので） */
+export const AUTO_IMAGE_HINT = "制御サーバーが自動で作ります（数分かかります）";
+
+/** D-350 の4：直し方。自動で作るなら、制御サーバーが作ることを書く */
+function imageHint(auto: boolean, group: string | null): string {
+  if (auto) return AUTO_IMAGE_HINT;
+  const command = group === null ? "aicoop image build" : `aicoop image build --group ${group}`;
+  return group === null ? `${command}（数分かかります）` : command;
 }
 
-function imageItems(home: string, config: CompanyConfig | undefined): ReadinessItem[] {
-  const vmGroups = config
-    ? Object.entries(config.groups).filter(([, g]) => g.box === "vm")
-    : undefined;
-  if (vmGroups !== undefined && vmGroups.length === 0) return [];
-  const items: ReadinessItem[] = [];
-  const meta = readImageMeta(imageDir(home));
-  if (meta === null) {
-    items.push({
-      id: "image:base",
-      ok: false,
-      message: "vm の箱のイメージがありません",
-      hint: "aicoop image build（数分かかります）",
-    });
-  } else {
-    const version = meta.claudeCodeVersion ? `Claude Code ${meta.claudeCodeVersion}` : "版は不明";
-    const built = meta.builtAt ? `、${meta.builtAt.slice(0, 10)} に作成` : "";
-    items.push({
-      id: "image:base",
-      ok: true,
-      message: `vm の箱のイメージがあります（${version}${built}）`,
-    });
-  }
-  for (const [id, group] of vmGroups ?? []) {
-    if (group.packages.length === 0) continue;
-    const groupMeta = readImageMeta(imageDir(home, id));
-    const itemId = `image:${id}`;
-    if (groupMeta === null) {
-      items.push({
-        id: itemId,
+/**
+ * 箱のイメージ（`image:base`・`image:<部署ID>`）。要るイメージと記録との比べ方は、自動で作るもの（D-346 の2）と同じ。
+ * 作り方の版だけが古いものは使える（D-347 の2）ので済みとし、作り直すことを書く
+ */
+function imageItems(
+  home: string,
+  config: CompanyConfig | undefined,
+  platform: NodeJS.Platform,
+): ReadinessItem[] {
+  const auto = autoBuildsImages(config, platform);
+  const groups: AutoImageGroup[] =
+    config === undefined
+      ? // 設定が読めないときは、ベースだけを確かめる
+        [{ id: "", name: "", box: "vm", packages: [] }]
+      : Object.entries(config.groups).map(([id, g]) => ({
+          id,
+          name: g.name,
+          box: g.box,
+          packages: g.packages,
+        }));
+  const targets = imageTargets(groups, (group) =>
+    readImageRecord(imageDir(home, group ?? undefined)),
+  );
+  return targets.map((t): ReadinessItem => {
+    const id = t.group === null ? "image:base" : `image:${t.group}`;
+    const hint = imageHint(auto, t.group);
+    const version = t.claudeCodeVersion ? `Claude Code ${t.claudeCodeVersion}` : "版は不明";
+    const built = t.builtAt ? `、${t.builtAt.slice(0, 10)} に作成` : "";
+    const what = t.group === null ? "vm の箱のイメージ" : `部署 ${t.group} のイメージ`;
+    if (t.status === "missing") {
+      return {
+        id,
         ok: false,
-        message: `部署 ${id} のイメージ（packages を足したもの）がありません`,
-        hint: `aicoop image build --group ${id}`,
-      });
-      continue;
+        message:
+          t.group === null
+            ? "vm の箱のイメージがありません"
+            : `部署 ${t.group} のイメージ（packages を足したもの）がありません`,
+        hint,
+      };
     }
-    const have = new Set(groupMeta.packages ?? []);
-    const missing = group.packages.filter((p) => !have.has(p));
-    items.push(
-      missing.length > 0
-        ? {
-            id: itemId,
-            ok: false,
-            message: `部署 ${id} のイメージに、packages の ${missing.join("・")} が入っていません（packages を変えたあと作り直していません）`,
-            hint: `aicoop image build --group ${id}`,
-          }
-        : { id: itemId, ok: true, message: `部署 ${id} のイメージがあります` },
-    );
-  }
-  return items;
+    if (t.reason === "packages") {
+      return {
+        id,
+        ok: false,
+        message: `${what}の packages が、設定（${t.packages.join("・")}）と違います（packages を変えたあと作り直していません）`,
+        hint,
+      };
+    }
+    if (t.reason === "recipe") {
+      return {
+        id,
+        ok: true,
+        message: `${what}があります（${version}${built}。作り方が古いので、${auto ? "制御サーバーが作り直します" : "aicoop image build で作り直せます"}）`,
+      };
+    }
+    // D-348 の4：部署のイメージにも、入っている版を出す
+    return { id, ok: true, message: `${what}があります（${version}${built}）` };
+  });
 }
 
 /** 設定が使う箱の種類（設定が読めないときは、どちらも使うとみなす） */
@@ -672,7 +689,10 @@ function browserItems(host: ReadinessHost, home: string, config: CompanyConfig):
             id: "browser:image",
             ok: false,
             message: `vm の箱のイメージにブラウザが入っていないので、${missing.flatMap(([, m]) => m).join("・")} はブラウザを使えません`,
-            hint: `aicoop image build${missing.some(([g]) => (config.groups[g]?.packages.length ?? 0) > 0) ? "（packages のある部署は --group <id> も）" : ""} で作り直してください`,
+            // D-350 の4：自動で作るなら、ブラウザの入っていないイメージは制御サーバーが作り直す（作り方の版が古いので）
+            hint: autoBuildsImages(config, host.platform)
+              ? "制御サーバーが自動で作り直します（数分かかります）"
+              : `aicoop image build${missing.some(([g]) => (config.groups[g]?.packages.length ?? 0) > 0) ? "（packages のある部署は --group <id> も）" : ""} で作り直してください`,
           },
     );
   }
@@ -766,7 +786,7 @@ export async function checkHostReadiness(
     }
   }
 
-  items.push(...imageItems(home, config));
+  items.push(...imageItems(home, config, host.platform));
   items.push(...osItems(host, boxUse(config)));
   if (config !== undefined) items.push(...browserItems(host, home, config));
   if (config?.hostTools.comfyui?.runs_on === "windows") items.push(windowsComfyuiItem(host));

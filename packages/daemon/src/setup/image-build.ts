@@ -6,8 +6,13 @@
  * - 同時に1つだけ。進み具合（段階と、ログの最後の行）をメモリにだけ持つ
  * - Windows（win32）では作れない（Gondolin は Linux・macOS だけ）
  * - 監査ログには書かない（`aicoop image build` も書かない。5.10 の表にない）。daemon のログに始めと終わりを書く
+ * - 制御サーバーが自動で作るもの（D-346。`image-auto.ts`）も、同じ枠で作る（`start(…, { auto: true })`）。
+ *   始めたら `onStarted`、終わったら `onFinished` に知らせる（自動で作るものが、次を作るか・失敗を数えるかを決める）
+ * - ほかのプロセスが `images/.build.lock` を持っているあいだは作り始めない（409。D-346 の3）
+ * - 1回に作るのは60分まで。過ぎたら止めて、作れなかったものとする（D-349 の1）
  */
 import { randomUUID } from "node:crypto";
+import type { ImageBuildLockHolder } from "@aicoop/box-gondolin";
 import { ID_PATTERN, visibleText } from "@aicoop/shared";
 import {
   CLAUDE_VERSION_PATTERN,
@@ -44,11 +49,25 @@ export interface ImageBuildsDeps {
   }>;
   now(): Date;
   readonly logger: Logger;
+  /** 作り始めたときに、進み具合を渡す（D-349 の1：作り始めの対象と中身を覚えるため） */
+  readonly onStarted?: (view: ImageBuildView) => void;
+  /** 作り終えたとき（済み・失敗・止めた）に、終わった進み具合を渡す（D-346 の3）。1回だけ */
+  readonly onFinished?: (view: ImageBuildView) => void;
+  /** D-346 の3：ほかのプロセスが持っている `images/.build.lock`（なければ null） */
+  readonly lockHolder?: () => ImageBuildLockHolder | null;
+  /** 1回に作る時間の上限（ミリ秒。既定 60分。D-349 の1） */
+  readonly timeoutMs?: number;
 }
 
+/** D-349 の1：1回に作る時間の上限 */
+export const IMAGE_BUILD_TIMEOUT_MS = 60 * 60_000;
+
 export interface ImageBuilds {
-  /** 作り始める（202）。本文は空・`{}`・`{ group?, claude_version? }`（D-150）。作っているあいだは 409 */
-  start(body?: unknown): ImageBuildView;
+  /**
+   * 作り始める（202）。本文は空・`{}`・`{ group?, claude_version? }`（D-150）。作っているあいだは 409。
+   * `auto` は制御サーバーが自動で始めたもの（D-346。進み具合の `auto` に出す）
+   */
+  start(body?: unknown, options?: { readonly auto?: boolean }): ImageBuildView;
   current(): ImageBuildView | null;
   /** daemon を止めるとき：作っているものを止めて待つ */
   stop(): Promise<void>;
@@ -71,6 +90,7 @@ interface Build {
   done: Promise<void>;
   readonly group: string | null;
   readonly claudeVersion: string | null;
+  readonly auto: boolean;
 }
 
 export function createImageBuilds(deps: ImageBuildsDeps): ImageBuilds {
@@ -87,6 +107,7 @@ export function createImageBuilds(deps: ImageBuildsDeps): ImageBuilds {
     message: b.message,
     group: b.group,
     claude_version: b.claudeVersion,
+    auto: b.auto,
   });
 
   /** 本文を確かめる（D-150）。部署は、いまの設定の packages のある vm の部署だけ */
@@ -158,7 +179,7 @@ export function createImageBuilds(deps: ImageBuildsDeps): ImageBuilds {
   };
 
   return {
-    start(body) {
+    start(body, options = {}) {
       const request = parse(body);
       if (build?.state === "running") {
         throw new ApprovalFailure(
@@ -178,6 +199,15 @@ export function createImageBuilds(deps: ImageBuildsDeps): ImageBuilds {
           "この制御サーバーは、イメージを作れません（aicoop daemon・aicoop start で起動したものだけが作れます）。ターミナルで aicoop image build を実行してください",
         );
       }
+      // D-346 の3：ほかのプロセス（手で動かした aicoop image build）が作っているあいだは作らない
+      const holder = deps.lockHolder?.() ?? null;
+      if (holder !== null) {
+        throw new ApprovalFailure(
+          409,
+          "invalid_state",
+          `ほかのプロセス（pid ${holder.pid ?? "不明"}）が箱のイメージを作っています。終わるまで待ってください`,
+        );
+      }
       const b: Build = {
         id: randomUUID(),
         state: "running",
@@ -190,18 +220,46 @@ export function createImageBuilds(deps: ImageBuildsDeps): ImageBuilds {
         done: Promise.resolve(),
         group: request.group,
         claudeVersion: request.claudeVersion,
+        auto: options.auto === true,
       };
       build = b;
       logger.info(
-        { build_id: b.id, group: b.group, claude_version: b.claudeVersion },
-        "箱のイメージを作り始めました（準備の画面。aicoop image build）",
+        { build_id: b.id, group: b.group, claude_version: b.claudeVersion, auto: b.auto },
+        b.auto
+          ? "箱のイメージを自動で作り始めました（D-346。aicoop image build）"
+          : "箱のイメージを作り始めました（準備の画面。aicoop image build）",
       );
+      // 1回だけ終える（時間切れのあとに子が終わっても、知らせは1回）
       const end = (state: "succeeded" | "failed", message: string) => {
         if (b.state !== "running") return;
         b.state = state;
         b.message = message;
         b.finishedAt = now().toISOString();
+        logger.info(
+          { build_id: b.id, state: b.state },
+          b.state === "succeeded" ? "箱のイメージを作りました" : "箱のイメージを作れませんでした",
+        );
+        try {
+          deps.onFinished?.(view(b));
+        } catch (error) {
+          logger.error(
+            { err: error, build_id: b.id },
+            "イメージを作り終えたあとの処理に失敗しました",
+          );
+        }
       };
+      // D-349 の1：時間切れなら、子（とそのプロセスグループ）を止めて、すぐ作れなかったものとする
+      const timeoutMs = deps.timeoutMs ?? IMAGE_BUILD_TIMEOUT_MS;
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        b.abort.abort();
+        end(
+          "failed",
+          `作り始めてから${Math.max(1, Math.round(timeoutMs / 60_000))}分たっても終わらなかったので、止めました（作りかけは消します）`,
+        );
+      }, timeoutMs);
+      timer.unref?.();
       b.done = (async () => {
         try {
           const { exitCode } = await runner({
@@ -211,7 +269,9 @@ export function createImageBuilds(deps: ImageBuildsDeps): ImageBuilds {
             onLine: (line) => addLine(b, line),
             signal: b.abort.signal,
           });
-          if (b.abort.signal.aborted) {
+          if (timedOut) {
+            // もう終えている
+          } else if (b.abort.signal.aborted) {
             end("failed", "制御サーバーを止めたので、イメージを作るのを止めました");
           } else if (exitCode === 0) {
             end("succeeded", "箱のイメージを作りました。次の実行から使います");
@@ -227,12 +287,18 @@ export function createImageBuilds(deps: ImageBuildsDeps): ImageBuilds {
             "箱のイメージを作る途中でエラーが起きました",
           );
           end("failed", "イメージを作る途中でエラーが起きました。daemon のログを見てください");
+        } finally {
+          clearTimeout(timer);
         }
-        logger.info(
-          { build_id: b.id, state: b.state },
-          b.state === "succeeded" ? "箱のイメージを作りました" : "箱のイメージを作れませんでした",
-        );
       })();
+      try {
+        deps.onStarted?.(view(b));
+      } catch (error) {
+        logger.error(
+          { err: error, build_id: b.id },
+          "イメージを作り始めたときの処理に失敗しました",
+        );
+      }
       return view(b);
     },
 

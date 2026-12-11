@@ -112,7 +112,13 @@ const stepOf = (body: { steps: Array<{ id: string; ok: boolean }> }, id: string)
 beforeAll(async () => {
   dir = tempDir();
   home = join(dir.path, ".aicoop");
-  writeCompanyFiles(home, { aicoop: { company: { ...TEST_COMPANY, name: DEFAULT_COMPANY_NAME } } });
+  writeCompanyFiles(home, {
+    aicoop: {
+      company: { ...TEST_COMPANY, name: DEFAULT_COMPANY_NAME },
+      // 手で作るときの道を確かめる（自動で作るものは image-auto-acceptance.test.ts。D-346）
+      images: { auto_build: false },
+    },
+  });
   // 雛形と同じく、部署の上限は your-org のまま
   writeFileSync(join(home, "groups.yaml"), read("groups.yaml").replaceAll("myorg/*", "your-org/*"));
   daemon = await startDaemon({
@@ -171,6 +177,8 @@ describe("5.14 の6：準備・イメージの道は、PC のブラウザのセ�
     { method: "POST", path: "/setup/github/repositories", body: { repositories: ["a/b"] } },
     { method: "POST", path: "/images/build", body: {} },
     { path: "/images/build" },
+    // D-349 の2：作れなかったイメージを、もう一度作る
+    { method: "POST", path: "/images/auto/retry", body: {} },
     { method: "POST", path: "/setup/claude/login-terminal", body: {} },
     { method: "POST", path: "/setup/github/login-terminal", body: {} },
   ];

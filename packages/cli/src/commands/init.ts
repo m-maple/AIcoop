@@ -235,11 +235,10 @@ export async function run(input: CommandInput): Promise<number> {
     `       ${style.dim(`GitHub App・トークンを使うなら ${cmd("secret set github --kind github_app < github-app.json")}`)}`,
     "  4. 設定と準備を確かめる",
     `       ${cmd("check")}`,
-    "  5. 箱（vm）のイメージを作る（数分かかります）",
-    `       ${cmd("image build")}`,
-    "  6. 制御サーバーを起動する",
+    // D-350 の4：箱（vm）のイメージは、要るものを制御サーバーが自動で作る（D-346）
+    "  5. 制御サーバーを起動する（箱（vm）のイメージは、制御サーバーが自動で作ります。数分かかります）",
     `       ${cmd("start")}`,
-    "  7. 仕事を頼んで、様子を見る",
+    "  6. 仕事を頼んで、様子を見る",
     `       ${cmd('run dev-implementer --purpose "README の誤字を直す" --done-when "PR を出して URL を報告した"')}`,
     `       ${cmd("logs <task_id> --follow")}`,
   ]);

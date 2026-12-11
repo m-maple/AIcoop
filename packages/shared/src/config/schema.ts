@@ -309,6 +309,11 @@ export const aicoopFileSchema = z.strictObject({
     })
     .prefault({}),
   /**
+   * 5.1.8 の2・D-346 の5：vm の箱のイメージ。`auto_build` が true（既定）なら、要るイメージ（ない・packages が
+   * 変わった・作り方の版が変わった）を制御サーバーが自動で作る。false なら作らない（オーナーが作る）
+   */
+  images: z.strictObject({ auto_build: z.boolean().default(true) }).prefault({}),
+  /**
    * 5.20・D-282・D-286：社員の要望（ハーネスへの要望）。`collect` は要望を書かせるか、`auto_review` は
    * 条件がそろったら CEO に見直しのタスクを作るか。`review_count` 件の未読か、前の見直しから `review_days` 日で見直す
    */

@@ -666,6 +666,8 @@ export function createApiApp(control: ApiControl): Hono {
 
 function registerApiRoutes(api: Hono, control: ApiControl): void {
   const { db, logger } = control;
+  /** D-347 の4：部署が待っている箱のイメージの状態（自動で作らないなら、いつも undefined） */
+  const imageWait = (groupId: string) => control.setup.autoImages?.waitOf(groupId);
   /** 監査ログを確かめているあいだ（D-143。同時に1つ） */
   let verifying = false;
   const approvalRoutes = { approvals: control.approvals, logger, port: control.port };
@@ -756,7 +758,7 @@ function registerApiRoutes(api: Hono, control: ApiControl): void {
     // D-294 の4：順番待ちのタスクには、その部署の順番待ちの中で何番目かを足す
     const positions = taskQueuePositions(db);
     const body: ListTasksResponse = {
-      tasks: rows.map((t) => withQueuePosition(toTaskView(t), positions)),
+      tasks: rows.map((t) => withQueuePosition(toTaskView(t), positions, imageWait)),
     };
     return c.json(body);
   });
@@ -801,7 +803,7 @@ function registerApiRoutes(api: Hono, control: ApiControl): void {
     logger.info({ task_id: task.id, member: task.memberId }, "手動のタスクを作りました");
     control.taskCreated();
     const body: CreateTaskResponse = {
-      task: withQueuePosition(toTaskView(task), taskQueuePositions(db)),
+      task: withQueuePosition(toTaskView(task), taskQueuePositions(db), imageWait),
     };
     return c.json(body, 201);
   });
@@ -898,7 +900,7 @@ function registerApiRoutes(api: Hono, control: ApiControl): void {
     const task = getTask(db, id);
     if (task === undefined) throw new ApiFailure(404, "not_found", "そのタスクはありません");
     const body: GetTaskResponse = {
-      task: withQueuePosition(toTaskView(task), taskQueuePositions(db)),
+      task: withQueuePosition(toTaskView(task), taskQueuePositions(db), imageWait),
       runs: listRunsForTask(db, id).map(toRunView),
     };
     return c.json(body);

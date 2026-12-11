@@ -28,7 +28,7 @@ import {
   USAGE_RETRY_DELAY_MS,
   type UsageGate,
 } from "@aicoop/shared";
-import type { QueueView, TaskView } from "@aicoop/shared/api";
+import type { ImageWaitState, QueueView, TaskView } from "@aicoop/shared/api";
 import { and, desc, eq } from "drizzle-orm";
 import type { Logger } from "pino";
 import type { StateDb } from "../db/open.ts";
@@ -116,13 +116,23 @@ export function taskQueuePositions(db: StateDb): Map<string, number> {
   return queuePositions(listTasks(db, { status: "queued" }).map(toInput));
 }
 
-/** 順番待ちのタスクなら `queue_position` を足す（D-294 の4） */
+/**
+ * 順番待ちのタスクなら `queue_position` を足す（D-294 の4）。部署が箱のイメージを待っていれば、
+ * その状態（`image_wait`。D-347 の4）も足す
+ */
 export function withQueuePosition(
   view: TaskView,
   positions: ReadonlyMap<string, number>,
+  imageWait?: (groupId: string) => ImageWaitState | undefined,
 ): TaskView {
-  const position = view.status === "queued" ? positions.get(view.id) : undefined;
-  return position === undefined ? view : { ...view, queue_position: position };
+  if (view.status !== "queued") return view;
+  const position = positions.get(view.id);
+  const wait = imageWait?.(view.group_id);
+  return {
+    ...view,
+    ...(position !== undefined && { queue_position: position }),
+    ...(wait !== undefined && { image_wait: wait }),
+  };
 }
 
 /**

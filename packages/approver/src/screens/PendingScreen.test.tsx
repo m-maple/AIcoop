@@ -271,6 +271,91 @@ describe("5.8 の14・D-330〜D-332：決めることの一覧", () => {
     expect(await screen.findByText(/件名「請求\[U\+202E\]書」/)).toBeTruthy();
   });
 
+  test("D-349 の2・3：自動で作れなかった箱のイメージの行は、理由と「もう一度作る」と準備の画面へのリンクを出す。押すと POST /images/auto/retry", async () => {
+    const withImage: SetupResponse = {
+      ...setupResponse([], []),
+      image_auto: {
+        enabled: true,
+        available: true,
+        targets: [
+          {
+            group: "dev",
+            name: "開発部",
+            packages: ["py3-pip"],
+            state: "failed",
+            reason: "packages",
+            claude_code_version: null,
+            built_at: null,
+            failure: "箱のイメージを作れませんでした（終了コード 1）",
+            failures: 3,
+            blocking: true,
+            retry_at: null,
+          },
+        ],
+      },
+    };
+    const { api } = renderApp({
+      routes: {
+        "GET /holds": ok({ holds: [] }),
+        "GET /grants": ok({ grants: [] }),
+        "GET /setup": ok(withImage),
+      },
+    });
+    const row = (await list(1))[0] as HTMLElement;
+    expect(row.querySelector(".row-kind")?.textContent).toBe("箱のイメージ");
+    expect(row.textContent).toContain("開発部（dev）の箱のイメージを作れませんでした");
+    expect(row.textContent).toContain("終了コード 1");
+    expect(row.textContent).toContain("この部署の仕事は待っています");
+    expect(within(row).getByRole("link", { name: "準備の画面を開く" }).getAttribute("href")).toBe(
+      "#/setup",
+    );
+    api.on("POST /images/auto/retry", {
+      status: 202,
+      body: { enabled: true, available: true, targets: [] },
+    });
+    const before = api.count("GET /setup");
+    fireEvent.click(within(row).getByRole("button", { name: "もう一度作る" }));
+    await waitFor(() => expect(api.count("POST /images/auto/retry")).toBe(1));
+    await waitFor(() => expect(api.count("GET /setup")).toBeGreaterThan(before));
+  });
+
+  test("D-349 の2：待たせていない（前のイメージで動いている）なら、待っているとは出さず、前のイメージで動いていると出す", async () => {
+    const running: SetupResponse = {
+      ...setupResponse([], []),
+      image_auto: {
+        enabled: true,
+        available: true,
+        targets: [
+          {
+            group: "dev",
+            name: "開発部",
+            packages: ["py3-pip"],
+            state: "failed",
+            reason: "packages",
+            claude_code_version: "2.1.300",
+            built_at: "2026-12-01T00:00:00.000Z",
+            failure: "箱のイメージを作れませんでした（終了コード 1）",
+            failures: 3,
+            blocking: false,
+            retry_at: null,
+          },
+        ],
+      },
+    };
+    renderApp({
+      routes: {
+        "GET /holds": ok({ holds: [] }),
+        "GET /grants": ok({ grants: [] }),
+        "GET /setup": ok(running),
+      },
+    });
+    const row = (await list(1))[0] as HTMLElement;
+    expect(row.textContent).toContain(
+      "前のイメージ（新しい packages は入っていない）で動いています",
+    );
+    expect(row.textContent).not.toContain("待っています");
+  });
+
   test("D-337 の4：決めることを開くと、準備の確認を読み直す", async () => {
     const { api } = renderApp({ routes: ALL_ROUTES });
     await list(7);
