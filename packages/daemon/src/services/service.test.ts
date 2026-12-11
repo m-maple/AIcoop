@@ -142,7 +142,14 @@ afterEach(() => {
 describe("5.14 の4の8・D-268：サービスの一覧", () => {
   it("組み込みとオーナーの定義を ID の順に並べ、使っている役職・部署と、ひな形を返す", () => {
     const list = service().list();
-    expect(list.services.map((s) => s.id)).toEqual(["comfyui", "github", "gmail", "lanllm", "web"]);
+    expect(list.services.map((s) => s.id)).toEqual([
+      "comfyui",
+      "github",
+      "gmail",
+      "kaggle",
+      "lanllm",
+      "web",
+    ]);
     expect(list.templates).toEqual(SERVICE_TEMPLATES);
     const comfy = list.services.find((s) => s.id === "comfyui");
     expect(comfy).toMatchObject({
@@ -173,7 +180,7 @@ describe("5.14 の4の8・D-268：サービスの一覧", () => {
 
   it("D-268 の3：組み込み（上書きしていない）は、フォームで変えない", () => {
     const list = service().list();
-    for (const id of ["github", "gmail", "web"]) {
+    for (const id of ["github", "gmail", "kaggle", "web"]) {
       const view = list.services.find((s) => s.id === id);
       expect(view, id).toMatchObject({ builtin: true, file: null, editable: false, entry: null });
       expect(view?.not_editable_reason).toContain("組み込み");
@@ -308,8 +315,8 @@ describe("D-268 の1・2：足す・変える（services/<ID>.yaml を丸ごと�
     expect(loaded.ok, JSON.stringify(loaded.ok ? [] : loaded.issues)).toBe(true);
   });
 
-  it("拒否側：組み込みと同じ ID（github・gmail・web）は、足すことも上書きすることもできない（422）", () => {
-    for (const id of ["github", "gmail", "web"]) {
+  it("拒否側：組み込みと同じ ID（github・gmail・kaggle・web）は、足すことも上書きすることもできない（422）", () => {
+    for (const id of ["github", "gmail", "kaggle", "web"]) {
       const error = expectRefused({ op: "upsert", id, entry: NEW_API }, 422);
       expect(error.message).toContain("組み込み");
     }

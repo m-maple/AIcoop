@@ -12,6 +12,8 @@ import {
   DEFAULT_GROUPS,
   DEFAULT_MEMBERS,
   DEFAULT_ROLES,
+  KAGGLE_FILES,
+  LOCAL_API_FILES,
   loadTestCompany,
   writeCompanyFiles,
 } from "../testing/company-config.ts";
@@ -110,6 +112,77 @@ describe("5.14 の3：準備の確認（aicoop check と同じ判定を daemon �
     });
     expect(byId(lenient, "secret:github")?.ok).toBe(true);
     expect(JSON.stringify(lenient)).not.toContain("SECRETVALUE");
+  });
+
+  it("D-358 の3：Kaggle の資格がないときの案内は、ターミナルのコマンドでなく、Kaggle で作るところと承認アプリの資格の画面", async () => {
+    const config = loadTestCompany(home, KAGGLE_FILES);
+    const items = await checkHostReadiness(host(), home, config);
+    const item = byId(items, "secret:kaggle");
+    expect(item?.ok).toBe(false);
+    expect(item?.message).toContain("Kaggle の資格（kaggle、static_token）が登録されていません");
+    expect(item?.hint).toContain("https://www.kaggle.com/settings/api");
+    expect(item?.hint).toContain("Generate New Token");
+    expect(item?.hint).toContain("承認アプリの資格の画面");
+    expect(item?.hint).toContain("ID kaggle");
+    expect(item?.hint).not.toContain("aicoop secret set");
+    // C1：決めることの行・資格の画面が作り方を出してよいことを、項目で伝える
+    expect(item?.secret_guide).toBe("kaggle");
+  });
+
+  it("D-358 の3：種類の違う Kaggle の資格は登録し直しを案内する（中身は出さない）。登録すれば済み", async () => {
+    const config = loadTestCompany(home, KAGGLE_FILES);
+    const paths = aicoopPaths(home);
+    setSecret(paths.secrets, "kaggle", "google_oauth", {
+      client_id: "c",
+      client_secret: "KAGGLESECRETVALUE",
+      refresh_token: "r",
+    });
+    const wrong = byId(await checkHostReadiness(host(), home, config), "secret:kaggle");
+    expect(wrong?.ok).toBe(false);
+    expect(wrong?.hint).toContain("登録し直してください");
+    expect(wrong?.hint).toContain("承認アプリの資格の画面");
+    expect(wrong?.secret_guide).toBe("kaggle");
+    expect(JSON.stringify(wrong)).not.toContain("KAGGLESECRETVALUE");
+
+    setSecret(paths.secrets, "kaggle", "static_token", { token: "KAGGLESECRETVALUE" });
+    const items = await checkHostReadiness(host(), home, config);
+    expect(byId(items, "secret:kaggle")).toMatchObject({ ok: true });
+    expect(JSON.stringify(items)).not.toContain("KAGGLESECRETVALUE");
+  });
+
+  it("D-358 の拒否：作り方のない static_token のサービスの案内は今までどおり（Kaggle の案内を出さない）", async () => {
+    const config = loadTestCompany(home, LOCAL_API_FILES);
+    const item = byId(await checkHostReadiness(host(), home, config), "secret:lanllm");
+    expect(item?.hint).toContain("static_token");
+    expect(item?.hint).not.toContain("kaggle");
+    expect(item?.secret_guide).toBeUndefined();
+  });
+
+  it("C1 の拒否：kaggle の定義の資格の種類が作り方と違えば（上書き）、作り方を出さない", async () => {
+    const config = loadTestCompany(home, {
+      ...KAGGLE_FILES,
+      services: {
+        kaggle: {
+          id: "kaggle",
+          hosts: ["api.kaggle.com"],
+          secret: { env: "KAGGLE_KEY", kind: "google_oauth", header: "authorization" },
+          operations: {
+            read: {
+              access: "read",
+              match: [{ method: "POST", path: "/v1/kernels.KernelsApiService/ListKernels" }],
+            },
+            "kernel.push": {
+              access: "write",
+              match: [{ method: "POST", path: "/v1/kernels.KernelsApiService/SaveKernel" }],
+            },
+          },
+        },
+      },
+    });
+    const item = byId(await checkHostReadiness(host(), home, config), "secret:kaggle");
+    expect(item?.ok).toBe(false);
+    expect(item?.secret_guide).toBeUndefined();
+    expect(item?.hint).not.toContain("承認アプリの資格の画面");
   });
 
   it("Windows では vm の箱が動かないことを返す", async () => {

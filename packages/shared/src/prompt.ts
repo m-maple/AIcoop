@@ -344,11 +344,39 @@ const OPERATION_TEXT: Readonly<Record<string, string>> = {
   "gmail.draft.create": "Gmail の下書きを作る",
   "gmail.draft.update": "Gmail の下書きを書き換える",
   "gmail.message.send": "Gmail でメールを送る（下書きの送信を含む）",
+  "kaggle.read":
+    "Kaggle のノートブック・データセット・コンペのデータを読む（状態・ログ・出力の取得とダウンロードを含む。どれも POST）",
+  "kaggle.kernel.push":
+    "Kaggle にノートブックを送って動かす（SaveKernel。公開か非公開か・ネットを使うかは、送る本文のとおりになる）",
+  "kaggle.dataset.push":
+    "Kaggle のデータセットを作る・新しい版にする（ファイルの送り先をもらう StartBlobUpload を含む）",
   "web.read":
     "Web のページを読む（GET・HEAD・OPTIONS）。ほかのサービスの宛先（例：api.github.com）は含まない",
   "web.send":
     "Web のフォームを送る・書き込む（POST・PUT・PATCH・DELETE）。送り先は、許可に書いたホストだけ。ほかのサービスの宛先は含まない",
 };
+
+/** D-357：Kaggle の操作がある社員への案内（公式の kaggle コマンドは仮の札ではログインできない） */
+function kaggleNotes(push: { readonly kernel: boolean; readonly dataset: boolean }): string[] {
+  const lines = [
+    "- Kaggle は、`https://api.kaggle.com/v1/<サービス>/<メソッド>` への `POST`（JSON の本文、`Authorization: Bearer $KAGGLE_API_TOKEN`）か、公式の Python のライブラリ `kagglesdk`（`pip install kaggle` で一緒に入ります。`KaggleClient()` が `KAGGLE_API_TOKEN` を読んで同じ形で送ります）で使ってください。読むだけの呼び出しも `POST` です。",
+    "- 公式の `kaggle` コマンドは、トークンを本文に入れて持ち主を確かめるので、仮の札ではログインできません（その呼び出しは拒否されます）。`kaggle` コマンドは使わないでください。",
+    "- Kaggle のダウンロードは、`storage.googleapis.com` の署名つき URL へ転送されます。転送先を読むには `web.read` が要ります（転送先には資格は付きません）。",
+  ];
+  // D-354 の5・S2：資格プロキシは本文の欄を見ないので、公開・ネット・消すことは社員の書き方で決まる
+  if (push.kernel || push.dataset) {
+    lines.push(
+      "- Kaggle へ送るときは、`SaveKernel`・`CreateDataset` に必ず `isPrivate: true` を書いてください（書かなければ公開になり、だれでも読めます）。ノートブックの `enableInternet` は、ネットが要るとき以外は `false` にしてください。`SaveKernel` は同じノートブックを上書きします。",
+    );
+  }
+  if (push.dataset) {
+    lines.push(
+      "- `CreateDatasetVersion`・`CreateDatasetVersionById` では `deleteOldVersions` を使わないでください（古い版が消え、戻せません）。",
+      "- データセットのファイルの中身は、`StartBlobUpload` が返す URL へ `PUT` で送ります。これは `web.send` なので、送り先のホストを書いた許可が要ります。",
+    );
+  }
+  return lines;
+}
 
 /** 読む操作か書く操作か（5.2.3 の8、D-255 の1） */
 const ACCESS_TEXT: Readonly<Record<OperationAccess, string>> = {
@@ -416,6 +444,10 @@ export function buildToolsAndRules(input: ToolsAndRulesInput): string {
     ).values(),
   ];
   const usesGithub = ops.some((o) => o.service.id === "github");
+  // D-357：組み込みの kaggle（オーナーが別の形で上書きしていないもの）の使い方
+  const kaggleOps = ops.filter(
+    (o) => o.service.id === "kaggle" && o.service.secret?.env === "KAGGLE_API_TOKEN",
+  );
 
   const lines: string[] = [];
   lines.push(
@@ -436,6 +468,13 @@ export function buildToolsAndRules(input: ToolsAndRulesInput): string {
       "- git は資格の設定が済んでいます。GitHub への `git clone`・`git fetch`・`git push` は、そのまま使えます（許可された操作の範囲だけ）。",
     );
   }
+  if (kaggleOps.length > 0)
+    lines.push(
+      ...kaggleNotes({
+        kernel: kaggleOps.some((o) => o.id === "kaggle.kernel.push"),
+        dataset: kaggleOps.some((o) => o.id === "kaggle.dataset.push"),
+      }),
+    );
   if (usesGlob) {
     lines.push("- 対象の `*` は、任意の文字列（`/` も含む）に当てはまります。");
   }
@@ -915,6 +954,8 @@ export function buildCeoToolsAndRules(input: CeoToolsAndRulesInput): string {
 }
 
 interface DescribedOperation {
+  /** 操作の ID（`kaggle.dataset.push` など） */
+  readonly id: string;
   readonly mode: Mode;
   readonly service: CompiledService;
   readonly usesGlob: boolean;
@@ -967,7 +1008,7 @@ function describePermissions(
         "  - 注意：データが外へ出ます。作業ディレクトリの社内のデータを、本文や URL に載せて送らないでください。",
       );
     }
-    result.push({ mode, service, usesGlob: items.some((s) => s.usesGlob), lines });
+    result.push({ id: op.id, mode, service, usesGlob: items.some((s) => s.usesGlob), lines });
   }
   return result;
 }

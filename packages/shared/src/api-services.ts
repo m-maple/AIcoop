@@ -95,7 +95,7 @@ export interface ServiceView {
   readonly id: string;
   /** 表示名（書いていなければ null） */
   readonly name: string | null;
-  /** 組み込みの定義（`github`・`gmail`・`web`。オーナーが上書きしていても true） */
+  /** 組み込みの定義（`github`・`gmail`・`kaggle`・`web`。オーナーが上書きしていても true） */
   readonly builtin: boolean;
   /** 効いている定義のファイル（home からの相対パス）。組み込みのままなら null */
   readonly file: string | null;

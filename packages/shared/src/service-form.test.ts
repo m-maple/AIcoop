@@ -223,10 +223,16 @@ describe("D-268 の2・3：フォームの入力からサービス定義のフ�
 
 describe("D-268 の3：フォームで変えられない定義", () => {
   const builtins = loadBuiltinServices();
-  it("組み込みの github（params・match.host・github_permissions・gh_cli）・gmail（google_oauth・summary）・web（*・host_limited）は、フォームで変えない", () => {
-    for (const def of builtins) {
+  it("組み込みの github（params・match.host・github_permissions・gh_cli）・gmail（google_oauth・summary）・web（*・host_limited）は、フォームで書けない項目を使う", () => {
+    for (const def of builtins.filter((d) => d.id !== "kaggle")) {
       expect(serviceFormUnsupported(def), def.id).not.toBeNull();
     }
+  });
+
+  it("D-353：組み込みの kaggle はフォームで書ける形だけで書いてある（画面で変えないのは、組み込みだから。制御サーバーが出どころで断る）", () => {
+    const kaggle = builtins.find((d) => d.id === "kaggle");
+    if (kaggle === undefined) throw new Error("kaggle がない");
+    expect(serviceFormUnsupported(kaggle)).toBeNull();
   });
 
   it("フォームで書いたものは、フォームで変えられる", () => {

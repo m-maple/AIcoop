@@ -6,6 +6,7 @@
  * 発行した値は、ログ・エラー・監査ログに出さない（11.5）。
  */
 import type { CompanyConfig, EffectivePermission } from "@aicoop/shared";
+import { secretGuideForKind, secretGuideHint } from "@aicoop/shared/api";
 import type { GhCli } from "../secrets/gh-cli.ts";
 import { CredentialError, type PrepareSecretsInput, prepareBoxSecrets } from "../secrets/issue.ts";
 
@@ -64,6 +65,14 @@ export async function issueForOperation(input: IssueForOperationInput): Promise<
     });
     const secret = prepared.secrets[0];
     if (secret === undefined) {
+      // C2・D-358 の3：作り方のあるサービスは、コマンドでなく資格の画面での登録を案内する
+      const guide = secretGuideForKind(service.id, service.secret.kind);
+      if (guide !== null) {
+        return {
+          ok: false,
+          message: `資格 ${service.id} が登録されていません（${secretGuideHint(guide)}）`,
+        };
+      }
       return {
         ok: false,
         message:

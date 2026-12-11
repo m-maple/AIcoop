@@ -787,7 +787,8 @@ function RoutedScreen({ route }: { route: Route }) {
     case "settings":
       return <SettingsScreen {...(route.file !== undefined && { file: route.file })} />;
     case "secrets":
-      return <SecretsScreen />;
+      // 道の ID が変わったら（決めることの別の資格の行から開いたら）、入力を作り直す
+      return <SecretsScreen key={route.id ?? ""} initialId={route.id} />;
     case "wishes":
       return <WishesScreen />;
     case "pair":

@@ -60,7 +60,7 @@ export function loadConfig(home: string, options: LoadConfigOptions = {}): Confi
         "E-013",
         builtinDir,
         "",
-        "組み込みのサービス定義（github・gmail・web）が見つかりません。aicoop を入れ直してください",
+        "組み込みのサービス定義（github・gmail・kaggle・web）が見つかりません。aicoop を入れ直してください",
       ),
     );
   }

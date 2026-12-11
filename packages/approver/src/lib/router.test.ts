@@ -80,6 +80,14 @@ describe("ハッシュのルーター（サーバーのルートに依存しな�
     expect(parseRoute("#/setup")).toEqual({ name: "setup" });
     expect(parseRoute("#/setup/claude")).toMatchObject({ name: "not-found" });
     expect(parseRoute("#/secrets")).toEqual({ name: "secrets" });
+    // D-358 の2：資格の ID を入れた状態で開く（資格の ID の形でなければ入れない）
+    expect(parseRoute("#/secrets?id=kaggle")).toEqual({ name: "secrets", id: "kaggle" });
+    expect(hrefOf({ name: "secrets", id: "kaggle" })).toBe("#/secrets?id=kaggle");
+    expect(hrefOf({ name: "secrets" })).toBe("#/secrets");
+    for (const bad of ["Kaggle", "a b", "-x", "a/b", "", `${"a".repeat(41)}`, "kaggle%0A"]) {
+      expect(parseRoute(`#/secrets?id=${bad}`), bad).toEqual({ name: "secrets" });
+    }
+    expect(parseRoute("#/secrets/kaggle")).toMatchObject({ name: "not-found" });
     // 5.20・D-288：社員の要望
     expect(parseRoute("#/wishes")).toEqual({ name: "wishes" });
     expect(parseRoute("#/wishes/w_01JD6V8X3S0Q5W7KQ9M2T4R6YB")).toMatchObject({
