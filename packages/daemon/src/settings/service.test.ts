@@ -1,9 +1,13 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { CompanyConfig } from "@aicoop/shared";
 import { pino } from "pino";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 import { ApprovalFailure } from "../approvals/errors.ts";
+import { listAuditLog } from "../db/audit.ts";
+import { getAutoApproveStop, markAutoApproveStopped } from "../db/auto-approve-stop.ts";
 import { type FakeClock, memoryDb, type TempDir, tempDir } from "../testing/state-db.ts";
 import {
   createSettings,
@@ -102,6 +106,279 @@ describe("5.14 の4：設定の変更", () => {
     expect(existsSync(join(dir.path, "prompts", "roles", "new.md"))).toBe(false);
     // 失敗した変更は捨てる
     expect(target?.describe(change.id)).toBeUndefined();
+  });
+});
+
+describe("5.8 の16・D-377 の5：設定・資格の変更は、承認を自動にする設定では決められない", () => {
+  it("拒否側：config_change の apply を者 auto_approve で呼ぶと、書かずに例外（変更は残る）", () => {
+    const change = settings.proposeConfigChange([
+      { path: "prompts/company.md", content: "# 新しい方針\n", base_sha256: sha("# 方針\n") },
+    ]);
+    const target = settings.targets().config_change;
+    expect(() => target?.apply(change.id, "approve", "auto_approve")).toThrow(/自動/);
+    expect(readFileSync(join(dir.path, "prompts", "company.md"), "utf8")).toBe("# 方針\n");
+    expect(target?.describe(change.id)?.awaitingOwner).toBe(true);
+  });
+
+  it("拒否側：secret_change の apply を者 auto_approve で呼ぶと、書かずに例外", () => {
+    const change = settings.proposeSecretChange({ id: "gh", kind: "static_token", value: TOKEN });
+    const target = settings.targets().secret_change;
+    expect(() => target?.apply(change.id, "approve", "auto_approve")).toThrow(/自動/);
+    expect(settings.listSecrets().secrets).toEqual([]);
+  });
+});
+
+describe("5.14 の4の12・D-375 の4・D-380 の3：署名なしで、承認を自動にする設定を止める書き換えをその場で書く", () => {
+  const ON = "auto_approve:\n  holds: true\n  grants: false\n";
+  const OFF_TEXT = "auto_approve:\n  holds: false\n  grants: false\n";
+  const before = `company:\n  id: ${COMPANY_ID}\nother: 1\n${ON}`;
+  const after = `company:\n  id: ${COMPANY_ID}\nother: 1\n${OFF_TEXT}`;
+  let loaded: CompanyConfig | undefined;
+  let reloadedBy: string | undefined;
+  let mem: ReturnType<typeof memoryDb>;
+
+  /**
+   * 検証の偽物：aicoop.yaml（YAML として読む）と prompts/company.md のハッシュを持つ設定。
+   * aicoop.yaml に `broken: true` があればエラー（E-013）
+   */
+  function yamlValidate(
+    overrides: ReadonlyMap<string, string>,
+  ): ReturnType<SettingsDeps["validate"]> {
+    const hashes: Record<string, string> = {};
+    const text = (path: string) => {
+      const got = overrides.get(path) ?? readFileSync(join(dir.path, path), "utf8");
+      hashes[path] = sha(got);
+      return got;
+    };
+    const parsed = parseYaml(text("aicoop.yaml")) as Record<string, unknown>;
+    text("prompts/company.md");
+    if (parsed.broken === true) {
+      return {
+        ok: false,
+        issues: [{ code: "E-013", source: "aicoop.yaml", message: "壊れています" }],
+      };
+    }
+    const auto = (parsed.auto_approve ?? {}) as Record<string, boolean>;
+    return {
+      ok: true,
+      warnings: [],
+      config: {
+        aicoop: {
+          company: parsed.company,
+          other: parsed.other,
+          auto_approve: {
+            holds: auto.holds === true,
+            grants: auto.grants === true,
+            tool_pins: auto.tool_pins === true,
+            org_proposals: auto.org_proposals === true,
+          },
+        },
+        fileHashes: hashes,
+      },
+    } as never;
+  }
+
+  const readLoaded = () => {
+    const got = yamlValidate(new Map());
+    loaded = got.ok ? got.config : undefined;
+  };
+
+  beforeEach(() => {
+    writeFileSync(join(dir.path, "aicoop.yaml"), before);
+    mem = memoryDb();
+    reloadedBy = undefined;
+    settings = createSettings({
+      home: dir.path,
+      secretsPath: join(dir.path, "secrets.json"),
+      db: mem.db,
+      logger: pino({ level: "silent" }),
+      now: mem.clock.now,
+      companyId: () => COMPANY_ID,
+      validate: yamlValidate,
+      loaded: () => loaded,
+      reload: (by) => {
+        reloadedBy = by;
+        readLoaded();
+        return { ok: true };
+      },
+    });
+    readLoaded();
+  });
+
+  const stop = (content: string, base = sha(before)) =>
+    settings.applyUnsigned(
+      [{ path: "aicoop.yaml", content, base_sha256: base }],
+      "owner:d_phone",
+      "auto_approve_stop",
+    );
+
+  it("書いて読み直し（者はその端末）、監査ログ config.change に method: auto_approve_stop を残す", () => {
+    expect(stop(after).status).toBe("applied");
+    expect(readFileSync(join(dir.path, "aicoop.yaml"), "utf8")).toBe(after);
+    expect(reloadedBy).toBe("owner:d_phone");
+    const rows = listAuditLog(mem.db, { limit: 10 });
+    const change = rows.find((r) => r.kind === "config.change");
+    expect(change?.actor).toBe("owner:d_phone");
+    expect(JSON.parse(change?.data ?? "{}")).toMatchObject({ method: "auto_approve_stop" });
+    // 署名ではないので、approval の行は作らない
+    expect(rows.some((r) => r.kind === "approval")).toBe(false);
+  });
+
+  it("D-380 の3：署名を待つ変更が上限（16件）まであっても書ける（上限に数えない）", () => {
+    for (let i = 0; i < MAX_PENDING_CHANGES; i++) {
+      settings.proposeConfigChange([
+        { path: "prompts/company.md", content: `# 方針 ${i}\n`, base_sha256: sha("# 方針\n") },
+      ]);
+    }
+    expect(stop(after).status).toBe("applied");
+    expect(readFileSync(join(dir.path, "aicoop.yaml"), "utf8")).toBe(after);
+  });
+
+  it("D-380 の3（拒否側）：ほかの値も変わる変更は書かない（409）", () => {
+    const failure = failureOf(() => stop(after.replace("other: 1", "other: 2")));
+    expect(failure.status).toBe(409);
+    expect(readFileSync(join(dir.path, "aicoop.yaml"), "utf8")).toBe(before);
+    expect(reloadedBy).toBeUndefined();
+  });
+
+  it("D-380 の3（拒否側）：true にする種類がある変更は書かない（409）", () => {
+    const failure = failureOf(() =>
+      stop(
+        `company:\n  id: ${COMPANY_ID}\nother: 1\nauto_approve:\n  holds: false\n  grants: true\n`,
+      ),
+    );
+    expect(failure.status).toBe(409);
+    expect(readFileSync(join(dir.path, "aicoop.yaml"), "utf8")).toBe(before);
+  });
+
+  it("D-380 の3（拒否側）：まだ読み直していない手の書き換えがあれば（ディスクと読み込みが違えば）書かない（409）", () => {
+    writeFileSync(join(dir.path, "prompts", "company.md"), "# 手で書き換えた\n");
+    const failure = failureOf(() => stop(after));
+    expect(failure.status).toBe(409);
+    expect(readFileSync(join(dir.path, "aicoop.yaml"), "utf8")).toBe(before);
+    expect(reloadedBy).toBeUndefined();
+  });
+
+  it("D-380 の3（拒否側）：ディスクの設定にエラーがあれば書かない（409）", () => {
+    const broken = `${before}broken: true\n`;
+    writeFileSync(join(dir.path, "aicoop.yaml"), broken);
+    const failure = failureOf(() => stop(after, sha(broken)));
+    expect(failure.status).toBe(409);
+    expect(readFileSync(join(dir.path, "aicoop.yaml"), "utf8")).toBe(broken);
+  });
+
+  it("D-380 の3（拒否側）：読み込んでいる設定がなければ（修理モード）書かない（409）", () => {
+    loaded = undefined;
+    const failure = failureOf(() => stop(after));
+    expect(failure.status).toBe(409);
+    expect(readFileSync(join(dir.path, "aicoop.yaml"), "utf8")).toBe(before);
+  });
+
+  it("拒否側：読んだあとで書き換えられていれば（base が違えば）、書かずに 409", () => {
+    const failure = failureOf(() => stop(after, sha("違う")));
+    expect(failure.status).toBe(409);
+    expect(readFileSync(join(dir.path, "aicoop.yaml"), "utf8")).toBe(before);
+  });
+
+  it("拒否側：書いたあとの読み直しに失敗したら、元に戻して 422", () => {
+    settings = createSettings({
+      home: dir.path,
+      secretsPath: join(dir.path, "secrets.json"),
+      db: mem.db,
+      logger: pino({ level: "silent" }),
+      now: mem.clock.now,
+      companyId: () => COMPANY_ID,
+      validate: yamlValidate,
+      loaded: () => loaded,
+      reload: () => ({ ok: false, issues: [] }),
+    });
+    const failure = failureOf(() => stop(after));
+    expect(failure.status).toBe(422);
+    expect(readFileSync(join(dir.path, "aicoop.yaml"), "utf8")).toBe(before);
+  });
+});
+
+describe("D-375 の3・D-380 の4：auto_approve をオンにする設定の変更（W-007 と止めた印）", () => {
+  const head = `company:\n  id: ${COMPANY_ID}\n`;
+  const offYaml = `${head}auto_approve:\n  holds: false\n  grants: false\n`;
+  const onYaml = `${head}auto_approve:\n  holds: true\n  grants: false\n`;
+  let mem: ReturnType<typeof memoryDb>;
+
+  beforeEach(() => {
+    mem = memoryDb();
+    settings = createSettings({
+      home: dir.path,
+      secretsPath: join(dir.path, "secrets.json"),
+      db: mem.db,
+      logger: pino({ level: "silent" }),
+      now: mem.clock.now,
+      companyId: () => COMPANY_ID,
+      validate: fakeValidate,
+      reload: () => ({ ok: true }),
+    });
+  });
+
+  const propose = (from: string, to: string) => {
+    writeFileSync(join(dir.path, "aicoop.yaml"), from);
+    return settings.createConfigChange({
+      files: [{ path: "aicoop.yaml", content: to, base_sha256: sha(from) }],
+    });
+  };
+  const w007 = (warnings: readonly { code: string }[]) =>
+    warnings.filter((w) => w.code === "W-007");
+
+  it("W-007：ファイルの編集で false から true にする種類ごとに、警告を付ける", () => {
+    const created = propose(offYaml, onYaml.replace("grants: false", "grants: true"));
+    expect(w007(created.warnings)).toEqual([
+      expect.objectContaining({ code: "W-007", source: "aicoop.yaml", path: "auto_approve.holds" }),
+      expect.objectContaining({
+        code: "W-007",
+        source: "aicoop.yaml",
+        path: "auto_approve.grants",
+      }),
+    ]);
+  });
+
+  it("W-007：表がない aicoop.yaml に、true の表を足す変更にも付ける", () => {
+    const created = propose(head, onYaml);
+    expect(w007(created.warnings).map((w) => (w as { path?: string }).path)).toEqual([
+      "auto_approve.holds",
+    ]);
+  });
+
+  it("拒否側：true から false・ほかの値だけの変更には W-007 を付けない", () => {
+    expect(w007(propose(onYaml, offYaml).warnings)).toEqual([]);
+    expect(w007(propose(onYaml, `${onYaml}# メモ\n`).warnings)).toEqual([]);
+  });
+
+  it("D-380 の4：止めた印があるときは、ファイルで true のままの種類も W-007 に数え、署名で保存すると印を消す（監査ログ auto_approve.resume）", () => {
+    markAutoApproveStopped(mem.db, "owner:d_phone", null);
+    const created = propose(onYaml, `${onYaml}# メモ\n`);
+    expect(w007(created.warnings).map((w) => (w as { path?: string }).path)).toEqual([
+      "auto_approve.holds",
+    ]);
+    settings.targets().config_change?.apply(created.id, "approve", "owner:local");
+    expect(getAutoApproveStop(mem.db)).toBeUndefined();
+    const resume = listAuditLog(mem.db, { limit: 20 }).find(
+      (r) => r.kind === "auto_approve.resume",
+    );
+    expect(resume?.actor).toBe("owner:local");
+    expect(JSON.parse(resume?.data ?? "{}")).toEqual({ change: created.id });
+  });
+
+  it("D-380 の4（拒否側）：オンにしない変更を署名で保存しても、止めた印は消えない", () => {
+    markAutoApproveStopped(mem.db, "owner:d_phone", null);
+    const created = propose(offYaml, `${offYaml}# メモ\n`);
+    expect(w007(created.warnings)).toEqual([]);
+    settings.targets().config_change?.apply(created.id, "approve", "owner:local");
+    expect(getAutoApproveStop(mem.db)?.stoppedBy).toBe("owner:d_phone");
+  });
+
+  it("D-380 の4（拒否側）：オンにする変更でも、却下したら印は消えない", () => {
+    markAutoApproveStopped(mem.db, "owner:d_phone", null);
+    const created = propose(offYaml, onYaml);
+    settings.targets().config_change?.apply(created.id, "reject", "owner:local");
+    expect(getAutoApproveStop(mem.db)).toBeDefined();
   });
 });
 

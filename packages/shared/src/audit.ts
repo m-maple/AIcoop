@@ -32,8 +32,11 @@ const HASH = /^[0-9a-f]{64}$/;
 const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** 操作した者（7.2 の audit_log.actor） */
-export type AuditActor = "system" | `owner:${string}` | `member:${string}`;
+/**
+ * 操作した者（7.2 の audit_log.actor）。`auto_approve` は、承認を自動にする設定（5.8 の16）が承認したもの
+ * （オーナーの署名ではない。根拠はその設定をオンにした `config.change`。D-374）
+ */
+export type AuditActor = "system" | "auto_approve" | `owner:${string}` | `member:${string}`;
 
 /**
  * 種類ごとの `data` の中身（5.10 の3の表）。
@@ -89,8 +92,11 @@ export interface AuditDataMap {
     readonly subject_type: string;
     readonly decision: "approve" | "reject";
     readonly device_id: string;
-    /** PC のパスキーなしのセッションで確定したもの（5.8 の9、D-62。device_id は local_session） */
-    readonly method?: "local_session";
+    /**
+     * PC のパスキーなしのセッションで確定したもの（5.8 の9、D-62。device_id は local_session）か、
+     * 承認を自動にする設定が承認したもの（5.8 の16、D-374。actor・device_id は auto_approve）
+     */
+    readonly method?: "local_session" | "auto_approve";
   };
   /** 読み込んだ設定ファイルごとの SHA-256（ファイル名 → ハッシュ） */
   "config.load": { readonly files: Readonly<Record<string, string>> };
@@ -108,7 +114,23 @@ export interface AuditDataMap {
     }>;
     /** 承認なしで効いた組織の提案を、オーナーが元に戻した書き換え（D-238 の4） */
     readonly reverted?: true;
+    /** 承認を自動にする設定を、署名なしで止めた書き換え（`POST /auto-approve/stop`。D-375 の4） */
+    readonly method?: "auto_approve_stop";
   };
+  /**
+   * 承認を自動にする設定の止めた印を立てた（5.8 の16、D-380 の1。対象は `auto_approve`）。
+   * settings は止めたときに読み込んでいた値（なければ null）
+   */
+  "auto_approve.stop": {
+    readonly settings: {
+      readonly holds: boolean;
+      readonly grants: boolean;
+      readonly tool_pins: boolean;
+      readonly org_proposals: boolean;
+    } | null;
+  };
+  /** 止めた印を消した（オンにする設定の変更を署名で保存した。D-380 の4）。change は設定の変更の ID */
+  "auto_approve.resume": { readonly change: string };
   /** 資格のIDと、登録か削除か（中身は書かない） */
   "secret.change": { readonly secret_id: string; readonly change: "set" | "rm" };
   /** 部署、箱の種類、起動・停止 */

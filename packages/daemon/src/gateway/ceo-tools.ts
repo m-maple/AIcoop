@@ -530,6 +530,8 @@ function getStatusTool(ctx: CeoToolsContext): GatewayTool {
             pending_owner: holds.find((h) => h.status === "pending_owner")?.n ?? 0,
           },
           org_proposals: { pending_owner: countPendingOrgProposals(db), recent: proposals },
+          // D-378 の2：承認を自動にする設定（実行の始めの設定）。true の種類は、オーナーに承認を頼まない
+          auto_approve: { ...config.aicoop.auto_approve },
           usage:
             usage === undefined
               ? null

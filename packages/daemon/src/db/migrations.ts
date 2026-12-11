@@ -409,4 +409,12 @@ CREATE INDEX wish_reviews_status ON wish_reviews (status, created_at);
   `
 ALTER TABLE sessions ADD COLUMN slot INTEGER NOT NULL DEFAULT 1 CHECK (slot >= 1);
 `,
+  // 版19：承認を自動にする設定の止めた印（5.8 の16、D-380）。行があれば止めている（行は1つだけ）
+  `
+CREATE TABLE auto_approve_stop (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  stopped_at TEXT NOT NULL,
+  stopped_by TEXT NOT NULL
+);
+`,
 ];

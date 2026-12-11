@@ -14,6 +14,7 @@
  */
 import { CONFIG_FILE_PATH_PATTERN } from "@aicoop/shared/api";
 import { useEffect, useId, useRef, useState } from "react";
+import { AutoApproveSettings } from "../components/AutoApprove.tsx";
 import { BackgroundSettings } from "../components/BackgroundSettings.tsx";
 import {
   ConfigFileEditorPane,
@@ -224,6 +225,8 @@ export function SettingsScreen({ file }: { readonly file?: string }) {
       {repair === null && <QueueSettings />}
       {/* 5.14 の4の11・D-343：起動したときに開く（PC のブラウザだけ） */}
       {repair === null && <LaunchSettings />}
+      {/* 5.14 の4の12・D-375：承認を自動にする（PC のブラウザだけ。止めるのはスマホの決めることからも） */}
+      {repair === null && <AutoApproveSettings />}
       <BackgroundSettings />
       {/* 5.16 の2・D-67：制御サーバー（PC のブラウザだけ。スマホは中継から 404） */}
       {app.relay === null && <ServerControlSection />}

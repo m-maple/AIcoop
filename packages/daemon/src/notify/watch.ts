@@ -128,22 +128,38 @@ function worktreeAttentionKey(actor: string, data: string): string | null {
   }
 }
 
-/** いまの判断待ちと、`since` より後にうまく終わらなかったタスク（ID だけを読む） */
-export function readAttention(db: StateDb, since: string): AttentionSnapshot {
+/**
+ * 承認を自動にしていて、知らせない承認の対象か（5.8 の16、D-376 の1）。1件ごとに答える（自動の承認に失敗した
+ * もの・例外で待っているものは false。道具の ID は `<上流のID>.<道具名>`）
+ */
+export type AutoApprovedCheck = (
+  type: "hold" | "grant" | "tool_pin" | "org_change",
+  id: string,
+) => boolean;
+
+/**
+ * いまの判断待ちと、`since` より後にうまく終わらなかったタスク（ID だけを読む）。
+ * `autoApproved` が true と答える承認待ちは、判断待ちに数えない（すぐ自動で承認されるため。D-376 の1）
+ */
+export function readAttention(
+  db: StateDb,
+  since: string,
+  autoApproved: AutoApprovedCheck = () => false,
+): AttentionSnapshot {
   const decide = new Set<string>();
   for (const row of db.orm
     .select({ id: holds.id })
     .from(holds)
     .where(eq(holds.status, "pending_owner"))
     .all()) {
-    decide.add(row.id);
+    if (!autoApproved("hold", row.id)) decide.add(row.id);
   }
   for (const row of db.orm
     .select({ id: grants.id })
     .from(grants)
     .where(eq(grants.status, "pending_owner"))
     .all()) {
-    decide.add(row.id);
+    if (!autoApproved("grant", row.id)) decide.add(row.id);
   }
   // 5.3.5・D-42：説明文が変わった上流MCPの道具（同じ道具がまた変われば、新しいものとして数える）
   for (const row of db.orm
@@ -151,7 +167,9 @@ export function readAttention(db: StateDb, since: string): AttentionSnapshot {
     .from(toolPins)
     .where(eq(toolPins.pendingStatus, "pending_owner"))
     .all()) {
-    decide.add(`tool_pin:${row.server}.${row.tool}:${row.hash}`);
+    if (!autoApproved("tool_pin", `${row.server}.${row.tool}`)) {
+      decide.add(`tool_pin:${row.server}.${row.tool}:${row.hash}`);
+    }
   }
   // 5.11 の7・D-119：CEO の組織の提案（PC のブラウザで決める）
   for (const row of db.orm
@@ -159,7 +177,7 @@ export function readAttention(db: StateDb, since: string): AttentionSnapshot {
     .from(orgProposals)
     .where(eq(orgProposals.status, "pending_owner"))
     .all()) {
-    decide.add(row.id);
+    if (!autoApproved("org_change", row.id)) decide.add(row.id);
   }
   const ended = new Set<string>();
   for (const row of db.orm
@@ -203,6 +221,8 @@ export interface DesktopNotificationsOptions {
   readonly url: () => string;
   readonly logger: Logger;
   readonly intervalMs?: number;
+  /** 承認を自動にしている種類（知らせない。D-376 の1）。なければ、すべて知らせる */
+  readonly autoApproved?: AutoApprovedCheck;
 }
 
 export interface DesktopNotificationsHandle {
@@ -220,7 +240,7 @@ export function startDesktopNotifications(
 
   const read = (): AttentionSnapshot => {
     const since = Math.max(startedAt, opts.now().getTime() - ENDED_LOOKBACK_MS);
-    return readAttention(opts.db, new Date(since).toISOString());
+    return readAttention(opts.db, new Date(since).toISOString(), opts.autoApproved);
   };
 
   let prev: AttentionSnapshot | null = null;

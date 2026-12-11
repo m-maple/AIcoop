@@ -410,6 +410,18 @@ export const orgProposals = sqliteTable(
 );
 
 /**
+ * 承認を自動にする設定の止めた印（版19。5.8 の16・D-380）。行があれば止めている（`id` はいつも 1）。
+ * 印があるあいだは、設定の値によらず自動で承認しない。消すのは、オンにする変更をオーナーが署名で保存したときだけ
+ */
+export const autoApproveStop = sqliteTable("auto_approve_stop", {
+  id: integer("id").primaryKey(),
+  /** 最初に止めた時刻 */
+  stoppedAt: text("stopped_at").notNull(),
+  /** 止めた者（`owner:<device_id>`・`owner:local`） */
+  stoppedBy: text("stopped_by").notNull(),
+});
+
+/**
  * 部署の背景の割り当て（5.18・D-196）。効くのは owner → ceo → 既定の順。どちらも空になったら行を消す。
  * groups.yaml になくなった部署の行は、読み直したときに消す
  */

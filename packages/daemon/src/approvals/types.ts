@@ -19,6 +19,12 @@ export interface ApprovalSubject {
   readonly summary: unknown;
 }
 
+/**
+ * 決めた者：オーナー（`owner:<端末ID>`・`owner:local`）か、承認を自動にする設定（`auto_approve`。5.8 の16、D-374）。
+ * 自動の承認は保留・一時権限・道具・組織の提案だけで、設定・資格の変更の対象は `auto_approve` を断る（D-377 の5）
+ */
+export type ApprovalBy = `owner:${string}` | "auto_approve";
+
 export interface ApprovalTarget {
   readonly type: ApprovalTargetType;
   /** 対象が無ければ undefined */
@@ -28,7 +34,7 @@ export interface ApprovalTarget {
    * 状態を変え（hold → approved・rejected、grant → active・rejected）、監査ログを書き、変わったあとの状態を返す。
    * もう承認を待っていなければ例外（決定は効力を持たない）
    */
-  apply(id: string, decision: ApprovalDecision, by: `owner:${string}`): { readonly status: string };
+  apply(id: string, decision: ApprovalDecision, by: ApprovalBy): { readonly status: string };
   /** トランザクションのあとに呼ぶ（保留の再送など）。失敗しても承認の記録は残る */
   afterApply?(id: string, decision: ApprovalDecision): Promise<void>;
 }

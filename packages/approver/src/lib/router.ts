@@ -16,6 +16,8 @@ export type Route =
   | { readonly name: "grant"; readonly id: string }
   /** 5.3.5・D-42：説明文が変わった上流MCPの道具（`<上流のID>.<道具名>`） */
   | { readonly name: "tool-pin"; readonly id: string }
+  /** 5.8 の16・D-374 の5：自動の承認の1件（`a_...`。道具は承認したときの前と後の定義） */
+  | { readonly name: "auto-approved"; readonly id: string }
   | { readonly name: "status" }
   | { readonly name: "task"; readonly id: string }
   /** `from`：「やり直す」の元のタスク（5.8 の7）。形が違えば null */
@@ -147,6 +149,7 @@ export function parseRoute(hash: string): Route {
       if (b === "grant" && isId(c, "g")) return { name: "grant", id: c };
       if (b === "tool" && c !== undefined && TOOL_PIN_ID.test(c))
         return { name: "tool-pin", id: c };
+      if (b === "auto" && isId(c, "a")) return { name: "auto-approved", id: c };
       return notFound;
     case "tasks":
       if (c !== undefined) return notFound;
@@ -241,6 +244,8 @@ export function hrefOf(route: Route): string {
       return `#/pending/grant/${route.id}`;
     case "tool-pin":
       return `#/pending/tool/${route.id}`;
+    case "auto-approved":
+      return `#/pending/auto/${route.id}`;
     case "task":
       return `#/tasks/${route.id}`;
     case "chats":
