@@ -77,6 +77,10 @@ describe("5.16 の4・D-69・D-141：GET /tasks/{id}/log", () => {
     appendFileSync(paths().runLog(runId), `${text("二つ目")}\n`);
     const second = await t.api({ path: `/tasks/${taskId}/log?after=${first.json.next}` });
     expect(second.json.lines).toEqual(["Claude：二つ目"]);
+    // D-362：行ごとの種類（lines と同じ数）
+    expect(second.json.kinds).toEqual(["text"]);
+    expect(first.json.kinds).toHaveLength(first.json.lines.length);
+    expect(first.json.kinds[0]).toBe("run");
 
     const db = openStateDb(paths().stateDb);
     finishRun(db, runId, { exitCode: 0, endReason: "exited" });

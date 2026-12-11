@@ -1,6 +1,7 @@
 /**
- * 5.8 の11の12（D-246〜D-250）：社員のセッションの画面（`#/sessions/<社員ID>`）、新しいチャット
- * （`#/chat/new/<社員ID>`）、仕事のセッションから分けて話す画面（`#/sessions/<社員ID>/<スレッド>`）。
+ * 5.8 の11の12（D-246〜D-250・D-363）：社員のセッションの画面（`#/sessions/<社員ID>`）、新しいチャット
+ * （`#/chat/new/<社員ID>`）、仕事のセッションの画面（`#/sessions/<社員ID>/<スレッド>`。これまでのやりとりと、
+ * 分けられれば続きから分けて話す送る欄）。
  * PC のブラウザだけで使う。スマホ（中継）では、道を直接開いても読まず・作らず、PC で使えると出す（D-250 の5）。
  */
 import { Icon } from "../components/icons.tsx";
@@ -13,6 +14,7 @@ import {
 } from "../components/Sessions.tsx";
 import { SafeText } from "../components/text.tsx";
 import { ErrorBox, Loading } from "../components/ui.tsx";
+import { WorkSessionHistory } from "../components/WorkSessionHistory.tsx";
 import { findMember, useChatData } from "../lib/chat-data.tsx";
 import { useApp } from "../lib/context.tsx";
 import { hrefOf } from "../lib/router.ts";
@@ -132,12 +134,20 @@ function ForkPage({ member, thread }: { readonly member: string; readonly thread
       </div>
     );
   }
+  // D-363：これまでのやりとり（分けられないものも読める）
+  const history = (
+    <WorkSessionHistory key={`history:${member}:${thread}`} session={session} memberName={name} />
+  );
   if (!session.forkable) {
-    // D-248 の3：動いている・記録がない・社員を動かせないものは分けない（送る欄を出さない）
+    // D-248 の3・D-363 の5：動いている・記録がない・社員を動かせないものは分けない（送る欄を出さず、
+    // やりとりは読むだけ）。一覧は数秒ごとに読み直すので、分けられるようになったら送る欄に替わる
     return (
       <div className="sessions-page">
-        <h1>{forkHeading(thread)}</h1>
-        <ForkOrigin session={session} />
+        <h1>
+          <SafeText text={`仕事のセッション「${thread}」`} />
+        </h1>
+        <ForkOrigin session={session} readOnly />
+        {history}
         <p className="notice notice-warn">
           <Icon name="alert" className="notice-icon" />
           <SafeText text={session.reason ?? "いまは分けられません"} />
@@ -162,7 +172,12 @@ function ForkPage({ member, thread }: { readonly member: string; readonly thread
       target={{ kind: "member", id: member }}
       office={false}
       start={{ kind: "fork", session }}
-      intro={<ForkOrigin session={session} />}
+      intro={
+        <>
+          <ForkOrigin session={session} />
+          {history}
+        </>
+      }
     />
   );
 }

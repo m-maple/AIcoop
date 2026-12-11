@@ -107,6 +107,7 @@ import {
   forkProblem,
   isWorkThread,
   latestThreadTask,
+  listThreadTasks,
   listWorkSessions,
 } from "./work-sessions.ts";
 
@@ -187,6 +188,16 @@ export interface ConversationService {
    * 5.17 の14・D-246：社員の仕事のセッション（最後に使った順。`limit` 個まで）。members.yaml にいない社員は 404
    */
   workSessions(memberId: string, limit: number): { member_id: string; sessions: WorkSessionView[] };
+  /**
+   * 5.17 の14の11・D-361：仕事のセッションのタスク（作った順の新しいほうから `limit` 個を古い順に。`before` が
+   * あればそのタスクより前から）。いない社員・その社員の行がないスレッド・会話のスレッドは 404、
+   * 形の違う値・そのスレッドのその社員のタスクでない `before` は 400
+   */
+  workSessionTasks(
+    memberId: string,
+    thread: string,
+    opts: { readonly limit: number; readonly before?: string },
+  ): { member_id: string; thread: string; tasks: Task[]; more: boolean };
   /**
    * 5.17 の14・D-248：仕事のセッションから分けた1対1の会話を作る。監査ログ `conversation.create` に元の
    * スレッドとタスクを書く（D-249）。分けられなければ ConversationError（会話を作らない）。
@@ -1194,6 +1205,43 @@ export function createConversationService(
       return {
         member_id: memberId,
         sessions: listWorkSessions(db, memberId, limit, forkChecks(memberId)),
+      };
+    },
+
+    workSessionTasks(memberId, thread, opts) {
+      if (typeof memberId !== "string" || !MEMBER_ID.test(memberId)) {
+        throw invalid("member は社員 ID にしてください");
+      }
+      if (typeof thread !== "string" || !THREAD.test(thread)) {
+        throw invalid(
+          "thread（仕事のスレッド）を1〜200文字で、改行や制御文字を含めずに書いてください",
+        );
+      }
+      let before: Task | undefined;
+      if (opts.before !== undefined) {
+        before = isId(opts.before, "task") ? getTask(db, opts.before) : undefined;
+        if (before === undefined || before.memberId !== memberId || before.thread !== thread) {
+          throw invalid("before は、この仕事のセッションのタスクの ID（t_...）にしてください");
+        }
+      }
+      if (resolveMember(options.config(), memberId) === undefined) {
+        throw new ConversationError(404, "not_found", `社員「${memberId}」はいません`);
+      }
+      // 一覧（D-246）と分ける（D-248 の3）のと同じく、その社員の行がないスレッド・会話のスレッドは読ませない
+      if (getSession(db, memberId, thread) === undefined || !isWorkThread(db, memberId, thread)) {
+        throw new ConversationError(
+          404,
+          "not_found",
+          `社員「${memberId}」の仕事のセッション「${thread}」はありません`,
+        );
+      }
+      return {
+        member_id: memberId,
+        thread,
+        ...listThreadTasks(db, memberId, thread, {
+          limit: opts.limit,
+          ...(before !== undefined && { before }),
+        }),
       };
     },
 

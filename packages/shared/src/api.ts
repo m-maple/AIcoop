@@ -12,6 +12,7 @@
  */
 import type { BoxKind } from "./box.ts";
 import type { ConfigIssue } from "./config-issue.ts";
+import type { LogLineKind } from "./display/format.ts";
 
 export type { ConfigIssue } from "./config-issue.ts";
 
@@ -535,6 +536,23 @@ export interface ListWorkSessionsResponse {
   readonly sessions: readonly WorkSessionView[];
 }
 
+/** 仕事のセッションのタスクを1回に読む数の上限と既定（D-361） */
+export const WORK_SESSION_TASKS_LIMIT = { max: 100, default: 20 } as const;
+
+/**
+ * `GET /conversations/work-sessions/tasks?member=<社員ID>&thread=<スレッド>&limit=<1〜100、既定20>&before=<タスクID>`
+ * （5.17 の14の11、D-361）：その社員のそのスレッドのタスクを、作った順の新しいほうから `limit` 個、古い順に。
+ * 目的・背景・要約には外から来た文章が入ることがあるので、ただの文字として出す
+ */
+export interface ListWorkSessionTasksResponse {
+  readonly member_id: string;
+  readonly thread: string;
+  /** 古い順 */
+  readonly tasks: readonly TaskView[];
+  /** もっと前のタスクがある（`before` にいちばん古いタスクの ID を付けて読む） */
+  readonly more: boolean;
+}
+
 /**
  * `POST /conversations/fork`：その社員の仕事のセッション（`thread`）から分けた1対1の会話を作る（D-248）。
  * 題（1〜60文字）がなければ「<スレッド>の続き」。応答は 201 `CreateConversationResponse`。
@@ -941,6 +959,9 @@ export interface GetTaskResponse {
   readonly runs: readonly RunView[];
 }
 
+/** D-362：実行の記録の行の種類（`@aicoop/shared/display` の整形が決める） */
+export type TaskLogLineKind = LogLineKind;
+
 /** `GET /tasks/{id}/log` で1回に返す行の上限（5.16 の4、D-69） */
 export const MAX_TASK_LOG_LINES = 1000;
 /** `GET /tasks/{id}/log` で1回に返す行の、UTF-8 で合わせた大きさの上限（256 KiB。D-69） */
@@ -955,6 +976,11 @@ export const MAX_TASK_LOG_AFTER = 100_000_000;
 export interface TaskLogResponse {
   /** `after` 行目（0 から）からの行。改行は含まない */
   readonly lines: readonly string[];
+  /**
+   * D-362：`lines` と同じ数・同じ順の、行ごとの種類（社員の文・道具・道具の結果など）。
+   * 整形するときに決めたもので、行の文字からは推し量らない
+   */
+  readonly kinds: readonly TaskLogLineKind[];
   /** 次に送る `after` */
   readonly next: number;
   /** 上限（1000行・256 KiB）で切ったので、まだ続きがある */

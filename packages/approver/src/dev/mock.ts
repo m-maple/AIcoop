@@ -42,6 +42,7 @@ import { createMockRepair } from "./mock-repair.ts";
 import { createMockServices } from "./mock-services.ts";
 import { createMockTicketLimits } from "./mock-ticket-limits.ts";
 import { createMockWishes } from "./mock-wishes.ts";
+import { mockHistoryTask } from "./mock-work-history.ts";
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -142,7 +143,10 @@ export function mockFetch(): typeof fetch {
       });
     }
     const t = /^\/tasks\/(t_[0-9A-Z]{26})$/.exec(path);
-    if (t !== null && method === "GET") return json(200, { task: task({ id: t[1] }), runs: [] });
+    if (t !== null && method === "GET") {
+      // D-363：仕事のセッションのやりとりから開いたタスクは、そのタスク
+      return json(200, { task: mockHistoryTask(t[1] ?? "") ?? task({ id: t[1] }), runs: [] });
+    }
     const hold = holds.find((h) => path === `/holds/${h.id}`);
     if (hold !== undefined) return json(200, { hold });
     // D-231：会話の画面の「この相手の設定」で開く、プロンプトの md

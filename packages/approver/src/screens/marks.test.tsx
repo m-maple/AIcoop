@@ -1,7 +1,8 @@
 /**
  * D-200：残りの画面に、記号（⚠・●・✕・◷・▶・✓ など）と絵文字の印が出ない。
  * `?mock` の見本（`dev/mock.ts`。画面を見て確かめたものと同じデータ）で、狭い画面・PC の形・スマホで描いて確かめる。
- * 実行の記録（`aicoop logs` と同じ整形の、制御サーバーが書いた文。D-140）は、印ではないので除く。
+ * 実行の記録（`aicoop logs` と同じ整形の、制御サーバーが書いた文。D-140）は、印ではないので除く
+ * （仕事のセッションのやりとり（D-363）の社員の文・道具の行も、その記録から作るので除く）。
  */
 import { screen, waitFor } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
@@ -37,7 +38,8 @@ async function expectNoMarks(hash: string) {
   await screen.findByRole("heading", { level: 1 });
   await waitFor(() => expect(main.textContent).not.toMatch(/読み込んでいます/));
   const copy = main.cloneNode(true) as HTMLElement;
-  for (const log of copy.querySelectorAll(".task-log-lines")) log.remove();
+  // 仕事のセッションのやりとり（D-363）も、同じ実行の記録の行から作る
+  for (const log of copy.querySelectorAll(".task-log-lines, .wsh-talk")) log.remove();
   const found = copy.textContent?.match(SYMBOL_MARKS);
   expect(found?.[0], `${hash} に記号の印「${found?.[0]}」がある`).toBeUndefined();
 }
@@ -66,6 +68,9 @@ const SCREENS = [
   "#/sessions/dev-implementer",
   "#/sessions/dev-implementer/issue-42",
   "#/sessions/dev-implementer/issue-57",
+  // D-363：記録がなく分けられない・長い仕事のセッションのやりとり
+  "#/sessions/dev-implementer/issue-18",
+  "#/sessions/dev-implementer/daily-deps",
   "#/chat/new/dev-implementer",
   // 5.8 の15・D-327：全体図（スマホでは PC だけの案内）
   "#/overview",
