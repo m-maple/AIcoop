@@ -157,6 +157,8 @@ export function createTestCli(options: TestCliOptions = {}): TestCli {
     buildImage: async () => {
       throw new Error("テストでは buildImage を差し込んでください");
     },
+    // 本物の Alpine のミラーには行かない（どの名前もあるものとする。テストで差し替える）
+    loadAlpineIndex: async () => ({ arch: "x86_64", branch: "v3.23", has: () => true }),
     // 本物の一時フォルダは触らない（ほかのテストの作りかけを消さない）
     cleanupImageLeftovers: async () => [],
     runImageBuild: async () => {

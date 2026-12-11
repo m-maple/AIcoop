@@ -10,9 +10,17 @@
  *   始めたら `onStarted`、終わったら `onFinished` に知らせる（自動で作るものが、次を作るか・失敗を数えるかを決める）
  * - ほかのプロセスが `images/.build.lock` を持っているあいだは作り始めない（409。D-346 の3）
  * - 1回に作るのは60分まで。過ぎたら止めて、作れなかったものとする（D-349 の1）
+ * - 終わり方（`ImageBuildOutcome`）を `onFinished` に渡す。終了コード 4 と決まった1行なら Alpine にない名前（D-383 の5）、
+ *   5 ならほかのプロセスが作っていた（D-384 の7）。決まった1行は、進み具合のログに出さない
  */
 import { randomUUID } from "node:crypto";
-import type { ImageBuildLockHolder } from "@aicoop/box-gondolin";
+import {
+  IMAGE_BUILD_EXIT,
+  type ImageBuildLockHolder,
+  PACKAGES_MISSING_PREFIX,
+  type PackagesMissingReport,
+  parsePackagesMissing,
+} from "@aicoop/box-gondolin";
 import { ID_PATTERN, visibleText } from "@aicoop/shared";
 import {
   CLAUDE_VERSION_PATTERN,
@@ -27,12 +35,15 @@ import { ApprovalFailure, invalidInput } from "../approvals/errors.ts";
 /**
  * `aicoop image build`（--group なし：ベースと、packages を書いた vm の部署のもの）を動かす。
  * `group`・`claudeVersion` があれば `--group`・`--claude-version` を付ける（確かめた値だけが来る。D-150）。
+ * `fallbackLatest` なら `--fallback-latest` も付ける（自動で作るとき。D-385）。
  * 出力を1行ずつ `onLine` に渡し、終わったら終了コードで解決する。`signal` が来たら止める
  */
 export type ImageBuildRunner = (input: {
   readonly home: string;
   readonly group?: string;
   readonly claudeVersion?: string;
+  /** D-385：`claudeVersion` の musl 版が配布元になければ、最新を入れる */
+  readonly fallbackLatest?: boolean;
   readonly onLine: (line: string) => void;
   readonly signal: AbortSignal;
 }) => Promise<{ readonly exitCode: number | null }>;
@@ -51,8 +62,8 @@ export interface ImageBuildsDeps {
   readonly logger: Logger;
   /** 作り始めたときに、進み具合を渡す（D-349 の1：作り始めの対象と中身を覚えるため） */
   readonly onStarted?: (view: ImageBuildView) => void;
-  /** 作り終えたとき（済み・失敗・止めた）に、終わった進み具合を渡す（D-346 の3）。1回だけ */
-  readonly onFinished?: (view: ImageBuildView) => void;
+  /** 作り終えたとき（済み・失敗・止めた）に、終わった進み具合と終わり方を渡す（D-346 の3）。1回だけ */
+  readonly onFinished?: (view: ImageBuildView, outcome: ImageBuildOutcome) => void;
   /** D-346 の3：ほかのプロセスが持っている `images/.build.lock`（なければ null） */
   readonly lockHolder?: () => ImageBuildLockHolder | null;
   /** 1回に作る時間の上限（ミリ秒。既定 60分。D-349 の1） */
@@ -62,12 +73,26 @@ export interface ImageBuildsDeps {
 /** D-349 の1：1回に作る時間の上限 */
 export const IMAGE_BUILD_TIMEOUT_MS = 60 * 60_000;
 
+/**
+ * 作り終えた訳。`packages_missing`：部署の packages に Alpine にない名前があった（終了コード 4 と決まった1行。D-383 の5）。
+ * `busy`：ほかのプロセスが作っていたので作らなかった（終了コード 5。D-384 の7）。`failed`：そのほか（止めた・時間切れを含む）
+ */
+export type ImageBuildOutcome =
+  | { readonly kind: "succeeded" }
+  | ({ readonly kind: "packages_missing" } & PackagesMissingReport)
+  | { readonly kind: "busy" }
+  | { readonly kind: "failed" };
+
 export interface ImageBuilds {
   /**
    * 作り始める（202）。本文は空・`{}`・`{ group?, claude_version? }`（D-150）。作っているあいだは 409。
-   * `auto` は制御サーバーが自動で始めたもの（D-346。進み具合の `auto` に出す）
+   * `auto` は制御サーバーが自動で始めたもの（D-346。進み具合の `auto` に出す）。`fallbackLatest` なら、版の musl 版が
+   * 配布元になければ最新を入れる（自動で作るとき。D-385）
    */
-  start(body?: unknown, options?: { readonly auto?: boolean }): ImageBuildView;
+  start(
+    body?: unknown,
+    options?: { readonly auto?: boolean; readonly fallbackLatest?: boolean },
+  ): ImageBuildView;
   current(): ImageBuildView | null;
   /** daemon を止めるとき：作っているものを止めて待つ */
   stop(): Promise<void>;
@@ -91,6 +116,9 @@ interface Build {
   readonly group: string | null;
   readonly claudeVersion: string | null;
   readonly auto: boolean;
+  readonly fallbackLatest: boolean;
+  /** D-383 の5：子が出した、Alpine にない名前の1行（読めたものだけ。部署ごとにまとめる） */
+  packagesMissing: { branch: string; groups: Map<string, readonly string[]> } | null;
 }
 
 export function createImageBuilds(deps: ImageBuildsDeps): ImageBuilds {
@@ -165,6 +193,16 @@ export function createImageBuilds(deps: ImageBuildsDeps): ImageBuilds {
 
   const addLine = (b: Build, raw: string) => {
     if (b.state !== "running") return;
+    // D-383 の5：制御サーバー向けの1行は、読んで覚え、ログには出さない（形が違えば使わない）
+    if (raw.startsWith(PACKAGES_MISSING_PREFIX)) {
+      const report = parsePackagesMissing(raw);
+      if (report !== null) {
+        const into = b.packagesMissing ?? { branch: report.branch, groups: new Map() };
+        for (const [group, names] of report.groups) into.groups.set(group, names);
+        b.packagesMissing = into;
+      }
+      return;
+    }
     const line = visibleText(raw).replace(UNPRINTABLE, "").trimEnd();
     if (line.trim() === "") return;
     const m = STAGE.exec(line.trim());
@@ -221,6 +259,8 @@ export function createImageBuilds(deps: ImageBuildsDeps): ImageBuilds {
         group: request.group,
         claudeVersion: request.claudeVersion,
         auto: options.auto === true,
+        fallbackLatest: options.fallbackLatest === true,
+        packagesMissing: null,
       };
       build = b;
       logger.info(
@@ -230,7 +270,11 @@ export function createImageBuilds(deps: ImageBuildsDeps): ImageBuilds {
           : "箱のイメージを作り始めました（準備の画面。aicoop image build）",
       );
       // 1回だけ終える（時間切れのあとに子が終わっても、知らせは1回）
-      const end = (state: "succeeded" | "failed", message: string) => {
+      const end = (
+        state: "succeeded" | "failed",
+        message: string,
+        outcome: ImageBuildOutcome = { kind: state },
+      ) => {
         if (b.state !== "running") return;
         b.state = state;
         b.message = message;
@@ -240,7 +284,7 @@ export function createImageBuilds(deps: ImageBuildsDeps): ImageBuilds {
           b.state === "succeeded" ? "箱のイメージを作りました" : "箱のイメージを作れませんでした",
         );
         try {
-          deps.onFinished?.(view(b));
+          deps.onFinished?.(view(b), outcome);
         } catch (error) {
           logger.error(
             { err: error, build_id: b.id },
@@ -266,6 +310,7 @@ export function createImageBuilds(deps: ImageBuildsDeps): ImageBuilds {
             home: deps.home,
             ...(b.group !== null && { group: b.group }),
             ...(b.claudeVersion !== null && { claudeVersion: b.claudeVersion }),
+            ...(b.claudeVersion !== null && b.fallbackLatest && { fallbackLatest: true }),
             onLine: (line) => addLine(b, line),
             signal: b.abort.signal,
           });
@@ -275,6 +320,23 @@ export function createImageBuilds(deps: ImageBuildsDeps): ImageBuilds {
             end("failed", "制御サーバーを止めたので、イメージを作るのを止めました");
           } else if (exitCode === 0) {
             end("succeeded", "箱のイメージを作りました。次の実行から使います");
+          } else if (exitCode === IMAGE_BUILD_EXIT.packagesMissing && b.packagesMissing !== null) {
+            const { branch, groups } = b.packagesMissing;
+            end(
+              "failed",
+              `部署の packages に、Alpine（${branch}）にない名前があります（${[...groups]
+                .map(([group, names]) => `部署 ${group}：${names.join("、")}`)
+                .join(
+                  "。",
+                )}）。groups.yaml の packages を直してください（直すまで、その部署は自動では作り直しません）`,
+              { kind: "packages_missing", branch, groups },
+            );
+          } else if (exitCode === IMAGE_BUILD_EXIT.busy) {
+            end(
+              "failed",
+              "ほかのプロセスが箱のイメージを作っていたので、作りませんでした（作れなかった数には入れません）",
+              { kind: "busy" },
+            );
           } else {
             end(
               "failed",

@@ -19,6 +19,12 @@ import {
   getDefaultBuildConfig,
   buildAssets as gondolinBuildAssets,
 } from "@earendil-works/gondolin";
+import {
+  type AlpinePackageIndex,
+  AlpinePackagesMissing,
+  loadAlpinePackageIndex,
+  missingFromIndex,
+} from "./alpine-index.ts";
 import { imageWorkDirPrefix } from "./image-lock.ts";
 
 /**
@@ -28,6 +34,7 @@ import { imageWorkDirPrefix } from "./image-lock.ts";
  * `packages`（`groups.<id>.packages`）を足し、Claude Code（公式のネイティブ版の musl 版）と
  * git の資格ヘルパーの設定を置く。Gondolin の `postBuild.commands` は root での chroot が要るので使わず、
  * ホストで用意したファイルを `postBuild.copy` で入れる。
+ * 部署の packages は、Claude Code を取ってくる前に Alpine の索引で確かめる（D-383）。
  */
 
 /** 5.1.8 の1 で足すパッケージ */
@@ -92,35 +99,75 @@ export interface DownloadClaudeCodeOptions {
   readonly arch: Architecture;
   /** 版（例 `2.1.3`）か `latest`。既定は `latest` */
   readonly version?: string;
+  /**
+   * D-385：その版の musl 版が配布元にない（manifest.json が 404・manifest にその musl 版の SHA-256 がない）ときは、
+   * 最新を入れる（制御サーバーが自動で作るとき）。ほかの失敗では替えない
+   */
+  readonly fallbackToLatest?: boolean;
   readonly destPath: string;
   readonly fetch?: FetchLike;
+}
+
+export interface DownloadedClaudeCode {
+  readonly version: string;
+  readonly sha256: string;
+  /** D-385：最新に替えたときの、頼まれた版 */
+  readonly fallbackFrom?: string;
+}
+
+async function latestVersion(fetchImpl: FetchLike): Promise<string> {
+  return assertVersion((await fetchText(fetchImpl, `${CLAUDE_CODE_DOWNLOAD_BASE}/latest`)).trim());
+}
+
+function assertVersion(version: string): string {
+  if (!VERSION.test(version)) {
+    throw new Error(`Claude Code の版が不正です：${JSON.stringify(version.slice(0, 40))}`);
+  }
+  return version;
+}
+
+/** その版の manifest の musl 版の SHA-256。`missingIsNull` なら、404・musl 版がないときは null */
+async function manifestChecksum(
+  fetchImpl: FetchLike,
+  version: string,
+  platform: string,
+  missingIsNull: boolean,
+): Promise<string | null> {
+  const url = `${CLAUDE_CODE_DOWNLOAD_BASE}/${version}/manifest.json`;
+  const res = await fetchImpl(url);
+  if (res.status === 404 && missingIsNull) return null;
+  if (!res.ok) throw new Error(`${url} を取ってこられません（HTTP ${res.status}）`);
+  const manifest: unknown = JSON.parse(await res.text());
+  const checksum = readChecksum(manifest, platform, version);
+  if (checksum === null && !missingIsNull) {
+    throw new Error(
+      `Claude Code ${version} の manifest.json に ${platform} の SHA-256 がありません`,
+    );
+  }
+  return checksum;
 }
 
 /** Claude Code の musl 版を取ってきて、manifest.json の SHA-256 で確かめてから置く */
 export async function downloadClaudeCode(
   options: DownloadClaudeCodeOptions,
-): Promise<{ readonly version: string; readonly sha256: string }> {
+): Promise<DownloadedClaudeCode> {
   const fetchImpl: FetchLike = options.fetch ?? ((url) => fetch(url));
   const requested = options.version ?? "latest";
-  let version: string;
-  if (requested === "latest") {
-    version = (await fetchText(fetchImpl, `${CLAUDE_CODE_DOWNLOAD_BASE}/latest`)).trim();
-  } else {
-    version = requested;
-  }
-  if (!VERSION.test(version)) {
-    throw new Error(`Claude Code の版が不正です：${JSON.stringify(version.slice(0, 40))}`);
-  }
-
   const platform = claudeCodePlatform(options.arch);
-  const manifest: unknown = JSON.parse(
-    await fetchText(fetchImpl, `${CLAUDE_CODE_DOWNLOAD_BASE}/${version}/manifest.json`),
-  );
-  const checksum = readChecksum(manifest, platform);
+  let version = requested === "latest" ? await latestVersion(fetchImpl) : assertVersion(requested);
+  const fallback = options.fallbackToLatest === true && requested !== "latest";
+  let checksum = await manifestChecksum(fetchImpl, version, platform, fallback);
+  let fallbackFrom: string | undefined;
   if (checksum === null) {
-    throw new Error(
-      `Claude Code ${version} の manifest.json に ${platform} の SHA-256 がありません`,
-    );
+    // D-385：頼まれた版の musl 版が配布元にない。最新を、最新の manifest で確かめて入れる
+    fallbackFrom = version;
+    version = await latestVersion(fetchImpl);
+    checksum = await manifestChecksum(fetchImpl, version, platform, false);
+    if (checksum === null) {
+      throw new Error(
+        `Claude Code ${version} の manifest.json に ${platform} の SHA-256 がありません`,
+      );
+    }
   }
 
   const res = await fetchImpl(`${CLAUDE_CODE_DOWNLOAD_BASE}/${version}/${platform}/claude`);
@@ -136,7 +183,7 @@ export async function downloadClaudeCode(
   mkdirSync(dirname(options.destPath), { recursive: true });
   writeFileSync(options.destPath, binary, { mode: 0o755 });
   chmodSync(options.destPath, 0o755);
-  return { version, sha256: actual };
+  return { version, sha256: actual, ...(fallbackFrom !== undefined && { fallbackFrom }) };
 }
 
 async function fetchText(fetchImpl: FetchLike, url: string): Promise<string> {
@@ -145,14 +192,26 @@ async function fetchText(fetchImpl: FetchLike, url: string): Promise<string> {
   return res.text();
 }
 
-function readChecksum(manifest: unknown, platform: string): string | null {
-  if (typeof manifest !== "object" || manifest === null) return null;
-  const platforms = (manifest as { platforms?: unknown }).platforms;
-  if (typeof platforms !== "object" || platforms === null) return null;
-  const entry = (platforms as Record<string, unknown>)[platform];
-  if (typeof entry !== "object" || entry === null) return null;
-  const checksum = (entry as { checksum?: unknown }).checksum;
-  return typeof checksum === "string" && SHA256.test(checksum) ? checksum : null;
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * manifest の、その musl 版の SHA-256。D-385：その musl 版のキーがないときだけ null（最新に替えてよい）。manifest・platforms・
+ * その項目の形が違うときは例外（配布元の形が変わった・壊れたものを、版がないことと取り違えて最新を入れない）
+ */
+function readChecksum(manifest: unknown, platform: string, version: string): string | null {
+  if (!isPlainObject(manifest) || !isPlainObject(manifest.platforms)) {
+    throw new Error(`Claude Code ${version} の manifest.json の形が違います`);
+  }
+  if (!Object.hasOwn(manifest.platforms, platform)) return null;
+  const entry = manifest.platforms[platform];
+  const checksum = isPlainObject(entry) ? entry.checksum : undefined;
+  if (typeof checksum !== "string" || !SHA256.test(checksum)) {
+    throw new Error(
+      `Claude Code ${version} の manifest.json の ${platform} の SHA-256 の形が違います`,
+    );
+  }
+  return checksum;
 }
 
 export interface ImageBuildConfigInput {
@@ -170,12 +229,16 @@ export interface ImageBuildConfigInput {
   readonly browserBundleDir?: string;
 }
 
-export function createImageBuildConfig(input: ImageBuildConfigInput): BuildConfig {
-  for (const pkg of input.packages ?? []) {
+function assertPackageNames(packages: readonly string[]): void {
+  for (const pkg of packages) {
     if (!PACKAGE_NAME.test(pkg)) {
       throw new Error(`Alpine のパッケージ名が不正です：${JSON.stringify(pkg)}`);
     }
   }
+}
+
+export function createImageBuildConfig(input: ImageBuildConfigInput): BuildConfig {
+  assertPackageNames(input.packages ?? []);
   const defaults = getDefaultBuildConfig();
   const alpine = defaults.alpine ?? { version: "3.23.7" };
   const browser = input.browserBundleDir !== undefined;
@@ -212,6 +275,8 @@ export interface BuildImageOptions {
   readonly packages?: readonly string[];
   /** Claude Code の版。既定は `latest` */
   readonly claudeCodeVersion?: string;
+  /** D-385：`claudeCodeVersion` の musl 版が配布元になければ、最新を入れる（`--fallback-latest`） */
+  readonly claudeCodeFallbackLatest?: boolean;
   readonly arch?: Architecture;
   /** 進み具合を標準エラーに出す（既定 true） */
   readonly verbose?: boolean;
@@ -222,7 +287,12 @@ export interface BuildImageOptions {
    * 作りかけを消して前のイメージを残す（組み立ての途中でも待たない）
    */
   readonly signal?: AbortSignal;
-  /** テスト用 */
+  /**
+   * D-383 の2：もう取ってきた Alpine の索引（`aicoop image build` が、作り始める前に1回取る）。同じアーキテクチャのものなら、
+   * 索引を取り直さずにこれで確かめる
+   */
+  readonly alpineIndex?: AlpinePackageIndex;
+  /** テスト用。Claude Code の配布元と、Alpine の索引（D-383）を取ってくるのに使う */
   readonly fetch?: FetchLike;
   /** テスト用 */
   readonly buildAssets?: (config: BuildConfig, options: BuildOptions) => Promise<BuildResult>;
@@ -231,6 +301,8 @@ export interface BuildImageOptions {
 export interface BuildImageResult {
   readonly outputDir: string;
   readonly claudeCodeVersion: string;
+  /** D-385：頼まれた版の musl 版がなく、最新に替えたときの、頼まれた版 */
+  readonly claudeCodeFallbackFrom?: string;
   readonly packages: readonly string[];
 }
 
@@ -273,6 +345,24 @@ export async function buildImage(options: BuildImageOptions): Promise<BuildImage
   if (signal?.aborted) throw new ImageBuildAborted();
   const arch = options.arch ?? getDefaultArch();
   const build = options.buildAssets ?? gondolinBuildAssets;
+  // D-383：部署の packages は、Claude Code を取ってくる前に Alpine の索引で確かめる（Gondolin はない名前を飛ばす）
+  const groupPackages = options.packages ?? [];
+  assertPackageNames(groupPackages);
+  if (groupPackages.length > 0) {
+    const index =
+      options.alpineIndex?.arch === arch
+        ? options.alpineIndex
+        : await untilAborted(
+            loadAlpinePackageIndex({
+              arch,
+              ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+              ...(signal === undefined ? {} : { signal }),
+            }),
+            signal,
+          );
+    const missing = missingFromIndex(index, groupPackages);
+    if (missing.length > 0) throw new AlpinePackagesMissing(missing, index.branch);
+  }
   // D-352 の7：名前に pid を入れる（止められて残ったものを、あとで cleanupImageLeftovers が見分ける）
   const workDir = mkdtempSync(join(tmpdir(), imageWorkDirPrefix()));
   const suffix = `${process.pid}-${randomBytes(4).toString("hex")}`;
@@ -285,6 +375,7 @@ export async function buildImage(options: BuildImageOptions): Promise<BuildImage
         arch,
         destPath: claudeBinaryPath,
         ...(options.claudeCodeVersion === undefined ? {} : { version: options.claudeCodeVersion }),
+        ...(options.claudeCodeFallbackLatest === true && { fallbackToLatest: true }),
         ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
       }),
       signal,
@@ -331,7 +422,12 @@ export async function buildImage(options: BuildImageOptions): Promise<BuildImage
       )}\n`,
     );
     swapDirectory(stagingDir, options.outputDir, suffix);
-    return { outputDir: options.outputDir, claudeCodeVersion: claude.version, packages };
+    return {
+      outputDir: options.outputDir,
+      claudeCodeVersion: claude.version,
+      ...(claude.fallbackFrom !== undefined && { claudeCodeFallbackFrom: claude.fallbackFrom }),
+      packages,
+    };
   } finally {
     rmSync(workDir, { recursive: true, force: true });
     rmSync(stagingDir, { recursive: true, force: true });

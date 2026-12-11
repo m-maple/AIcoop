@@ -1,5 +1,24 @@
 export { isBlockedAddress } from "./address.ts";
 export {
+  ALPINE_INDEX_MAX_BYTES,
+  ALPINE_INDEX_MAX_COMPRESSED_BYTES,
+  type AlpinePackageIndex,
+  AlpinePackagesMissing,
+  alpineIndexUrls,
+  alpineSource,
+  type LoadAlpineIndexOptions,
+  loadAlpinePackageIndex,
+  missingAlpinePackages,
+  missingFromIndex,
+} from "./alpine-index.ts";
+export {
+  formatPackagesMissing,
+  IMAGE_BUILD_EXIT,
+  PACKAGES_MISSING_PREFIX,
+  type PackagesMissingReport,
+  parsePackagesMissing,
+} from "./build-report.ts";
+export {
   type CreateVm,
   createGondolinDriver,
   type GondolinDriverOptions,
@@ -16,6 +35,7 @@ export {
   claudeCodePlatform,
   createImageBuildConfig,
   type DownloadClaudeCodeOptions,
+  type DownloadedClaudeCode,
   downloadClaudeCode,
   GIT_CONFIG,
   IMAGE_BROWSER_DIR,
