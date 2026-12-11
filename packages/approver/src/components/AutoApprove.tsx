@@ -7,6 +7,8 @@
  * - `AutoApproveBanner`：決めることの帯（オンのとき）と「自動で承認したもの」（たたんで出す）。
  *   スマホ（中継）でも出し、止めるボタンを押せる（D-375 の4）。オンにするのは PC だけ
  *
+ * 止めた印（`stopped_at`。D-380）があれば、設定の値にかかわらず止めている（すべて手動）として出す。
+ * そのときファイルにオンの値が残っていれば、もう一度止めるとファイルも書き換えると書く。
  * 道のない制御サーバー（404）では、どちらも出さない。
  */
 import {
@@ -19,6 +21,7 @@ import {
   type AutoApproveView,
   anyAutoApprove,
   type CreateConfigChangeResponse,
+  effectiveAutoApprove,
 } from "@aicoop/shared/api";
 import { useId, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
@@ -61,18 +64,20 @@ const TAKES_EFFECT: Readonly<Record<AutoApproveKind, string>> = {
     "CEO の組織の提案（部署を作る・上限を広げる・箱の packages を変えるものも）が、すぐ効きます",
 };
 
-const SUBJECT_LABEL: Readonly<Record<AutoApprovedItem["subject_type"], string>> = {
+export const SUBJECT_LABEL: Readonly<Record<AutoApprovedItem["subject_type"], string>> = {
   hold: "保留",
   grant: "一時権限の申請",
   tool_pin: "道具の説明文",
   org_change: "組織の提案",
 };
 
+/** 道具は、承認したときの新しい定義がいまも使われているか（D-376 の3） */
 const TOOL_PIN_STATUS: Readonly<Record<string, StatusLabel>> = {
   approved: { label: "承認済み", tone: "ok" },
+  superseded: { label: "あとで変わった", tone: "attention" },
 };
 
-function itemStatus(item: AutoApprovedItem): StatusLabel | null {
+export function itemStatus(item: AutoApprovedItem): StatusLabel | null {
   if (item.status === null) return null;
   switch (item.subject_type) {
     case "hold":
@@ -86,7 +91,10 @@ function itemStatus(item: AutoApprovedItem): StatusLabel | null {
   }
 }
 
-/** 対象の画面（組織の提案はスマホでは開けない。D-336） */
+/**
+ * 開く画面。道具は承認したときの前と後の定義（自動の承認の詳細。D-374 の5）。
+ * 組織の提案はスマホでは開けない（D-336）
+ */
 function itemHref(item: AutoApprovedItem, relay: boolean): string | undefined {
   switch (item.subject_type) {
     case "hold":
@@ -94,7 +102,7 @@ function itemHref(item: AutoApprovedItem, relay: boolean): string | undefined {
     case "grant":
       return hrefOf({ name: "grant", id: item.subject_id });
     case "tool_pin":
-      return hrefOf({ name: "tool-pin", id: item.subject_id });
+      return hrefOf({ name: "auto-approved", id: item.approval_id });
     case "org_change":
       return relay ? undefined : hrefOf({ name: "org-proposal", id: item.subject_id });
   }
@@ -103,7 +111,7 @@ function itemHref(item: AutoApprovedItem, relay: boolean): string | undefined {
 const onKinds = (settings: AutoApproveSettingsValue) =>
   AUTO_APPROVE_KINDS.filter((k) => settings[k]);
 
-function useAutoApprove(): Resource<AutoApproveView> {
+export function useAutoApprove(): Resource<AutoApproveView> {
   const app = useApp();
   return useResource(() => app.api.autoApprove(), { key: "auto-approve", poll: true });
 }
@@ -154,7 +162,10 @@ export function AutoApproveSettings() {
     }
     return null;
   }
-  const current = res.data.settings;
+  const view = res.data;
+  // 止めた印があれば、すべて手動として扱う（D-380 の2）。ファイルに残るオンの値は fileOn
+  const current = effectiveAutoApprove(view);
+  const fileOn = onKinds(view.settings);
   const value = draft ?? current;
   const changed = AUTO_APPROVE_KINDS.some((k) => value[k] !== current[k]);
   // 自動を増やす（いまは手動の種類をオンにする）変更か
@@ -206,7 +217,7 @@ export function AutoApproveSettings() {
 
       <div className="ext-head">
         <h3>いまの値</h3>
-        {on.length > 0 && (
+        {fileOn.length > 0 && (
           <button
             type="button"
             className="button-small button-danger"
@@ -217,11 +228,27 @@ export function AutoApproveSettings() {
           </button>
         )}
       </div>
-      <p className="section-note">
-        {on.length === 0
-          ? "すべて手動です（あなたが決めます）。"
-          : `自動：${on.map((k) => SHORT_KIND[k]).join("・")}。直近24時間に ${res.data.last_24h} 件を自動で承認しました。`}
-      </p>
+      {view.stopped_at !== null ? (
+        <div className="notice notice-info">
+          <p>
+            <Icon name="info" className="notice-icon" />
+            止めています（
+            <TimeText iso={view.stopped_at} />
+            から）。すべて手動です（あなたが決めます）。オンに戻すときは、下で選んで変更を作り、署名します。
+          </p>
+          {fileOn.length > 0 && (
+            <p>
+              {`aicoop.yaml には、まだオンの種類が残っています（${fileOn.map((k) => SHORT_KIND[k]).join("・")}。止めたときに書き換えられなかったため）。「すぐ止める」をもう一度押すと、ファイルも false にします。`}
+            </p>
+          )}
+        </div>
+      ) : (
+        <p className="section-note">
+          {on.length === 0
+            ? "すべて手動です（あなたが決めます）。"
+            : `自動：${on.map((k) => SHORT_KIND[k]).join("・")}。直近24時間に ${view.last_24h} 件を自動で承認しました。`}
+        </p>
+      )}
 
       <div className="form">
         <fieldset disabled={busy || change !== null}>
@@ -309,12 +336,37 @@ export function AutoApproveBanner() {
 
   const data = res.data;
   if (data === undefined) return null;
-  const on = anyAutoApprove(data.settings);
+  // 止めた印があれば帯は出さない（D-380 の2）。ファイルにオンの値が残っていれば、止めていると出す
+  const effective = effectiveAutoApprove(data);
+  const on = anyAutoApprove(effective);
+  const stoppedFileOn = data.stopped_at !== null && anyAutoApprove(data.settings);
   const recent = data.recent;
-  if (!on && recent.length === 0) return null;
+  if (!on && !stoppedFileOn && recent.length === 0) return null;
 
   return (
     <>
+      {stoppedFileOn && data.stopped_at !== null && (
+        <div className="notice notice-info auto-approve-banner">
+          <p>
+            <Icon name="info" className="notice-icon" />
+            承認の自動は止めています（
+            <TimeText iso={data.stopped_at} />
+            から。あなたを待ちます）。aicoop.yaml
+            にはまだオンの値が残っています。もう一度止めると、ファイルも false にします。
+          </p>
+          {error !== null && <ErrorBox error={error} title="止められませんでした" />}
+          <div className="actions">
+            <button
+              type="button"
+              className="button-small"
+              disabled={busy}
+              onClick={() => void stop()}
+            >
+              もう一度止める
+            </button>
+          </div>
+        </div>
+      )}
       {on && (
         <section aria-labelledby={headingId} className="notice notice-warn auto-approve-banner">
           <h2 id={headingId}>
@@ -323,7 +375,7 @@ export function AutoApproveBanner() {
           </h2>
           <div>
             <p>
-              {`${onKinds(data.settings)
+              {`${onKinds(effective)
                 .map((k) => SHORT_KIND[k])
                 .join(
                   "・",

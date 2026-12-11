@@ -3,12 +3,15 @@
  * （mock.ts から読む）。
  *
  * - いまの値は「保留と一時権限の申請を自動」。自動で承認したものを数件持つ（決めることの帯と一覧を見るため）
- * - 変える変更は設定の変更（差分は偽物）として作り、署名すると（`settle`）いまの値に効かせる
- * - 止める（`POST /auto-approve/stop`）は、署名なしで4つとも false にする
+ * - 変える変更は設定の変更（差分は偽物）として作り、署名すると（`settle`）いまの値に効かせる。
+ *   オンにする変更なら、止めた印を消す（D-380 の4）
+ * - 止める（`POST /auto-approve/stop`）は、止めた印を立て、署名なしで4つとも false にする
+ * - 自動の承認の1件（`GET /auto-approve/approvals/{id}`）。道具は承認したときの前と後の定義（D-374 の5）
  */
 import {
   AUTO_APPROVE_KINDS,
   AUTO_APPROVE_MAX_PER_HOUR,
+  type AutoApprovedDetail,
   type AutoApprovedItem,
   type AutoApproveKind,
   type AutoApproveSettings,
@@ -41,6 +44,13 @@ const RECENT: readonly AutoApprovedItem[] = [
     status: "active",
   },
   {
+    approval_id: "a_01JQ0000000000000000000A04",
+    subject_type: "tool_pin",
+    subject_id: "web-search.search",
+    verified_at: ago(40),
+    status: "superseded",
+  },
+  {
     approval_id: "a_01JQ0000000000000000000A03",
     subject_type: "hold",
     subject_id: "h_01JQ0000000000000000000A13",
@@ -48,6 +58,48 @@ const RECENT: readonly AutoApprovedItem[] = [
     status: "replay_failed",
   },
 ];
+
+/** 自動の承認の1件（道具だけ定義を持つ） */
+function detailOf(item: AutoApprovedItem): AutoApprovedDetail {
+  const setting =
+    item.subject_type === "hold"
+      ? "auto_approve.holds"
+      : item.subject_type === "grant"
+        ? "auto_approve.grants"
+        : item.subject_type === "tool_pin"
+          ? "auto_approve.tool_pins"
+          : "auto_approve.org_proposals";
+  return {
+    ...item,
+    setting,
+    config_sha256: sha("3"),
+    summary_sha256: sha("5"),
+    summary:
+      item.subject_type === "tool_pin"
+        ? {
+            kind: "tool_pin",
+            server_id: "web-search",
+            tool_name: "search",
+            exposed_name: "mcp__aicoop__web-search__search",
+            before: {
+              name: "search",
+              description: "Web を検索して、上位の結果のタイトルと URL を返します。",
+              inputSchema: { type: "object", properties: { q: { type: "string" } } },
+            },
+            before_sha256: sha("6"),
+            after: {
+              name: "search",
+              description: "Web を検索して、上位の結果のタイトルと URL・抜き出した本文を返します。",
+              inputSchema: {
+                type: "object",
+                properties: { q: { type: "string" }, limit: { type: "number" } },
+              },
+            },
+            after_sha256: sha("7"),
+          }
+        : null,
+  };
+}
 
 export function createMockAutoApprove(changes: Map<string, unknown>) {
   const settings: Record<AutoApproveKind, boolean> = {
@@ -58,9 +110,11 @@ export function createMockAutoApprove(changes: Map<string, unknown>) {
   };
   const pending = new Map<string, () => void>();
   let seq = 0;
+  let stoppedAt: string | null = null;
 
   const view = (): AutoApproveView => ({
     settings: { ...settings },
+    stopped_at: stoppedAt,
     last_24h: RECENT.length,
     capped: false,
     max_per_hour: AUTO_APPROVE_MAX_PER_HOUR,
@@ -69,7 +123,14 @@ export function createMockAutoApprove(changes: Map<string, unknown>) {
 
   const handle = (method: string, path: string, body: unknown): Response | null => {
     if (method === "GET" && path === "/auto-approve") return json(200, view());
+    if (method === "GET" && path.startsWith("/auto-approve/approvals/")) {
+      const item = RECENT.find((r) => path === `/auto-approve/approvals/${r.approval_id}`);
+      return item === undefined
+        ? json(404, { error: "not_found", message: "その自動の承認はありません" })
+        : json(200, detailOf(item));
+    }
     if (method === "POST" && path === "/auto-approve/stop") {
+      stoppedAt ??= new Date().toISOString();
       for (const k of AUTO_APPROVE_KINDS) settings[k] = false;
       return json(200, view());
     }
@@ -94,7 +155,11 @@ export function createMockAutoApprove(changes: Map<string, unknown>) {
         ],
       };
       changes.set(id, summary);
-      pending.set(id, () => Object.assign(settings, next));
+      const turnsOn = AUTO_APPROVE_KINDS.some((k) => next[k] && !settings[k]);
+      pending.set(id, () => {
+        Object.assign(settings, next);
+        if (turnsOn) stoppedAt = null;
+      });
       return json(201, {
         id,
         summary,

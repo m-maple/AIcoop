@@ -4,6 +4,7 @@
  *
  * - オーナーを待つ一時権限の申請は、DB に直に作る（申請の道は `holds/access.test.ts` で確かめている）
  * - 見回りは2秒ごと（本物の時計）。待つのは、状態が変わるまでの短いあいだだけ
+ * - テストは上から順に、同じ daemon の状態を引き継ぐ（オンにする → 手で書き換える → 止める → また署名でオンにする）
  */
 
 import { createHash } from "node:crypto";
@@ -73,6 +74,15 @@ function addHold(): string {
   });
 }
 
+const aicoopPath = () => join(t.company.home, "aicoop.yaml");
+const auditKinds = (kind: string) =>
+  withDb(
+    (db) =>
+      db.sqlite
+        .prepare("SELECT actor, data FROM audit_log WHERE kind = ? ORDER BY seq")
+        .all(kind) as Array<{ actor: string; data: string }>,
+  );
+
 const grantStatus = (id: string) => withDb((db) => getGrant(db, id)?.status);
 const holdStatus = (id: string) => withDb((db) => getHold(db, id)?.status);
 
@@ -119,6 +129,7 @@ describe("5.8 の16・D-372〜D-377：承認を自動にする（本物の daemo
       tool_pins: false,
       org_proposals: false,
     });
+    expect(got.json.stopped_at).toBeNull();
     const grant = addGrant();
     await afterSweep();
     expect(grantStatus(grant)).toBe("pending_owner");
@@ -127,6 +138,7 @@ describe("5.8 の16・D-372〜D-377：承認を自動にする（本物の daemo
   it("D-375 の1（拒否側）：CLI の Bearer では、読むことも、オンにする変更を作ることも、止めることもできない", async () => {
     for (const req of [
       { path: "/auto-approve" },
+      { path: "/auto-approve/approvals/a_01JD6V8X3S0Q5W7KQ9M2T4R6YB" },
       { method: "POST" as const, path: "/auto-approve/changes", body: { holds: true } },
       { method: "POST" as const, path: "/auto-approve/stop", body: {} },
     ]) {
@@ -143,6 +155,10 @@ describe("5.8 の16・D-372〜D-377：承認を自動にする（本物の daemo
       org_proposals: false,
     });
     expect(created.status, created.text).toBe(201);
+    // D-375 の3：オンにする種類に W-007 を付ける
+    expect(created.json.warnings).toEqual([
+      expect.objectContaining({ code: "W-007", path: "auto_approve.grants" }),
+    ]);
     const grant = addGrant();
     await afterSweep();
     // 拒否側：署名の前は、まだ自動にならない
@@ -200,34 +216,10 @@ describe("5.8 の16・D-372〜D-377：承認を自動にする（本物の daemo
     expect(holdStatus(hold)).toBe("pending_owner");
   });
 
-  it("D-375 の4：すぐ止めると、署名なしで4つとも false にし、そのあとの申請は待ったまま。記録は config.change（auto_approve_stop）", async () => {
-    const stopped = await owner.post("/auto-approve/stop", {});
-    expect(stopped.status, stopped.text).toBe(200);
-    expect(stopped.json.settings).toEqual({
-      holds: false,
-      grants: false,
-      tool_pins: false,
-      org_proposals: false,
-    });
-    const grant = addGrant();
-    await afterSweep();
-    expect(grantStatus(grant)).toBe("pending_owner");
-    withDb((db) => {
-      const rows = db.sqlite
-        .prepare("SELECT actor, data FROM audit_log WHERE kind = 'config.change' ORDER BY seq")
-        .all() as Array<{ actor: string; data: string }>;
-      const last = rows.at(-1);
-      expect(last?.actor).toMatch(/^owner:/);
-      expect(JSON.parse(last?.data ?? "{}")).toMatchObject({ method: "auto_approve_stop" });
-      expect(verifyAuditLog(db).ok).toBe(true);
-    });
-  }, 15_000);
-
   it("D-375 の1・D-373 の5：aicoop.yaml を手で書き換えて読み直してもオンになり、保留は承認されて再送の道を通る（保存したリクエストがないので replay_failed）", async () => {
-    const path = join(t.company.home, "aicoop.yaml");
-    const before = readFileSync(path, "utf8");
+    const before = readFileSync(aicoopPath(), "utf8");
     expect(before).toContain("  holds: false\n");
-    writeFileSync(path, before.replace("  holds: false\n", "  holds: true\n"));
+    writeFileSync(aicoopPath(), before.replace("  holds: false\n", "  holds: true\n"));
     expect((await t.api({ method: "POST", path: "/reload" })).status).toBe(200);
     try {
       const hold = addHold();
@@ -242,8 +234,91 @@ describe("5.8 の16・D-372〜D-377：承認を自動にする（本物の daemo
         expect(verifyAuditLog(db).ok).toBe(true);
       });
     } finally {
-      writeFileSync(path, before);
+      writeFileSync(aicoopPath(), before);
       await t.api({ method: "POST", path: "/reload" });
+    }
+  }, 15_000);
+
+  it("D-380 の1（中1 の a）：ディスクは false・読み込みは true のときに止めても、止まる（止めた印）", async () => {
+    // 手で false にしたが、まだ読み直していない（読み込んでいるのは grants: true）
+    const loaded = readFileSync(aicoopPath(), "utf8");
+    expect(loaded).toContain("  grants: true\n");
+    writeFileSync(aicoopPath(), loaded.replace("  grants: true\n", "  grants: false\n"));
+    const stopped = await owner.post("/auto-approve/stop", {});
+    expect(stopped.status, stopped.text).toBe(200);
+    expect(stopped.json.stopped_at).toEqual(expect.any(String));
+    const grant = addGrant();
+    await afterSweep();
+    expect(grantStatus(grant)).toBe("pending_owner");
+    expect(auditKinds("auto_approve.stop").at(-1)?.actor).toMatch(/^owner:/);
+    // ディスクはもう false なので書かない（署名なしの書き換えはない）
+    expect(auditKinds("config.change").some((r) => r.data.includes("auto_approve_stop"))).toBe(
+      false,
+    );
+  }, 15_000);
+
+  it("D-380 の4（拒否側）：止めた印は、手で書き換えて読み直しても消えない", async () => {
+    const text = readFileSync(aicoopPath(), "utf8");
+    writeFileSync(aicoopPath(), text.replace("  grants: false\n", "  grants: true\n"));
+    expect((await t.api({ method: "POST", path: "/reload" })).status).toBe(200);
+    const view = await owner.get("/auto-approve");
+    expect(view.json.settings).toMatchObject({ grants: true });
+    expect(view.json.stopped_at).toEqual(expect.any(String));
+    const grant = addGrant();
+    await afterSweep();
+    expect(grantStatus(grant)).toBe("pending_owner");
+  }, 15_000);
+
+  it("D-375 の4：読み込みとディスクが同じなら、止めると4つとも false にして書く（config.change の auto_approve_stop）。印の時刻は最初のまま", async () => {
+    const first = (await owner.get("/auto-approve")).json.stopped_at;
+    const stopped = await owner.post("/auto-approve/stop", {});
+    expect(stopped.status, stopped.text).toBe(200);
+    expect(stopped.json.settings).toEqual({
+      holds: false,
+      grants: false,
+      tool_pins: false,
+      org_proposals: false,
+    });
+    expect(stopped.json.stopped_at).toBe(first);
+    const last = auditKinds("config.change").at(-1);
+    expect(last?.actor).toMatch(/^owner:/);
+    expect(JSON.parse(last?.data ?? "{}")).toMatchObject({ method: "auto_approve_stop" });
+    withDb((db) => expect(verifyAuditLog(db).ok).toBe(true));
+  }, 15_000);
+
+  it("D-380 の4：オンにする変更を署名で保存すると、止めた印を消して、また自動で承認する", async () => {
+    const created = await owner.post("/auto-approve/changes", {
+      holds: false,
+      grants: true,
+      tool_pins: false,
+      org_proposals: false,
+    });
+    expect(created.status, created.text).toBe(201);
+    const done = await signConfigChange(created.json.id as string);
+    expect(done.status, done.text).toBe(200);
+    expect((await owner.get("/auto-approve")).json.stopped_at).toBeNull();
+    expect(auditKinds("auto_approve.resume").at(-1)?.data).toContain(created.json.id as string);
+    const grant = addGrant();
+    await waitFor(() => grantStatus(grant) === "active");
+  }, 15_000);
+
+  it("D-380 の1・3（中1 の b）：ほかの設定のファイルに誤り（E-）があっても止まる（aicoop.yaml は書かない）", async () => {
+    const groups = join(t.company.home, "groups.yaml");
+    const original = readFileSync(groups, "utf8");
+    const yaml = readFileSync(aicoopPath(), "utf8");
+    writeFileSync(groups, `${original}\n  broken: [\n`);
+    try {
+      const stopped = await owner.post("/auto-approve/stop", {});
+      expect(stopped.status, stopped.text).toBe(200);
+      expect(stopped.json.stopped_at).toEqual(expect.any(String));
+      // 署名なしでは書かない（ディスクにエラーがある）。読み込んでいる値は true のまま、印で止まる
+      expect(readFileSync(aicoopPath(), "utf8")).toBe(yaml);
+      expect(stopped.json.settings).toMatchObject({ grants: true });
+      const grant = addGrant();
+      await afterSweep();
+      expect(grantStatus(grant)).toBe("pending_owner");
+    } finally {
+      writeFileSync(groups, original);
     }
   }, 15_000);
 });

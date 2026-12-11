@@ -17,8 +17,10 @@ import type {
   OrgResponse,
   OrgTriggerView,
 } from "@aicoop/shared/api";
+import { effectiveAutoApprove } from "@aicoop/shared/api";
 import { useEffect, useRef, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
+import { useAutoApprove } from "../components/AutoApprove.tsx";
 import { ConfigChangeReview } from "../components/ChangeReview.tsx";
 import { IssueList } from "../components/IssueList.tsx";
 import { Icon } from "../components/icons.tsx";
@@ -536,8 +538,26 @@ const CEO_ORG_CHANGES_TEXT: Record<CeoOrgChangesMode, string> = {
   approve: "すべての案をあなたが承認します。承認するまで、何も変わりません。",
 };
 
+/**
+ * 組織の提案を自動で承認しているあいだ（D-376 の5）。止めた印があれば使わない（D-380 の2）。
+ * 読めない・道がない（404）ときは、自動にしていないとして出す
+ */
+const CEO_ORG_CHANGES_AUTO_TEXT: Record<CeoOrgChangesMode, string> = {
+  auto_within_ceiling:
+    "部署の上限の中の案は、承認なしですぐ効きます。上限・箱・部署を作る・消す案も、承認を自動にする設定で、すぐ承認されて効きます（あなたを待ちません。止めるときは決めることの帯から）。",
+  approve:
+    "すべての案が、承認を自動にする設定で、すぐ承認されて効きます（あなたを待ちません。止めるときは決めることの帯から）。",
+};
+
 function ProposalMode({ mode }: { mode: CeoOrgChangesMode | undefined }) {
-  const text = mode === undefined ? undefined : CEO_ORG_CHANGES_TEXT[mode];
+  const auto = useAutoApprove();
+  const autoOrg = auto.data !== undefined && effectiveAutoApprove(auto.data).org_proposals;
+  const text =
+    mode === undefined
+      ? undefined
+      : autoOrg
+        ? CEO_ORG_CHANGES_AUTO_TEXT[mode]
+        : CEO_ORG_CHANGES_TEXT[mode];
   if (text === undefined) return null;
   return (
     <p className="muted">

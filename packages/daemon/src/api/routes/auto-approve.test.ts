@@ -6,6 +6,7 @@
  */
 import { pino } from "pino";
 import { describe, expect, it } from "vitest";
+import { ApprovalFailure } from "../../approvals/errors.ts";
 import type { ApprovalService } from "../../approvals/service.ts";
 import type { AutoApproveSettingsService } from "../../settings/auto-approve.ts";
 import { relayEnv } from "../auth.ts";
@@ -17,6 +18,7 @@ const TOKEN = "t".repeat(43);
 const ORIGIN = `http://localhost:${PORT}`;
 const VIEW = {
   settings: { holds: false, grants: false, tool_pins: false, org_proposals: false },
+  stopped_at: null,
   last_24h: 0,
   capped: false,
   max_per_hour: 120,
@@ -26,9 +28,25 @@ const VIEW = {
 function setup() {
   const calls: string[] = [];
   const service: AutoApproveSettingsService = {
-    get: () => {
-      calls.push("get");
+    get: (opts) => {
+      calls.push(opts?.relay === true ? "get:relay" : "get");
       return VIEW;
+    },
+    detail: (id, opts) => {
+      calls.push(`detail:${id}${opts?.relay === true ? ":relay" : ""}`);
+      if (id !== "a_known")
+        throw new ApprovalFailure(404, "not_found", "その自動の承認はありません");
+      return {
+        approval_id: id,
+        subject_type: "tool_pin",
+        subject_id: "web.search",
+        verified_at: "2026-12-12T00:00:00.000Z",
+        status: "approved",
+        setting: "auto_approve.tool_pins",
+        config_sha256: null,
+        summary_sha256: "0".repeat(64),
+        summary: null,
+      };
     },
     createChange: (body) => {
       calls.push(`change:${JSON.stringify(body)}`);
@@ -91,6 +109,7 @@ const ON = { holds: true, grants: true, tool_pins: true, org_proposals: true };
 describe("9.2・D-375：承認を自動にするの道", () => {
   it.each<["GET" | "POST", string]>([
     ["GET", "/auto-approve"],
+    ["GET", "/auto-approve/approvals/a_known"],
     ["POST", "/auto-approve/changes"],
     ["POST", "/auto-approve/stop"],
   ])("拒否：CLI の Bearer で %s %s は 401（何もしない）", async (method, path) => {
@@ -123,10 +142,29 @@ describe("9.2・D-375：承認を自動にするの道", () => {
     });
   });
 
+  it("D-374 の5：自動の承認の1件を読める。ないものは 404", async () => {
+    expect(await call("pc", "GET", "/auto-approve/approvals/a_known")).toMatchObject({
+      status: 200,
+      calls: ["detail:a_known"],
+      json: { approval_id: "a_known", subject_type: "tool_pin" },
+    });
+    expect(await call("pc", "GET", "/auto-approve/approvals/a_unknown")).toMatchObject({
+      status: 404,
+    });
+  });
+
+  it("D-376 の4（拒否側）：中継から来た読み出しは、中継からのものとして読む（組織の提案を除く）", async () => {
+    expect((await call("pc", "GET", "/auto-approve")).calls).toEqual(["get"]);
+    expect((await call("phone", "GET", "/auto-approve")).calls).toEqual(["get:relay"]);
+    expect((await call("phone", "GET", "/auto-approve/approvals/a_known")).calls).toEqual([
+      "detail:a_known:relay",
+    ]);
+  });
+
   it("D-375 の4：スマホのセッションからは、読む・止める（者はその端末）ができる", async () => {
     expect(await call("phone", "GET", "/auto-approve")).toMatchObject({
       status: 200,
-      calls: ["get"],
+      calls: ["get:relay"],
     });
     expect(await call("phone", "POST", "/auto-approve/stop")).toMatchObject({
       status: 200,

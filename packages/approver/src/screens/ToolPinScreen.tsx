@@ -4,15 +4,18 @@
  * 前と後の説明文・入力の形は、上流のサーバーが書いた文章なので、外から来た文章として並べる。
  * 承認すると、新しい説明文の道具を次の実行から AI 社員に見せる。却下すると見せないまま。
  * `GET /tool-pins/{id}` はないので、一覧から探す。
+ * 承認を自動にする設定で承認した道具は、「自動の承認（設定）」と、承認したときの定義へのリンクを出す（D-376 の5）。
  */
 import type { ToolDefinitionView } from "@aicoop/shared/api";
 import { useState } from "react";
 import { ApprovalPanel, type Decidable } from "../components/ApprovalPanel.tsx";
+import { useAutoApprove } from "../components/AutoApprove.tsx";
 import { Icon } from "../components/icons.tsx";
 import { NextPending } from "../components/NextPending.tsx";
 import { SafeText, Untrusted } from "../components/text.tsx";
 import { BackLink, LoadFailed, Loading, StaleNote, TimeText } from "../components/ui.tsx";
 import { usePending } from "../lib/pending.tsx";
+import { hrefOf } from "../lib/router.ts";
 
 const STATUS_TEXT: Readonly<Record<string, string>> = {
   pending_owner: "あなたの承認を待っています",
@@ -28,7 +31,8 @@ function schemaText(value: unknown): string {
   }
 }
 
-function Definition({
+/** 前と後の定義（外から来た文章）。自動の承認の詳細でも使う（D-374 の5） */
+export function Definition({
   title,
   definition,
   which,
@@ -64,6 +68,7 @@ function Definition({
 export function ToolPinScreen({ id }: { readonly id: string }) {
   const pending = usePending();
   const res = pending.toolPins;
+  const auto = useAutoApprove();
   const [decidedHere, setDecidedHere] = useState<string | null>(null);
   const back = <BackLink href="#/pending">決めることの一覧へ</BackLink>;
 
@@ -82,10 +87,25 @@ export function ToolPinScreen({ id }: { readonly id: string }) {
   }
   const pin = res.data.tool_pins.find((p) => p.id === id);
   if (pin === undefined) {
+    // D-376 の5：いちばん新しい自動の承認（一覧は新しい順）
+    const autoItem = auto.data?.recent.find(
+      (r) => r.subject_type === "tool_pin" && r.subject_id === id,
+    );
     return (
       <>
         {back}
         <h1>道具の説明が変わった</h1>
+        {autoItem !== undefined && (
+          <p className="notice notice-warn">
+            <Icon name="alert" className="notice-icon" />
+            自動の承認（設定）で承認しました（
+            <TimeText iso={autoItem.verified_at} />
+            ）。あなたは見ていません。{" "}
+            <a href={hrefOf({ name: "auto-approved", id: autoItem.approval_id })}>
+              承認したときの前と後の定義を見る
+            </a>
+          </p>
+        )}
         {decidedHere !== null ? (
           <p className="notice notice-info">{STATUS_TEXT[decidedHere] ?? decidedHere}</p>
         ) : (

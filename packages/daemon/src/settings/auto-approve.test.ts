@@ -5,11 +5,15 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AutoApproveSettings, AutoApproveView } from "@aicoop/shared/api";
+import { pino } from "pino";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 import { ApprovalFailure } from "../approvals/errors.ts";
+import { listAuditLog } from "../db/audit.ts";
+import { getAutoApproveStop, markAutoApproveStopped } from "../db/auto-approve-stop.ts";
+import type { StateDb } from "../db/open.ts";
 import { loadTestCompany } from "../testing/company-config.ts";
-import { type TempDir, tempDir } from "../testing/state-db.ts";
+import { memoryDb, type TempDir, tempDir } from "../testing/state-db.ts";
 import {
   createAutoApproveSettingsService,
   parseAutoApproveSettings,
@@ -38,6 +42,11 @@ let tmp: TempDir;
 let home: string;
 let proposed: ConfigChangeInput[][];
 let unsigned: Array<{ files: ConfigChangeInput[]; by: string; method: string }>;
+let db: StateDb;
+/** 読み込んでいる設定の auto_approve（undefined は修理モード） */
+let loaded: AutoApproveSettings | undefined;
+/** applyUnsigned を失敗させる（ほかのファイルの誤り・上限など。D-380 の1） */
+let unsignedError: Error | undefined;
 
 beforeEach(() => {
   tmp = tempDir();
@@ -45,11 +54,18 @@ beforeEach(() => {
   loadTestCompany(home);
   proposed = [];
   unsigned = [];
+  db = memoryDb().db;
+  loaded = { ...OFF };
+  unsignedError = undefined;
 });
-afterEach(() => tmp.cleanup());
+afterEach(() => {
+  db.close();
+  tmp.cleanup();
+});
 
 const VIEW: AutoApproveView = {
   settings: OFF,
+  stopped_at: null,
   last_24h: 0,
   capped: false,
   max_per_hour: 120,
@@ -59,7 +75,11 @@ const VIEW: AutoApproveView = {
 function service() {
   return createAutoApproveSettingsService({
     home,
+    db,
+    logger: pino({ level: "silent" }),
     view: () => VIEW,
+    detail: () => undefined,
+    loaded: () => loaded,
     settings: {
       proposeConfigChange(changes) {
         proposed.push([...changes]);
@@ -71,6 +91,7 @@ function service() {
         };
       },
       applyUnsigned(files, by, method) {
+        if (unsignedError !== undefined) throw unsignedError;
         unsigned.push({ files: [...files], by, method });
         return { status: "applied" };
       },
@@ -143,16 +164,20 @@ describe("5.14 の4の12・D-375 の1：オンにするのは設定の変更（�
   });
 });
 
-describe("D-375 の4：止めるのは、署名なしでその場で書く", () => {
-  it("4つとも false にして、者と method を付けて書く（設定の変更は作らない）", () => {
-    writeFileSync(
-      join(home, "aicoop.yaml"),
-      TEMPLATE.replace("  holds: false", "  holds: true").replace(
-        "  org_proposals: false",
-        "  org_proposals: true",
-      ),
+describe("D-375 の4・D-380 の1：止めるのは、まず印を立て、書けたら署名なしでその場で書く", () => {
+  const onYaml = () =>
+    TEMPLATE.replace("  holds: false", "  holds: true").replace(
+      "  org_proposals: false",
+      "  org_proposals: true",
     );
+
+  it("印（監査ログ auto_approve.stop）を立て、4つとも false にして、者と method を付けて書く（設定の変更は作らない）", () => {
+    writeFileSync(join(home, "aicoop.yaml"), onYaml());
+    loaded = { ...OFF, holds: true, org_proposals: true };
     expect(service().stop("owner:d_phone")).toEqual(VIEW);
+    expect(getAutoApproveStop(db)?.stoppedBy).toBe("owner:d_phone");
+    const audit = listAuditLog(db, { limit: 10 }).find((r) => r.kind === "auto_approve.stop");
+    expect(JSON.parse(audit?.data ?? "{}")).toEqual({ settings: loaded });
     expect(unsigned).toHaveLength(1);
     expect(unsigned[0]?.by).toBe("owner:d_phone");
     expect(unsigned[0]?.method).toBe("auto_approve_stop");
@@ -160,10 +185,43 @@ describe("D-375 の4：止めるのは、署名なしでその場で書く", () 
     expect(proposed).toEqual([]);
   });
 
-  it("もう止まっていれば、何も書かない", () => {
+  it("D-380 の1（中1 の a）：ディスクは false・読み込みは true でも、印で止める（もう止まっているかは読み込んでいる設定で決める）", () => {
     writeFileSync(join(home, "aicoop.yaml"), TEMPLATE);
-    expect(service().stop("owner:local")).toEqual(VIEW);
+    loaded = { ...OFF, grants: true };
+    service().stop("owner:d_phone");
+    expect(getAutoApproveStop(db)).toBeDefined();
+    // ディスクはもう false なので、書くものはない
     expect(unsigned).toEqual([]);
+  });
+
+  it("D-380 の1（中1 の b）：書けなくても（ほかのファイルの E-・上限・ディスクの違い）、印で止めて応答を返す", () => {
+    writeFileSync(join(home, "aicoop.yaml"), onYaml());
+    loaded = { ...OFF, holds: true };
+    unsignedError = new ApprovalFailure(422, "config_invalid", "groups.yaml に E-001 があります");
+    expect(service().stop("owner:local")).toEqual(VIEW);
+    expect(getAutoApproveStop(db)?.stoppedBy).toBe("owner:local");
+  });
+
+  it("D-380 の1：読み込んでいる設定がオフ（か修理モード）なら、印だけを立て、何も書かない", () => {
+    writeFileSync(join(home, "aicoop.yaml"), onYaml());
+    service().stop("owner:local");
+    loaded = undefined;
+    service().stop("owner:local");
+    expect(unsigned).toEqual([]);
+    expect(
+      listAuditLog(db, { limit: 10 }).filter((r) => r.kind === "auto_approve.stop"),
+    ).toHaveLength(2);
+  });
+
+  it("D-380 の5（拒否側）：止めた印があり、ファイルがもうその値なら、オンにする変更は作らず、先に止めてファイルを書くよう案内する", () => {
+    writeFileSync(join(home, "aicoop.yaml"), onYaml());
+    markAutoApproveStopped(db, "owner:d_phone", null);
+    const failure = failureOf(() =>
+      service().createChange({ ...OFF, holds: true, org_proposals: true }),
+    );
+    expect(failure.status).toBe(400);
+    expect(failure.message).toMatch(/止める/);
+    expect(proposed).toEqual([]);
   });
 
   it("setAutoApprove：ブロックの表の値の文字だけを置き換える", () => {

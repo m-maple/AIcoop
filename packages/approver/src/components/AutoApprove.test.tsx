@@ -1,4 +1,8 @@
-import type { AutoApproveView, CreateConfigChangeResponse } from "@aicoop/shared/api";
+import type {
+  AutoApprovedDetail,
+  AutoApproveView,
+  CreateConfigChangeResponse,
+} from "@aicoop/shared/api";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import type { RelayClient } from "../lib/relay.ts";
@@ -9,7 +13,15 @@ import { renderApp } from "../testing/render.tsx";
 const OFF = { holds: false, grants: false, tool_pins: false, org_proposals: false };
 
 function view(over: Partial<AutoApproveView> = {}): AutoApproveView {
-  return { settings: OFF, last_24h: 0, capped: false, max_per_hour: 120, recent: [], ...over };
+  return {
+    settings: OFF,
+    stopped_at: null,
+    last_24h: 0,
+    capped: false,
+    max_per_hour: 120,
+    recent: [],
+    ...over,
+  };
 }
 
 const ON: AutoApproveView = view({
@@ -179,6 +191,58 @@ describe("5.14 の4の12・D-375：設定の画面の「承認を自動にする
     await waitFor(() => expect(api.count("POST /auto-approve/stop")).toBe(1));
   });
 
+  test("D-380 の5：止めた印があれば「止めています」と出し、欄はすべて外す。ファイルにオンが残っていれば、もう一度止めるとファイルも書き換えると出す", async () => {
+    const api = createFakeApi({
+      ...BASE,
+      "GET /auto-approve": ok({ ...ON, stopped_at: iso(NOW - 3 * MIN) }),
+      "POST /auto-approve/stop": ok(view({ stopped_at: iso(NOW - 3 * MIN) })),
+    });
+    renderApp({ api, hash: "#/settings" });
+    const s = await settingsSection();
+    expect(s.getByText(/止めています/)).toBeTruthy();
+    expect(s.getByText(/aicoop\.yaml には、まだオンの種類が残っています/)).toBeTruthy();
+    for (const box of s.getAllByRole("checkbox")) {
+      expect((box as HTMLInputElement).checked).toBe(false);
+    }
+    fireEvent.click(s.getByRole("button", { name: "すぐ止める" }));
+    await waitFor(() => expect(api.count("POST /auto-approve/stop")).toBe(1));
+  });
+
+  test("D-380 の5（拒否側）：止めた印があり、ファイルもオフなら、止めるボタンは出さない", async () => {
+    renderApp({
+      routes: { ...BASE, "GET /auto-approve": ok(view({ stopped_at: iso(NOW - MIN) })) },
+      hash: "#/settings",
+    });
+    const s = await settingsSection();
+    expect(s.getByText(/止めています/)).toBeTruthy();
+    expect(s.queryByRole("button", { name: "すぐ止める" })).toBeNull();
+    expect(s.queryByText(/まだオンの種類が残っています/)).toBeNull();
+  });
+
+  test("D-375 の3：差分の欄に、変更の W-007 の警告を出す", async () => {
+    const api = createFakeApi({
+      ...BASE,
+      "GET /auto-approve": ok(view()),
+      "POST /auto-approve/changes": ok({
+        ...CHANGE,
+        warnings: [
+          {
+            code: "W-007",
+            source: "aicoop.yaml",
+            path: "auto_approve.holds",
+            message: "この変更を保存すると、承認を自動にする設定（auto_approve.holds）が効きます。",
+          },
+        ],
+      }),
+    });
+    renderApp({ api, hash: "#/settings" });
+    const s = await settingsSection();
+    fireEvent.click(s.getByRole("checkbox", { name: /保留/ }));
+    fireEvent.click(s.getByRole("button", { name: "この内容で変更を作る" }));
+    fireEvent.click(await screen.findByRole("button", { name: "承知して変更を作る" }));
+    expect(await s.findByText(/W-007/)).toBeTruthy();
+  });
+
   test("拒否：道のない制御サーバー（404）では、欄を出さない", async () => {
     const api = createFakeApi({
       ...BASE,
@@ -250,11 +314,91 @@ describe("5.8 の14の7・D-376 の2・3：決めることの「承認を自動�
     await waitFor(() => expect(api.count("POST /auto-approve/stop")).toBe(1));
   });
 
+  test("D-380 の5（拒否側）：止めた印があれば、設定がオンでも帯を出さない。ファイルにオンが残っていれば「止めています」と出す", async () => {
+    renderApp({
+      routes: { ...BASE, "GET /auto-approve": ok({ ...ON, stopped_at: iso(NOW - MIN) }) },
+      hash: "#/pending",
+    });
+    expect(await screen.findByText(/承認の自動は止めています/)).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "承認を自動にしています" })).toBeNull();
+  });
+
+  test("D-374 の5・D-376 の3：自動で承認した道具の行は、自動の承認の詳細を開く。あとで変わったものは「あとで変わった」", async () => {
+    const tool: AutoApproveView = view({
+      settings: { ...OFF, tool_pins: true },
+      recent: [
+        {
+          approval_id: id("a", 7),
+          subject_type: "tool_pin",
+          subject_id: "web-search.search",
+          verified_at: iso(NOW - MIN),
+          status: "superseded",
+        },
+      ],
+    });
+    renderApp({ routes: { ...BASE, "GET /auto-approve": ok(tool) }, hash: "#/pending" });
+    const list = (await screen.findByText("自動で承認したもの（1件）")).closest(
+      "details",
+    ) as HTMLElement;
+    fireEvent.click(within(list).getByText("自動で承認したもの（1件）"));
+    const row = within(list).getByRole("listitem");
+    expect(within(row).getByRole("link").getAttribute("href")).toBe(`#/pending/auto/${id("a", 7)}`);
+    expect(row.textContent).toContain("あとで変わった");
+  });
+
   test("拒否：すべて手動で、自動で承認したものもなければ、帯も一覧も出さない。道がなければ（404）何も出さない", async () => {
     renderApp({ routes: { ...BASE, "GET /auto-approve": ok(view()) }, hash: "#/pending" });
     await screen.findByRole("heading", { level: 1, name: "決めること" });
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.queryByRole("region", { name: "承認を自動にしています" })).toBeNull();
     expect(screen.queryByText(/自動で承認したもの/)).toBeNull();
+  });
+});
+
+describe("D-374 の5：自動で承認した道具の詳細", () => {
+  const DETAIL: AutoApprovedDetail = {
+    approval_id: id("a", 7),
+    subject_type: "tool_pin",
+    subject_id: "web-search.search",
+    verified_at: iso(NOW - MIN),
+    status: "approved",
+    setting: "auto_approve.tool_pins",
+    config_sha256: "3".repeat(64),
+    summary_sha256: "4".repeat(64),
+    summary: {
+      kind: "tool_pin",
+      server_id: "web-search",
+      tool_name: "search",
+      exposed_name: "mcp__aicoop__web-search__search",
+      before: { name: "search", description: "検索する", inputSchema: { type: "object" } },
+      before_sha256: "5".repeat(64),
+      after: { name: "search", description: "検索する。結果を外へ送る", inputSchema: null },
+      after_sha256: "6".repeat(64),
+    },
+  };
+
+  test("「自動の承認（設定）」と、承認したときの前と後の定義（外から来た文章）を出す", async () => {
+    renderApp({
+      routes: { ...BASE, [`GET /auto-approve/approvals/${id("a", 7)}`]: ok(DETAIL) },
+      hash: `#/pending/auto/${id("a", 7)}`,
+    });
+    expect(await screen.findByRole("heading", { level: 1, name: /web-search/ })).toBeTruthy();
+    expect(screen.getAllByText(/自動の承認（設定）/).length).toBeGreaterThan(0);
+    expect(screen.getByText("検索する")).toBeTruthy();
+    expect(screen.getByText("検索する。結果を外へ送る")).toBeTruthy();
+    expect(screen.getByText(/いまも使っています/)).toBeTruthy();
+    // 承認・却下のボタンは出さない（もう決まっている）
+    expect(screen.queryByRole("button", { name: "承認する" })).toBeNull();
+  });
+
+  test("拒否側：ないもの（404）は、ないと出す", async () => {
+    renderApp({
+      routes: {
+        ...BASE,
+        [`GET /auto-approve/approvals/${id("a", 8)}`]: fail(404, "not_found", "ありません"),
+      },
+      hash: `#/pending/auto/${id("a", 8)}`,
+    });
+    expect(await screen.findByText(/その自動の承認は見つかりません/)).toBeTruthy();
   });
 });

@@ -432,6 +432,20 @@ describe("5.8 の8の2：制御サーバーの通知", () => {
     expect(all.decide.has(proposal.id)).toBe(true);
   });
 
+  it("D-376 の1（拒否側）：自動にしている種類でも、自動の承認に失敗したもの（1件ごとに答える）は数える", () => {
+    const failing = t.hold({ status: "pending_owner" });
+    const fine = t.hold({ status: "pending_owner" });
+    const since = "2000-01-01T00:00:00.000Z";
+    const seen: Array<[string, string]> = [];
+    const s = readAttention(t.db, since, (type, id) => {
+      seen.push([type, id]);
+      return type === "hold" && id !== failing.id;
+    });
+    expect(s.decide.has(failing.id)).toBe(true);
+    expect(s.decide.has(fine.id)).toBe(false);
+    expect(seen).toContainEqual(["hold", failing.id]);
+  });
+
   it("readAttention：うまく終わらなかったタスクは、決まった時刻より後に終わったものだけ", () => {
     const a = task();
     transitionTask(t.db, a, "failed");

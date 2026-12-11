@@ -3,13 +3,16 @@
  *
  * | 道 | 中身 |
  * |---|---|
- * | `GET /auto-approve` | いまの設定・直近24時間の数・上限で止めているか・自動で承認したもの（`AutoApproveView`） |
+ * | `GET /auto-approve` | いまの設定・止めた印・直近24時間の数・上限で止めているか・自動で承認したもの（`AutoApproveView`） |
+ * | `GET /auto-approve/approvals/{approval_id}` | 自動の承認の1件（`AutoApprovedDetail`。道具は承認したときの前と後の定義） |
  * | `POST /auto-approve/changes` | `AutoApproveSettings` の本文で `aicoop.yaml` の `auto_approve` を書き換える設定の変更を作り、署名を待つ |
- * | `POST /auto-approve/stop` | 署名なしで4つとも false にして書き、読み直す（応答は `AutoApproveView`） |
+ * | `POST /auto-approve/stop` | 止めた印を立て、書けたら署名なしで4つとも false にして書き、読み直す（応答は `AutoApproveView`） |
  *
  * `GET`・`stop` は PC のブラウザのセッションとスマホのセッション、`changes` は PC のブラウザのセッションだけ
- * （CLI の Bearer はどれも 401）。承認アプリ（ブラウザ）からも読むので、Node の部品に依存しない。
+ * （CLI の Bearer はどれも 401）。中継から来た `GET` には、組織の提案を出さない（D-376 の4）。
+ * 承認アプリ（ブラウザ）からも読むので、Node の部品に依存しない。
  */
+import type { ToolPinSummary } from "./api.ts";
 
 /** 自動にできる種類（`aicoop.yaml` の `auto_approve` のキー。D-372 の1） */
 export const AUTO_APPROVE_KINDS = ["holds", "grants", "tool_pins", "org_proposals"] as const;
@@ -56,13 +59,30 @@ export interface AutoApprovedItem {
   readonly subject_id: string;
   /** 承認した時刻 */
   readonly verified_at: string;
-  /** 対象のいまの状態（`approved`・`active`・`applied`・`stale` など。読めなければ null） */
+  /**
+   * いまの状態（`approved`・`active`・`applied`・`stale` など。読めなければ null）。道具の説明文は、承認したときの
+   * 新しい定義が、いま記録している定義なら `approved`、あとで変わっていれば `superseded`（D-376 の3）
+   */
   readonly status: string | null;
+}
+
+/** `GET /auto-approve/approvals/{approval_id}`（D-374 の5） */
+export interface AutoApprovedDetail extends AutoApprovedItem {
+  /** `auto_approve.<種類>` */
+  readonly setting: string;
+  /** 承認したときに読み込んでいた aicoop.yaml の SHA-256 */
+  readonly config_sha256: string | null;
+  readonly summary_sha256: string;
+  /** 承認したときの要約（説明文が変わった道具だけ。前と後の定義。ほかは null） */
+  readonly summary: ToolPinSummary | null;
 }
 
 /** `GET /auto-approve`・`POST /auto-approve/stop` の応答 */
 export interface AutoApproveView {
+  /** 読み込んでいる設定の `auto_approve` */
   readonly settings: AutoApproveSettings;
+  /** 止めた印の時刻（D-380。印があるあいだは、settings によらず自動で承認しない）。なければ null */
+  readonly stopped_at: string | null;
   /** 直近24時間に自動で承認した数 */
   readonly last_24h: number;
   /** 直近1時間の数が上限に達し、自動で承認せずオーナーを待っているか（D-377 の1） */
@@ -75,4 +95,13 @@ export interface AutoApproveView {
 /** オンの種類があるか */
 export function anyAutoApprove(settings: AutoApproveSettings): boolean {
   return AUTO_APPROVE_KINDS.some((k) => settings[k]);
+}
+
+/** いま効いている値（止めた印があれば、すべてオフ。D-380 の2） */
+export function effectiveAutoApprove(view: {
+  readonly settings: AutoApproveSettings;
+  readonly stopped_at: string | null;
+}): AutoApproveSettings {
+  if (view.stopped_at === null) return view.settings;
+  return { holds: false, grants: false, tool_pins: false, org_proposals: false };
 }

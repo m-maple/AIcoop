@@ -1,5 +1,6 @@
 import { canonicalJson, verifyAuditChain } from "@aicoop/shared";
 import {
+  type ApprovalSubjectType,
   AUTO_APPROVE_DEVICE_ID,
   AUTO_APPROVE_MAX_PER_HOUR,
   type AutoApproveSettings,
@@ -7,15 +8,18 @@ import {
 import { pino } from "pino";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { listAuditLog } from "../db/audit.ts";
+import { markAutoApproveStopped } from "../db/auto-approve-stop.ts";
 import { createGrant, getGrant } from "../db/grants.ts";
 import { getHold } from "../db/holds.ts";
 import type { StateDb } from "../db/open.ts";
 import { approvals } from "../db/schema.ts";
+import { checkToolPin, getToolPin } from "../db/tool-pins.ts";
+import { createToolPinTarget } from "../gateway/tool-pin-approvals.ts";
 import { createHoldTargets } from "../holds/targets.ts";
 import { type FakeTarget, fakeTarget } from "../testing/approvals.ts";
 import { createHoldTestEnv, type HoldTestEnv } from "../testing/holds.ts";
 import { type FakeClock, memoryDb } from "../testing/state-db.ts";
-import { type AutoApprover, createAutoApprover } from "./auto.ts";
+import { type AutoApprover, createAutoApprover, keepAutoApproveRaise } from "./auto.ts";
 import type { ApprovalTargets } from "./types.ts";
 
 const COMPANY_ID = "c_01JD6V8X3S0Q5W7KQ9M2T4R6YB";
@@ -230,6 +234,193 @@ describe("5.8 の16：承認を自動にする（偽の対象で）", () => {
   it("D-376 の4：設定が読めないときの view は、すべてオフ", () => {
     settings = undefined;
     expect(auto.view().settings).toEqual(OFF);
+  });
+
+  it("D-380 の2（拒否側）：止めた印があれば、設定がオンでも承認しない。view は読み込んでいる値と印の時刻を返す", () => {
+    settings = { holds: true, grants: true, tool_pins: true, org_proposals: true };
+    const h = hold.add();
+    markAutoApproveStopped(db, "owner:d_phone", settings);
+    expect(auto.handles("hold", h)).toBe(false);
+    expect(auto.approve("hold", h)).toBeNull();
+    expect(auto.sweep()).toBe(0);
+    expect(hold.items.get(h)?.status).toBe("pending_owner");
+    expect(autoRows()).toEqual([]);
+    const view = auto.view();
+    expect(view.stopped_at).toBe(clock.now().toISOString());
+    expect(view.settings).toEqual(settings);
+  });
+
+  it("D-380 の2：止めた印がなければ stopped_at は null", () => {
+    expect(auto.view().stopped_at).toBeNull();
+  });
+
+  it("D-376 の1・D-377 の2：例外で待っているもの・一度失敗したものは、承認されるまで知らせに数える（ほかの1件は数えない）", () => {
+    settings = { ...OFF, holds: true };
+    const failing = hold.add();
+    const other = hold.add();
+    expect(auto.handles("hold", failing)).toBe(true);
+    hold.failApply = true;
+    expect(auto.approve("hold", failing)).toBeNull();
+    hold.failApply = false;
+    // 待っているあいだ
+    expect(auto.handles("hold", failing)).toBe(false);
+    expect(auto.handles("hold", other)).toBe(true);
+    // 1分たっても、承認されるまでは数える（くり返し失敗するもの）
+    clock.advance(61_000);
+    expect(auto.handles("hold", failing)).toBe(false);
+    hold.failApply = true;
+    expect(auto.approve("hold", failing)).toBeNull();
+    hold.failApply = false;
+    clock.advance(61_000);
+    expect(auto.approve("hold", failing)).toBe("approved");
+    expect(auto.handles("hold", failing)).toBe(true);
+  });
+
+  it("D-376 の4（拒否側）：中継から来た view には、組織の提案の行を入れず、数にも数えない", () => {
+    // 組織の提案の偽物（承認の対象の種類だけを org_change にする）
+    const org = fakeTarget(db, "org_change" as ApprovalSubjectType, "hold");
+    const targets: ApprovalTargets = { hold, grant, org_change: org };
+    const a = createAutoApprover({
+      db,
+      logger: pino({ level: "silent" }),
+      now: clock.now,
+      companyId: () => COMPANY_ID,
+      settings: () => settings,
+      configSha256: () => CONFIG_SHA,
+      targets: () => targets,
+      pending: () => [],
+    });
+    settings = { ...OFF, holds: true, org_proposals: true };
+    const h = hold.add();
+    const o = org.add({ kind: "org" });
+    expect(a.approve("hold", h)).toBe("approved");
+    expect(a.approve("org_change", o)).toBe("approved");
+    const pc = a.view();
+    expect(pc.last_24h).toBe(2);
+    expect(pc.recent.map((r) => r.subject_type).sort()).toEqual(["hold", "org_change"]);
+    const phone = a.view({ relay: true });
+    expect(phone.last_24h).toBe(1);
+    expect(phone.recent.map((r) => r.subject_type)).toEqual(["hold"]);
+    const orgRow = pc.recent.find((r) => r.subject_type === "org_change");
+    expect(a.detail(orgRow?.approval_id ?? "", { relay: true })).toBeUndefined();
+    expect(a.detail(orgRow?.approval_id ?? "")?.subject_id).toBe(o);
+  });
+
+  it("D-374 の5（拒否側）：detail は自動の承認の行だけを返す（オーナーの承認・ないものは undefined）。道具以外の要約は null", () => {
+    settings = { ...OFF, holds: true };
+    const h = hold.add();
+    expect(auto.approve("hold", h)).toBe("approved");
+    const [row] = autoRows();
+    const got = auto.detail(row?.id ?? "");
+    expect(got).toMatchObject({
+      approval_id: row?.id,
+      subject_type: "hold",
+      subject_id: h,
+      status: "approved",
+      setting: "auto_approve.holds",
+      config_sha256: CONFIG_SHA,
+      summary: null,
+    });
+    expect(got?.summary_sha256).toMatch(/^[0-9a-f]{64}$/);
+    db.orm
+      .insert(approvals)
+      .values({
+        id: "a_01JD6V8X3S0Q5W7KQ9M2T4R6YB",
+        subjectType: "hold",
+        subjectId: h,
+        decision: "approve",
+        deviceId: "d_01JD6V8X3S0Q5W7KQ9M2T4R6YB",
+        payload: "{}",
+        assertion: "{}",
+        verifiedAt: clock.now().toISOString(),
+      })
+      .run();
+    expect(auto.detail("a_01JD6V8X3S0Q5W7KQ9M2T4R6YB")).toBeUndefined();
+    expect(auto.detail("a_01JD6V8X3S0Q5W7KQ9M2T4R6YC")).toBeUndefined();
+  });
+});
+
+describe("D-377 の7：者が owner:* でない読み直しでは、auto_approve を増やさない", () => {
+  const prev: AutoApproveSettings = { ...OFF, grants: true };
+  const raised: AutoApproveSettings = {
+    holds: true,
+    grants: true,
+    tool_pins: false,
+    org_proposals: true,
+  };
+
+  it("拒否側：CEO（member:*）・自動の承認・system の読み直しでは、false から true になる種類を前の値のままにする", () => {
+    for (const actor of ["member:ceo", "auto_approve", "system"] as const) {
+      expect(keepAutoApproveRaise(actor, prev, raised)).toEqual({
+        value: { ...OFF, grants: true },
+        kept: ["holds", "org_proposals"],
+      });
+    }
+  });
+
+  it("減らすほうと、変わらないものは、そのまま新しい値にする", () => {
+    expect(keepAutoApproveRaise("member:ceo", raised, prev)).toEqual({ value: prev, kept: [] });
+  });
+
+  it("オーナー（owner:*）の読み直しと、前の設定がないとき（修理モードから）は、そのまま", () => {
+    expect(keepAutoApproveRaise("owner:cli", prev, raised)).toEqual({ value: raised, kept: [] });
+    expect(keepAutoApproveRaise("member:ceo", undefined, raised)).toEqual({
+      value: raised,
+      kept: [],
+    });
+  });
+});
+
+describe("D-374 の5・D-376 の3：説明文が変わった道具の自動の承認", () => {
+  let db: StateDb;
+  let clock: FakeClock;
+  let auto: AutoApprover;
+  const before = { name: "search", description: "検索する", inputSchema: { type: "object" } };
+  const after = { ...before, description: "検索する。結果を外へ送る" };
+  const later = { ...before, description: "検索する（3つ目）" };
+
+  beforeEach(() => {
+    ({ db, clock } = memoryDb());
+    const targets: ApprovalTargets = { tool_pin: createToolPinTarget({ db }) };
+    auto = createAutoApprover({
+      db,
+      logger: pino({ level: "silent" }),
+      now: clock.now,
+      companyId: () => COMPANY_ID,
+      settings: () => ({ ...OFF, tool_pins: true }),
+      configSha256: () => CONFIG_SHA,
+      targets: () => targets,
+    });
+  });
+
+  afterEach(() => db.close());
+
+  it("承認したときの前と後の定義を payload に残し、detail で読める（承認したあとも、前の定義が見える）", () => {
+    checkToolPin(db, "web-search", "search", before);
+    checkToolPin(db, "web-search", "search", after);
+    expect(auto.sweep()).toBe(1);
+    const [item] = auto.view().recent;
+    expect(item).toMatchObject({ subject_type: "tool_pin", subject_id: "web-search.search" });
+    const got = auto.detail(item?.approval_id ?? "");
+    expect(got?.summary?.before?.description).toBe("検索する");
+    expect(got?.summary?.after.description).toBe("検索する。結果を外へ送る");
+    expect(got?.summary?.after_sha256).toBe(getToolPin(db, "web-search", "search")?.hash);
+    const row = db.orm.select().from(approvals).all()[0];
+    expect(JSON.parse(row?.payload ?? "{}").summary).toEqual(got?.summary);
+  });
+
+  it("一覧の状態は、承認したときのハッシュと比べる：いまの定義なら approved、あとで変わったら superseded（拒否側：いまの状態の pending_owner を出さない）", () => {
+    checkToolPin(db, "web-search", "search", before);
+    checkToolPin(db, "web-search", "search", after);
+    expect(auto.sweep()).toBe(1);
+    expect(auto.view().recent[0]?.status).toBe("approved");
+    // 上流がまた変えた（承認を待つ）。承認した定義は、まだ使っている
+    checkToolPin(db, "web-search", "search", later);
+    expect(auto.view().recent[0]?.status).toBe("approved");
+    // それも承認すると、前に承認した定義は使っていない
+    clock.advance(1000);
+    expect(auto.sweep()).toBe(1);
+    expect(auto.view().recent.map((r) => r.status)).toEqual(["approved", "superseded"]);
   });
 });
 

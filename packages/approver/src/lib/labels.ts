@@ -200,6 +200,9 @@ export const AUDIT_KIND_LABELS: Readonly<Record<string, string>> = {
   // 5.1.9・D-305
   "worktree.merge": "作業ツリーを共有のブランチに合わせた",
   checkpoint: "古い記録の削除（つながりの印）",
+  // 5.8 の16・D-380
+  "auto_approve.stop": "承認の自動を止めた",
+  "auto_approve.resume": "承認の自動をまたオンにした（署名）",
 };
 
 /** 監査ログの actor（7.2）を読める形に */

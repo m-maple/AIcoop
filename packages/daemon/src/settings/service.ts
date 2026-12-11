@@ -19,8 +19,10 @@
  * 変更を作り、同じ署名を通す。
  */
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   type AuditActor,
+  type CompanyConfig,
   type ConfigIssue,
   type ConfigResult,
   canonicalJson,
@@ -30,6 +32,8 @@ import {
   secretKindSchema,
 } from "@aicoop/shared";
 import {
+  AUTO_APPROVE_KINDS,
+  type AutoApproveKind,
   type ConfigChangeSummary,
   type CreateConfigChangeResponse,
   type CreateSecretChangeResponse,
@@ -54,6 +58,7 @@ import type {
   ApprovalTargets,
 } from "../approvals/types.ts";
 import { appendAudit } from "../db/audit.ts";
+import { clearAutoApproveStop, getAutoApproveStop } from "../db/auto-approve-stop.ts";
 import type { StateDb } from "../db/open.ts";
 import {
   listSecrets,
@@ -63,6 +68,7 @@ import {
   type SecretValue,
   setSecret,
 } from "../secrets/store.ts";
+import { autoApproveOfYaml, autoApproveRaiseWarnings, raisedAutoApprove } from "./auto-approve.ts";
 import { unifiedDiff } from "./diff.ts";
 import {
   ConfigFileError,
@@ -107,6 +113,12 @@ export interface SettingsDeps {
   validate(overrides: ReadonlyMap<string, string>, removed?: ReadonlySet<string>): ConfigResult;
   /** 書いたあとに読み直す（`aicoop reload` と同じ。actor は監査ログ `config.load` の者） */
   reload(actor: AuditActor): ReloadOutcome;
+  /**
+   * いま制御サーバーが読み込んでいる設定（修理モードなら undefined）。署名なしの書き換え（D-380 の3）が、
+   * ディスクと読み込みが同じか・変わるのが auto_approve を false にすることだけかを確かめるのに使う。
+   * なければ署名なしの書き換えはしない
+   */
+  loaded?(): CompanyConfig | undefined;
 }
 
 export interface ConfigChangeInput {
@@ -146,8 +158,10 @@ export interface Settings {
   /** 承認の対象（`config_change`・`secret_change`） */
   targets(): ApprovalTargets;
   /**
-   * 署名なしで、設定の変更をその場で書いて読み直す。権限を狭めるだけの変更（承認を自動にする設定を止める。
-   * D-375 の4）だけが使う。検証・書き換えの確かめ・読み直し・失敗なら戻すは、署名した変更と同じ。
+   * 署名なしで、設定の変更をその場で書いて読み直す。承認を自動にする設定を止める書き換え（D-375 の4）だけが
+   * 使う。ディスクの設定のファイルが読み込んでいるものとすべて同じで、書いたあとの設定が読み込んでいる設定と
+   * 「auto_approve の種類が true から false になったこと」だけが違うときだけ書く（違えば 409。D-380 の3）。
+   * 署名を待つ変更の上限には数えない。書き換えの確かめ・読み直し・失敗なら戻すは、署名した変更と同じ。
    * 監査ログ `config.change` に `method` を残す（`approval` の行は作らない）
    */
   applyUnsigned(
@@ -168,6 +182,11 @@ interface PendingConfig {
   readonly summary: ConfigChangeSummary;
   readonly expiresAt: number;
   readonly onApplied?: (by: `owner:${string}`) => void;
+  /**
+   * この変更でオンになる `auto_approve` の種類（作ったときに W-007 を出したもの。止めた印があれば、ファイルで
+   * true のままの種類も）。署名で保存したら、止めた印を消す（D-380 の4）
+   */
+  readonly turnsOn: readonly AutoApproveKind[];
 }
 
 interface PendingSecret {
@@ -235,6 +254,40 @@ function addedLooseHosts(
 const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 
 const conflict = (message: string) => new ApprovalFailure(409, "conflict", message);
+
+/** D-380 の3：署名なしの書き換えを断る（止めた印だけで止める） */
+const unsignedRefused = (reason: string) =>
+  conflict(
+    `${reason}ので、署名なしでは書きませんでした（承認を自動にする設定は、止めた印で止まっています）`,
+  );
+
+/** 2つの設定ファイルのハッシュの表が、`except` のほかすべて同じか */
+function sameHashes(
+  a: Readonly<Record<string, string>>,
+  b: Readonly<Record<string, string>>,
+  except?: string,
+): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  for (const key of keys) {
+    if (key === except) continue;
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+/**
+ * D-380 の3の (b)：`next` が `loaded` と「auto_approve の種類が true から false になったこと」だけが違うか
+ * （aicoop.yaml のほかのファイルのハッシュ・aicoop.yaml のほかの値が同じで、true になる種類がなく、1つ以上が false になる）
+ */
+function onlyLowersAutoApprove(loaded: CompanyConfig, next: CompanyConfig): boolean {
+  if (!sameHashes(loaded.fileHashes, next.fileHashes, "aicoop.yaml")) return false;
+  if (!("aicoop.yaml" in next.fileHashes)) return false;
+  const { auto_approve: before, ...restBefore } = loaded.aicoop;
+  const { auto_approve: after, ...restAfter } = next.aicoop;
+  if (!isDeepStrictEqual(restBefore, restAfter)) return false;
+  if (AUTO_APPROVE_KINDS.some((k) => after[k] && !before[k])) return false;
+  return AUTO_APPROVE_KINDS.some((k) => before[k] && !after[k]);
+}
 
 /** 設定の画面で扱えるファイル（利用者に見せる。D-151） */
 const ALLOWED_FILES =
@@ -495,6 +548,15 @@ export function createSettings(deps: SettingsDeps): Settings {
       );
     }
     p.onApplied?.(by);
+    // D-380 の4：オンにする変更をオーナーが署名で保存したら、止めた印を消す（署名なしの書き換えでは消さない）
+    if (method === undefined && p.turnsOn.length > 0) {
+      if (clearAutoApproveStop(db, by, p.id)) {
+        logger.info(
+          { change_id: p.id, kinds: p.turnsOn, by },
+          "承認を自動にする設定をオンにする変更を保存したので、止めた印を消しました（D-380 の4）",
+        );
+      }
+    }
     appendAudit(db, {
       actor: by,
       kind: "config.change",
@@ -559,6 +621,128 @@ export function createSettings(deps: SettingsDeps): Settings {
       );
     }
     return by;
+  };
+
+  /**
+   * 設定の変更の中身を確かめて作る（署名を待つ変更の予約はしない）。`proposeConfigChange` と、署名なしの
+   * 書き換え（`applyUnsigned`。予約の上限に数えない。D-380 の3）が使う
+   */
+  const prepareConfigChange = (
+    inputs: readonly ConfigChangeInput[],
+    extra?: ConfigChangeExtra,
+  ): {
+    readonly change: Omit<PendingConfig, "id" | "expiresAt">;
+    readonly warnings: readonly ConfigIssue[];
+    readonly errors?: readonly ConfigIssue[];
+  } => {
+    const seen = new Set<string>();
+    const files: Array<PendingConfig["files"][number] & { before: string | null }> = [];
+    for (const f of inputs) {
+      if (!isConfigFilePath(f.path))
+        throw fileFailure(new ConfigFileError("not_allowed", ""), f.path);
+      if (seen.has(f.path)) throw invalidInput(`${f.path} が2回書かれています`);
+      seen.add(f.path);
+      if (f.content !== null && Buffer.byteLength(f.content, "utf8") > MAX_CONFIG_FILE_BYTES) {
+        throw new ApprovalFailure(
+          413,
+          "invalid_input",
+          `${f.path} の新しい中身が大きすぎます（${MAX_CONFIG_FILE_BYTES / 1024} KiB まで）`,
+        );
+      }
+      // D-153 の1：必須のファイルは、どのときも消さない（修理モードでも）
+      if (f.content === null && UNDELETABLE_CONFIG_FILES.includes(f.path)) {
+        throw new ApprovalFailure(
+          422,
+          "config_invalid",
+          `${f.path} は必須のファイルなので消せません（中身を直してください）`,
+          [
+            {
+              code: "E-013",
+              source: f.path,
+              message: `${f.path} は必須のファイル（6.1）なので消せません`,
+            },
+          ],
+        );
+      }
+      // D-151：プリセットは JSON として読めるものだけ
+      if (f.content !== null && isPresetConfigPath(f.path)) {
+        try {
+          JSON.parse(f.content);
+        } catch {
+          throw new ApprovalFailure(
+            422,
+            "invalid_input",
+            `${f.path} は JSON として読めません（ComfyUI のプリセットは、API 形式の JSON にしてください）`,
+          );
+        }
+      }
+      let before: string | null = null;
+      let beforeSha: string | null = null;
+      try {
+        const got = readConfigFile(home, f.path);
+        before = got.content;
+        beforeSha = got.sha256;
+      } catch (e) {
+        if (!(e instanceof ConfigFileError)) throw e;
+        if (e.code !== "not_found") throw fileFailure(e, f.path);
+      }
+      if (beforeSha !== f.base_sha256) {
+        throw conflict(
+          beforeSha === null
+            ? `${f.path} はありません（新しいファイルなら base_sha256 を null にしてください）`
+            : f.base_sha256 === null
+              ? `${f.path} はもうあります。読み直してから、変更を作ってください`
+              : `${f.path} は、読んだあとで書き換えられています。読み直してから、変更を作ってください`,
+        );
+      }
+      if (before === f.content) throw invalidInput(`${f.path} は変わっていません`);
+      if (f.content === null && before === null) {
+        throw invalidInput(`${f.path} はないので、消せません`);
+      }
+      files.push({ path: f.path, content: f.content, base: beforeSha, before });
+    }
+    if (files.length === 0) throw invalidInput("変えるファイルを1つ以上書いてください");
+
+    const checked = checkOverlay(contentOverrides(files), removedPaths(files));
+    if (!checked.ok) {
+      throw new ApprovalFailure(
+        422,
+        "config_invalid",
+        `設定にエラーがあるので、保存できません（${checked.issues.length}件）`,
+        checked.issues,
+      );
+    }
+    const summary: ConfigChangeSummary = {
+      files: files.map((f) => ({
+        path: f.path,
+        before_sha256: f.base,
+        after_sha256: f.content === null ? null : sha256(f.content),
+        diff: unifiedDiff(f.path, f.before, f.content),
+      })),
+      ...(extra?.org !== undefined && { org: extra.org }),
+    };
+    // D-375 の3・D-380 の4：オンになる auto_approve の種類（止めた印があれば、ファイルで true のままのものも）
+    const yaml = files.find((f) => f.path === "aicoop.yaml");
+    const turnsOn =
+      yaml === undefined || yaml.content === null
+        ? []
+        : raisedAutoApprove(
+            getAutoApproveStop(db) !== undefined
+              ? autoApproveOfYaml(null)
+              : autoApproveOfYaml(yaml.before),
+            autoApproveOfYaml(yaml.content),
+          );
+    return {
+      change: {
+        kind: "config",
+        files: files.map((f) => ({ path: f.path, content: f.content, base: f.base })),
+        summary,
+        turnsOn,
+        ...(extra?.onApplied !== undefined && { onApplied: extra.onApplied }),
+      },
+      warnings: checked.warnings,
+      ...(checked.errors !== undefined && { errors: checked.errors }),
+    };
   };
 
   const configTarget: ApprovalTarget = {
@@ -654,110 +838,19 @@ export function createSettings(deps: SettingsDeps): Settings {
     },
 
     proposeConfigChange(inputs, extra) {
-      const seen = new Set<string>();
-      const files: Array<PendingConfig["files"][number] & { before: string | null }> = [];
-      for (const f of inputs) {
-        if (!isConfigFilePath(f.path))
-          throw fileFailure(new ConfigFileError("not_allowed", ""), f.path);
-        if (seen.has(f.path)) throw invalidInput(`${f.path} が2回書かれています`);
-        seen.add(f.path);
-        if (f.content !== null && Buffer.byteLength(f.content, "utf8") > MAX_CONFIG_FILE_BYTES) {
-          throw new ApprovalFailure(
-            413,
-            "invalid_input",
-            `${f.path} の新しい中身が大きすぎます（${MAX_CONFIG_FILE_BYTES / 1024} KiB まで）`,
-          );
-        }
-        // D-153 の1：必須のファイルは、どのときも消さない（修理モードでも）
-        if (f.content === null && UNDELETABLE_CONFIG_FILES.includes(f.path)) {
-          throw new ApprovalFailure(
-            422,
-            "config_invalid",
-            `${f.path} は必須のファイルなので消せません（中身を直してください）`,
-            [
-              {
-                code: "E-013",
-                source: f.path,
-                message: `${f.path} は必須のファイル（6.1）なので消せません`,
-              },
-            ],
-          );
-        }
-        // D-151：プリセットは JSON として読めるものだけ
-        if (f.content !== null && isPresetConfigPath(f.path)) {
-          try {
-            JSON.parse(f.content);
-          } catch {
-            throw new ApprovalFailure(
-              422,
-              "invalid_input",
-              `${f.path} は JSON として読めません（ComfyUI のプリセットは、API 形式の JSON にしてください）`,
-            );
-          }
-        }
-        let before: string | null = null;
-        let beforeSha: string | null = null;
-        try {
-          const got = readConfigFile(home, f.path);
-          before = got.content;
-          beforeSha = got.sha256;
-        } catch (e) {
-          if (!(e instanceof ConfigFileError)) throw e;
-          if (e.code !== "not_found") throw fileFailure(e, f.path);
-        }
-        if (beforeSha !== f.base_sha256) {
-          throw conflict(
-            beforeSha === null
-              ? `${f.path} はありません（新しいファイルなら base_sha256 を null にしてください）`
-              : f.base_sha256 === null
-                ? `${f.path} はもうあります。読み直してから、変更を作ってください`
-                : `${f.path} は、読んだあとで書き換えられています。読み直してから、変更を作ってください`,
-          );
-        }
-        if (before === f.content) throw invalidInput(`${f.path} は変わっていません`);
-        if (f.content === null && before === null) {
-          throw invalidInput(`${f.path} はないので、消せません`);
-        }
-        files.push({ path: f.path, content: f.content, base: beforeSha, before });
-      }
-      if (files.length === 0) throw invalidInput("変えるファイルを1つ以上書いてください");
-
-      const checked = checkOverlay(contentOverrides(files), removedPaths(files));
-      if (!checked.ok) {
-        throw new ApprovalFailure(
-          422,
-          "config_invalid",
-          `設定にエラーがあるので、保存できません（${checked.issues.length}件）`,
-          checked.issues,
-        );
-      }
+      const prepared = prepareConfigChange(inputs, extra);
       const { id, expiresAt } = reserve();
-      const summary: ConfigChangeSummary = {
-        files: files.map((f) => ({
-          path: f.path,
-          before_sha256: f.base,
-          after_sha256: f.content === null ? null : sha256(f.content),
-          diff: unifiedDiff(f.path, f.before, f.content),
-        })),
-        ...(extra?.org !== undefined && { org: extra.org }),
-      };
-      pending.set(id, {
-        kind: "config",
-        id,
-        files: files.map((f) => ({ path: f.path, content: f.content, base: f.base })),
-        summary,
-        expiresAt,
-        ...(extra?.onApplied !== undefined && { onApplied: extra.onApplied }),
-      });
+      pending.set(id, { ...prepared.change, id, expiresAt });
       logger.info(
-        { change_id: id, paths: files.map((f) => f.path) },
+        { change_id: id, paths: prepared.change.files.map((f) => f.path) },
         "設定の画面の変更を作りました（署名を待っています）",
       );
       return {
         id,
-        summary,
-        warnings: checked.warnings,
-        ...(checked.errors !== undefined && { errors: checked.errors }),
+        summary: prepared.change.summary,
+        // W-007（D-375 の3）：オンになる auto_approve の種類
+        warnings: [...prepared.warnings, ...autoApproveRaiseWarnings(prepared.change.turnsOn)],
+        ...(prepared.errors !== undefined && { errors: prepared.errors }),
         expires_at: new Date(expiresAt).toISOString(),
       };
     },
@@ -838,8 +931,29 @@ export function createSettings(deps: SettingsDeps): Settings {
     targets: () => ({ config_change: configTarget, secret_change: secretTarget }),
 
     applyUnsigned(files, by, method) {
-      const created = settings.proposeConfigChange(files);
-      return applyConfig(take("config", created.id), by, method);
+      // D-380 の3：ディスクが読み込んでいる設定と同じで、変わるのが auto_approve を false にすることだけのときだけ
+      const loaded = deps.loaded?.();
+      if (loaded === undefined) throw unsignedRefused("読み込んでいる設定がない（修理モード）");
+      const disk = deps.validate(new Map());
+      if (!disk.ok || !sameHashes(disk.config.fileHashes, loaded.fileHashes)) {
+        throw unsignedRefused(
+          "設定のファイルが、読み込んでいる設定と違う（まだ読み直していない書き換えか、エラーがある）",
+        );
+      }
+      const after = deps.validate(contentOverrides(files), removedPaths(files));
+      if (!after.ok || !onlyLowersAutoApprove(loaded, after.config)) {
+        throw unsignedRefused("auto_approve を false にすること以外も変わる");
+      }
+      const prepared = prepareConfigChange(files);
+      if (prepared.change.turnsOn.length > 0) {
+        throw unsignedRefused("auto_approve をオンにする種類がある");
+      }
+      const t = now().getTime();
+      return applyConfig(
+        { ...prepared.change, id: newId("change", t), expiresAt: t + SETTINGS_CHANGE_TTL_MS },
+        by,
+        method,
+      );
     },
   };
   return settings;

@@ -128,12 +128,18 @@ function worktreeAttentionKey(actor: string, data: string): string | null {
   }
 }
 
-/** 承認を自動にしていて、知らせない承認の対象か（5.8 の16、D-376 の1） */
-export type AutoApprovedCheck = (type: "hold" | "grant" | "tool_pin" | "org_change") => boolean;
+/**
+ * 承認を自動にしていて、知らせない承認の対象か（5.8 の16、D-376 の1）。1件ごとに答える（自動の承認に失敗した
+ * もの・例外で待っているものは false。道具の ID は `<上流のID>.<道具名>`）
+ */
+export type AutoApprovedCheck = (
+  type: "hold" | "grant" | "tool_pin" | "org_change",
+  id: string,
+) => boolean;
 
 /**
  * いまの判断待ちと、`since` より後にうまく終わらなかったタスク（ID だけを読む）。
- * `autoApproved` が true と答える種類の承認待ちは、判断待ちに数えない（すぐ自動で承認されるため。D-376 の1）
+ * `autoApproved` が true と答える承認待ちは、判断待ちに数えない（すぐ自動で承認されるため。D-376 の1）
  */
 export function readAttention(
   db: StateDb,
@@ -141,43 +147,37 @@ export function readAttention(
   autoApproved: AutoApprovedCheck = () => false,
 ): AttentionSnapshot {
   const decide = new Set<string>();
-  if (!autoApproved("hold")) {
-    for (const row of db.orm
-      .select({ id: holds.id })
-      .from(holds)
-      .where(eq(holds.status, "pending_owner"))
-      .all()) {
-      decide.add(row.id);
-    }
+  for (const row of db.orm
+    .select({ id: holds.id })
+    .from(holds)
+    .where(eq(holds.status, "pending_owner"))
+    .all()) {
+    if (!autoApproved("hold", row.id)) decide.add(row.id);
   }
-  if (!autoApproved("grant")) {
-    for (const row of db.orm
-      .select({ id: grants.id })
-      .from(grants)
-      .where(eq(grants.status, "pending_owner"))
-      .all()) {
-      decide.add(row.id);
-    }
+  for (const row of db.orm
+    .select({ id: grants.id })
+    .from(grants)
+    .where(eq(grants.status, "pending_owner"))
+    .all()) {
+    if (!autoApproved("grant", row.id)) decide.add(row.id);
   }
   // 5.3.5・D-42：説明文が変わった上流MCPの道具（同じ道具がまた変われば、新しいものとして数える）
-  if (!autoApproved("tool_pin")) {
-    for (const row of db.orm
-      .select({ server: toolPins.serverId, tool: toolPins.toolName, hash: toolPins.pendingHash })
-      .from(toolPins)
-      .where(eq(toolPins.pendingStatus, "pending_owner"))
-      .all()) {
+  for (const row of db.orm
+    .select({ server: toolPins.serverId, tool: toolPins.toolName, hash: toolPins.pendingHash })
+    .from(toolPins)
+    .where(eq(toolPins.pendingStatus, "pending_owner"))
+    .all()) {
+    if (!autoApproved("tool_pin", `${row.server}.${row.tool}`)) {
       decide.add(`tool_pin:${row.server}.${row.tool}:${row.hash}`);
     }
   }
   // 5.11 の7・D-119：CEO の組織の提案（PC のブラウザで決める）
-  if (!autoApproved("org_change")) {
-    for (const row of db.orm
-      .select({ id: orgProposals.id })
-      .from(orgProposals)
-      .where(eq(orgProposals.status, "pending_owner"))
-      .all()) {
-      decide.add(row.id);
-    }
+  for (const row of db.orm
+    .select({ id: orgProposals.id })
+    .from(orgProposals)
+    .where(eq(orgProposals.status, "pending_owner"))
+    .all()) {
+    if (!autoApproved("org_change", row.id)) decide.add(row.id);
   }
   const ended = new Set<string>();
   for (const row of db.orm

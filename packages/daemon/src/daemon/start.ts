@@ -49,7 +49,7 @@ import {
   createApiServer,
   listenApi,
 } from "../api/server.ts";
-import { type AutoApprover, createAutoApprover } from "../approvals/auto.ts";
+import { type AutoApprover, createAutoApprover, keepAutoApproveRaise } from "../approvals/auto.ts";
 import { activeDevices } from "../approvals/devices.ts";
 import { createApprovalService } from "../approvals/service.ts";
 import type { ApprovalTargets } from "../approvals/types.ts";
@@ -417,9 +417,9 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
   let autoApproveTimer: TimerHandle | undefined;
   /** 承認を自動にする（5.8 の16、D-372〜D-377）。ふつうに動き始めたら作る（修理モードでは無い） */
   let autoApprover: AutoApprover | undefined;
-  /** D-376 の1：承認を自動にしていて、知らせない種類か */
-  const autoApproved = (type: "hold" | "grant" | "tool_pin" | "org_change"): boolean =>
-    autoApprover?.handles(type) ?? false;
+  /** D-376 の1：承認を自動にしていて、知らせないものか（自動の承認に失敗したものは知らせる） */
+  const autoApproved = (type: "hold" | "grant" | "tool_pin" | "org_change", id: string): boolean =>
+    autoApprover?.handles(type, id) ?? false;
   /** D-378 の3・4：オーナーを待つものを作ったその場で、自動で承認させる */
   const approveNow = (
     type: "hold" | "grant" | "org_change",
@@ -692,7 +692,20 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         );
         return { ok: false, issues: result.issues };
       }
-      const next = result.config;
+      let next = result.config;
+      // D-377 の7：者が owner:* でない読み直しでは、auto_approve の種類を増やさない（前の値のまま）
+      const guarded = keepAutoApproveRaise(
+        actor,
+        config?.aicoop.auto_approve,
+        next.aicoop.auto_approve,
+      );
+      if (guarded.kept.length > 0) {
+        logger.warn(
+          { actor, kinds: guarded.kept },
+          "オーナーでない読み直しで auto_approve がオンになるので、その種類は前の値のままにしました（D-377 の7）",
+        );
+        next = { ...next, aicoop: { ...next.aicoop, auto_approve: guarded.value } };
+      }
       const knownId = config?.aicoop.company.id ?? repairCompanyId;
       if (knownId !== null && next.aicoop.company.id !== knownId) {
         const issue: ConfigIssue = {
@@ -766,6 +779,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       validate: (overrides, removed) =>
         loadConfig(home, { now: now(), overrides, ...(removed !== undefined && { removed }) }),
       reload: (actor) => reloadConfig(actor),
+      // D-380 の3：署名なしの書き換えは、ディスクが読み込んでいる設定と同じときだけ
+      loaded: () => config,
     });
     // 修理モードの承認の対象は config_change だけ（D-135 の3）。ふつうに動き始めたら、ほかも足す
     const settingsTargets = settings.targets();
@@ -1305,7 +1320,15 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         // 5.14 の4の11・D-343：起動したときに開く（aicoop.yaml の approver.open_on_start）
         launchSettings: createLaunchSettingsService({ home, config: cfg, settings }),
         // 5.14 の4の12・D-375：承認を自動にする（aicoop.yaml の auto_approve）
-        autoApprove: createAutoApproveSettingsService({ home, view: () => auto.view(), settings }),
+        autoApprove: createAutoApproveSettingsService({
+          home,
+          db,
+          logger,
+          view: (opts) => auto.view(opts),
+          detail: (id, opts) => auto.detail(id, opts),
+          loaded: () => config?.aicoop.auto_approve,
+          settings,
+        }),
         ...(options.conversationPingMs !== undefined && {
           conversationPingMs: options.conversationPingMs,
         }),

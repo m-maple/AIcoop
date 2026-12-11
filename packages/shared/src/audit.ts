@@ -117,6 +117,20 @@ export interface AuditDataMap {
     /** 承認を自動にする設定を、署名なしで止めた書き換え（`POST /auto-approve/stop`。D-375 の4） */
     readonly method?: "auto_approve_stop";
   };
+  /**
+   * 承認を自動にする設定の止めた印を立てた（5.8 の16、D-380 の1。対象は `auto_approve`）。
+   * settings は止めたときに読み込んでいた値（なければ null）
+   */
+  "auto_approve.stop": {
+    readonly settings: {
+      readonly holds: boolean;
+      readonly grants: boolean;
+      readonly tool_pins: boolean;
+      readonly org_proposals: boolean;
+    } | null;
+  };
+  /** 止めた印を消した（オンにする設定の変更を署名で保存した。D-380 の4）。change は設定の変更の ID */
+  "auto_approve.resume": { readonly change: string };
   /** 資格のIDと、登録か削除か（中身は書かない） */
   "secret.change": { readonly secret_id: string; readonly change: "set" | "rm" };
   /** 部署、箱の種類、起動・停止 */

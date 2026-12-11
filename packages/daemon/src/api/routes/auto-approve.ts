@@ -1,19 +1,21 @@
 /**
- * ローカルAPI の道：承認を自動にする（9.2、5.8 の16、5.14 の4の12、D-375・D-376）。形は `@aicoop/shared/api` のとおり。
+ * ローカルAPI の道：承認を自動にする（9.2、5.8 の16、5.14 の4の12、D-374〜D-376・D-380）。形は `@aicoop/shared/api` のとおり。
  *
  * | 道 | 中身 | 受ける者 |
  * |---|---|---|
- * | `GET /auto-approve` | 設定・直近24時間の数・上限で止めているか・自動で承認したもの | PC のブラウザ・スマホのセッション |
+ * | `GET /auto-approve` | 設定・止めた印・直近24時間の数・上限で止めているか・自動で承認したもの | PC のブラウザ・スマホのセッション |
+ * | `GET /auto-approve/approvals/{approval_id}` | 自動の承認の1件（道具は承認したときの前と後の定義） | PC のブラウザ・スマホのセッション |
  * | `POST /auto-approve/changes` | `{ holds, grants, tool_pins, org_proposals }` で `auto_approve` を書き換える設定の変更を作り、署名を待つ | PC のブラウザのセッションだけ |
- * | `POST /auto-approve/stop` | 署名なしで4つとも false にして書く（権限を狭めるだけ。D-375 の4） | PC のブラウザ・スマホのセッション |
+ * | `POST /auto-approve/stop` | 止めた印を立て、書けたら署名なしで4つとも false にして書く（権限を狭めるだけ。D-375 の4・D-380） | PC のブラウザ・スマホのセッション |
  *
  * CLI の Bearer はどれも 401（オンにする道も止める道も持たない）。中継から来たオンにする道は 404。
+ * 中継から来た読み出しには、組織の提案を出さない（D-336・D-376 の4）。
  * オンにする保存は `POST /approvals/intent`・`/approvals/assert`（`type: "config_change"`）で署名してから。
  */
 import { Hono } from "hono";
 import type { Logger } from "pino";
 import type { AutoApproveSettingsService } from "../../settings/auto-approve.ts";
-import { actorOf, requireCookie, requireLocalSession } from "../auth.ts";
+import { actorOf, relayOriginOf, requireCookie, requireLocalSession } from "../auth.ts";
 import { jsonBody, withErrors } from "./approvals.ts";
 
 export interface AutoApproveRoutesOptions {
@@ -25,7 +27,12 @@ export function autoApproveRoutes(options: AutoApproveRoutesOptions): Hono {
   const { autoApprove, logger } = options;
   const app = new Hono();
 
-  app.get("/auto-approve", requireCookie, (c) => c.json(autoApprove.get()));
+  app.get("/auto-approve", requireCookie, (c) =>
+    c.json(autoApprove.get({ relay: relayOriginOf(c) !== undefined })),
+  );
+  app.get("/auto-approve/approvals/:id", requireCookie, (c) =>
+    c.json(autoApprove.detail(c.req.param("id"), { relay: relayOriginOf(c) !== undefined })),
+  );
   app.post("/auto-approve/changes", requireLocalSession, async (c) =>
     c.json(autoApprove.createChange(await jsonBody(c)), 201),
   );
@@ -33,7 +40,7 @@ export function autoApproveRoutes(options: AutoApproveRoutesOptions): Hono {
     await jsonBody(c);
     const by = actorOf(c);
     const view = autoApprove.stop(by);
-    logger.info({ by }, "承認を自動にする設定を止めました（署名なし。D-375 の4）");
+    logger.info({ by }, "承認を自動にする設定を止めました（止めた印。署名なし。D-375 の4・D-380）");
     return c.json(view);
   });
 

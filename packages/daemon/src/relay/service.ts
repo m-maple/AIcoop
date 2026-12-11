@@ -82,7 +82,7 @@ export interface RelayServiceOptions {
   /**
    * 承認を自動にしていて、プッシュで知らせない種類か（5.8 の16、D-376 の1）。なければ、すべて知らせる
    */
-  readonly autoApproved?: (type: "hold" | "grant") => boolean;
+  readonly autoApproved?: (type: "hold" | "grant", id: string) => boolean;
 }
 
 export interface RelayStatusView {
@@ -392,25 +392,23 @@ export function createRelayService(options: RelayServiceOptions): RelayService {
     pushTimer = options.timers.setTimeout(checkPending, PUSH_CHECK_INTERVAL_MS);
     checkConversations();
     try {
-      // D-376 の1：承認を自動にしている種類は、すぐ承認されるので数えない
+      // D-376 の1：自動で承認するものは、すぐ承認されるので数えない（失敗したものは1件ごとに数える）
       const skip = options.autoApproved ?? (() => false);
       const ids = new Set<string>([
-        ...(skip("hold")
-          ? []
-          : db.orm
-              .select({ id: holds.id })
-              .from(holds)
-              .where(eq(holds.status, "pending_owner"))
-              .all()
-              .map((r) => r.id)),
-        ...(skip("grant")
-          ? []
-          : db.orm
-              .select({ id: grants.id })
-              .from(grants)
-              .where(eq(grants.status, "pending_owner"))
-              .all()
-              .map((r) => r.id)),
+        ...db.orm
+          .select({ id: holds.id })
+          .from(holds)
+          .where(eq(holds.status, "pending_owner"))
+          .all()
+          .map((r) => r.id)
+          .filter((id) => !skip("hold", id)),
+        ...db.orm
+          .select({ id: grants.id })
+          .from(grants)
+          .where(eq(grants.status, "pending_owner"))
+          .all()
+          .map((r) => r.id)
+          .filter((id) => !skip("grant", id)),
       ]);
       const prev = lastPending;
       lastPending = ids;

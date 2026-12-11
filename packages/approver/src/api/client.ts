@@ -17,6 +17,7 @@ import type {
   ApprovalIntentResponse,
   AskCeoResponse,
   AuditVerifyResponse,
+  AutoApprovedDetail,
   AutoApproveSettings,
   AutoApproveView,
   BackgroundId,
@@ -461,6 +462,9 @@ export function createApiClient(options: ApiClientOptions = {}) {
       post<CreateConfigChangeResponse>("/launch-settings/changes", req),
     // 5.8 の16・D-375：承認を自動にする（オンにするのは設定の変更で PC だけ。止めるのはスマホからも・署名なし）
     autoApprove: () => get<AutoApproveView>("/auto-approve"),
+    // D-374 の5：自動の承認の1件（道具は承認したときの前と後の定義）
+    autoApprovedDetail: (id: string) =>
+      get<AutoApprovedDetail>(`/auto-approve/approvals/${seg(id)}`),
     createAutoApproveChange: (req: AutoApproveSettings) =>
       post<CreateConfigChangeResponse>("/auto-approve/changes", req),
     stopAutoApprove: () => post<AutoApproveView>("/auto-approve/stop", {}),

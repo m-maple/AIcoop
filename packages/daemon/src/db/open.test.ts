@@ -285,6 +285,8 @@ const DESIGN_TABLES: Record<string, string[]> = {
     "created_at",
     "ended_at",
   ],
+  // 版19（D-380：承認を自動にする設定の止めた印）
+  auto_approve_stop: ["id", "stopped_at", "stopped_by"],
   audit_log: ["seq", "ts", "actor", "kind", "subject", "data", "prev_hash", "hash"],
 };
 
@@ -311,6 +313,7 @@ const DRIZZLE_TABLES: SQLiteTable[] = [
   schema.localBrainMarks,
   schema.wishes,
   schema.wishReviews,
+  schema.autoApproveStop,
   schema.auditLog,
 ];
 

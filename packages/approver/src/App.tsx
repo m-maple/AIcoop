@@ -42,6 +42,7 @@ import { RepairGate, type RepairState } from "./lib/repair.tsx";
 import { toFailure } from "./lib/resource.ts";
 import { navigate, parseRoute, type Route, useRoute } from "./lib/router.ts";
 import { AuditScreen } from "./screens/AuditScreen.tsx";
+import { AutoApprovedScreen } from "./screens/AutoApprovedScreen.tsx";
 import { CeoScreen } from "./screens/CeoScreen.tsx";
 import {
   ChatScreen,
@@ -645,7 +646,11 @@ const NAV_ITEMS: ReadonlyArray<{
 }> = [
   { href: "#/home", label: "ホーム", match: ["home"] },
   { href: "#/overview", label: "全体図", match: ["overview"], pcOnly: true },
-  { href: "#/pending", label: "決めること", match: ["pending", "hold", "grant", "tool-pin"] },
+  {
+    href: "#/pending",
+    label: "決めること",
+    match: ["pending", "hold", "grant", "tool-pin", "auto-approved"],
+  },
   { href: "#/status", label: "稼働状況", match: ["status", "task", "new-task"] },
   { href: "#/usage", label: "利用枠", match: ["usage"] },
   { href: "#/audit", label: "記録", match: ["audit"] },
@@ -736,6 +741,8 @@ function RoutedScreen({ route }: { route: Route }) {
       return <GrantScreen key={route.id} id={route.id} />;
     case "tool-pin":
       return <ToolPinScreen key={route.id} id={route.id} />;
+    case "auto-approved":
+      return <AutoApprovedScreen key={route.id} id={route.id} />;
     case "status":
       return <StatusScreen />;
     case "task":

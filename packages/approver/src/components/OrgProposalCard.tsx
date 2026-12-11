@@ -325,6 +325,11 @@ const RESULT_TEXT: Readonly<Record<string, string>> = {
   pending_owner: "まだ承認を待っています",
   reverted: "あなたが元に戻しました（この案で書いたファイルを、書く前の中身に戻しました）",
 };
+/** 承認を自動にする設定で承認した案（D-376 の5）。オーナーは見ていない */
+const AUTO_APPROVED_TEXT =
+  "承認を自動にする設定で承認し、効きました（設定に書いて、読み直しました）。あなたは見ていないので、差分を確かめてください。";
+/** 承認を自動にする設定で決めたか（D-376 の5） */
+const AUTO_APPROVE_DECIDER = "auto_approve";
 /** 承認なしで効いた案（D-237・D-240 の1） */
 const AUTO_APPLIED_TEXT =
   "部署の上限の中なので、あなたの承認なしで効きました（設定に書いて、読み直しました）。差分を見て、要らなければ元に戻せます。";
@@ -459,6 +464,7 @@ export function OrgProposalCard({
   // このカードで決め始めたら、決まって状態が変わっても（SSE が先に届いても）決めた知らせを残す
   const [decidedHere, setDecidedHere] = useState(false);
   const pending = status === "pending_owner";
+  const autoApproved = p.decided_by === AUTO_APPROVE_DECIDER;
   return (
     <article className="card org-proposal" aria-label={`組織の提案 ${p.id}`}>
       <header className="org-proposal-head">
@@ -476,6 +482,7 @@ export function OrgProposalCard({
         {p.decided_at !== null && (
           <>
             ・決まった <TimeText iso={p.decided_at} />
+            {autoApproved && "（自動の承認（設定））"}
           </>
         )}
         {linkToDetail === true && (
@@ -546,7 +553,9 @@ export function OrgProposalCard({
       ) : (
         <p className="notice notice-info">
           <Icon name="info" className="notice-icon" />
-          {RESULT_TEXT[status] ?? status}
+          {autoApproved && status === "applied"
+            ? AUTO_APPROVED_TEXT
+            : (RESULT_TEXT[status] ?? status)}
         </p>
       )}
     </article>
