@@ -270,7 +270,7 @@ export interface BuildImageOptions {
    * 作りかけを消して前のイメージを残す（組み立ての途中でも待たない）
    */
   readonly signal?: AbortSignal;
-  /** テスト用 */
+  /** テスト用。Claude Code の配布元と、Alpine の索引（D-383）を取ってくるのに使う */
   readonly fetch?: FetchLike;
   /** テスト用 */
   readonly buildAssets?: (config: BuildConfig, options: BuildOptions) => Promise<BuildResult>;

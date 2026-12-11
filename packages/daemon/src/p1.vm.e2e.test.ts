@@ -19,6 +19,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  alpineIndexUrls,
   buildImage,
   CLAUDE_CODE_DOWNLOAD_BASE,
   createGondolinDriver,
@@ -76,11 +77,16 @@ function fakeClaudeScript(): Buffer {
   return Buffer.from(text, "utf8");
 }
 
-/** Claude Code の配布元の代わり（buildImage の fetch）。偽の claude を、その版の実行ファイルとして渡す */
+/**
+ * Claude Code の配布元の代わり（buildImage の fetch）。偽の claude を、その版の実行ファイルとして渡す。
+ * Alpine の索引（D-383：部署の packages を確かめる）は、本物を取ってくる（本物の索引の形も確かめる。D-386 の1）
+ */
 function fakeClaudeDownloads(script: Buffer): (url: string) => Promise<Response> {
   const checksum = createHash("sha256").update(script).digest("hex");
   const base = `${CLAUDE_CODE_DOWNLOAD_BASE}/${FAKE_CLAUDE_VERSION}`;
+  const alpineIndexes = new Set([...alpineIndexUrls("x86_64"), ...alpineIndexUrls("aarch64")]);
   return async (url) => {
+    if (alpineIndexes.has(url)) return await fetch(url);
     if (url === `${base}/manifest.json`) {
       return Response.json({
         version: FAKE_CLAUDE_VERSION,
