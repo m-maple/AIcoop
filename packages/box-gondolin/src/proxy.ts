@@ -1,11 +1,15 @@
+import { randomBytes } from "node:crypto";
 import {
   type BoxSecret,
   isBlockedAddressFor,
+  isQuerySecretValue,
   isUnpassedAnthropicHost,
+  mentionsInRequest,
   type NetworkPolicy,
   normalizeDestinationHost,
   type ProxiedRequest,
   type ProxyDecision,
+  placeQuerySecret,
 } from "@aicoop/shared";
 import { createHttpHooks, type HttpHooks, type SecretDefinition } from "@earendil-works/gondolin";
 
@@ -30,6 +34,12 @@ import { createHttpHooks, type HttpHooks, type SecretDefinition } from "@earendi
  * `allowedInternalHosts` に渡し、ポートとアドレスはこちらの判定で照らす。設定に登録したローカルの網の宛先
  * （`network.localOnlyDestinations`）は、この箱に渡していなくても、インターネットのアドレスへは出さない（D-271 の3。
  * `isIpAllowed` はインターネットのアドレスでも呼ばれる）。
+ *
+ * クエリに入れる資格（`queryParam`。5.2.1 の6、D-366）は Gondolin に渡さない（Gondolin のクエリの置き換えは、
+ * どの資格もどの名前の項目でも置き換えるため）。仮の札は同じ形でこちらで作り、判定の前に `placeQuerySecret` で
+ * 置き場所を確かめ（合わなければ `secret_misplaced`）、判定が `forward` のときだけ、URL を置き換えた
+ * リクエストを返す。Gondolin が箱の外で追うリダイレクトの次の URL・ヘッダーに本物があれば、判定に渡さずに
+ * `redirect_refused` で止める（本物を箱へ返さない）。
  */
 export interface ProxyHooks {
   /** Gondolin の VM に渡すフック */
@@ -50,17 +60,52 @@ export interface ProxyHooksInput {
   readonly onError?: (error: unknown) => void;
 }
 
-/** 拒否の理由（5.2.5 の `reason`）。資格プロキシの判定ではなく、箱のドライバーが拒否したもの */
-export type DriverDenyReason = "proxy_error" | "invalid_request" | "not_allowed";
+/**
+ * 拒否の理由（5.2.5 の `reason`）。資格プロキシの判定ではなく、箱のドライバーが拒否したもの。
+ * `secret_misplaced`・`redirect_refused` はクエリに入れる資格（D-366）のもの
+ */
+export type DriverDenyReason =
+  | "proxy_error"
+  | "invalid_request"
+  | "not_allowed"
+  | "secret_misplaced"
+  | "redirect_refused";
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** クエリの項目の名前（サービス定義の secret.query と同じ形。D-366） */
+const QUERY_NAME = /^[a-z][a-z0-9_]{0,63}$/;
+
+/** クエリに入れる資格（D-366） */
+interface QuerySecret {
+  readonly env: string;
+  readonly real: string;
+  readonly placeholder: string;
+  readonly hosts: ReadonlySet<string>;
+  readonly param: string;
+}
 
 export function createProxyHooks(input: ProxyHooksInput): ProxyHooks {
   const definitions: Record<string, SecretDefinition> = {};
+  const querySecrets: QuerySecret[] = [];
+  const seen: Record<string, true> = {};
   for (const secret of input.secrets) {
-    validateSecret(secret, definitions);
+    validateSecret(secret, seen);
+    seen[secret.env] = true;
+    if (secret.queryParam !== undefined) {
+      validateQuerySecret(secret);
+      querySecrets.push({
+        env: secret.env,
+        real: secret.value,
+        // Gondolin の仮の札と同じ形（11.5 の伏せ字・保留の保存がそのまま効く）
+        placeholder: `GONDOLIN_SECRET_${randomBytes(24).toString("hex")}`,
+        hosts: new Set(secret.hosts.map((h) => normalizeUrlHost(h))),
+        param: secret.queryParam,
+      });
+      continue;
+    }
     definitions[secret.env] = { hosts: [...secret.hosts], value: secret.value };
   }
+  let queryRevoked = false;
 
   const passthrough = [...(input.network.passthroughHosts ?? [])];
   const localDestinations = [...(input.network.localDestinations ?? [])];
@@ -68,14 +113,47 @@ export function createProxyHooks(input: ProxyHooksInput): ProxyHooks {
   // createHttpHooks の結果（仮の札）が決まってから埋める
   const pairs: { readonly real: string; readonly placeholder: string }[] = [];
 
-  const onRequest = async (request: Request): Promise<Response | undefined> => {
+  const onRequest = async (request: Request): Promise<Request | Response | undefined> => {
     try {
+      // D-366 の4：クエリに入れる本物が URL・ヘッダーにある（Gondolin が追う転送の次）なら、送らない
+      if (querySecrets.length > 0) {
+        const raw: Record<string, string> = {};
+        request.headers.forEach((value, name) => {
+          raw[name.toLowerCase()] = value;
+        });
+        if (querySecrets.some((q) => mentionsInRequest(request.url, raw, q.real))) {
+          return denyResponse("redirect_refused");
+        }
+      }
       maskRealSecrets(request.headers, pairs);
       const proxied = toProxiedRequest(request);
       if (proxied === null) return denyResponse("invalid_request");
       if (isUnpassedAnthropicHost(proxied.host, passthrough)) return denyResponse("not_allowed");
+      // 5.2.1 の6（D-366 の2・3）：判定の前に、クエリの仮の札の置き場所を確かめる（https の hosts 宛てだけ）
+      let injected: string | null = null;
+      for (const q of querySecrets) {
+        if (proxied.protocol !== "https" || !q.hosts.has(proxied.host)) continue;
+        const placed = placeQuerySecret({
+          target: proxied.path,
+          headers: proxied.headers,
+          hasBody: hasBody(request),
+          param: q.param,
+          placeholder: q.placeholder,
+          value: q.real,
+        });
+        if (placed.kind === "reject") return denyResponse("secret_misplaced");
+        if (placed.kind === "inject") injected = placed.target;
+      }
       const decision: unknown = await input.network.onRequest(proxied);
-      if (isForward(decision)) return undefined;
+      if (isForward(decision)) {
+        if (injected === null) return undefined;
+        // D-366 の6：無効にした札は置き換えない
+        if (queryRevoked) return denyResponse("not_allowed");
+        return new Request(`${new URL(request.url).origin}${injected}`, {
+          method: request.method,
+          headers: request.headers,
+        });
+      }
       if (isRespond(decision)) {
         return new Response(decision.body, { status: decision.status, headers: decision.headers });
       }
@@ -106,21 +184,42 @@ export function createProxyHooks(input: ProxyHooksInput): ProxyHooks {
 
   const placeholders: Record<string, string> = {};
   for (const secret of input.secrets) {
+    if (secret.queryParam !== undefined) continue;
     const placeholder = created.env[secret.env];
     if (placeholder === undefined) throw new Error(`仮の札を作れなかった：${secret.env}`);
     placeholders[secret.env] = placeholder;
     pairs.push({ real: secret.value, placeholder });
   }
+  for (const q of querySecrets) placeholders[q.env] = q.placeholder;
 
   return {
     httpHooks: created.httpHooks,
     placeholders: Object.freeze(placeholders),
     revoke() {
+      queryRevoked = true;
       for (const entry of created.secretManager.listSecrets()) {
         created.secretManager.deleteSecret(entry.name);
       }
     },
   };
+}
+
+/** 本文がある（`Content-Length` が 0 より大きい・`Transfer-Encoding` がある・本文の流れがある） */
+function hasBody(request: Request): boolean {
+  const length = request.headers.get("content-length");
+  if (length !== null && length.trim() !== "0") return true;
+  if (request.headers.get("transfer-encoding") !== null) return true;
+  return request.body !== null;
+}
+
+function validateQuerySecret(secret: BoxSecret): void {
+  // メッセージには環境変数の名前だけを入れ、本物の値は入れない（5.2.8、11.5）
+  if (!QUERY_NAME.test(secret.queryParam ?? "")) {
+    throw new Error(`資格 ${secret.env} のクエリの名前が不正です`);
+  }
+  if (!isQuerySecretValue(secret.value)) {
+    throw new Error(`資格 ${secret.env} の値が、URL のクエリにそのまま入る形ではありません`);
+  }
 }
 
 function validateSecret(secret: BoxSecret, seen: Record<string, unknown>): void {

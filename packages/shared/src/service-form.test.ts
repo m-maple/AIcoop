@@ -235,6 +235,21 @@ describe("D-268 の3：フォームで変えられない定義", () => {
     expect(serviceFormUnsupported(kaggle)).toBeNull();
   });
 
+  it("D-367 の4：secret.query・secret.id を使う定義（組み込みの fred）は、フォームで変えない", () => {
+    const fred = builtins.find((d) => d.id === "fred");
+    if (fred === undefined) throw new Error("fred がない");
+    const reason = serviceFormUnsupported(fred);
+    expect(reason).toContain("secret.query");
+    expect(reason).toContain("secret.id");
+    const idOnly = definition({
+      id: "x",
+      hosts: ["x.example"],
+      secret: { id: "x-key", env: "X", kind: "static_token", header: "authorization" },
+      operations: { a: { access: "read", match: [{ method: "GET", path: "/a" }] } },
+    });
+    expect(serviceFormUnsupported(idOnly)).toContain("secret.id");
+  });
+
   it("フォームで書いたものは、フォームで変えられる", () => {
     const parsed = parseServiceEntry("comfyui", COMFY);
     if (!parsed.ok) throw new Error(parsed.message);

@@ -2,7 +2,7 @@ import { generateKeyPairSync, verify } from "node:crypto";
 import { join } from "node:path";
 import { type CompanyConfig, effectivePermissionsFor } from "@aicoop/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { KAGGLE_FILES, loadTestCompany } from "../testing/company-config.ts";
+import { FRED_FILES, KAGGLE_FILES, loadTestCompany } from "../testing/company-config.ts";
 import { type TempDir, tempDir } from "../testing/state-db.ts";
 import type { GhCli } from "./gh-cli.ts";
 import {
@@ -195,6 +195,97 @@ describe("5.2.8：本物の資格を、実行の開始時に用意する（資�
       now: NOW,
     });
     expect(other.secrets).toEqual([]);
+  });
+
+  // 本物に見える鍵の形をソースに書かない（実行時に組み立てる）
+  const FRED_KEY = "fredtest".repeat(4);
+
+  it("D-366・D-367：FRED の資格は fred-api-key から読み、FRED_API_KEY として、クエリの api_key でだけ置き換えるように渡す（宛先は api.stlouisfed.org だけ）", async () => {
+    const config = devConfig(FRED_FILES);
+    setSecret(secretsPath, "fred-api-key", "static_token", { token: FRED_KEY });
+    const { fetch, calls } = fakeFetch(() => json(500, {}));
+    const prepared = await prepareBoxSecrets({
+      config,
+      effective: effective(config, "intel-researcher"),
+      secretsPath,
+      fetch,
+      now: NOW,
+    });
+    expect(prepared.secrets).toEqual([
+      {
+        env: "FRED_API_KEY",
+        hosts: ["api.stlouisfed.org"],
+        value: FRED_KEY,
+        queryParam: "api_key",
+      },
+    ]);
+    expect(prepared.realValues).toEqual([FRED_KEY]);
+    expect(prepared.missing).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it("D-367 拒否側：サービスの ID（fred）で登録した資格は使わない（未登録のサービスとして返す）", async () => {
+    const config = devConfig(FRED_FILES);
+    setSecret(secretsPath, "fred", "static_token", { token: FRED_KEY });
+    const { fetch } = fakeFetch(() => json(500, {}));
+    const prepared = await prepareBoxSecrets({
+      config,
+      effective: effective(config, "intel-researcher"),
+      secretsPath,
+      fetch,
+      now: NOW,
+    });
+    expect(prepared.secrets).toEqual([]);
+    expect(prepared.missing).toEqual(["fred"]);
+  });
+
+  it.each([
+    ["空白のある値", `${FRED_KEY} x`],
+    ["& のある値", `${FRED_KEY}&a=b`],
+    ["% のある値", `${FRED_KEY}%41`],
+    ["短い値", "abc"],
+  ])(
+    "D-366 の5 拒否側：URL にそのまま入らない値（%s）は、資格のエラーにする（値は出さない）",
+    async (_what, token) => {
+      const config = devConfig(FRED_FILES);
+      setSecret(secretsPath, "fred-api-key", "static_token", { token });
+      const { fetch } = fakeFetch(() => json(500, {}));
+      const error = await prepareBoxSecrets({
+        config,
+        effective: effective(config, "intel-researcher"),
+        secretsPath,
+        fetch,
+        now: NOW,
+      }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(CredentialError);
+      const message = String((error as Error).message);
+      expect(message).toContain("fred-api-key");
+      expect(message).toContain("承認アプリの資格の画面");
+      expect(message).not.toContain(token);
+    },
+  );
+
+  it("D-369 の4：種類の違う fred-api-key のエラーは、資格の画面での登録し直しを案内する（値は出さない）", async () => {
+    const config = devConfig(FRED_FILES);
+    setSecret(secretsPath, "fred-api-key", "google_oauth", {
+      client_id: "c",
+      client_secret: "FREDSECRETVALUE",
+      refresh_token: "r",
+    });
+    const { fetch } = fakeFetch(() => json(500, {}));
+    const error = await prepareBoxSecrets({
+      config,
+      effective: effective(config, "intel-researcher"),
+      secretsPath,
+      fetch,
+      now: NOW,
+    }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(CredentialError);
+    const message = String((error as Error).message);
+    expect(message).toContain("資格 fred-api-key");
+    expect(message).toContain("https://fredaccount.stlouisfed.org/apikeys");
+    expect(message).not.toContain("aicoop secret set");
+    expect(message).not.toContain("FREDSECRETVALUE");
   });
 
   it("資格が登録されていないサービスは渡さず、未登録として返す", async () => {

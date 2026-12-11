@@ -1,0 +1,23 @@
+# 組み込みのサービス定義：FRED（Federal Reserve Bank of St. Louis の経済データ。設計書 6.7、D-365〜D-370）
+# API の v1（https://fred.stlouisfed.org/docs/api/fred/）。鍵はクエリの api_key でしか受けないので、
+# 仮の札は api_key の項目でだけ置き換える（5.2.1 の6、D-366）。v2（鍵が Authorization のヘッダー）は使わない
+id: fred
+hosts: [api.stlouisfed.org] # fred.stlouisfed.org（鍵の要らない CSV・Web のページ）は web のまま（D-365 の5）
+# 資格の ID は fred-api-key（オーナーが資格の画面で登録したもの。D-367）
+secret: { id: fred-api-key, env: FRED_API_KEY, kind: static_token, query: api_key }
+operations:
+  # 系列・観測値・検索・ALFRED の版（realtime_start・realtime_end・vintage_dates・output_type）を読む。
+  # クエリは照合に使わないので、版も検索も同じ操作（D-365 の3）。v2・地図（/geofred）・ほかの道は deny
+  read:
+    access: read
+    match:
+      - { method: GET, path: "/fred/category/**" }
+      - { method: GET, path: "/fred/release/**" }
+      - { method: GET, path: "/fred/releases/**" }
+      - { method: GET, path: "/fred/series/**" }
+      - { method: GET, path: "/fred/source/**" }
+      - { method: GET, path: "/fred/sources/**" }
+      - { method: GET, path: "/fred/tags/**" }
+      - { method: GET, path: "/fred/related_tags" }
+    # 公開の統計（社内のデータではない）。送り先は FRED に決まっているので sends_external も付けない（D-365 の4）
+    tags: [reads_external]

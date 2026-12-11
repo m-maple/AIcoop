@@ -310,6 +310,70 @@ describe("5.4.3 の2・D-357：Kaggle の使い方", () => {
   });
 });
 
+describe("5.4.3 の2・D-368：FRED の使い方", () => {
+  const researcher = effectivePermissions({
+    allow: [{ op: "fred.read" }, { op: "web.read" }],
+    ceiling: [{ op: "fred.read" }, { op: "web.read" }],
+    now: NOW,
+  });
+
+  it("FRED の操作がある社員には、v1 の GET と api_key=$FRED_API_KEY、curl と Python の例、ALFRED・検索・回数の上限を書く", () => {
+    const text = buildToolsAndRules({ catalog, effective: researcher, tools: [] });
+    expect(text).toContain("`https://api.stlouisfed.org/fred/");
+    expect(text).toContain("api_key=$FRED_API_KEY");
+    expect(text).toContain("`FRED_API_KEY`");
+    expect(text).toMatch(/curl -sG https:\/\/api\.stlouisfed\.org\/fred\/series\/observations/);
+    expect(text).toContain("DEXJPUS");
+    expect(text).toContain("urllib.parse.urlencode");
+    expect(text).toContain('os.environ["FRED_API_KEY"]');
+    expect(text).toContain("`realtime_start`");
+    expect(text).toContain("`vintage_dates`");
+    expect(text).toContain("`/fred/series/vintagedates`");
+    expect(text).toContain("`/fred/series/search`");
+    expect(text).toContain("120");
+    expect(text).toContain("429");
+    // 使えないもの
+    expect(text).toContain("`/fred/v2/");
+    expect(text).toContain("`fredgraph.csv`");
+    // 拒否の理由（クエリに入れる資格のサービスがあるときだけ）
+    expect(text).toContain("`secret_misplaced`");
+    expect(text).toContain("`redirect_refused`");
+    // 操作の行は、ヘッダーでなくクエリに入れると書く
+    const allow = sectionOf(text, "### そのまま使える操作");
+    expect(allow).toContain("`fred.read`：FRED");
+    expect(allow).toContain("クエリの `api_key` に入れて送る");
+    expect(allow).not.toContain("`undefined`");
+  });
+
+  it("拒否側：FRED の操作がない社員には、FRED の案内とクエリの資格の拒否の理由を出さない", () => {
+    const reader = effectivePermissions({
+      allow: [{ op: "web.read" }],
+      ceiling: [{ op: "web.read" }],
+      now: NOW,
+    });
+    const text = buildToolsAndRules({ catalog, effective: reader, tools: [] });
+    expect(text).not.toContain("FRED");
+    expect(text).not.toContain("stlouisfed");
+    expect(text).not.toContain("secret_misplaced");
+    expect(text).not.toContain("redirect_refused");
+  });
+
+  it("拒否側：オーナーが fred を別の形（ヘッダーの資格）で上書きしたら、FRED の案内を出さない", () => {
+    const parsed = parseServiceDefinition({
+      id: "fred",
+      hosts: ["api.stlouisfed.org"],
+      secret: { env: "FRED_TOKEN", kind: "static_token", header: "authorization" },
+      operations: { read: { access: "read", match: [{ method: "GET", path: "/fred/**" }] } },
+    });
+    if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues));
+    const custom = createServiceCatalog([...builtins.filter((d) => d.id !== "fred"), parsed.value]);
+    const text = buildToolsAndRules({ catalog: custom, effective: researcher, tools: [] });
+    expect(text).not.toContain("api_key=$FRED_API_KEY");
+    expect(text).toContain("`authorization` ヘッダーに入れて送る");
+    expect(text).not.toContain("secret_misplaced");
+  });
+});
+
 describe("5.4.3 の2：ブラウザと web.send（5.19、D-225〜D-228）", () => {
   const sender = effectivePermissions({
     allow: [

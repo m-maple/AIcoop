@@ -3,6 +3,7 @@
  *
  * - comfyui：この PC の ComfyUI（http・鍵なし）。役職 画像担当 が使っている
  * - lanllm：LAN の推論の API（http・鍵あり、資格は未登録）。使っている役職はない
+ * - fred：組み込み（鍵はクエリの api_key、資格 fred-api-key は未登録。資格の画面に FRED の作り方が出る。D-369）
  * - web：組み込み（画面では変えない）
  * - 足す・変える・消すの変更は設定の変更（差分は偽物）として作り、署名すると（`settle`）一覧に効かせる
  */
@@ -37,7 +38,7 @@ function viewOf(id: string, entry: ServiceEntryInput, base?: ServiceView): Servi
     secret:
       entry.secret === undefined
         ? null
-        : { ...entry.secret, kind: "static_token", state: "missing" },
+        : { id, ...entry.secret, query: null, kind: "static_token", state: "missing" },
     operations: Object.entries(entry.operations).map(([name, op]) => ({
       name,
       access: op.access,
@@ -80,7 +81,8 @@ export function createMockServices(changes: Map<string, unknown>) {
       builtin: true,
       file: null,
       editable: false,
-      not_editable_reason: "組み込みのサービス（github・gmail・kaggle・web）は、画面では変えません",
+      not_editable_reason:
+        "組み込みのサービス（fred・github・gmail・kaggle・web）は、画面では変えません",
       hosts: ["*"],
       port: null,
       scheme: null,
@@ -95,6 +97,37 @@ export function createMockServices(changes: Map<string, unknown>) {
         },
       ],
       used_by: { roles: [{ id: "researcher", name: "調査担当" }], groups: [] },
+      entry: null,
+    },
+    {
+      id: "fred",
+      name: null,
+      builtin: true,
+      file: null,
+      editable: false,
+      not_editable_reason:
+        "組み込みのサービス（fred・github・gmail・kaggle・web）は、画面では変えません",
+      hosts: ["api.stlouisfed.org"],
+      port: null,
+      scheme: null,
+      network: "internet",
+      secret: {
+        id: "fred-api-key",
+        env: "FRED_API_KEY",
+        kind: "static_token",
+        header: null,
+        query: "api_key",
+        state: "missing",
+      },
+      operations: [
+        {
+          name: "read",
+          access: "read",
+          match: [{ method: ["GET"], host: null, path: "/fred/series/**" }],
+          tags: ["reads_external"],
+        },
+      ],
+      used_by: { roles: [{ id: "analyst", name: "分析担当" }], groups: [] },
       entry: null,
     },
   ];

@@ -172,6 +172,15 @@ export {
   type ToolsAndRulesInput,
   type WishPromptMode,
 } from "./prompt.ts";
+// クエリに入れる資格（5.2.1 の6、D-366）
+export {
+  isQuerySecretValue,
+  mentionsInRequest,
+  placeQuerySecret,
+  type QuerySecretInput,
+  type QuerySecretPlacement,
+  type QuerySecretProblem,
+} from "./query-secret.ts";
 export {
   QUEUE_REVIEW_THREAD_PREFIX,
   type QueueGroupStats,
@@ -226,6 +235,7 @@ export {
   type ServiceScheme,
   type ServiceSecretKind,
   type SummaryKind,
+  secretIdOf,
   secretKindSchema,
   serviceDefinitionSchema,
   serviceNetworkSchema,

@@ -69,6 +69,12 @@ export interface BoxSecret {
    * `true`。それ以外（書かない・`false`）は、今までどおり HTTPS のときだけ置き換える
    */
   readonly allowHttp?: boolean;
+  /**
+   * 5.2.1 の6（D-366）：書けば、仮の札をヘッダーでは置き換えず、https のクエリのこの名前の項目でだけ、
+   * `placeQuerySecret` の決まりで置き換える（決まりに合わなければ `secret_misplaced` で送らない）。
+   * 鍵を入れて送ったリクエストの応答は、本物の値を箱へ戻さない（`redirect_refused`）
+   */
+  readonly queryParam?: string;
 }
 
 export interface NetworkPolicy {

@@ -6,7 +6,9 @@
  * - 二重に送らない：送る前に `claimHoldReplay` で「送り始めた」印（response_path）を書き、書けた者だけが送る。
  *   daemon が送っている途中で落ちたら、送ったかどうか分からないので、起動のときに `replay_failed` にして
  *   送り直さない（`recoverReplays`）
- * - 資格は、そのとき発行し直す（実行のときのトークンは1時間で切れている）。範囲は、その操作とパラメーターだけ
+ * - 資格は、そのとき発行し直す（実行のときのトークンは1時間で切れている）。範囲は、その操作とパラメーターだけ。
+ *   クエリに入れる資格（D-366 の8）は、保存した URL の伏せ字の仮の札を 5.2.1 の6 の決まりで本物にし、
+ *   残す本文からその値を伏せる
  * - 送る直前に、いまの設定で、その社員がその操作をまだ使えるか（判定が allow か hold か）を確かめる。
  *   設定から外されていたら送らない（replay_failed）。メソッドは判定と同じく `judgedMethod`（5.2.4 の8）。
  *   メソッドを上書きするヘッダーの値が実際のメソッドと違えば送らない（D-259 の3）
@@ -30,6 +32,7 @@ import {
   localDestinationOf,
   localDestinationsFor,
   localOnlyDestinationsOf,
+  placeQuerySecret,
   resolveMember,
 } from "@aicoop/shared";
 import { activeGrantsFor } from "../db/grants.ts";
@@ -156,7 +159,26 @@ export async function replayHold(
   for (const [name, value] of Object.entries(saved.headers)) {
     if (!HOP_HEADERS.has(name.toLowerCase())) headers[name] = value;
   }
-  if (issued.credential !== null) {
+  let url = saved.url;
+  /** D-366 の8：クエリに入れた本物の値（残す本文から伏せる） */
+  let queryValue: string | null = null;
+  if (issued.credential !== null && "query" in issued.credential) {
+    // D-366 の8：保存した URL の伏せ字の仮の札を、5.2.1 の6 と同じ決まりで本物にする（ヘッダーは付けない）
+    const placed = placeInSavedUrl(
+      saved,
+      headers,
+      issued.credential.query,
+      issued.credential.value,
+    );
+    if (placed === null) {
+      return fail(
+        "保存した URL の資格の仮の札の置き方が、クエリに入れる資格の決まり（D-366）に合わないので送りません",
+        { status: null, file: false },
+      );
+    }
+    url = placed;
+    queryValue = issued.credential.value;
+  } else if (issued.credential !== null) {
     const { header, value } = issued.credential;
     const template =
       saved.auth !== null && saved.auth.header === header.toLowerCase()
@@ -170,7 +192,7 @@ export async function replayHold(
   const send = async (dispatcher: ReturnType<typeof pinnedDispatcher>) => {
     let res: Response;
     try {
-      res = await deps.fetch(saved.url, {
+      res = await deps.fetch(url, {
         method: saved.method,
         headers,
         ...(withBody && { body: saved.body }),
@@ -189,7 +211,9 @@ export async function replayHold(
     // 4. 結果を残す
     let wrote = false;
     try {
-      const body = await readHead(res, MAX_RESPONSE_BYTES);
+      const head = await readHead(res, MAX_RESPONSE_BYTES);
+      // D-366 の8：残す本文は社員の次の実行に渡るので、クエリに入れた本物の値を伏せる
+      const body = queryValue === null ? head : maskValue(head, queryValue);
       mkdirSync(deps.paths.holdsDir, { recursive: true });
       writeFileSync(responseFile, body, { mode: 0o600 });
       wrote = true;
@@ -284,6 +308,38 @@ function checkStillAllowed(deps: HoldDeps, hold: Hold, saved: SavedHoldRequest):
     return "保存したリクエストが、保留の操作と食い違います";
   }
   return null;
+}
+
+/**
+ * D-366 の8：保存した URL（伏せ字の仮の札入り）の、`param` の項目の伏せ字だけを本物にした URL。
+ * 決まり（5.2.1 の6）に合わなければ null。仮の札がどこにもなければ、そのまま（鍵を付けずに送る）
+ */
+function placeInSavedUrl(
+  saved: SavedHoldRequest,
+  headers: Readonly<Record<string, string>>,
+  param: string,
+  value: string,
+): string | null {
+  const m = /^(https?:\/\/[^/?#]+)(.*)$/.exec(saved.url);
+  if (m === null) return null;
+  const placed = placeQuerySecret({
+    target: m[2] ?? "",
+    headers,
+    hasBody: saved.body.byteLength > 0,
+    param,
+    placeholder: PLACEHOLDER_MASK,
+    value,
+  });
+  if (placed.kind === "reject") return null;
+  return placed.kind === "inject" ? `${m[1]}${placed.target}` : saved.url;
+}
+
+/** 本文の中の `value`（ASCII。大文字・小文字を問わない）を `****` にする */
+function maskValue(body: Uint8Array, value: string): Uint8Array {
+  const text = Buffer.from(body).toString("latin1");
+  const pattern = new RegExp(value.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&"), "gi");
+  if (!pattern.test(text)) return body;
+  return new Uint8Array(Buffer.from(text.replace(pattern, "****"), "latin1"));
 }
 
 async function readHead(res: Response, max: number): Promise<Uint8Array> {

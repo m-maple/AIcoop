@@ -25,15 +25,22 @@ import {
   type CompanyConfig,
   DEFAULT_COMPANY_NAME,
   effectivePermissionsFor,
+  isQuerySecretValue,
   isRepoOwnerBound,
   type SecretKind,
+  type ServiceDefinition,
   type ServiceSecretKind,
+  secretIdOf,
 } from "@aicoop/shared";
 import {
   PLACEHOLDER_GITHUB_OWNER,
+  type SecretGuide,
   type SetupItem,
   secretGuideForKind,
+  secretGuideForService,
   secretGuideHint,
+  secretTokenLabel,
+  secretTokenProblem,
 } from "@aicoop/shared/api";
 import { type HostBrowserResult, locateHostBrowser, playwrightVersion } from "../browser/host.ts";
 import { imageHasBrowser } from "../browser/image.ts";
@@ -43,7 +50,7 @@ import { aicoopPaths } from "../paths.ts";
 import type { HostLookup } from "../proxy/address.ts";
 import { broadGhScopes, type GhCli, type GhStatus } from "../secrets/gh-cli.ts";
 import { GH_HOSTNAME } from "../secrets/issue.ts";
-import { listSecrets, SecretStoreError } from "../secrets/store.ts";
+import { listSecrets, readSecret, SecretStoreError } from "../secrets/store.ts";
 import { type AutoImageGroup, imageTargets, readImageRecord } from "./image-auto.ts";
 
 export type ReadinessItem = SetupItem;
@@ -93,6 +100,7 @@ export interface ReadinessOptions {
 }
 
 const SERVICE_LABEL: Readonly<Record<string, string>> = {
+  fred: "FRED",
   github: "GitHub",
   gmail: "Gmail",
   kaggle: "Kaggle",
@@ -104,9 +112,12 @@ export const GH_LOGIN_HINT =
 export const GH_INSTALL_HINT =
   "Ubuntu（制御サーバーが動く場所）で sudo apt install gh のあと gh auth login を実行してください（GitHub.com → HTTPS → ブラウザでログイン）";
 
-function setHint(id: string, kind: ServiceSecretKind): string {
+function setHint(
+  id: string,
+  kind: ServiceSecretKind,
+  guide: SecretGuide | null = secretGuideForKind(id, kind),
+): string {
   // D-358 の3：作り方のあるサービスは、ターミナルのコマンドでなく、作る場所と承認アプリの資格の画面を案内する
-  const guide = secretGuideForKind(id, kind);
   if (guide !== null) return secretGuideHint(guide);
   switch (kind) {
     case "gh_cli":
@@ -124,16 +135,21 @@ function setHint(id: string, kind: ServiceSecretKind): string {
 }
 
 type SecretsView =
-  | { readonly ok: true; readonly kinds: ReadonlyMap<string, SecretKind> }
+  | {
+      readonly ok: true;
+      readonly kinds: ReadonlyMap<string, SecretKind>;
+      /** `secrets.json`（クエリに入れる資格の中身の形を確かめるときだけ読む。D-369 の3） */
+      readonly path: string;
+    }
   | {
       readonly ok: false;
       readonly message: string;
     };
 
 function readSecrets(path: string): SecretsView {
-  if (!existsSync(path)) return { ok: true, kinds: new Map() };
+  if (!existsSync(path)) return { ok: true, kinds: new Map(), path };
   try {
-    return { ok: true, kinds: new Map(listSecrets(path).map((s) => [s.id, s.kind])) };
+    return { ok: true, kinds: new Map(listSecrets(path).map((s) => [s.id, s.kind])), path };
   } catch (e) {
     // SecretStoreError の文は中身を含まない（5.2.8）。それ以外の失敗は、文を出さない
     return {
@@ -150,22 +166,26 @@ function secretItem(
   label: string,
   options: ReadinessOptions,
   usedBy?: readonly string[],
+  /** その資格を使うサービスの定義（作り方の確かめと、クエリに入れる資格の中身の確かめに使う） */
+  service?: ServiceDefinition,
 ): ReadinessItem {
   const itemId = `secret:${id}`;
   const users = usedBy && usedBy.length > 0 ? `（${usedBy.join("・")} が使います）` : "";
   // 「GitHub の資格」「Claude（Anthropic）の資格」
   const subject = /[A-Za-z0-9]$/.test(label) ? `${label} の資格` : `${label}の資格`;
-  // C1：作り方を出してよい（定義の資格の種類が作り方と合う）ときだけ、承認アプリに伝える
-  const guide = secretGuideForKind(id, kind) !== null ? { secret_guide: id } : {};
-  if (!secrets.ok)
-    return { id: itemId, ok: false, message: secrets.message, hint: setHint(id, kind), ...guide };
+  // C1・D-369 の2：作り方を出してよい（定義のサービス・資格の ID・種類が作り方と合う）ときだけ、承認アプリに伝える
+  const found =
+    service === undefined ? secretGuideForKind(id, kind) : secretGuideForService(service);
+  const guide = found !== null ? { secret_guide: found.id } : {};
+  const hint = setHint(id, kind, found);
+  if (!secrets.ok) return { id: itemId, ok: false, message: secrets.message, hint, ...guide };
   const actual = secrets.kinds.get(id);
   if (actual === undefined) {
     return {
       id: itemId,
       ok: false,
       message: `${subject}（${id}、${kind}）が登録されていません${users}`,
-      hint: setHint(id, kind),
+      hint,
       ...guide,
     };
   }
@@ -177,11 +197,37 @@ function secretItem(
       id: itemId,
       ok: false,
       message: `${subject}（${id}）の種類が ${kind} ではありません（いま：${actual}）`,
-      hint: `登録し直してください：${setHint(id, kind)}`,
+      hint: `登録し直してください：${hint}`,
+      ...guide,
+    };
+  }
+  // D-369 の3：クエリに入れる資格は、中身が URL にそのまま入る形か・作り方の形かを確かめる（中身は出さない）
+  if (service?.secret?.query !== undefined && queryValueIsBad(secrets.path, id, found)) {
+    return {
+      id: itemId,
+      ok: false,
+      message:
+        found !== null
+          ? `${subject}（${id}）の中身が ${secretTokenLabel(found)}の形ではありません`
+          : `${subject}（${id}）の中身が、URL のクエリにそのまま入る形（英数字と . _ ~ - の8〜512文字）ではありません`,
+      hint: `登録し直してください：${hint}`,
       ...guide,
     };
   }
   return { id: itemId, ok: true, message: `${subject}（${id}、${kind}）が登録されています` };
+}
+
+/** D-366 の5・D-369 の3：クエリに入れる資格の中身が、使えない形か（読めなければ使えないとする） */
+function queryValueIsBad(path: string, id: string, guide: SecretGuide | null): boolean {
+  let token: unknown;
+  try {
+    const stored = readSecret(path, id);
+    token = stored?.kind === "static_token" ? (stored.value as { token?: unknown }).token : null;
+  } catch {
+    return true;
+  }
+  if (typeof token !== "string" || !isQuerySecretValue(token)) return true;
+  return guide !== null && secretTokenProblem(guide.id, token) !== null;
 }
 
 /** D-84：AI 自身の操作（pr.create・git.push・issue.comment）でも起きうるイベント */
@@ -767,11 +813,13 @@ export async function checkHostReadiness(
       items.push(
         secretItem(
           secrets,
-          serviceId,
+          // D-367：資格の ID は定義の secret.id（なければサービスの ID）
+          secretIdOf(service) ?? serviceId,
           service.secret.kind,
           SERVICE_LABEL[serviceId] ?? serviceId,
           options,
           members,
+          service,
         ),
       );
     }

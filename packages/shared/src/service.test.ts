@@ -7,6 +7,7 @@ import {
   parseServiceDefinition,
   parseServiceYaml,
   type ServiceDefinition,
+  secretIdOf,
   validateServiceCatalog,
 } from "./service.ts";
 
@@ -497,5 +498,92 @@ describe("isNamedHostGlob（D-227 の3：送り先のホストを名前で絞っ
     }
     // 名前が似ているだけのものは今までどおり
     expect(isNamedHostGlob("*.notnip.io")).toBe(true);
+  });
+});
+
+// 5.2.1 の6・5.2.3 の2（D-366・D-367）：クエリに入れる資格と、資格の ID
+describe("5.2.3 の2：secret.query と secret.id（D-366・D-367）", () => {
+  const fredLike = {
+    id: "fred",
+    hosts: ["api.stlouisfed.org"],
+    secret: { id: "fred-api-key", env: "FRED_API_KEY", kind: "static_token", query: "api_key" },
+    operations: {
+      read: { access: "read", match: [{ method: "GET", path: "/fred/series/**" }] },
+    },
+  };
+
+  it("secret.query・secret.id を読み、header は書かなくてよい", () => {
+    const def = service(fredLike);
+    expect(def.secret).toEqual({
+      id: "fred-api-key",
+      env: "FRED_API_KEY",
+      kind: "static_token",
+      query: "api_key",
+    });
+    expect(createServiceCatalog([def]).services[0]?.secret?.query).toBe("api_key");
+  });
+
+  it("資格の ID は secret.id。書かなければサービスの ID（D-367 の1）", () => {
+    expect(secretIdOf(service(fredLike))).toBe("fred-api-key");
+    expect(secretIdOf(service(gmailLike))).toBe("gmail");
+    expect(secretIdOf(service({ ...gmailLike, secret: null }))).toBeNull();
+  });
+
+  it.each([
+    [
+      "header と query の両方",
+      { ...fredLike, secret: { ...fredLike.secret, header: "authorization" } },
+    ],
+    [
+      "header も query もない",
+      { ...fredLike, secret: { env: "FRED_API_KEY", kind: "static_token" } },
+    ],
+    [
+      "query を static_token でない種類に書いた",
+      { ...fredLike, secret: { ...fredLike.secret, kind: "google_oauth" } },
+    ],
+    ["query を gh_cli に書いた", { ...fredLike, secret: { ...fredLike.secret, kind: "gh_cli" } }],
+    ["query に大文字", { ...fredLike, secret: { ...fredLike.secret, query: "API_KEY" } }],
+    ["query に [ ]", { ...fredLike, secret: { ...fredLike.secret, query: "api_key[]" } }],
+    ["query に .", { ...fredLike, secret: { ...fredLike.secret, query: "api.key" } }],
+    ["query に %", { ...fredLike, secret: { ...fredLike.secret, query: "api%5Fkey" } }],
+    ["query が空", { ...fredLike, secret: { ...fredLike.secret, query: "" } }],
+    ["id に大文字", { ...fredLike, secret: { ...fredLike.secret, id: "Fred-Api-Key" } }],
+    ["id に /", { ...fredLike, secret: { ...fredLike.secret, id: "../fred" } }],
+    ["id が41文字", { ...fredLike, secret: { ...fredLike.secret, id: "a".repeat(41) } }],
+    [
+      "query の資格に scheme: http（network: local でも。クエリの置き換えは https だけ。D-366 の1）",
+      { ...fredLike, hosts: ["llm.lan"], network: "local", port: 8080, scheme: "http" },
+    ],
+  ])("拒否側（E-013）：%s", (_label, input) => {
+    const result = parseServiceDefinition(input);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.issues.every((i) => i.code === "E-013")).toBe(true);
+  });
+
+  it("拒否側（E-011、D-367 の3）：2つのサービスの資格の ID が同じ（書いた id とサービスの ID の重なりも）", () => {
+    const fred = service(fredLike);
+    const other = service({ ...fredLike, id: "fred2", hosts: ["api2.example.com"] });
+    expect(validateServiceCatalog([fred, other]).map((i) => i.code)).toEqual(["E-011"]);
+    const named = service({
+      ...fredLike,
+      id: "fred3",
+      hosts: ["api3.example.com"],
+      secret: { ...fredLike.secret, id: "gmail" },
+    });
+    const issues = validateServiceCatalog([service(gmailLike), named]);
+    expect(issues.map((i) => i.code)).toEqual(["E-011"]);
+    expect(issues[0]?.message).toContain("gmail");
+  });
+
+  it("資格の ID が違えば、ほかの条件が同じでもエラーにしない", () => {
+    const fred = service(fredLike);
+    const other = service({
+      ...fredLike,
+      id: "fred2",
+      hosts: ["api2.example.com"],
+      secret: { ...fredLike.secret, id: "fred2-key" },
+    });
+    expect(validateServiceCatalog([fred, other])).toEqual([]);
   });
 });

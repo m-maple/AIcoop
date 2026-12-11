@@ -8,7 +8,7 @@
  *   要約（ID・種類・登録か置き換えか削除か）にも、応答にも出ない
  * - PC のブラウザだけ（5.14 の6）
  *
- * D-358：トークンを貼り付けるだけの組み込みのサービス（Kaggle）は、作り方（作る場所へのリンク・手順）を出し、
+ * D-358・D-369：トークンを貼り付けるだけの組み込みのサービス（Kaggle・FRED）は、作り方（作る場所へのリンク・手順）を出し、
  * 取り違えやすいもの（古い鍵・JSON）は変更を作らずに知らせる。`#/secrets?id=<資格の ID>` で ID を入れて開く
  */
 import {
@@ -18,7 +18,8 @@ import {
   type SecretGuide,
   type SecretKindName,
   secretGuideFor,
-  secretGuideForKind,
+  secretGuideForService,
+  secretTokenLabel,
   secretTokenProblem,
 } from "@aicoop/shared/api";
 import { useId, useRef, useState } from "react";
@@ -52,12 +53,13 @@ export function SecretsScreen({ initialId }: { readonly initialId?: string | und
   const kindField = useId();
   const fieldId = useId();
   const guideHeading = useId();
-  // C1：作り方は、サービス定義の資格の種類が作り方と合うサービスだけ（一覧を読めない・読んでいるあいだは出さない）
+  // C1・D-369 の2：作り方は、サービス定義のサービスの ID・資格の ID・種類が作り方と合うものだけ
+  // （一覧を読めない・読んでいるあいだは出さない）
   const services = useResource(() => app.api.services(), { key: "services", poll: false });
   const guides = SECRET_GUIDES.filter(
     (g) =>
       services.data?.services.some(
-        (v) => v.id === g.id && secretGuideForKind(g.id, v.secret?.kind) !== null,
+        (v) => secretGuideForService({ id: v.id, secret: v.secret })?.id === g.id,
       ) === true,
   );
   // 作り方は、その資格の ID で、作り方と同じ種類を選んでいるときだけ出す
@@ -203,8 +205,8 @@ export function SecretsScreen({ initialId }: { readonly initialId?: string | und
         <section aria-labelledby="secret-guides-heading" className="section">
           <h2 id="secret-guides-heading">サービスの資格の作り方</h2>
           <p className="muted">
-            トークンを貼り付けるだけで使える組み込みのサービスです。押すと、下の欄に資格の ID
-            と種類が入り、トークンを作る場所が出ます。ターミナルは使いません。
+            トークン・API キーを貼り付けるだけで使える組み込みのサービスです。押すと、下の欄に資格の
+            ID と種類が入り、それを作る場所が出ます。ターミナルは使いません。
           </p>
           <div className="row-actions">
             {guides.map((g) => (
@@ -214,7 +216,7 @@ export function SecretsScreen({ initialId }: { readonly initialId?: string | und
                 className="button-small button-solid"
                 onClick={() => pickGuide(g)}
               >
-                {g.service} のトークンを貼り付ける
+                {secretTokenLabel(g)}を貼り付ける
               </button>
             ))}
           </div>
@@ -258,7 +260,7 @@ export function SecretsScreen({ initialId }: { readonly initialId?: string | und
           </div>
           {guide !== null && (
             <section aria-labelledby={guideHeading} className="notice">
-              <h3 id={guideHeading}>{guide.service} のトークンの作り方</h3>
+              <h3 id={guideHeading}>{secretTokenLabel(guide)}の作り方</h3>
               <ol>
                 {guide.steps.map((step) => (
                   <li key={step}>{step}</li>
@@ -266,7 +268,7 @@ export function SecretsScreen({ initialId }: { readonly initialId?: string | und
               </ol>
               <p>
                 <a href={guide.url} target="_blank" rel="noopener noreferrer">
-                  {guide.service} の API の設定を開く（新しいタブ）
+                  {guide.linkLabel}（新しいタブ）
                 </a>
               </p>
               <p className="muted small">{guide.note}</p>

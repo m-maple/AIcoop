@@ -185,6 +185,33 @@ export const KAGGLE_FILES: CompanyFiles = {
 };
 
 /**
+ * D-365：調査・データ部 intel に FRED を読む社員 intel-researcher がいる会社。
+ * 資格の ID は fred-api-key（D-367）
+ */
+export const FRED_FILES: CompanyFiles = {
+  groups: {
+    ...DEFAULT_GROUPS,
+    intel: {
+      name: "調査・データ部",
+      box: "vm",
+      intake_member: "intel-researcher",
+      ceiling: [{ op: "fred.read" }, { op: "web.read" }],
+    },
+  },
+  roles: {
+    ...DEFAULT_ROLES,
+    analyst: {
+      name: "調査担当",
+      allow: [{ op: "fred.read" }, { op: "web.read" }],
+    },
+  },
+  members: {
+    ...DEFAULT_MEMBERS,
+    "intel-researcher": { name: "調査AI", group: "intel", role: "analyst" },
+  },
+};
+
+/**
  * P2 の会社（S-1・S-4）：営業部・開発部と、それぞれの部長（役員室）。
  * - 営業部 sales：メール作成AI sales-mailer（gmail の送信は ceiling が hold）。部長は mgr-sales
  * - 開発部 dev：実装AI dev-implementer（push は myorg/app だけ。ceiling は myorg/*。pr.merge は hold）。部長は mgr-dev

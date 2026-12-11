@@ -869,3 +869,210 @@ describe("D-353・D-356：Kaggle の資格（KAGGLE_API_TOKEN。置き換えて�
     expect(JSON.stringify(upstream.seen)).not.toContain(KAGGLE_REAL);
   });
 });
+
+// 5.2.1 の6（D-366）：クエリに入れる資格（FRED の api_key）。偽の FRED（偽の HTTPS のサービス）で確かめる
+describe("5.2.1 の6：クエリに入れる資格（D-366。FRED_API_KEY。置き換えるのは api.stlouisfed.org の api_key だけ）", () => {
+  // 本物に見える鍵の形をソースに書かない（実行時に組み立てる）
+  const KEY = "fredtest".repeat(4);
+  const FRED_API = "api.stlouisfed.org";
+  const OBS = "/fred/series/observations";
+  const fred: BoxSecret = {
+    env: "FRED_API_KEY",
+    hosts: [FRED_API],
+    value: KEY,
+    queryParam: "api_key",
+  };
+
+  async function startFred(): Promise<{ proxy: SrtProxy; ph: string }> {
+    const proxy = await start({ secrets: [github, fred] });
+    return { proxy, ph: proxy.placeholders.FRED_API_KEY ?? "" };
+  }
+
+  function reasonOf(res: { status: number; headers: Record<string, unknown>; body: string }) {
+    expect(res.status).toBe(403);
+    expect(res.headers["x-aicoop-decision"]).toBe("deny");
+    expect(res.body).not.toContain(KEY);
+    return (JSON.parse(res.body) as { reason: string }).reason;
+  }
+
+  it("判定が forward なら、api_key の値だけが本物になって偽の FRED に届く。判定には仮の札だけが見え、応答は箱へ流れる", async () => {
+    upstream.reply(200, { "content-type": "application/json" }, '{"observations":[{"value":"1"}]}');
+    const { proxy, ph } = await startFred();
+    expect(ph).toMatch(/^GONDOLIN_SECRET_[0-9a-f]{48}$/);
+    const res = await viaProxy(proxy, {
+      host: FRED_API,
+      path: `${OBS}?series_id=DEXJPUS&api_key=${ph}&file_type=json`,
+    });
+    expect(res.status).toBe(200);
+    expect(res.body).toBe('{"observations":[{"value":"1"}]}');
+    expect(decided[0]?.path).toBe(`${OBS}?series_id=DEXJPUS&api_key=${ph}&file_type=json`);
+    expect(JSON.stringify(decided)).not.toContain(KEY);
+    expect(upstream.seen[0]?.host).toBe(FRED_API);
+    expect(upstream.seen[0]?.url).toBe(`${OBS}?series_id=DEXJPUS&api_key=${KEY}&file_type=json`);
+  });
+
+  it("仮の札がどこにもなければ、置き換えずに判定して送る", async () => {
+    const { proxy } = await startFred();
+    const res = await viaProxy(proxy, { host: FRED_API, path: `${OBS}?series_id=DGS10` });
+    expect(res.status).toBe(200);
+    expect(upstream.seen[0]?.url).toBe(`${OBS}?series_id=DGS10`);
+  });
+
+  it("拒否：判定が respond なら届かず、本物は出ない", async () => {
+    decide = async () => ({
+      action: "respond",
+      status: 403,
+      headers: { "content-type": "application/json", "x-aicoop-decision": "deny" },
+      body: '{"aicoop":"deny","operation":null,"reason":"not_allowed"}',
+    });
+    const { proxy, ph } = await startFred();
+    const res = await viaProxy(proxy, { host: FRED_API, path: `${OBS}?api_key=${ph}` });
+    expect(res.status).toBe(403);
+    expect(upstream.seen).toHaveLength(0);
+    expect(res.body).not.toContain(KEY);
+  });
+
+  const misplaced: [string, (ph: string) => string, Record<string, string>][] = [
+    ["api_key が2つ", (ph) => `${OBS}?api_key=${ph}&api_key=${ph}`, {}],
+    ["API_KEY と api_key", (ph) => `${OBS}?API_KEY=x&api_key=${ph}`, {}],
+    ["api.key と api_key", (ph) => `${OBS}?api.key=x&api_key=${ph}`, {}],
+    ["api_key[] と api_key", (ph) => `${OBS}?api_key[]=x&api_key=${ph}`, {}],
+    ["仮の札がほかの項目にもある", (ph) => `${OBS}?series_id=${ph}&api_key=${ph}`, {}],
+    ["仮の札がほかの項目にだけある", (ph) => `${OBS}?series_id=${ph}`, {}],
+    ["仮の札がパスにもある", (ph) => `/fred/${ph}?api_key=${ph}`, {}],
+    [
+      "%xx の仮の札がほかの項目にある",
+      (ph) => `${OBS}?api_key=${ph}&x=${ph.replaceAll("_", "%5F")}`,
+      {},
+    ],
+    ["値を %xx で書いた", (ph) => `${OBS}?api_key=${ph.replace("_", "%5F")}`, {}],
+    ["名前を %xx で書いた", (ph) => `${OBS}?api%5Fkey=${ph}`, {}],
+    ["仮の札がヘッダーにもある", (ph) => `${OBS}?api_key=${ph}`, { "x-api-key": "PH" }],
+    ["仮の札がヘッダーにだけある", () => `${OBS}?series_id=DGS10`, { authorization: "Bearer PH" }],
+    ["仮の札が Basic 認証の中にある", (ph) => `${OBS}?api_key=${ph}`, { authorization: "BASIC" }],
+  ];
+  it.each(misplaced)(
+    "拒否：%s なら、判定に渡さず送らない（secret_misplaced）",
+    async (_what, path, headers) => {
+      const { proxy, ph } = await startFred();
+      const h = Object.fromEntries(
+        Object.entries(headers).map(([k, v]) => [
+          k,
+          v === "BASIC"
+            ? `Basic ${Buffer.from(`u:${ph}`).toString("base64")}`
+            : v.replace("PH", ph),
+        ]),
+      );
+      const res = await viaProxy(proxy, { host: FRED_API, path: path(ph), headers: h });
+      expect(reasonOf(res)).toBe("secret_misplaced");
+      expect(decided).toHaveLength(0);
+      expect(upstream.seen).toHaveLength(0);
+    },
+  );
+
+  it("拒否：本文がある（POST・本文のある GET）なら secret_misplaced", async () => {
+    const { proxy, ph } = await startFred();
+    for (const [method, headers] of [
+      ["POST", { "content-type": "text/plain" }],
+      ["GET", { "transfer-encoding": "chunked" }],
+    ] as const) {
+      const res = await viaProxy(proxy, {
+        host: FRED_API,
+        method,
+        path: `${OBS}?api_key=${ph}`,
+        headers,
+        body: "x=1",
+      });
+      expect(reasonOf(res), method).toBe("secret_misplaced");
+    }
+    expect(upstream.seen).toHaveLength(0);
+  });
+
+  it("拒否：箱が本物の値を URL・ヘッダーに入れていたら送らない（secret_misplaced）", async () => {
+    const { proxy } = await startFred();
+    for (const [path, headers] of [
+      [`${OBS}?api_key=${KEY}`, {}],
+      [`${OBS}?series_id=${KEY.toUpperCase()}`, {}],
+      [OBS, { "x-k": KEY }],
+    ] as const) {
+      const res = await viaProxy(proxy, { host: FRED_API, path, headers });
+      expect(reasonOf(res)).toBe("secret_misplaced");
+    }
+    const other = await viaProxy(proxy, { host: OTHER, path: `/?k=${KEY}` });
+    expect(reasonOf(other)).toBe("secret_misplaced");
+    expect(upstream.seen).toHaveLength(0);
+  });
+
+  it("拒否：ほかのホスト・平文の HTTP では api_key の仮の札は置き換わらない（ただの文字のまま）", async () => {
+    const { proxy, ph } = await startFred();
+    await viaProxy(proxy, { host: OTHER, path: `/x?api_key=${ph}` });
+    expect(upstream.seen[0]?.url).toBe(`/x?api_key=${ph}`);
+    const plain = await httpViaProxy({
+      proxyPort: proxy.port,
+      url: `http://${FRED_API}:${upstream.port}${OBS}?api_key=${ph}`,
+    }).catch(() => null);
+    expect(JSON.stringify(plain ?? {})).not.toContain(KEY);
+    expect(JSON.stringify(upstream.seen)).not.toContain(KEY);
+  });
+
+  it.each([301, 302, 303, 307, 308])(
+    "D-366 の4：鍵を入れて送ったリクエストに %i の転送が返れば、Location ごと箱へ渡さず redirect_refused",
+    async (status) => {
+      const { proxy, ph } = await startFred();
+      upstream.reply(
+        status,
+        { location: `https://${FRED_API}${OBS}?api_key=${KEY}` },
+        `moved ${KEY}`,
+      );
+      const res = await viaProxy(proxy, { host: FRED_API, path: `${OBS}?api_key=${ph}` });
+      expect(reasonOf(res)).toBe("redirect_refused");
+      expect(JSON.stringify(res)).not.toContain(KEY);
+    },
+  );
+
+  it("D-366 の4：応答のヘッダーに本物の値があれば、箱へ渡さず redirect_refused（大文字にしたものも）", async () => {
+    const { proxy, ph } = await startFred();
+    upstream.reply(200, { "x-echo": `key=${KEY.toUpperCase()}` }, "ok");
+    const res = await viaProxy(proxy, { host: FRED_API, path: `${OBS}?api_key=${ph}` });
+    expect(reasonOf(res)).toBe("redirect_refused");
+    expect(JSON.stringify(res)).not.toContain(KEY.toUpperCase());
+  });
+
+  it("鍵を入れていないリクエストの転送は、今までどおり箱へ返す（304 も）", async () => {
+    const { proxy, ph } = await startFred();
+    upstream.reply(302, { location: "https://fred.stlouisfed.org/" });
+    const res = await viaProxy(proxy, { host: FRED_API, path: `${OBS}?series_id=DGS10` });
+    expect(res.status).toBe(302);
+    upstream.reply(304, {});
+    const notModified = await viaProxy(proxy, { host: FRED_API, path: `${OBS}?api_key=${ph}` });
+    expect(notModified.status).toBe(304);
+  });
+
+  it("D-366 の6：revoke のあとは、置き換えずに not_allowed", async () => {
+    const { proxy, ph } = await startFred();
+    proxy.revoke();
+    const res = await viaProxy(proxy, { host: FRED_API, path: `${OBS}?api_key=${ph}` });
+    expect(reasonOf(res)).toBe("not_allowed");
+    expect(upstream.seen).toHaveLength(0);
+  });
+
+  it("ヘッダーの資格（GITHUB_TOKEN）は今までどおり。FRED の仮の札はヘッダーでは置き換わらない", async () => {
+    const { proxy } = await startFred();
+    const gh = proxy.placeholders.GITHUB_TOKEN ?? "";
+    await viaProxy(proxy, { host: SERVICE, headers: { authorization: `Bearer ${gh}` } });
+    expect(upstream.seen[0]?.headers.authorization).toBe(`Bearer ${REAL}`);
+  });
+
+  it("拒否：クエリの名前・値の形が不正な資格では作らない（値はメッセージに出さない）", async () => {
+    for (const bad of [
+      { ...fred, queryParam: "API_KEY" },
+      { ...fred, queryParam: "api_key[]" },
+      { ...fred, value: `${KEY}&x=1` },
+      { ...fred, value: `${KEY}%20` },
+    ]) {
+      const error = await start({ secrets: [bad] }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(Error);
+      expect(String(error)).not.toContain(KEY);
+    }
+  });
+});
