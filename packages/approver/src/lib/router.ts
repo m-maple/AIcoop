@@ -4,6 +4,7 @@
  */
 import { CONFIG_FILE_PATH_PATTERN } from "@aicoop/shared/api";
 import { useEffect, useState } from "react";
+import { SECRET_ID_PATTERN } from "./secret-form.ts";
 
 export type Route =
   | { readonly name: "home" }
@@ -40,7 +41,8 @@ export type Route =
   | { readonly name: "sessions"; readonly member: string }
   /** 5.8 の11の12・D-248：仕事のセッション（`thread`）から分けて話す画面。PC だけ */
   | { readonly name: "fork"; readonly member: string; readonly thread: string }
-  | { readonly name: "secrets" }
+  /** D-358 の2：`id` は資格の ID を入れた状態で開くとき（決めることの資格の行から） */
+  | { readonly name: "secrets"; readonly id?: string }
   /** D-88：社員の記憶（一覧と、社員ごと） */
   | { readonly name: "memory" }
   | { readonly name: "memory-member"; readonly member: string }
@@ -209,9 +211,15 @@ export function parseRoute(hash: string): Route {
     case "host-tools":
     case "ceo":
     case "setup":
-    case "secrets":
     case "wishes":
       return b === undefined ? { name: a } : notFound;
+    case "secrets": {
+      if (b !== undefined) return notFound;
+      const id = new URLSearchParams(queryPart).get("id");
+      return id !== null && SECRET_ID_PATTERN.test(id)
+        ? { name: "secrets", id }
+        : { name: "secrets" };
+    }
     case "settings": {
       if (b !== undefined) return notFound;
       // D-203：開いておくファイル。設定の画面で扱えるパスの形でなければ使わない（一覧だけを開く）
@@ -270,6 +278,8 @@ export function hrefOf(route: Route): string {
       return route.file === undefined
         ? "#/settings"
         : `#/settings?file=${encodeURIComponent(route.file)}`;
+    case "secrets":
+      return route.id === undefined ? "#/secrets" : `#/secrets?id=${encodeURIComponent(route.id)}`;
     case "local-login":
       // トークンは道の書き方に戻さない（履歴・リンクに残さない）
       return "#/local-login";

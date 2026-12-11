@@ -28,6 +28,8 @@ export * from "./api-model.ts";
 export * from "./api-org.ts";
 // 順番待ちと、同時に動かす数と順番待ちの設定（5.5.4、D-294・D-298）
 export * from "./api-queue.ts";
+// 資格の作り方（5.14 の5、D-358）。資格の画面・決めることの行・準備の確認が同じものを使う
+export * from "./api-secret-guides.ts";
 // 設定の画面の「サービス（HTTP の API）」（5.2.3、D-268〜D-274）
 export * from "./api-services.ts";
 // 設定の画面の「依頼の上限」（5.6、D-280）。設定のスキーマも同じ範囲を使う

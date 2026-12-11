@@ -89,7 +89,7 @@ const WEB: ServiceView = {
   builtin: true,
   file: null,
   editable: false,
-  not_editable_reason: "組み込みのサービス（github・gmail・web）は、画面では変えません",
+  not_editable_reason: "組み込みのサービス（github・gmail・kaggle・web）は、画面では変えません",
   hosts: ["*"],
   port: null,
   scheme: null,

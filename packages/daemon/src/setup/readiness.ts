@@ -30,7 +30,7 @@ import {
   type SecretKind,
   type ServiceSecretKind,
 } from "@aicoop/shared";
-import { PLACEHOLDER_GITHUB_OWNER, type SetupItem } from "@aicoop/shared/api";
+import { PLACEHOLDER_GITHUB_OWNER, type SetupItem, secretGuideFor } from "@aicoop/shared/api";
 import { type HostBrowserResult, locateHostBrowser, playwrightVersion } from "../browser/host.ts";
 import { imageHasBrowser } from "../browser/image.ts";
 import { type WindowsHost, windowsHostProblems } from "../host-tools/windows.ts";
@@ -90,6 +90,7 @@ export interface ReadinessOptions {
 const SERVICE_LABEL: Readonly<Record<string, string>> = {
   github: "GitHub",
   gmail: "Gmail",
+  kaggle: "Kaggle",
 };
 
 /** D-81：gh を入れてログインする案内（制御サーバーが動く場所で） */
@@ -99,6 +100,11 @@ export const GH_INSTALL_HINT =
   "Ubuntu（制御サーバーが動く場所）で sudo apt install gh のあと gh auth login を実行してください（GitHub.com → HTTPS → ブラウザでログイン）";
 
 function setHint(id: string, kind: ServiceSecretKind): string {
+  // D-358 の3：作り方のあるサービスは、ターミナルのコマンドでなく、作る場所と承認アプリの資格の画面を案内する
+  const guide = secretGuideFor(id);
+  if (guide !== null && guide.kind === kind) {
+    return `${guide.service} の設定（${guide.url}）の「${guide.button}」で作ったトークンを、承認アプリの資格の画面で ID ${guide.id}・種類 ${guide.kind} として貼り付けてください`;
+  }
   switch (kind) {
     case "gh_cli":
       return GH_LOGIN_HINT;

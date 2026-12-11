@@ -7,11 +7,18 @@
  * - 「変更を作る」を押したら、送る前に入力欄を空にする（画面に残さない）。中身は daemon のメモリの中だけに置かれ、
  *   要約（ID・種類・登録か置き換えか削除か）にも、応答にも出ない
  * - PC のブラウザだけ（5.14 の6）
+ *
+ * D-358：トークンを貼り付けるだけの組み込みのサービス（Kaggle）は、作り方（作る場所へのリンク・手順）を出し、
+ * 取り違えやすいもの（古い鍵・JSON）は変更を作らずに知らせる。`#/secrets?id=<資格の ID>` で ID を入れて開く
  */
-import type {
-  ApprovalAssertResponse,
-  CreateSecretChangeResponse,
-  SecretKindName,
+import {
+  type ApprovalAssertResponse,
+  type CreateSecretChangeResponse,
+  SECRET_GUIDES,
+  type SecretGuide,
+  type SecretKindName,
+  secretGuideFor,
+  secretTokenProblem,
 } from "@aicoop/shared/api";
 import { useId, useRef, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
@@ -28,11 +35,13 @@ import {
 } from "../lib/secret-form.ts";
 import { signPhrase } from "../lib/sign-words.ts";
 
-export function SecretsScreen() {
+export function SecretsScreen({ initialId }: { readonly initialId?: string | undefined } = {}) {
   const app = useApp();
   const list = useResource(() => app.api.listSecrets(), { key: "secrets", poll: false });
-  const [secretId, setSecretId] = useState("");
-  const [kind, setKind] = useState<SecretKindName>("static_token");
+  const [secretId, setSecretId] = useState(initialId ?? "");
+  const [kind, setKind] = useState<SecretKindName>(
+    () => secretGuideFor(initialId ?? "")?.kind ?? "static_token",
+  );
   const [problem, setProblem] = useState<string | null>(null);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
   const [busy, setBusy] = useState(false);
@@ -41,6 +50,17 @@ export function SecretsScreen() {
   const idField = useId();
   const kindField = useId();
   const fieldId = useId();
+  const guideHeading = useId();
+  // 作り方は、その資格の ID で、作り方と同じ種類を選んでいるときだけ出す
+  const found = secretGuideFor(secretId);
+  const guide = found !== null && found.kind === kind ? found : null;
+
+  const pickGuide = (g: SecretGuide) => {
+    setSecretId(g.id);
+    setKind(g.kind);
+    setChange(null);
+    setProblem(null);
+  };
 
   /** 入力欄を空にして、入っていた値を返す */
   const takeValues = (): Record<string, string> => {
@@ -78,6 +98,12 @@ export function SecretsScreen() {
     const empty = SECRET_FIELDS[kind].filter((f) => (values[f.key] ?? "").trim() === "");
     if (empty.length > 0) {
       setProblem(`${empty.map((f) => f.label).join("・")}が空です。入力した中身は消しました`);
+      return;
+    }
+    // D-358 の4：取り違えやすいもの（古い鍵・JSON など）は、変更を作らずに知らせる（中身は文に入れない）
+    const wrong = guide === null ? null : secretTokenProblem(secretId, values.token ?? "");
+    if (wrong !== null) {
+      setProblem(`${wrong}。入力した中身は消しました`);
       return;
     }
     void propose({ id: secretId, kind, value: secretValue(kind, values) });
@@ -164,6 +190,26 @@ export function SecretsScreen() {
         )}
       </section>
 
+      <section aria-labelledby="secret-guides-heading" className="section">
+        <h2 id="secret-guides-heading">サービスの資格の作り方</h2>
+        <p className="muted">
+          トークンを貼り付けるだけで使える組み込みのサービスです。押すと、下の欄に資格の ID
+          と種類が入り、トークンを作る場所が出ます。ターミナルは使いません。
+        </p>
+        <div className="row-actions">
+          {SECRET_GUIDES.map((g) => (
+            <button
+              key={g.id}
+              type="button"
+              className="button-small button-solid"
+              onClick={() => pickGuide(g)}
+            >
+              {g.service} のトークンを貼り付ける
+            </button>
+          ))}
+        </div>
+      </section>
+
       <section aria-labelledby="secret-form-heading" className="section">
         <h2 id="secret-form-heading">登録・置き換え</h2>
         <form
@@ -199,6 +245,22 @@ export function SecretsScreen() {
               ))}
             </select>
           </div>
+          {guide !== null && (
+            <section aria-labelledby={guideHeading} className="notice">
+              <h3 id={guideHeading}>{guide.service} のトークンの作り方</h3>
+              <ol>
+                {guide.steps.map((step) => (
+                  <li key={step}>{step}</li>
+                ))}
+              </ol>
+              <p>
+                <a href={guide.url} target="_blank" rel="noopener noreferrer">
+                  {guide.service} の API の設定を開く（新しいタブ）
+                </a>
+              </p>
+              <p className="muted small">{guide.note}</p>
+            </section>
+          )}
           {SECRET_FIELDS[kind].map((f) => (
             <div className="field" key={`${kind}-${f.key}`}>
               <label htmlFor={`${fieldId}-${f.key}`}>{f.label}</label>

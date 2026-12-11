@@ -145,6 +145,9 @@ const OPERATION_LABELS: Readonly<Record<string, string>> = {
   "github.git.push": "git push",
   "github.issue.comment": "Issue へのコメント",
   "github.repo.read": "リポジトリを読む",
+  "kaggle.read": "Kaggle を読む",
+  "kaggle.kernel.push": "Kaggle へノートブックを送る",
+  "kaggle.dataset.push": "Kaggle へデータセットを送る",
   "web.read": "Web を読む",
 };
 

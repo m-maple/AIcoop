@@ -160,7 +160,9 @@ describe("5.8 の14・D-330〜D-332：決めることの一覧", () => {
     expect(rows[3]?.textContent).toContain("Claude にログインしていません");
     expect(rows[3]?.querySelector("a")?.getAttribute("href")).toBe("#/setup");
     expect(rows[4]?.textContent).toContain("sales-writer が使います");
-    expect(rows[4]?.querySelector("a")?.getAttribute("href")).toBe("#/secrets");
+    expect(rows[4]?.querySelector("a")?.getAttribute("href")).toBe("#/secrets?id=gmail");
+    // 作り方のないサービスには、作る場所を書かない
+    expect(rows[4]?.textContent).not.toContain("Generate New Token");
     expect(rows[5]?.textContent).toContain("共有のツリーに、コミットしていない変更があります");
     expect(rows[5]?.textContent).toContain("dev-coder");
     expect(
@@ -168,6 +170,30 @@ describe("5.8 の14・D-330〜D-332：決めることの一覧", () => {
         .getByRole("link", { name: "タスクを開く" })
         .getAttribute("href"),
     ).toBe(`#/tasks/${id("t", 9)}`);
+  });
+
+  test("D-358 の2：Kaggle の資格の行は、トークンを作る場所を書き、ID kaggle を入れた資格の画面を開く", async () => {
+    const kaggle: SetupItem = {
+      id: "secret:kaggle",
+      ok: false,
+      message:
+        "Kaggle の資格（kaggle、static_token）が登録されていません（calc-trainer が使います）",
+    };
+    renderApp({
+      routes: {
+        "GET /holds": ok({ holds: [] }),
+        "GET /grants": ok({ grants: [] }),
+        "GET /org/proposals": ok({ proposals: [] }),
+        "GET /setup": ok(setupResponse([], [kaggle])),
+        "GET /decisions/worktrees": ok({ worktrees: [] }),
+      },
+    });
+    const [row] = await list(1);
+    expect(row?.textContent).toContain("calc-trainer が使います");
+    expect(row?.textContent).toContain("Generate New Token");
+    expect(row?.querySelector("a")?.getAttribute("href")).toBe("#/secrets?id=kaggle");
+    // 行は1つのリンクなので、中にリンクを入れない
+    expect(row?.querySelectorAll("a")).toHaveLength(1);
   });
 
   test("D-332 の2：一時権限の申請は、社員の書いた理由を前置きつきで80文字までと、制限なしを注意の線で出す", async () => {

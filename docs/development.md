@@ -19,7 +19,7 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 
 - [x] 正規化JSON（5.8 の3の4、5.10 の2、5.3.5 の1）— `canonical-json.ts`
 - [x] パスのパターン `*`・`**`・`{name}`（5.2.3 の3・4）— `path-pattern.ts`
-- [x] サービス定義のスキーマと、組み込みの3つ（5.2.3、6.7）、E-010・E-011 — `service.ts`、`services/*.yaml`
+- [x] サービス定義のスキーマと、組み込みの4つ（5.2.3、6.7。kaggle は D-353）、E-010・E-011 — `service.ts`、`services/*.yaml`
 - [x] 操作の特定（5.2.4 の1）— `operation.ts`
 - [x] 有効な許可 E(m) とルールの判定 allow・hold・deny（5.2.4 の2〜4）— `permission.ts`
 - [x] ID：種類の接頭辞＋ULID（7.1）— `ids.ts`

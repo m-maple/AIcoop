@@ -2,7 +2,7 @@ import { generateKeyPairSync, verify } from "node:crypto";
 import { join } from "node:path";
 import { type CompanyConfig, effectivePermissionsFor } from "@aicoop/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { loadTestCompany } from "../testing/company-config.ts";
+import { KAGGLE_FILES, loadTestCompany } from "../testing/company-config.ts";
 import { type TempDir, tempDir } from "../testing/state-db.ts";
 import type { GhCli } from "./gh-cli.ts";
 import {
@@ -101,6 +101,58 @@ describe("5.2.8：本物の資格を、実行の開始時に用意する（資�
     });
     expect(prepared.secrets).toEqual([]);
     expect(prepared.missing).toEqual([]);
+  });
+
+  it("D-353：Kaggle の資格（static_token）は KAGGLE_API_TOKEN として渡し、置き換えてよい宛先は api.kaggle.com だけ（storage.googleapis.com・www.kaggle.com は入らない）", async () => {
+    const config = devConfig(KAGGLE_FILES);
+    setSecret(secretsPath, "kaggle", "static_token", {
+      token: "kaggle-real-token-xyz",
+    });
+    const { fetch, calls } = fakeFetch(() => json(500, {}));
+
+    const prepared = await prepareBoxSecrets({
+      config,
+      effective: effective(config, "calc-trainer"),
+      secretsPath,
+      fetch,
+      now: NOW,
+    });
+
+    expect(prepared.secrets).toEqual([
+      {
+        env: "KAGGLE_API_TOKEN",
+        hosts: ["api.kaggle.com"],
+        value: "kaggle-real-token-xyz",
+      },
+    ]);
+    expect(prepared.missing).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it("D-353 拒否側：Kaggle の操作のない社員には Kaggle の資格を渡さない。登録されていなければ未登録として返す", async () => {
+    const config = devConfig(KAGGLE_FILES);
+    const { fetch } = fakeFetch(() => json(500, {}));
+    const missing = await prepareBoxSecrets({
+      config,
+      effective: effective(config, "calc-trainer"),
+      secretsPath,
+      fetch,
+      now: NOW,
+    });
+    expect(missing.secrets).toEqual([]);
+    expect(missing.missing).toEqual(["kaggle"]);
+
+    setSecret(secretsPath, "kaggle", "static_token", {
+      token: "kaggle-real-token-xyz",
+    });
+    const other = await prepareBoxSecrets({
+      config,
+      effective: effective(config, "sales-researcher"),
+      secretsPath,
+      fetch,
+      now: NOW,
+    });
+    expect(other.secrets).toEqual([]);
   });
 
   it("資格が登録されていないサービスは渡さず、未登録として返す", async () => {

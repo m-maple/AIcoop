@@ -142,7 +142,7 @@ function notEditableReason(config: CompanyConfig, def: ServiceDefinition): strin
   if (origin === undefined) return "設定に読み込まれていないサービスです";
   if (origin.builtin) {
     return origin.file === null
-      ? "組み込みのサービス（github・gmail・web）は、画面では変えません"
+      ? "組み込みのサービス（github・gmail・kaggle・web）は、画面では変えません"
       : `組み込みのサービスを上書きしている定義（${origin.file}）なので、画面では変えません。設定のファイルとして開いて直してください`;
   }
   const file = serviceFileOf(def.id);
