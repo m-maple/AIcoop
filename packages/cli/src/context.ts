@@ -2,7 +2,7 @@
  * コマンドが外の世界に触れるところ（標準入出力・環境変数・時計・HTTP・プロセス）。
  * テストでは偽物を差し込む（`src/testing/harness.ts`）。
  */
-import type { BuildImageOptions, BuildImageResult } from "@aicoop/box-gondolin";
+import type { AlpinePackageIndex, BuildImageOptions, BuildImageResult } from "@aicoop/box-gondolin";
 import type { BoxDrivers, GhStatus, ImageBuildRunner, ReadinessItem } from "@aicoop/daemon";
 import type { DaemonEntry } from "./commands/daemon-entry.ts";
 
@@ -39,6 +39,11 @@ export interface CliDeps {
   /** 箱のドライバー（vm は Gondolin） */
   readonly createDrivers: (home: string, platform: NodeJS.Platform) => Promise<BoxDrivers>;
   readonly buildImage: (options: BuildImageOptions) => Promise<BuildImageResult>;
+  /**
+   * D-383 の2：Alpine の索引（main・community）を1回取ってくる。`aicoop image build` が、作り始める前に
+   * すべての部署の packages を確かめるのに使う。止める合図が来たら、取るのをやめる
+   */
+  readonly loadAlpineIndex: (signal: AbortSignal) => Promise<AlpinePackageIndex>;
   /**
    * D-352 の7：止められて残った作りかけ（名前の pid が生きていないもの）を消す。消した・戻したものを文で返す。
    * `aicoop image build` がロックを取ったあとに呼ぶ

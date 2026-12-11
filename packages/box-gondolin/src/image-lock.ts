@@ -3,6 +3,7 @@
  *
  * - `images/.build.lock`：作る側（`aicoop image build`）が O_EXCL で作って取る。pid と部署を書く。
  *   取れなければ、ほかで作っている。書いた pid が生きていない・6時間より古いロックは、消して取り直す。
+ *   前の起動のときのロック（boot_id が違う。分からなければ、作り始めが起動より前）も古い（D-382 の5）。
  *   制御サーバーは、このロックを読んで「ほかのプロセスが作っている」ことを知る
  * - `cleanupImageLeftovers`：SIGKILL・電源断などで残った作りかけ（`images/` の `*.building-<pid>-*`・
  *   `*.old-<pid>-*`、一時フォルダの `aicoop-image-<pid>-*`・`aicoop-browser-bundle-<pid>-*`）のうち、
@@ -21,7 +22,7 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
 
 export const IMAGE_BUILD_LOCK_FILE = ".build.lock";
@@ -29,6 +30,10 @@ export const IMAGE_BUILD_LOCK_FILE = ".build.lock";
 export const IMAGE_BUILD_LOCK_MAX_AGE_MS = 6 * 60 * 60_000;
 /** 読めないロックを、書いている途中とみなす間 */
 const LOCK_WRITE_GRACE_MS = 30_000;
+/** D-382 の5：作り始めと起動時刻を比べるときに許す差（uptime の丸め・時計の合わせ直し） */
+const BOOT_TIME_SLACK_MS = 60_000;
+/** Linux の起動ごとの ID（WSL2 も。電源断・wsl --shutdown のあとは変わる） */
+const BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id";
 
 /** 一時フォルダの名前の始まり（pid を入れ、止められて残ったものを後で見分ける） */
 export const imageWorkDirPrefix = (pid: number = process.pid) => `aicoop-image-${pid}-`;
@@ -54,6 +59,16 @@ export function isProcessAlive(pid: number): boolean {
   }
 }
 
+/** D-382 の5：いまの起動の ID（Linux の boot_id）。読めない（macOS・Windows）なら null */
+export function currentBootId(): string | null {
+  try {
+    const id = readFileSync(BOOT_ID_PATH, "utf8").trim();
+    return /^[0-9A-Za-z-]{8,64}$/.test(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
+
 export function imageBuildLockPath(home: string): string {
   return join(home, "images", IMAGE_BUILD_LOCK_FILE);
 }
@@ -61,6 +76,28 @@ export function imageBuildLockPath(home: string): string {
 interface LockOptions {
   readonly isAlive?: IsProcessAlive;
   readonly now?: () => number;
+  /** D-382 の5：いまの起動の ID（既定は currentBootId） */
+  readonly bootId?: () => string | null;
+  /** D-382 の5：起動した時刻（ミリ秒。既定は now − OS の uptime） */
+  readonly bootTime?: () => number;
+}
+
+/**
+ * D-382 の5：前の起動のときに書いたロックか。boot_id が両方分かれば比べ、分からなければ、作り始めが起動より前かで決める
+ * （電源断・wsl --shutdown のあと、書いた pid がほかのプロセスに使い回されていても、待ち続けない）
+ */
+function fromEarlierBoot(
+  record: Record<string, unknown>,
+  options: LockOptions,
+  now: number,
+): boolean {
+  const bootId = (options.bootId ?? currentBootId)();
+  if (bootId !== null && typeof record.boot_id === "string") return record.boot_id !== bootId;
+  const startedAt =
+    typeof record.started_at === "string" ? Date.parse(record.started_at) : Number.NaN;
+  if (!Number.isFinite(startedAt)) return false;
+  const boot = options.bootTime?.() ?? now - uptime() * 1000;
+  return startedAt < boot - BOOT_TIME_SLACK_MS;
 }
 
 type Inspected =
@@ -94,6 +131,7 @@ function inspect(path: string, options: LockOptions): Inspected {
       : { state: "held", holder: { pid: null, group: null, startedAt: null } };
   }
   if (age > IMAGE_BUILD_LOCK_MAX_AGE_MS || !isAlive(pid)) return { state: "stale" };
+  if (record !== null && fromEarlierBoot(record, options, now)) return { state: "stale" };
   return {
     state: "held",
     holder: {
@@ -124,6 +162,7 @@ export function acquireImageBuildLock(
 ): AcquiredImageBuildLock {
   const path = imageBuildLockPath(home);
   const pid = options.pid ?? process.pid;
+  const bootId = (options.bootId ?? currentBootId)();
   mkdirSync(join(home, "images"), { recursive: true });
   for (let attempt = 0; attempt < 3; attempt++) {
     let fd: number;
@@ -149,6 +188,8 @@ export function acquireImageBuildLock(
           pid,
           group: options.group ?? null,
           started_at: new Date(options.now?.() ?? Date.now()).toISOString(),
+          // D-382 の5：前の起動のときのロックを見分ける
+          ...(bootId !== null && { boot_id: bootId }),
         })}\n`,
       );
     } finally {

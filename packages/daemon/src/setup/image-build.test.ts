@@ -1,8 +1,9 @@
+import { formatPackagesMissing, PACKAGES_MISSING_PREFIX } from "@aicoop/box-gondolin";
 import { type ImageBuildView, MAX_IMAGE_BUILD_LINES } from "@aicoop/shared/api";
 import { pino } from "pino";
 import { describe, expect, it } from "vitest";
 import { ApprovalFailure } from "../approvals/errors.ts";
-import { createImageBuilds, type ImageBuildRunner } from "./image-build.ts";
+import { createImageBuilds, type ImageBuildOutcome, type ImageBuildRunner } from "./image-build.ts";
 
 interface Controlled {
   readonly runner: ImageBuildRunner;
@@ -257,5 +258,64 @@ describe("5.16 の7・D-150：部署と Claude Code の版を選んで作る", (
       expect(e.status, JSON.stringify(body)).toBe(400);
     }
     expect(c.calls).toHaveLength(0);
+  });
+});
+
+describe("D-383 の5・D-384 の7：aicoop image build の終了コードと決まった1行から、作れなかった訳を渡す", () => {
+  const missingLine = formatPackagesMissing({
+    branch: "v3.23",
+    groups: new Map([["dev", ["imagemagik", "nope"]]]),
+  });
+  const run = async (code: number | null, lines: readonly string[]) => {
+    const c = controlled();
+    const finished: Array<{ view: ImageBuildView; outcome: ImageBuildOutcome }> = [];
+    const builds = make(c.runner, "linux", undefined, {
+      onFinished: (view, outcome) => finished.push({ view, outcome }),
+    });
+    builds.start();
+    for (const line of lines) c.line(line);
+    c.finish(code);
+    await flush();
+    return { finished, lines: builds.current()?.lines ?? [] };
+  };
+
+  it("4 と決まった1行なら、ない名前を訳として渡し、文にも書く。1行は進み具合のログに出さない", async () => {
+    const { finished, lines } = await run(4, [
+      "[1/1] ベースのイメージを作っています…",
+      missingLine,
+    ]);
+    expect(finished).toHaveLength(1);
+    expect(finished[0]?.outcome).toEqual({
+      kind: "packages_missing",
+      branch: "v3.23",
+      groups: new Map([["dev", ["imagemagik", "nope"]]]),
+    });
+    expect(finished[0]?.view.state).toBe("failed");
+    expect(finished[0]?.view.message).toContain("部署 dev");
+    expect(finished[0]?.view.message).toContain("imagemagik、nope");
+    expect(finished[0]?.view.message).toContain("groups.yaml");
+    expect(lines.some((l) => l.includes(PACKAGES_MISSING_PREFIX.trim()))).toBe(false);
+  });
+
+  it("5 は、ほかのプロセスが作っていたもの（作れなかったのではない）として渡す", async () => {
+    const { finished } = await run(5, []);
+    expect(finished[0]?.outcome).toEqual({ kind: "busy" });
+    expect(finished[0]?.view.message).toContain("ほかのプロセス");
+  });
+
+  it.each([
+    ["4 なのに決まった1行がない", 4, []],
+    ["4 なのに1行の形が違う", 4, [`${PACKAGES_MISSING_PREFIX}{"branch":"v3.23"}`]],
+    ["1行があっても 4 でない", 1, [missingLine]],
+    ["1行があっても終了コードがない（シグナル）", null, [missingLine]],
+  ] as const)("拒否：%s ときは、ふつうの失敗（訳なし）として渡す", async (_label, code, lines) => {
+    const { finished } = await run(code, lines);
+    expect(finished[0]?.outcome).toEqual({ kind: "failed" });
+    expect(finished[0]?.view.message).toContain("終了コード");
+  });
+
+  it("済みなら succeeded を渡す", async () => {
+    const { finished } = await run(0, []);
+    expect(finished[0]?.outcome).toEqual({ kind: "succeeded" });
   });
 });
