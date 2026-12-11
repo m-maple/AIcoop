@@ -63,7 +63,7 @@ describe("loadConfig（6.1）", () => {
     if (!result.ok) return;
     expect(result.config.home).toBe(home);
     expect(result.config.groups.dev?.name).toBe("開発部");
-    expect(result.config.services.map((s) => s.id)).toEqual(["github", "gmail", "web"]);
+    expect(result.config.services.map((s) => s.id)).toEqual(["github", "gmail", "kaggle", "web"]);
     expect(result.config.prompts.get("roles/implementer.md")).toBe("# 実装担当\n");
   });
 
@@ -76,6 +76,7 @@ describe("loadConfig（6.1）", () => {
       "aicoop.yaml",
       "builtin:services/github.yaml",
       "builtin:services/gmail.yaml",
+      "builtin:services/kaggle.yaml",
       "builtin:services/web.yaml",
       "groups.yaml",
       "members.yaml",
@@ -155,7 +156,13 @@ describe("loadConfig（6.1）", () => {
       write("services/x.yaml", stringify(x));
       const result = load();
       if (!result.ok) throw new Error(JSON.stringify(result.issues));
-      expect(result.config.services.map((s) => s.id)).toEqual(["github", "gmail", "web", "x"]);
+      expect(result.config.services.map((s) => s.id)).toEqual([
+        "github",
+        "gmail",
+        "kaggle",
+        "web",
+        "x",
+      ]);
       expect(result.config.fileHashes["services/x.yaml"]).toBe(sha256("services/x.yaml"));
     });
 

@@ -1,0 +1,61 @@
+# 組み込みのサービス定義：Kaggle（設計書 6.7、D-353〜D-359）
+# API はどの呼び出しも POST https://api.kaggle.com/v1/<サービス>/<メソッド>（JSON の本文）。
+# 読むか書くかはパスで分ける（D-354）。ここにない呼び出しは、どの操作にも当たらず deny（no_operation）
+id: kaggle
+hosts: [api.kaggle.com] # www.kaggle.com・storage.googleapis.com は入れない（D-353 の4・D-356）
+secret: { env: KAGGLE_API_TOKEN, kind: static_token, header: authorization } # Authorization: Bearer <トークン>
+operations:
+  read:
+    access: read
+    match:
+      # ノートブック（kernels）
+      - { method: POST, path: "/v1/kernels.KernelsApiService/ListKernels" }
+      - { method: POST, path: "/v1/kernels.KernelsApiService/ListKernelFiles" }
+      - { method: POST, path: "/v1/kernels.KernelsApiService/GetKernel" }
+      - { method: POST, path: "/v1/kernels.KernelsApiService/GetKernelSessionStatus" }
+      - { method: POST, path: "/v1/kernels.KernelsApiService/ListKernelSessionOutput" }
+      - { method: POST, path: "/v1/kernels.KernelsApiService/DownloadKernelOutput" }
+      - { method: POST, path: "/v1/kernels.KernelsApiService/DownloadKernelOutputZip" }
+      - { method: POST, path: "/v1/kernels.KernelsApiService/GetKernelSessionLogsStream" }
+      - { method: POST, path: "/v1/kernels.KernelsApiService/GetAcceleratorQuotaStatistics" }
+      # データセット
+      - { method: POST, path: "/v1/datasets.DatasetApiService/ListDatasets" }
+      - { method: POST, path: "/v1/datasets.DatasetApiService/GetDataset" }
+      - { method: POST, path: "/v1/datasets.DatasetApiService/ListDatasetFiles" }
+      - { method: POST, path: "/v1/datasets.DatasetApiService/ListTreeDatasetFiles" }
+      - { method: POST, path: "/v1/datasets.DatasetApiService/GetDatasetMetadata" }
+      - { method: POST, path: "/v1/datasets.DatasetApiService/GetDatasetStatus" }
+      - { method: POST, path: "/v1/datasets.DatasetApiService/GetDatasetFilesSummary" }
+      - { method: POST, path: "/v1/datasets.DatasetApiService/DownloadDataset" }
+      - { method: POST, path: "/v1/datasets.DatasetApiService/DownloadDatasetRaw" }
+      # コンペのデータ（提出は入れない）
+      - { method: POST, path: "/v1/competitions.CompetitionApiService/ListCompetitions" }
+      - { method: POST, path: "/v1/competitions.CompetitionApiService/GetCompetition" }
+      - { method: POST, path: "/v1/competitions.CompetitionApiService/ListDataFiles" }
+      - { method: POST, path: "/v1/competitions.CompetitionApiService/ListDataTreeFiles" }
+      - {
+          method: POST,
+          path: "/v1/competitions.CompetitionApiService/GetCompetitionDataFilesSummary",
+        }
+      - { method: POST, path: "/v1/competitions.CompetitionApiService/DownloadDataFiles" }
+      - { method: POST, path: "/v1/competitions.CompetitionApiService/DownloadDataFile" }
+      - { method: POST, path: "/v1/competitions.CompetitionApiService/GetLeaderboard" }
+      - { method: POST, path: "/v1/competitions.CompetitionApiService/DownloadLeaderboard" }
+    tags: [reads_external, reads_internal]
+  # ノートブックを送って動かす（kaggle kernels push と同じ）。mode: allow で自動にできる（D-355）。
+  # 既存のノートブックを上書きし、isPrivate: false で公開にもできる（D-354 の5）。アカウントの権限で動く（D-359 の2）
+  kernel.push:
+    access: write
+    match:
+      - { method: POST, path: "/v1/kernels.KernelsApiService/SaveKernel" }
+    tags: [sends_external]
+  # データセットを作る・新しい版にする。deleteOldVersions で古い版を消せ、isPrivate を書かなければ公開になる
+  # （資格プロキシは本文を見ない）ので、mode: hold を勧める（D-354 の5）。ファイルの中身の送り先は web.send（D-356 の3）
+  dataset.push:
+    access: write
+    match:
+      - { method: POST, path: "/v1/datasets.DatasetApiService/CreateDataset" }
+      - { method: POST, path: "/v1/datasets.DatasetApiService/CreateDatasetVersion" }
+      - { method: POST, path: "/v1/datasets.DatasetApiService/CreateDatasetVersionById" }
+      - { method: POST, path: "/v1/blobs.BlobApiService/StartBlobUpload" }
+    tags: [sends_external]

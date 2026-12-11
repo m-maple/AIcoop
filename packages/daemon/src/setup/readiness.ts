@@ -30,7 +30,12 @@ import {
   type SecretKind,
   type ServiceSecretKind,
 } from "@aicoop/shared";
-import { PLACEHOLDER_GITHUB_OWNER, type SetupItem } from "@aicoop/shared/api";
+import {
+  PLACEHOLDER_GITHUB_OWNER,
+  type SetupItem,
+  secretGuideForKind,
+  secretGuideHint,
+} from "@aicoop/shared/api";
 import { type HostBrowserResult, locateHostBrowser, playwrightVersion } from "../browser/host.ts";
 import { imageHasBrowser } from "../browser/image.ts";
 import { type WindowsHost, windowsHostProblems } from "../host-tools/windows.ts";
@@ -90,6 +95,7 @@ export interface ReadinessOptions {
 const SERVICE_LABEL: Readonly<Record<string, string>> = {
   github: "GitHub",
   gmail: "Gmail",
+  kaggle: "Kaggle",
 };
 
 /** D-81：gh を入れてログインする案内（制御サーバーが動く場所で） */
@@ -99,6 +105,9 @@ export const GH_INSTALL_HINT =
   "Ubuntu（制御サーバーが動く場所）で sudo apt install gh のあと gh auth login を実行してください（GitHub.com → HTTPS → ブラウザでログイン）";
 
 function setHint(id: string, kind: ServiceSecretKind): string {
+  // D-358 の3：作り方のあるサービスは、ターミナルのコマンドでなく、作る場所と承認アプリの資格の画面を案内する
+  const guide = secretGuideForKind(id, kind);
+  if (guide !== null) return secretGuideHint(guide);
   switch (kind) {
     case "gh_cli":
       return GH_LOGIN_HINT;
@@ -146,8 +155,10 @@ function secretItem(
   const users = usedBy && usedBy.length > 0 ? `（${usedBy.join("・")} が使います）` : "";
   // 「GitHub の資格」「Claude（Anthropic）の資格」
   const subject = /[A-Za-z0-9]$/.test(label) ? `${label} の資格` : `${label}の資格`;
+  // C1：作り方を出してよい（定義の資格の種類が作り方と合う）ときだけ、承認アプリに伝える
+  const guide = secretGuideForKind(id, kind) !== null ? { secret_guide: id } : {};
   if (!secrets.ok)
-    return { id: itemId, ok: false, message: secrets.message, hint: setHint(id, kind) };
+    return { id: itemId, ok: false, message: secrets.message, hint: setHint(id, kind), ...guide };
   const actual = secrets.kinds.get(id);
   if (actual === undefined) {
     return {
@@ -155,6 +166,7 @@ function secretItem(
       ok: false,
       message: `${subject}（${id}、${kind}）が登録されていません${users}`,
       hint: setHint(id, kind),
+      ...guide,
     };
   }
   if (actual === "static_token" && actual !== kind && options.acceptStaticToken === true) {
@@ -166,6 +178,7 @@ function secretItem(
       ok: false,
       message: `${subject}（${id}）の種類が ${kind} ではありません（いま：${actual}）`,
       hint: `登録し直してください：${setHint(id, kind)}`,
+      ...guide,
     };
   }
   return { id: itemId, ok: true, message: `${subject}（${id}、${kind}）が登録されています` };

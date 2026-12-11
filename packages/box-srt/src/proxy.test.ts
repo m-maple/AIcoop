@@ -752,3 +752,120 @@ describe("D-54：srt の箱の資格プロキシ", () => {
     await expect(start({ secrets: [github, github] })).rejects.toThrow(/重なって/);
   });
 });
+
+describe("D-353・D-356：Kaggle の資格（KAGGLE_API_TOKEN。置き換えてよい宛先は api.kaggle.com だけ）", () => {
+  const KAGGLE_REAL = "kaggle-REAL-token-0123456789";
+  const KAGGLE_API = "api.kaggle.com";
+  // 制御サーバーの prepareBoxSecrets が組み込みの kaggle から作る形（hosts はサービス定義の hosts）
+  const kaggle: BoxSecret = { env: "KAGGLE_API_TOKEN", hosts: [KAGGLE_API], value: KAGGLE_REAL };
+  const SAVE_KERNEL = "/v1/kernels.KernelsApiService/SaveKernel";
+
+  async function startKaggle(): Promise<{ proxy: SrtProxy; placeholder: string }> {
+    const proxy = await start({ secrets: [github, kaggle] });
+    return { proxy, placeholder: proxy.placeholders.KAGGLE_API_TOKEN ?? "" };
+  }
+
+  it("api.kaggle.com への POST の Authorization: Bearer の仮の札は、判定が forward なら本物に置き換わる。判定には仮の札だけが見える", async () => {
+    const { proxy, placeholder } = await startKaggle();
+    expect(placeholder).toMatch(/^GONDOLIN_SECRET_[0-9a-f]{48}$/);
+    await viaProxy(proxy, {
+      host: KAGGLE_API,
+      method: "POST",
+      path: SAVE_KERNEL,
+      headers: { authorization: `Bearer ${placeholder}`, "content-type": "application/json" },
+      body: '{"slug":"me/turning-point"}',
+    });
+    expect(decided[0]).toMatchObject({ method: "POST", host: KAGGLE_API, path: SAVE_KERNEL });
+    expect(JSON.stringify(decided[0]?.headers)).not.toContain(KAGGLE_REAL);
+    expect(upstream.seen[0]?.host).toBe(KAGGLE_API);
+    expect(upstream.seen[0]?.headers.authorization).toBe(`Bearer ${KAGGLE_REAL}`);
+  });
+
+  it("拒否：判定が respond（拒否）なら api.kaggle.com へも届かず、本物は出ない", async () => {
+    decide = async () => ({
+      action: "respond",
+      status: 403,
+      headers: { "content-type": "application/json" },
+      body: '{"reason":"no_operation"}',
+    });
+    const { proxy, placeholder } = await startKaggle();
+    const res = await viaProxy(proxy, {
+      host: KAGGLE_API,
+      method: "POST",
+      path: "/v1/competitions.CompetitionApiService/CreateSubmission",
+      headers: { authorization: `Bearer ${placeholder}` },
+    });
+    expect(res.status).toBe(403);
+    expect(upstream.seen).toHaveLength(0);
+    expect(res.body).not.toContain(KAGGLE_REAL);
+  });
+
+  it.each([
+    "storage.googleapis.com",
+    "www.kaggle.com",
+    "kaggle.com",
+    "api.kaggle.com.evil.test",
+    "xapi.kaggle.com",
+    SERVICE,
+  ])(
+    "拒否：%s へは、Authorization の Kaggle の仮の札が置き換わらない（ダウンロードの転送先にも本物は出ない）",
+    async (host) => {
+      const { proxy, placeholder } = await startKaggle();
+      await viaProxy(proxy, {
+        host,
+        path: "/kaggle-bucket/train.csv?X-Goog-Signature=abc",
+        headers: { authorization: `Bearer ${placeholder}` },
+      });
+      expect(upstream.seen[0]?.host).toBe(host);
+      expect(upstream.seen[0]?.headers.authorization).toBe(`Bearer ${placeholder}`);
+      expect(JSON.stringify(upstream.seen)).not.toContain(KAGGLE_REAL);
+    },
+  );
+
+  it("拒否：api.kaggle.com から storage.googleapis.com へ転送されても、プロキシは追わず、箱が送り直したリクエストでも仮の札のまま", async () => {
+    upstream.reply(302, {
+      location: "https://storage.googleapis.com/kaggle-bucket/out.zip?X-Goog-Signature=abc",
+    });
+    const { proxy, placeholder } = await startKaggle();
+    const first = await viaProxy(proxy, {
+      host: KAGGLE_API,
+      method: "POST",
+      path: "/v1/kernels.KernelsApiService/DownloadKernelOutputZip",
+      headers: { authorization: `Bearer ${placeholder}` },
+    });
+    expect(first.status).toBe(302);
+    expect(upstream.seen).toHaveLength(1);
+    // 箱の道具が Authorization を付けたまま転送先へ送り直す
+    await viaProxy(proxy, {
+      host: "storage.googleapis.com",
+      path: "/kaggle-bucket/out.zip?X-Goog-Signature=abc",
+      headers: { authorization: `Bearer ${placeholder}` },
+    });
+    expect(upstream.seen[1]?.host).toBe("storage.googleapis.com");
+    expect(upstream.seen[1]?.headers.authorization).toBe(`Bearer ${placeholder}`);
+    expect(JSON.stringify(upstream.seen[1])).not.toContain(KAGGLE_REAL);
+  });
+
+  it("D-357 の拒否：本文の仮の札（公式の kaggle コマンドがトークンを確かめる IntrospectToken の形）は、api.kaggle.com 宛てでも置き換わらない", async () => {
+    const { proxy, placeholder } = await startKaggle();
+    const body = JSON.stringify({ token: placeholder });
+    await viaProxy(proxy, {
+      host: KAGGLE_API,
+      method: "POST",
+      path: "/v1/security.OAuthService/IntrospectToken",
+      headers: { "content-type": "application/json" },
+      body,
+    });
+    expect(upstream.seen[0]?.body).toBe(body);
+    expect(JSON.stringify(upstream.seen)).not.toContain(KAGGLE_REAL);
+  });
+
+  it("拒否：ほかのサービスの仮の札（GITHUB_TOKEN）は api.kaggle.com で本物にならない", async () => {
+    const { proxy } = await startKaggle();
+    const gh = proxy.placeholders.GITHUB_TOKEN ?? "";
+    await viaProxy(proxy, { host: KAGGLE_API, headers: { authorization: `Bearer ${gh}` } });
+    expect(upstream.seen[0]?.headers.authorization).toBe(`Bearer ${gh}`);
+    expect(JSON.stringify(upstream.seen)).not.toContain(REAL);
+    expect(JSON.stringify(upstream.seen)).not.toContain(KAGGLE_REAL);
+  });
+});

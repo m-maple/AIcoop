@@ -884,6 +884,7 @@ describe("6.10 設定の検証", () => {
         "comfyui",
         "github",
         "gmail",
+        "kaggle",
         "web",
       ]);
     });
@@ -1679,6 +1680,39 @@ describe("6.10 設定の検証", () => {
       expect(plain?.message).not.toContain("宛先：");
     });
 
+    describe("D-355：Kaggle へのノートブックの送信（自動で送る）", () => {
+      const calc = (push: PermissionItemLike) => ({
+        groups: {
+          ...baseGroups,
+          calc: {
+            name: "計算部",
+            box: "vm",
+            ceiling: [{ op: "kaggle.read" }, { op: "kaggle.kernel.push" }],
+          },
+        } as Record<string, GroupInput>,
+        roles: {
+          ...baseRoles,
+          trainer: { name: "学習担当", allow: [{ op: "kaggle.read" }, push] },
+        },
+        members: {
+          ...baseMembers,
+          "calc-trainer": { name: "学習AI", group: "calc", role: "trainer" },
+        },
+      });
+
+      it("kaggle.kernel.push は mode: allow で許せる（エラーにならない）。社内のデータを読む操作と同じ部署なら W-002 が警告として出る（弱めない）", () => {
+        const result = check(calc({ op: "kaggle.kernel.push", mode: "allow" }));
+        const [issue] = expectWarning(result, "W-002");
+        expect(issue?.path).toBe("groups.calc");
+        expect(issue?.message).toContain("kaggle.kernel.push");
+        expect(issue?.message).toContain("kaggle.read");
+      });
+
+      it("mode: hold にもでき、そのときは W-002 は出ない（送るたびに承認する）", () => {
+        expectClean(check(calc({ op: "kaggle.kernel.push", mode: "hold" })));
+      });
+    });
+
     it("同じ部署の別の社員が reads_internal を持つ", () => {
       const groups = {
         ...baseGroups,
@@ -1772,7 +1806,7 @@ describe("6.10 設定の検証", () => {
       expect(config.aicoop.humans.intake_member).toBe("ceo");
       expect(config.groups.dev?.memory_mib).toBe(2048);
       expect(config.members["dev-implementer"]?.kind).toBe("ai");
-      expect(config.services.map((s) => s.id)).toEqual(["github", "gmail", "web"]);
+      expect(config.services.map((s) => s.id)).toEqual(["github", "gmail", "kaggle", "web"]);
       expect(config.catalog.getOperation("github.git.push")).toBeDefined();
       expect(config.fileHashes).toEqual({ "aicoop.yaml": "ab" });
       expect(config.prompts.get("company.md")).toBeDefined();

@@ -148,6 +148,43 @@ export const LOCAL_API_FILES: CompanyFiles = {
 };
 
 /**
+ * Kaggle を使う会社（D-353〜D-359）：既定の小さな会社に、計算部 calc（vm）を足したもの。
+ * - calc-trainer（trainer）：kaggle.read・kaggle.kernel.push（mode: allow。オーナーの「自動で送る」）・
+ *   ダウンロードの転送先だけを読む web.read（storage.googleapis.com）
+ * - 開発部・営業部の社員は、Kaggle の操作を持たない
+ */
+export const KAGGLE_FILES: CompanyFiles = {
+  groups: {
+    ...DEFAULT_GROUPS,
+    calc: {
+      name: "計算部",
+      box: "vm",
+      intake_member: "calc-trainer",
+      ceiling: [
+        { op: "kaggle.read" },
+        { op: "kaggle.kernel.push", mode: "allow" },
+        { op: "web.read", params: { host: ["storage.googleapis.com"] } },
+      ],
+    },
+  },
+  roles: {
+    ...DEFAULT_ROLES,
+    trainer: {
+      name: "学習担当",
+      allow: [
+        { op: "kaggle.read" },
+        { op: "kaggle.kernel.push", mode: "allow" },
+        { op: "web.read", params: { host: ["storage.googleapis.com"] } },
+      ],
+    },
+  },
+  members: {
+    ...DEFAULT_MEMBERS,
+    "calc-trainer": { name: "学習AI", group: "calc", role: "trainer" },
+  },
+};
+
+/**
  * P2 の会社（S-1・S-4）：営業部・開発部と、それぞれの部長（役員室）。
  * - 営業部 sales：メール作成AI sales-mailer（gmail の送信は ceiling が hold）。部長は mgr-sales
  * - 開発部 dev：実装AI dev-implementer（push は myorg/app だけ。ceiling は myorg/*。pr.merge は hold）。部長は mgr-dev

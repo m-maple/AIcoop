@@ -24,6 +24,7 @@ import type {
   ServiceDefinition,
 } from "@aicoop/shared";
 import { allowsPlainHttpSecret, matchesGlob } from "@aicoop/shared";
+import { secretGuideForKind, secretGuideHint } from "@aicoop/shared/api";
 import type { GhCli, GhTokenResult } from "./gh-cli.ts";
 import { readSecret, type StoredSecret } from "./store.ts";
 
@@ -174,6 +175,13 @@ async function issue(
   if (expected === "gh_cli") {
     throw new CredentialError(
       `資格 ${service.id} の種類（${stored.kind}）は、サービス ${service.id} には使えません。資格 ${service.id} を消すと GitHub CLI（gh）のログインを使います（または aicoop secret set ${service.id} --kind github_app か static_token で登録し直してください）`,
+    );
+  }
+  // C2・D-358 の3：作り方のあるサービスは、コマンドでなく資格の画面での登録し直しを案内する
+  const guide = secretGuideForKind(service.id, expected);
+  if (guide !== null) {
+    throw new CredentialError(
+      `資格 ${service.id} の種類（${stored.kind}）は、サービス ${service.id} には使えません。登録し直してください：${secretGuideHint(guide)}`,
     );
   }
   throw new CredentialError(

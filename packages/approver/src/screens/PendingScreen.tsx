@@ -7,15 +7,16 @@
  * - スマホ（中継）では、組織の提案・ログイン・資格を出さない（D-336）
  * - D-202：「最近決めたもの」は、たたんで出す（開いたときに読む）
  */
-import type {
-  ApprovalView,
-  GrantStatusView,
-  GrantView,
-  HoldStatus,
-  HoldView,
-  OrgProposalView,
-  SetupItem,
-  ToolPinView,
+import {
+  type ApprovalView,
+  type GrantStatusView,
+  type GrantView,
+  type HoldStatus,
+  type HoldView,
+  type OrgProposalView,
+  type SetupItem,
+  secretGuideFor,
+  type ToolPinView,
 } from "@aicoop/shared/api";
 import { useEffect, useState } from "react";
 import { ApprovalPanel, type Decidable } from "../components/ApprovalPanel.tsx";
@@ -49,6 +50,7 @@ import { usePending } from "../lib/pending.tsx";
 import { useNow } from "../lib/polling.ts";
 import { useResource } from "../lib/resource.ts";
 import { hrefOf } from "../lib/router.ts";
+import { SECRET_ID_PATTERN } from "../lib/secret-form.ts";
 import { describeSummary, shortSummary } from "../lib/summary.ts";
 import { deadline, parseTime } from "../lib/time.ts";
 
@@ -363,7 +365,18 @@ function OrgProposalRow({ proposal: p }: { readonly proposal: OrgProposalView })
 }
 
 /** D-330 の2：Claude へのログイン・資格（制御サーバーの準備の確認の文） */
+/** 準備の確認の資格の項目（`secret:<資格の ID>`）の資格の ID（形が違えば undefined） */
+function secretIdOf(item: SetupItem): string | undefined {
+  const id = item.id.startsWith("secret:") ? item.id.slice("secret:".length) : "";
+  return SECRET_ID_PATTERN.test(id) ? id : undefined;
+}
+
 function SetupRow({ item, kind }: { readonly item: SetupItem; readonly kind: "login" | "secret" }) {
+  // D-358 の2：資格の行は、その資格の ID を入れた資格の画面を開き、作り方のあるサービスなら作る場所を書く
+  const secretId = kind === "secret" ? secretIdOf(item) : undefined;
+  // C1：作り方は、制御サーバーが出してよいと言ったとき（定義の資格の種類が作り方と合う）だけ書く
+  const guide =
+    secretId !== undefined && item.secret_guide === secretId ? secretGuideFor(secretId) : null;
   return kind === "login" ? (
     <Row
       href={hrefOf({ name: "setup" })}
@@ -378,13 +391,15 @@ function SetupRow({ item, kind }: { readonly item: SetupItem; readonly kind: "lo
     />
   ) : (
     <Row
-      href={hrefOf({ name: "secrets" })}
+      href={hrefOf(
+        secretId === undefined ? { name: "secrets" } : { name: "secrets", id: secretId },
+      )}
       kind="資格"
       title="資格を登録する"
       sub={
         <>
-          <SafeText text={item.message} />
-          。登録するまで、その資格を使う操作は届きません。
+          <SafeText text={item.message} />。{guide !== null && `${guide.where}。`}
+          登録するまで、その資格を使う操作は届きません。
         </>
       }
     />
