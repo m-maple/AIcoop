@@ -1,10 +1,11 @@
 /**
  * 保留したリクエストのファイル（`state/holds/<hold_id>.bin`。5.2.6 の1）。
  *
- * 1行目に `{"format","method","url","headers","body_bytes","auth"}` の JSON と改行、そのあとに本文をそのまま置く。
+ * 1行目に `{"format","method","url","headers","body_bytes","auth","query_secret"}` の JSON と改行、そのあとに本文をそのまま置く。
  * - 認証ヘッダー・cookie・その資格の `header` は保存しない（5.2.6 の1。再送のときに本物を付け直す）
  * - 仮の札は、どのヘッダーに入っていても置き換わる（C-3）ので、仮の札の入ったヘッダーは名前を問わず保存しない
- * - URL（クエリ）の中の仮の札は伏せ字にする（クエリでは置き換わらない。11.5）
+ * - URL（クエリ）の中の仮の札は伏せ字にする（クエリでは置き換わらない。11.5）。ただし、クエリに入れる資格の
+ *   仮の札のうち、ドライバーが置き換えると決めたもの（D-366 の8）だけは、別の伏せ字 `QUERY_SECRET_MASK` にする
  * - 資格のヘッダーの形（例：`Bearer <仮の札>`）は、仮の札を伏せ字にした `auth.template` として残し、
  *   再送のときに伏せ字のところへ本物を入れる（`Bearer` 以外の形の資格でも、送った形のまま付け直せる）
  * 本文は、送るものとして保存する（5.2.1 の3：本文の中の仮の札は置き換わらない）
@@ -14,6 +15,12 @@ import { containsPlaceholder, maskPlaceholders, PLACEHOLDER_MASK } from "../run/
 
 /** ファイルの形の名前（1行目の JSON の format） */
 export const HOLD_FILE_FORMAT = "aicoop-hold/1";
+
+/**
+ * D-366 の8：実行のときにクエリへ本物を入れると決まった仮の札の伏せ字。ほかの仮の札の伏せ字
+ * （`GONDOLIN_SECRET_****`）と分け、再送ではこれだけを本物にする
+ */
+export const QUERY_SECRET_MASK = "AICOOP_QUERY_SECRET_****";
 
 /** 保留に保存しないヘッダー（認証の情報）。その資格の header も除く */
 const DROPPED_HEADERS = new Set(["authorization", "proxy-authorization", "cookie"]);
@@ -30,6 +37,11 @@ export interface SavedHoldRequest {
   readonly body: Uint8Array;
   /** 資格のヘッダーの形（仮の札は伏せ字 `GONDOLIN_SECRET_****` がちょうど1つ）。なければ null */
   readonly auth: { readonly header: string; readonly template: string } | null;
+  /**
+   * D-366 の8：実行のときに、ドライバーがクエリへ本物を入れると決めたリクエストか（URL の `QUERY_SECRET_MASK` が
+   * その仮の札）。true のときだけ、再送で本物を入れる。なければ入れない
+   */
+  readonly querySecret?: boolean;
 }
 
 /** 箱から来たリクエストを、保存する形にする */
@@ -61,12 +73,18 @@ export function savedRequestFrom(
   const host = req.host.includes(":") ? `[${req.host}]` : req.host;
   // D-269 の5：既定でないポート（登録したサービスの port）は URL に書く
   const port = req.port === (req.protocol === "https" ? 443 : 80) ? "" : `:${req.port}`;
+  const url = `${req.protocol}://${host}${port}${req.path}`;
+  // D-366 の8：クエリに本物を入れると決まった仮の札だけを別の伏せ字にする（ほかの仮の札は今までの伏せ字）
+  const ph = req.querySecretPlaceholder;
+  const querySecret =
+    ph !== undefined && /^GONDOLIN_SECRET_[0-9A-Za-z]+$/.test(ph) && url.includes(ph);
   return {
     method: req.method,
-    url: maskPlaceholders(`${req.protocol}://${host}${port}${req.path}`),
+    url: maskPlaceholders(querySecret ? url.split(ph).join(QUERY_SECRET_MASK) : url),
     headers,
     body,
     auth,
+    ...(querySecret && { querySecret: true }),
   };
 }
 
@@ -78,6 +96,7 @@ export function encodeHoldFile(saved: SavedHoldRequest): Buffer {
     headers: saved.headers,
     body_bytes: saved.body.byteLength,
     ...(saved.auth === null ? {} : { auth: saved.auth }),
+    ...(saved.querySecret === true && { query_secret: true }),
   });
   return Buffer.concat([Buffer.from(`${head}\n`, "utf8"), saved.body]);
 }
@@ -98,7 +117,8 @@ export function readHoldFile(bytes: Uint8Array): SavedHoldRequest {
     headers === null ||
     Array.isArray(headers) ||
     !Object.values(headers).every((v) => typeof v === "string") ||
-    head.body_bytes !== body.byteLength
+    head.body_bytes !== body.byteLength ||
+    (head.query_secret !== undefined && head.query_secret !== true)
   ) {
     throw new Error("保留のファイルの形が違います");
   }
@@ -123,5 +143,6 @@ export function readHoldFile(bytes: Uint8Array): SavedHoldRequest {
     headers: headers as Record<string, string>,
     body: new Uint8Array(body),
     auth,
+    ...(head.query_secret === true && { querySecret: true }),
   };
 }

@@ -166,7 +166,10 @@ export function serviceEntryOf(def: ServiceDefinition): ServiceEntryInput {
     ...(def.port !== undefined && { port: def.port }),
     ...(def.scheme !== undefined && { scheme: def.scheme }),
     ...(def.network !== "internet" && { network: def.network }),
-    ...(def.secret !== null && { secret: { env: def.secret.env, header: def.secret.header } }),
+    // クエリに入れる資格（D-366）はフォームで変えない（serviceFormUnsupported）。ヘッダーが空なら、保存のときの確かめで断られる
+    ...(def.secret !== null && {
+      secret: { env: def.secret.env, header: def.secret.header ?? "" },
+    }),
     operations,
   };
 }
@@ -182,6 +185,9 @@ export function serviceFormUnsupported(def: ServiceDefinition): string | null {
   if (def.secret !== null && def.secret.kind !== "static_token") {
     found.add(`鍵の種類 ${def.secret.kind}（フォームで書けるのは static_token だけ）`);
   }
+  // D-367 の4：鍵をクエリに入れる・資格の ID をサービスの ID と変えるのは、ファイルでだけ書く
+  if (def.secret?.query !== undefined) found.add("鍵をクエリに入れる secret.query");
+  if (def.secret?.id !== undefined) found.add("資格の ID（secret.id）");
   for (const op of Object.values(def.operations)) {
     if (op.match.some((m) => m.host !== undefined)) found.add("match の host");
     if (op.github_permissions !== undefined) found.add("github_permissions");

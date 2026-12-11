@@ -148,6 +148,7 @@ const OPERATION_LABELS: Readonly<Record<string, string>> = {
   "kaggle.read": "Kaggle を読む",
   "kaggle.kernel.push": "Kaggle へノートブックを送る",
   "kaggle.dataset.push": "Kaggle へデータセットを送る",
+  "fred.read": "FRED の経済データを読む",
   "web.read": "Web を読む",
 };
 

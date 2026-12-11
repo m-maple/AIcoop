@@ -1,7 +1,12 @@
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setSecret } from "../secrets/store.ts";
-import { KAGGLE_FILES, LOCAL_API_FILES, loadTestCompany } from "../testing/company-config.ts";
+import {
+  FRED_FILES,
+  KAGGLE_FILES,
+  LOCAL_API_FILES,
+  loadTestCompany,
+} from "../testing/company-config.ts";
 import { type TempDir, tempDir } from "../testing/state-db.ts";
 import { issueForOperation } from "./credentials.ts";
 
@@ -54,6 +59,38 @@ describe("5.2.6 の2：保留の再送のための資格の発行", () => {
       ok: true,
       credential: { header: "authorization", value: "kaggle-real-token-xyz" },
     });
+  });
+
+  it("D-366・D-367：FRED は fred-api-key を、クエリの api_key の値として発行する（ヘッダーには入れない）", async () => {
+    const config = loadTestCompany(home, FRED_FILES);
+    const key = "fredtest".repeat(4);
+    setSecret(secretsPath, "fred-api-key", "static_token", { token: key });
+    const result = await issueForOperation({
+      config,
+      operationId: "fred.read",
+      params: {},
+      secretsPath,
+      fetch: noFetch,
+      now: NOW,
+    });
+    expect(result).toEqual({ ok: true, credential: { query: "api_key", value: key } });
+  });
+
+  it("D-369 の4：fred-api-key がなければ、資格の ID と資格の画面での登録を案内する", async () => {
+    const config = loadTestCompany(home, FRED_FILES);
+    const result = await issueForOperation({
+      config,
+      operationId: "fred.read",
+      params: {},
+      secretsPath,
+      fetch: noFetch,
+      now: NOW,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.message).toContain("資格 fred-api-key が登録されていません");
+    expect(result.message).toContain("https://fredaccount.stlouisfed.org/apikeys");
+    expect(result.message).not.toContain("aicoop secret set");
   });
 
   it("C2 の拒否：作り方のないサービスの資格がなければ、今までどおりの案内（Kaggle の案内を出さない）", async () => {

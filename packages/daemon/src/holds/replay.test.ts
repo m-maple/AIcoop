@@ -3,9 +3,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { listAuditLog } from "../db/audit.ts";
 import { claimHoldReplay, getHold, type Hold, transitionHold } from "../db/holds.ts";
 import { listTasks } from "../db/tasks.ts";
-import { LOCAL_API_FILES, P2_FILES } from "../testing/company-config.ts";
+import { setSecret } from "../secrets/store.ts";
+import { FRED_FILES, LOCAL_API_FILES, P2_FILES } from "../testing/company-config.ts";
 import { createHoldTestEnv, type HoldTestEnv } from "../testing/holds.ts";
 import { PUBLIC_TEST_ADDRESS } from "../testing/lookup.ts";
+import { QUERY_SECRET_MASK } from "./hold-file.ts";
 import {
   MAX_RESPONSE_BYTES,
   memberLocalDestinations,
@@ -480,6 +482,147 @@ describe("5.2.6 の2・3：再送", () => {
       // 送り先は偽のサービスにないので 404 でもよい。確かめで止まらず、送ったことを見る
       expect(after?.responseStatus).not.toBeNull();
     });
+  });
+});
+
+describe("5.2.6 の2・D-366 の8：クエリに入れる資格（FRED）の保留の再送", () => {
+  // 本物に見える鍵の形をソースに書かない（実行時に組み立てる）
+  const KEY = "fredtest".repeat(4);
+  const BASE = "https://api.stlouisfed.org/fred/series/observations";
+  let f: HoldTestEnv;
+  let sent: { url: string; headers: Record<string, string> }[];
+  let reply: (url: string) => Response;
+
+  beforeEach(() => {
+    f = createHoldTestEnv(FRED_FILES);
+    setSecret(f.paths.secrets, "fred-api-key", "static_token", { token: KEY });
+    sent = [];
+    reply = () => new Response('{"observations":[]}', { status: 200 });
+  });
+  afterEach(() => f.cleanup());
+
+  const deps = () => ({
+    ...f.deps,
+    fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+      const headers: Record<string, string> = {};
+      new Headers(init?.headers).forEach((value, key) => {
+        headers[key] = value;
+      });
+      sent.push({ url: String(input), headers });
+      return reply(String(input));
+    }) as typeof fetch,
+  });
+
+  // D-366 の8：実行のときにドライバーが置き換えると決めたリクエスト（querySecret）は、その仮の札だけが Q
+  const Q = QUERY_SECRET_MASK;
+  const fredHold = (url: string, querySecret = true) => {
+    const hold = f.hold({
+      memberId: "intel-researcher",
+      groupId: "intel",
+      service: "fred",
+      operation: "read",
+      summary: { kind: "default", operation: "fred.read", member_id: "intel-researcher" },
+      status: "pending_owner",
+      request: {
+        method: "GET",
+        url,
+        headers: {},
+        body: new Uint8Array(),
+        auth: null,
+        ...(querySecret && { querySecret: true }),
+      },
+    });
+    return transitionHold(f.db, hold.id, {
+      from: ["pending_owner"],
+      to: "approved",
+      by: OWNER,
+      actor: OWNER,
+      decide: true,
+    });
+  };
+
+  it("保存した URL の api_key の伏せ字だけを本物にし、ヘッダーには資格を付けずに1回だけ送る", async () => {
+    const hold = fredHold(`${BASE}?series_id=DGS10&api_key=${Q}&file_type=json`);
+    const after = await replayHold(deps(), hold.id);
+    expect(after).toMatchObject({ status: "replayed", responseStatus: 200 });
+    expect(sent.map((s) => s.url)).toEqual([
+      `${BASE}?series_id=DGS10&api_key=${KEY}&file_type=json`,
+    ]);
+    expect(sent[0]?.headers.authorization).toBeUndefined();
+  });
+
+  it("実行のときと同じ：ほかの仮の札（今までの伏せ字）はほかの項目にあっても本物にせず、そのまま送る", async () => {
+    const hold = fredHold(`${BASE}?series_id=GONDOLIN_SECRET_****&api_key=${Q}`);
+    const after = await replayHold(deps(), hold.id);
+    expect(after?.status).toBe("replayed");
+    expect(sent.map((s) => s.url)).toEqual([
+      `${BASE}?series_id=GONDOLIN_SECRET_****&api_key=${KEY}`,
+    ]);
+  });
+
+  it.each([
+    ["ほかの仮の札（今までの伏せ字）が api_key にある", `${BASE}?api_key=GONDOLIN_SECRET_****`],
+    ["箱がそのまま書いた別の伏せ字の文字が api_key にある", `${BASE}?api_key=${Q}`],
+  ])(
+    "拒否側（実行のときと同じ）：置き換えると決まっていないリクエストは、%s ときも本物を入れずにそのまま送る",
+    async (_what, url) => {
+      const hold = fredHold(url, false);
+      const after = await replayHold(deps(), hold.id);
+      expect(after?.status).toBe("replayed");
+      expect(sent.map((s) => s.url)).toEqual([url]);
+      expect(JSON.stringify(sent)).not.toContain(KEY);
+    },
+  );
+
+  it("残す応答の本文の本物の値は伏せ字にする（大文字・小文字を問わない）", async () => {
+    reply = (url) =>
+      new Response(`{"error":"bad","url":"${url}","echo":"${KEY.toUpperCase()}"}`, {
+        status: 400,
+      });
+    const hold = fredHold(`${BASE}?series_id=DGS10&api_key=${Q}`);
+    const after = await replayHold(deps(), hold.id);
+    expect(after?.status).toBe("replay_failed");
+    const body = readFileSync(f.paths.holdResponseFile(hold.id), "utf8");
+    expect(body.toLowerCase()).not.toContain(KEY);
+    expect(body).toContain("api_key=****");
+    expect(f.logs.join("\n")).not.toContain(KEY);
+  });
+
+  it("D-366 の8 の拒否側：1 MiB の切れ目にまたがる本物の値も、切る前に伏せるので一部も残らない", async () => {
+    const before = MAX_RESPONSE_BYTES - 10;
+    reply = () => new Response(`${"x".repeat(before)}${KEY}${"y".repeat(100)}`, { status: 200 });
+    const hold = fredHold(`${BASE}?api_key=${Q}`);
+    const after = await replayHold(deps(), hold.id);
+    expect(after?.status).toBe("replayed");
+    const saved = readFileSync(f.paths.holdResponseFile(hold.id));
+    expect(saved.byteLength).toBeLessThanOrEqual(MAX_RESPONSE_BYTES);
+    const body = saved.toString("latin1");
+    expect(body.endsWith(KEY.slice(0, 10))).toBe(false);
+    expect(body).toBe(`${"x".repeat(before)}****`);
+  });
+
+  it.each([
+    ["api_key が2つ", `${BASE}?api_key=${Q}&api_key=${Q}`],
+    ["API_KEY と api_key", `${BASE}?API_KEY=x&api_key=${Q}`],
+    ["伏せ字がほかの項目にもある", `${BASE}?series_id=${Q}&api_key=${Q}`],
+    ["伏せ字がほかの項目にだけある", `${BASE}?series_id=${Q}`],
+    ["値に前後の文字がある", `${BASE}?api_key=x${Q}`],
+    ["置き換えると決まったのに伏せ字がない", `${BASE}?api_key=GONDOLIN_SECRET_****`],
+  ])("拒否側：%s なら送らずに replay_failed（本物はどこにも入らない）", async (_what, url) => {
+    const hold = fredHold(url);
+    const after = await replayHold(deps(), hold.id);
+    expect(after?.status).toBe("replay_failed");
+    expect(sent).toEqual([]);
+    expect(f.logs.join("\n")).not.toContain(KEY);
+  });
+
+  it("拒否側：URL にそのまま入らない本物の値なら、送らずに replay_failed（値は出さない）", async () => {
+    setSecret(f.paths.secrets, "fred-api-key", "static_token", { token: `${KEY}&x=1` });
+    const hold = fredHold(`${BASE}?api_key=${Q}`);
+    const after = await replayHold(deps(), hold.id);
+    expect(after?.status).toBe("replay_failed");
+    expect(sent).toEqual([]);
+    expect(f.logs.join("\n")).not.toContain(KEY);
   });
 });
 

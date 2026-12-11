@@ -3,7 +3,9 @@ import {
   SECRET_GUIDES,
   secretGuideFor,
   secretGuideForKind,
+  secretGuideForService,
   secretGuideHint,
+  secretTokenLabel,
   secretTokenProblem,
 } from "./api-secret-guides.ts";
 import { loadBuiltinServices } from "./testing/builtin-services.ts";
@@ -27,14 +29,65 @@ describe("D-358：サービスの資格の作り方（資格の画面・決め�
     expect(guide?.where).toContain("Generate New Token");
   });
 
-  it("作り方の宛先は https で、サービスの ID と種類は組み込みのサービス定義と合う（定義と案内がずれない）", () => {
+  it("作り方の宛先は https で、サービスの ID・資格の ID・種類は組み込みのサービス定義と合う（定義と案内がずれない。D-367）", () => {
     const builtins = loadBuiltinServices();
     expect(SECRET_GUIDES.length).toBeGreaterThan(0);
     for (const guide of SECRET_GUIDES) {
       expect(new URL(guide.url).protocol, guide.id).toBe("https:");
-      const service = builtins.find((d) => d.id === guide.id);
+      const service = builtins.find((d) => d.id === guide.serviceId);
       expect(service?.secret?.kind, guide.id).toBe(guide.kind);
+      expect(service?.secret?.id ?? service?.id, guide.id).toBe(guide.id);
+      expect(service === undefined ? null : secretGuideForService(service), guide.id).toBe(guide);
     }
+  });
+
+  it("D-369 の1：FRED は資格の ID fred-api-key・種類 static_token。鍵を作る場所は https://fredaccount.stlouisfed.org/apikeys の「Request API Key」", () => {
+    const guide = secretGuideFor("fred-api-key");
+    expect(guide).toMatchObject({
+      id: "fred-api-key",
+      serviceId: "fred",
+      service: "FRED",
+      kind: "static_token",
+      url: "https://fredaccount.stlouisfed.org/apikeys",
+      button: "Request API Key",
+      tokenName: "API キー",
+    });
+    const text = [...(guide?.steps ?? []), guide?.note ?? "", guide?.where ?? ""].join(" ");
+    expect(text).toContain("Request API Key");
+    expect(text).toContain("32文字");
+    expect(text).toContain("無料");
+    expect(text).toContain("研究用");
+    expect(text).toContain("120回");
+    const hint = guide === null ? "" : secretGuideHint(guide);
+    expect(hint).toContain("https://fredaccount.stlouisfed.org/apikeys");
+    expect(hint).toContain("ID fred-api-key");
+    expect(hint).toContain("API キー");
+    expect(hint).not.toContain("aicoop secret set");
+    expect(hint).toContain("で作った API キーを");
+    // サービスの ID では引けない（資格の ID で引く）
+    expect(secretGuideFor("fred")).toBeNull();
+  });
+
+  it("D-369 の2：サービスの作り方は、サービスの ID・資格の ID・種類がすべて合うときだけ（拒否側：上書きで違う形）", () => {
+    const fred = { id: "fred", secret: { id: "fred-api-key", kind: "static_token" } };
+    expect(secretGuideForService(fred)?.id).toBe("fred-api-key");
+    expect(secretGuideForService({ id: "kaggle", secret: { kind: "static_token" } })?.id).toBe(
+      "kaggle",
+    );
+    expect(secretGuideForService({ ...fred, secret: { kind: "static_token" } })).toBeNull();
+    expect(
+      secretGuideForService({ ...fred, secret: { id: "fred-api-key", kind: "google_oauth" } }),
+    ).toBeNull();
+    expect(
+      secretGuideForService({ id: "other", secret: { id: "fred-api-key", kind: "static_token" } }),
+    ).toBeNull();
+    expect(
+      secretGuideForService({ id: "kaggle", secret: { id: "kaggle-2", kind: "static_token" } }),
+    ).toBeNull();
+    expect(secretGuideForService({ id: "fred", secret: null })).toBeNull();
+    expect(
+      secretGuideForService({ id: "kaggle", secret: { id: null, kind: "static_token" } })?.id,
+    ).toBe("kaggle");
   });
 
   it("D-359：作り方は、研究専用の Kaggle アカウントを使い、価値のあるデータ・ほかの資格を置かないよう勧める", () => {
@@ -113,5 +166,49 @@ describe("D-358 の4：貼り付けたものが Kaggle の API トークンの�
   it("作り方のないサービスの資格は見ない（中身の確かめは制御サーバーがする）", () => {
     expect(secretTokenProblem("github", legacyKey)).toBeNull();
     expect(secretTokenProblem("lanllm", '{"a":1}')).toBeNull();
+  });
+});
+
+describe("D-369 の3：貼り付けたものが FRED の API キーの形か（英小文字と数字の32文字）", () => {
+  // 本物に見えるキーの形をソースに書かない（実行時に組み立てる）
+  const KEY = "0123456789abcdefghijklmnopqrstuv";
+
+  it("英小文字と数字の32文字なら通す（前後の空白は除いて見る）", () => {
+    expect(secretTokenProblem("fred-api-key", KEY)).toBeNull();
+    expect(
+      secretTokenProblem(
+        "fred-api-key",
+        `  ${KEY}
+`,
+      ),
+    ).toBeNull();
+  });
+
+  it.each([
+    ["JSON で包んだもの", `{"token":"${KEY}"}`, "JSON"],
+    ["api_key= つき", `api_key=${KEY}`, "api_key="],
+    ["FRED_API_KEY= つき", `FRED_API_KEY=${KEY}`, "api_key="],
+    ["引用符つき", `"${KEY}"`, "引用符"],
+    ["大文字", KEY.toUpperCase(), "大文字"],
+    ["途中で切れた", KEY.slice(0, -3), "32文字"],
+    ["長い", `${KEY}x`, "32文字"],
+    ["記号のある", `${KEY.slice(0, -1)}-`, "32文字"],
+    ["2つ貼り付けた", `${KEY} ${KEY}`, "空白"],
+    ["URL ごと", `https://api.stlouisfed.org/fred/series?api_key=${KEY}`, "api_key="],
+  ])("拒否側：%s は、理由を返す（入力した中身は文に入れない）", (_what, input, words) => {
+    const problem = secretTokenProblem("fred-api-key", input);
+    expect(problem).not.toBeNull();
+    expect(problem).toContain(words);
+    expect(problem).not.toContain(KEY);
+    expect(problem).not.toContain(KEY.toUpperCase());
+  });
+});
+
+describe("D-369：画面・準備の確認に出す呼び名", () => {
+  it("「<サービス> の<呼び名>」。呼び名が英字で始まるときだけ間に空白を入れる", () => {
+    const kaggle = secretGuideFor("kaggle");
+    const fred = secretGuideFor("fred-api-key");
+    expect(kaggle === null ? "" : secretTokenLabel(kaggle)).toBe("Kaggle のトークン");
+    expect(fred === null ? "" : secretTokenLabel(fred)).toBe("FRED の API キー");
   });
 });

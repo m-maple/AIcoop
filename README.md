@@ -164,7 +164,7 @@ aicoop/
 │   ├── cli/           ✅ aicoop コマンド
 │   ├── approver/      ✅ 承認アプリ（PWA）
 │   └── relay/            中継（Cloudflare Worker。P3）
-├── services/          ✅ 組み込みのサービス定義（github・gmail・kaggle・web）
+├── services/          ✅ 組み込みのサービス定義（fred・github・gmail・kaggle・web）
 ├── templates/         ✅ aicoop init で配る雛形
 ├── scripts/windows/   ✅ Windows のランチャー・自動起動を入れる PowerShell（install.ps1・uninstall.ps1）
 └── docs/              ✅ 設計書・開発の進め方（設計書にない決定の一覧も）

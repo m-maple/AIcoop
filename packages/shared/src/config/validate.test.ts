@@ -882,6 +882,7 @@ describe("6.10 設定の検証", () => {
       expect(result.config.serviceOrigins.web).toEqual({ builtin: true, file: null });
       expect(Object.keys(result.config.serviceOrigins).sort()).toEqual([
         "comfyui",
+        "fred",
         "github",
         "gmail",
         "kaggle",
@@ -1806,7 +1807,13 @@ describe("6.10 設定の検証", () => {
       expect(config.aicoop.humans.intake_member).toBe("ceo");
       expect(config.groups.dev?.memory_mib).toBe(2048);
       expect(config.members["dev-implementer"]?.kind).toBe("ai");
-      expect(config.services.map((s) => s.id)).toEqual(["github", "gmail", "kaggle", "web"]);
+      expect(config.services.map((s) => s.id)).toEqual([
+        "fred",
+        "github",
+        "gmail",
+        "kaggle",
+        "web",
+      ]);
       expect(config.catalog.getOperation("github.git.push")).toBeDefined();
       expect(config.fileHashes).toEqual({ "aicoop.yaml": "ab" });
       expect(config.prompts.get("company.md")).toBeDefined();

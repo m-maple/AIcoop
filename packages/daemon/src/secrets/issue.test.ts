@@ -1,8 +1,11 @@
 import { generateKeyPairSync, verify } from "node:crypto";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { type CompanyConfig, effectivePermissionsFor } from "@aicoop/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { KAGGLE_FILES, loadTestCompany } from "../testing/company-config.ts";
+import { parse } from "yaml";
+import { FRED_FILES, KAGGLE_FILES, loadTestCompany } from "../testing/company-config.ts";
 import { type TempDir, tempDir } from "../testing/state-db.ts";
 import type { GhCli } from "./gh-cli.ts";
 import {
@@ -15,6 +18,7 @@ import {
 import { setSecret } from "./store.ts";
 
 const NOW = new Date("2026-11-28T00:00:00.000Z");
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const PEM = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
 
@@ -195,6 +199,97 @@ describe("5.2.8：本物の資格を、実行の開始時に用意する（資�
       now: NOW,
     });
     expect(other.secrets).toEqual([]);
+  });
+
+  // 本物に見える鍵の形をソースに書かない（実行時に組み立てる）
+  const FRED_KEY = "fredtest".repeat(4);
+
+  it("D-366・D-367：FRED の資格は fred-api-key から読み、FRED_API_KEY として、クエリの api_key でだけ置き換えるように渡す（宛先は api.stlouisfed.org だけ）", async () => {
+    const config = devConfig(FRED_FILES);
+    setSecret(secretsPath, "fred-api-key", "static_token", { token: FRED_KEY });
+    const { fetch, calls } = fakeFetch(() => json(500, {}));
+    const prepared = await prepareBoxSecrets({
+      config,
+      effective: effective(config, "intel-researcher"),
+      secretsPath,
+      fetch,
+      now: NOW,
+    });
+    expect(prepared.secrets).toEqual([
+      {
+        env: "FRED_API_KEY",
+        hosts: ["api.stlouisfed.org"],
+        value: FRED_KEY,
+        queryParam: "api_key",
+      },
+    ]);
+    expect(prepared.realValues).toEqual([FRED_KEY]);
+    expect(prepared.missing).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it("D-367 拒否側：サービスの ID（fred）で登録した資格は使わない（未登録のサービスとして返す）", async () => {
+    const config = devConfig(FRED_FILES);
+    setSecret(secretsPath, "fred", "static_token", { token: FRED_KEY });
+    const { fetch } = fakeFetch(() => json(500, {}));
+    const prepared = await prepareBoxSecrets({
+      config,
+      effective: effective(config, "intel-researcher"),
+      secretsPath,
+      fetch,
+      now: NOW,
+    });
+    expect(prepared.secrets).toEqual([]);
+    expect(prepared.missing).toEqual(["fred"]);
+  });
+
+  it.each([
+    ["空白のある値", `${FRED_KEY} x`],
+    ["& のある値", `${FRED_KEY}&a=b`],
+    ["% のある値", `${FRED_KEY}%41`],
+    ["短い値", "abc"],
+  ])(
+    "D-366 の5 拒否側：URL にそのまま入らない値（%s）は、資格のエラーにする（値は出さない）",
+    async (_what, token) => {
+      const config = devConfig(FRED_FILES);
+      setSecret(secretsPath, "fred-api-key", "static_token", { token });
+      const { fetch } = fakeFetch(() => json(500, {}));
+      const error = await prepareBoxSecrets({
+        config,
+        effective: effective(config, "intel-researcher"),
+        secretsPath,
+        fetch,
+        now: NOW,
+      }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(CredentialError);
+      const message = String((error as Error).message);
+      expect(message).toContain("fred-api-key");
+      expect(message).toContain("承認アプリの資格の画面");
+      expect(message).not.toContain(token);
+    },
+  );
+
+  it("D-369 の4：種類の違う fred-api-key のエラーは、資格の画面での登録し直しを案内する（値は出さない）", async () => {
+    const config = devConfig(FRED_FILES);
+    setSecret(secretsPath, "fred-api-key", "google_oauth", {
+      client_id: "c",
+      client_secret: "FREDSECRETVALUE",
+      refresh_token: "r",
+    });
+    const { fetch } = fakeFetch(() => json(500, {}));
+    const error = await prepareBoxSecrets({
+      config,
+      effective: effective(config, "intel-researcher"),
+      secretsPath,
+      fetch,
+      now: NOW,
+    }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(CredentialError);
+    const message = String((error as Error).message);
+    expect(message).toContain("資格 fred-api-key");
+    expect(message).toContain("https://fredaccount.stlouisfed.org/apikeys");
+    expect(message).not.toContain("aicoop secret set");
+    expect(message).not.toContain("FREDSECRETVALUE");
   });
 
   it("資格が登録されていないサービスは渡さず、未登録として返す", async () => {
@@ -431,6 +526,55 @@ describe("5.2.8：本物の資格を、実行の開始時に用意する（資�
     await expect(run).rejects.toThrow(/GitHub App.*401/);
     await expect(run).rejects.not.toThrow(/ghs_LEAK|PRIVATE KEY|Bearer/);
   });
+
+  it.each([
+    [
+      "github",
+      "github_app",
+      { app_id: 1, installation_id: 2, private_key: PEM },
+      "dev-implementer",
+      /GitHub App/,
+    ],
+    [
+      "gmail",
+      "google_oauth",
+      { client_id: "c", client_secret: "s", refresh_token: "r" },
+      "sales-researcher",
+      /Google/,
+    ],
+  ] as const)(
+    "D-367 の1：%s の資格を secret.id（別の名前）で定義したら、発行のエラーの文もその ID を書く",
+    async (service, kind, value, member, message) => {
+      const builtin = parse(
+        readFileSync(join(REPO_ROOT, "services", `${service}.yaml`), "utf8"),
+      ) as { secret: Record<string, unknown> };
+      const secretId = `${service}-main`;
+      const config = devConfig({
+        groups: {
+          dev: { name: "開発部", box: "vm", ceiling: [{ op: "github.repo.read" }] },
+          sales: { name: "営業部", box: "vm", ceiling: [{ op: "gmail.message.read" }] },
+        },
+        roles: {
+          implementer: { name: "実装担当", allow: [{ op: "github.repo.read" }] },
+          reviewer: { name: "レビュー担当", allow: [{ op: "github.repo.read" }] },
+          researcher: { name: "調査担当", allow: [{ op: "gmail.message.read" }] },
+        },
+        services: { [service]: { ...builtin, secret: { ...builtin.secret, id: secretId } } },
+      });
+      setSecret(secretsPath, secretId, kind, value);
+      const { fetch } = fakeFetch(() => json(401, { message: "Bad credentials" }));
+      const run = prepareBoxSecrets({
+        config,
+        effective: effective(config, member),
+        secretsPath,
+        fetch,
+        now: NOW,
+      });
+      await expect(run).rejects.toThrow(message);
+      await expect(run).rejects.toThrow(new RegExp(`資格 ${secretId} の`));
+      await expect(run).rejects.not.toThrow(new RegExp(`資格 ${service} の`));
+    },
+  );
 
   it.each([
     ["github_app", { app_id: 1, installation_id: 2, private_key: PEM }, "github", /GitHub App/],

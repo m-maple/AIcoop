@@ -12,6 +12,7 @@ import {
   DEFAULT_GROUPS,
   DEFAULT_MEMBERS,
   DEFAULT_ROLES,
+  FRED_FILES,
   KAGGLE_FILES,
   LOCAL_API_FILES,
   loadTestCompany,
@@ -183,6 +184,78 @@ describe("5.14 の3：準備の確認（aicoop check と同じ判定を daemon �
     expect(item?.ok).toBe(false);
     expect(item?.secret_guide).toBeUndefined();
     expect(item?.hint).not.toContain("承認アプリの資格の画面");
+  });
+
+  describe("D-367・D-369：FRED の資格（fred-api-key）", () => {
+    // 本物に見えるキーの形をソースに書かない（実行時に組み立てる）
+    const KEY = "fredtest".repeat(4);
+
+    it("項目は secret:fred-api-key。なければ FRED の API キーの作り方と資格の画面を案内する", async () => {
+      const config = loadTestCompany(home, FRED_FILES);
+      const items = await checkHostReadiness(host(), home, config);
+      expect(byId(items, "secret:fred")).toBeUndefined();
+      const item = byId(items, "secret:fred-api-key");
+      expect(item?.ok).toBe(false);
+      expect(item?.message).toContain(
+        "FRED の資格（fred-api-key、static_token）が登録されていません",
+      );
+      expect(item?.message).toContain("intel-researcher");
+      expect(item?.hint).toContain("https://fredaccount.stlouisfed.org/apikeys");
+      expect(item?.hint).toContain("ID fred-api-key");
+      expect(item?.hint).not.toContain("aicoop secret set");
+      expect(item?.secret_guide).toBe("fred-api-key");
+    });
+
+    it("英小文字と数字の32文字の static_token なら済み（中身は出さない）", async () => {
+      const config = loadTestCompany(home, FRED_FILES);
+      setSecret(aicoopPaths(home).secrets, "fred-api-key", "static_token", { token: KEY });
+      const items = await checkHostReadiness(host(), home, config);
+      expect(byId(items, "secret:fred-api-key")).toMatchObject({ ok: true });
+      expect(JSON.stringify(items)).not.toContain(KEY);
+    });
+
+    it.each([
+      ["大文字", KEY.toUpperCase()],
+      ["api_key= つき", `api_key=${KEY}`],
+      ["JSON", `{"api_key":"${KEY}"}`],
+      ["前後の空白", ` ${KEY} `],
+      ["短い", KEY.slice(0, 20)],
+    ])(
+      "拒否側（D-369 の3）：中身が FRED の API キーの形でない（%s）と知らせる（中身は出さない）",
+      async (_what, token) => {
+        const config = loadTestCompany(home, FRED_FILES);
+        setSecret(aicoopPaths(home).secrets, "fred-api-key", "static_token", { token });
+        const items = await checkHostReadiness(host(), home, config);
+        const item = byId(items, "secret:fred-api-key");
+        expect(item?.ok).toBe(false);
+        expect(item?.message).toContain("中身が FRED の API キーの形ではありません");
+        expect(item?.hint).toContain("登録し直してください");
+        expect(item?.secret_guide).toBe("fred-api-key");
+        expect(JSON.stringify(items)).not.toContain(KEY);
+        expect(JSON.stringify(items).toLowerCase()).not.toContain(KEY);
+      },
+    );
+
+    it("拒否側：種類の違う fred-api-key は、static_token を済みとする画面（acceptStaticToken）でも済みにしない", async () => {
+      const config = loadTestCompany(home, FRED_FILES);
+      setSecret(aicoopPaths(home).secrets, "fred-api-key", "google_oauth", {
+        client_id: "c",
+        client_secret: "FREDSECRETVALUE",
+        refresh_token: "r",
+      });
+      const items = await checkHostReadiness(host(), home, config, { acceptStaticToken: true });
+      const item = byId(items, "secret:fred-api-key");
+      expect(item?.ok).toBe(false);
+      expect(item?.message).toContain("種類が static_token ではありません");
+      expect(JSON.stringify(items)).not.toContain("FREDSECRETVALUE");
+    });
+
+    it("拒否側：サービスの ID（fred）で登録したものは、FRED の資格として数えない", async () => {
+      const config = loadTestCompany(home, FRED_FILES);
+      setSecret(aicoopPaths(home).secrets, "fred", "static_token", { token: KEY });
+      const item = byId(await checkHostReadiness(host(), home, config), "secret:fred-api-key");
+      expect(item?.ok).toBe(false);
+    });
   });
 
   it("Windows では vm の箱が動かないことを返す", async () => {
@@ -497,6 +570,51 @@ describe("5.14 の3の3・D-81〜D-84：GitHub CLI（gh）のログイン", () =
     expect(byId(items, "secret:github")?.ok).toBe(true);
     expect(asked).toBe(0);
     expect(JSON.stringify(items)).not.toContain("SECRETVALUE");
+  });
+
+  it("D-367 の1：gh_cli のサービスも、資格は定義の secret.id で引く（サービスの ID で登録したものは使わない）", async () => {
+    mkdirSync(join(home, "services"), { recursive: true });
+    writeFileSync(
+      join(home, "services", "github.yaml"),
+      readFileSync(join(REPO_ROOT, "services", "github.yaml"), "utf8").replace(
+        "secret: { env: GITHUB_TOKEN,",
+        "secret: { id: gh-main, env: GITHUB_TOKEN,",
+      ),
+    );
+    setSecret(aicoopPaths(home).secrets, "gh-main", "static_token", { token: "ghp_SECRETVALUE" });
+    let asked = 0;
+    const counting: Pick<GhCli, "status"> = {
+      status: async () => {
+        asked++;
+        return { installed: false, loggedIn: false, login: null, scopes: null };
+      },
+    };
+    const items = await checkHostReadiness(host({ gh: counting }), home, loadTestCompany(home));
+    expect(byId(items, "secret:gh-main")).toMatchObject({ ok: true });
+    expect(byId(items, "secret:gh-main")?.message).toContain("gh-main");
+    expect(byId(items, "secret:github")).toBeUndefined();
+    expect(asked).toBe(0);
+    // 拒否側：サービスの ID（github）で登録した資格では済まない（gh のログインを確かめに行く）
+    const other = tempDir();
+    try {
+      const otherHome = join(other.path, ".aicoop");
+      writeCompanyFiles(otherHome);
+      mkdirSync(join(otherHome, "services"), { recursive: true });
+      writeFileSync(
+        join(otherHome, "services", "github.yaml"),
+        readFileSync(join(home, "services", "github.yaml"), "utf8"),
+      );
+      setSecret(aicoopPaths(otherHome).secrets, "github", "static_token", { token: "ghp_X" });
+      const items2 = await checkHostReadiness(
+        host({ gh: counting }),
+        otherHome,
+        loadTestCompany(otherHome),
+      );
+      expect(byId(items2, "secret:gh-main")?.ok).toBe(false);
+      expect(asked).toBe(1);
+    } finally {
+      other.cleanup();
+    }
   });
 
   it("D-81 拒否側：gh_cli のサービスに合わない種類の資格（anthropic_oauth）は済んでいない", async () => {
