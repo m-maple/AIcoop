@@ -10,14 +10,20 @@
 
 /** 作り方を出すサービスの資格 */
 export interface SecretGuide {
-  /** 資格の ID（= サービスの ID） */
+  /** 資格の ID（サービス定義の `secret.id`。書かなければサービスの ID。D-367） */
   readonly id: string;
+  /** この資格を使う組み込みのサービスの ID */
+  readonly serviceId: string;
   /** 画面に出すサービスの名前 */
   readonly service: string;
+  /** 貼り付けるものの呼び名（「トークン」「API キー」） */
+  readonly tokenName: string;
   /** 登録する資格の種類 */
   readonly kind: "static_token";
   /** トークンを作る場所（承認アプリでは新しいタブで開く） */
   readonly url: string;
+  /** url へのリンクの文字（承認アプリ） */
+  readonly linkLabel: string;
   /** その場所でトークンを作るボタンの名前（サービスの画面の表記のまま） */
   readonly button: string;
   /** 1行の案内（決めることの行・準備の確認で、リンクを置けないところに出す。URL は含めない） */
@@ -30,9 +36,12 @@ export interface SecretGuide {
 
 const KAGGLE: SecretGuide = Object.freeze({
   id: "kaggle",
+  serviceId: "kaggle",
   service: "Kaggle",
+  tokenName: "トークン",
   kind: "static_token",
   url: "https://www.kaggle.com/settings/api",
+  linkLabel: "Kaggle の API の設定を開く",
   button: "Generate New Token",
   where:
     "Kaggle の設定の「API」の「Generate New Token」で作ったトークン（KGAT_ で始まる）を貼り付けます",
@@ -45,8 +54,29 @@ const KAGGLE: SecretGuide = Object.freeze({
   note: "研究専用のアカウントを使い、価値のあるデータや、Kaggle の Secrets に入れたほかの資格を置かないでください（D-359）。トークンは作ったときにしか表示されません。なくしたら作り直して、ここで置き換えてください。「Legacy API Credentials」の古い鍵（kaggle.json）は使えません。",
 });
 
+/** D-369：FRED の API キー（資格の ID は fred-api-key。D-367） */
+const FRED: SecretGuide = Object.freeze({
+  id: "fred-api-key",
+  serviceId: "fred",
+  service: "FRED",
+  tokenName: "API キー",
+  kind: "static_token",
+  url: "https://fredaccount.stlouisfed.org/apikeys",
+  linkLabel: "FRED の API キーのページを開く",
+  button: "Request API Key",
+  where:
+    "FRED のアカウントの「API Keys」のページの「Request API Key」で作った API キー（英小文字と数字の32文字）を貼り付けます",
+  steps: Object.freeze([
+    "研究用の FRED のアカウントでログインする（なければ、同じページから無料で作れます）",
+    "FRED のアカウントの「API Keys」のページを開く",
+    "「Request API Key」を押し、使い道（例：社内の経済データの調査）を書いて、規約に同意して送る",
+    "すぐに出る API キー（英小文字と数字の32文字）をコピーして、下の「トークン」の欄に貼り付ける",
+  ]),
+  note: "FRED の API キーは無料で、申し込むとすぐに出ます。研究用のアカウントで作ってください。キーは会社で1つを社員が分けて使い、FRED は1つのキーに1分あたり120回までしか答えません。なくしたり漏れたりしたら、同じページで作り直して、ここで置き換えてください。",
+});
+
 /** 作り方を出すサービス（組み込みのサービスのうち、トークンを貼り付けるだけのもの） */
-export const SECRET_GUIDES: readonly SecretGuide[] = Object.freeze([KAGGLE]);
+export const SECRET_GUIDES: readonly SecretGuide[] = Object.freeze([KAGGLE, FRED]);
 
 /** その資格の ID の作り方（なければ null） */
 export function secretGuideFor(id: string): SecretGuide | null {
@@ -66,11 +96,34 @@ export function secretGuideForKind(
 }
 
 /**
+ * D-369 の2：サービス定義（サービスの ID・資格の ID・種類）が作り方とすべて合うときだけ、その作り方を返す。
+ * オーナーが組み込みを別の形で上書きした・資格を使わない・作り方のないサービスは null
+ */
+export function secretGuideForService(service: {
+  readonly id: string;
+  readonly secret: { readonly id?: string | null | undefined; readonly kind: string } | null;
+}): SecretGuide | null {
+  if (service.secret === null) return null;
+  const guide = secretGuideForKind(service.secret.id ?? service.id, service.secret.kind);
+  return guide !== null && guide.serviceId === service.id ? guide : null;
+}
+
+/**
  * D-358 の3：画面で登録する案内（準備の確認・保留の再送・資格の発行のエラーで使う）。
  * ターミナルのコマンドは書かない
  */
 export function secretGuideHint(guide: SecretGuide): string {
-  return `${guide.service} の設定（${guide.url}）の「${guide.button}」で作ったトークンを、承認アプリの資格の画面で ID ${guide.id}・種類 ${guide.kind} として貼り付けてください`;
+  return `${guide.service} の設定（${guide.url}）の「${guide.button}」で作った${spaced(guide.tokenName)}を、承認アプリの資格の画面で ID ${guide.id}・種類 ${guide.kind} として貼り付けてください`;
+}
+
+/** 「<サービス> の<呼び名>」（例：Kaggle のトークン・FRED の API キー）。画面・準備の確認に出す */
+export function secretTokenLabel(guide: SecretGuide): string {
+  return `${guide.service} の${spaced(guide.tokenName)}`;
+}
+
+/** 英字・数字で始まる語の前にだけ空白を入れる（「の API キー」「のトークン」） */
+function spaced(word: string): string {
+  return /^[A-Za-z0-9]/.test(word) ? ` ${word}` : word;
 }
 
 const KAGGLE_ACCESS_TOKEN = /^KGAT_[0-9a-fA-F]{32}$/;
@@ -107,6 +160,25 @@ function kaggleTokenProblem(text: string): string | null {
   return null;
 }
 
+const FRED_API_KEY = /^[a-z0-9]{32}$/;
+const FRED_RETRY = "API キー（英小文字と数字の32文字）だけを貼り付けてください";
+
+/** D-369 の3：FRED の API キーは英小文字と数字の32文字（FRED がほかの形を断る） */
+function fredKeyProblem(text: string): string | null {
+  const key = text.trim();
+  if (FRED_API_KEY.test(key)) return null;
+  if (key.startsWith("{")) return `JSON の形になっています。${FRED_RETRY}`;
+  if (key.includes("=")) {
+    return `「api_key=」「FRED_API_KEY=」や URL を付けずに、${FRED_RETRY}`;
+  }
+  if (key.startsWith('"') || key.startsWith("'")) return `引用符を付けずに、${FRED_RETRY}`;
+  if (/\s/.test(key)) return `空白や改行が入っています。${FRED_RETRY}`;
+  if (/^[A-Za-z0-9]{32}$/.test(key)) {
+    return "大文字が入っています。FRED の API キーは英小文字と数字です。出てきた文字のまま貼り付けてください";
+  }
+  return "FRED の API キーは英小文字と数字の32文字です。途中で切れていないか・余分な文字がないかを確かめて、貼り付け直してください";
+}
+
 /**
  * D-358 の4：貼り付けたトークンが、そのサービスのトークンの形として明らかにおかしいとき、その理由（日本語）。
  * 入力した中身は文に入れない。おかしくなければ・作り方のないサービスなら null（ほかの形は制御サーバーに任せる）
@@ -115,6 +187,8 @@ export function secretTokenProblem(id: string, token: string): string | null {
   switch (secretGuideFor(id)?.id) {
     case "kaggle":
       return kaggleTokenProblem(token);
+    case "fred-api-key":
+      return fredKeyProblem(token);
     default:
       return null;
   }

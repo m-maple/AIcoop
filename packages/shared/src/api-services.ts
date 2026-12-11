@@ -72,7 +72,7 @@ export type ServiceChangeRequest =
 export type ServiceKeyState =
   /** 登録してある（種類も合う） */
   | "ok"
-  /** 資格（ID はサービスの ID）が登録されていない */
+  /** 資格（ID は定義の `secret.id`、なければサービスの ID。D-367）が登録されていない */
   | "missing"
   /** 登録した資格の種類が、定義の `secret.kind` で使えるものと違う */
   | "wrong_kind"
@@ -95,7 +95,7 @@ export interface ServiceView {
   readonly id: string;
   /** 表示名（書いていなければ null） */
   readonly name: string | null;
-  /** 組み込みの定義（`github`・`gmail`・`kaggle`・`web`。オーナーが上書きしていても true） */
+  /** 組み込みの定義（`fred`・`github`・`gmail`・`kaggle`・`web`。オーナーが上書きしていても true） */
   readonly builtin: boolean;
   /** 効いている定義のファイル（home からの相対パス）。組み込みのままなら null */
   readonly file: string | null;
@@ -107,11 +107,16 @@ export interface ServiceView {
   readonly port: number | null;
   readonly scheme: ServiceSchemeName | null;
   readonly network: ServiceNetworkName;
-  /** 鍵（資格の ID はサービスの ID と同じ）。鍵を使わなければ null */
+  /** 鍵。鍵を使わなければ null */
   readonly secret: {
+    /** 資格の ID（定義の `secret.id`、なければサービスの ID。D-367） */
+    readonly id: string;
     readonly env: string;
     readonly kind: string;
-    readonly header: string;
+    /** 仮の札を入れるヘッダー（クエリに入れる資格なら null） */
+    readonly header: string | null;
+    /** 仮の札を入れるクエリの項目の名前（ヘッダーに入れる資格なら null。D-366） */
+    readonly query: string | null;
     readonly state: ServiceKeyState;
   } | null;
   readonly operations: readonly ServiceOperationView[];

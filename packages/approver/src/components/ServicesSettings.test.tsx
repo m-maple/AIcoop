@@ -61,7 +61,14 @@ const LANLLM: ServiceView = {
   file: "services/lanllm.yaml",
   hosts: ["llm.lan"],
   port: 8080,
-  secret: { env: "LANLLM_KEY", kind: "static_token", header: "authorization", state: "missing" },
+  secret: {
+    id: "lanllm",
+    env: "LANLLM_KEY",
+    kind: "static_token",
+    header: "authorization",
+    query: null,
+    state: "missing",
+  },
   operations: [
     {
       name: "models.read",
@@ -89,7 +96,8 @@ const WEB: ServiceView = {
   builtin: true,
   file: null,
   editable: false,
-  not_editable_reason: "組み込みのサービス（github・gmail・kaggle・web）は、画面では変えません",
+  not_editable_reason:
+    "組み込みのサービス（fred・github・gmail・kaggle・web）は、画面では変えません",
   hosts: ["*"],
   port: null,
   scheme: null,
@@ -139,6 +147,15 @@ function setup(over: Record<string, unknown> = {}) {
   return api;
 }
 
+/** サービスの一覧だけを差し替えて開く（閉じる unmount を返す） */
+function setupWith(services: ServiceView[]) {
+  const api = createFakeApi({
+    "GET /config/files": ok({ files: [] }),
+    "GET /services": ok({ services, templates: SERVICE_TEMPLATES }),
+  } as never);
+  return renderApp({ api, hash: "#/settings" });
+}
+
 async function section() {
   return within(
     (await screen.findByRole("heading", { name: "サービス（HTTP の API）" })).closest(
@@ -168,6 +185,43 @@ describe("5.14 の4の8・D-268：設定の画面の「サービス（HTTP の A
     const lan = within(rowOf(s, "lanllm"));
     expect(lan.getByText("鍵の資格「lanllm」が登録されていません")).toBeTruthy();
     expect(lan.getByText("使っている役職・部署はありません")).toBeTruthy();
+  });
+
+  test("D-367・D-369：鍵の状態は資格の ID（secret.id）で出す（fred は fred-api-key。鍵はクエリの api_key）", async () => {
+    const fred = (state: "ok" | "missing" | "wrong_kind"): ServiceView => ({
+      ...WEB,
+      id: "fred",
+      hosts: ["api.stlouisfed.org"],
+      scheme: "https",
+      secret: {
+        id: "fred-api-key",
+        env: "FRED_API_KEY",
+        kind: "static_token",
+        header: null,
+        query: "api_key",
+        state,
+      },
+      operations: [
+        {
+          name: "read",
+          access: "read",
+          match: [{ method: ["GET"], host: null, path: "/fred/series/**" }],
+          tags: ["reads_external"],
+        },
+      ],
+    });
+    for (const [state, text] of [
+      ["missing", "鍵の資格「fred-api-key」が登録されていません"],
+      ["wrong_kind", "鍵の資格「fred-api-key」の種類が、このサービスに合いません"],
+      ["ok", "鍵あり（資格 fred-api-key）"],
+    ] as const) {
+      const { unmount } = setupWith([fred(state)]);
+      const s = await section();
+      const row = within(rowOf(s, "fred"));
+      expect(row.getByText(text)).toBeTruthy();
+      expect(row.getByText("https://api.stlouisfed.org・インターネット")).toBeTruthy();
+      unmount();
+    }
   });
 
   test("D-274：ComfyUI の API と、ホストの道具の generate_image の違いを出す", async () => {

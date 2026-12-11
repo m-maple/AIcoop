@@ -1005,6 +1005,29 @@ describe("5.2.5・5.2.6 の1：保留（hold）", () => {
     expect(JSON.stringify(listAuditLog(db))).not.toContain(placeholder);
   });
 
+  it("D-366 の8：ドライバーが置き換えると決めた仮の札（querySecretPlaceholder）だけを別の伏せ字で保存し、印を残す", async () => {
+    const config = loadTestCompany(paths.home, salesFiles(false));
+    const queryPh = `GONDOLIN_SECRET_${"ab".repeat(24)}`;
+    const otherPh = `GONDOLIN_SECRET_${"cd".repeat(24)}`;
+    const decision = await handlerFor(
+      config,
+      "sales-mailer",
+    )(
+      send(new Uint8Array([1]), {
+        path: `/gmail/v1/users/me/messages/send?key=${queryPh}&x=${otherPh}`,
+        querySecretPlaceholder: queryPh,
+      }),
+    );
+    const holdId = bodyOf(decision).hold_id as string;
+    const raw = readFileSync(paths.holdFile(holdId));
+    const saved = readHoldFile(raw);
+    expect(saved.url).toBe(
+      "https://gmail.googleapis.com/gmail/v1/users/me/messages/send?key=AICOOP_QUERY_SECRET_****&x=GONDOLIN_SECRET_****",
+    );
+    expect(saved.querySecret).toBe(true);
+    expect(raw.toString("latin1")).not.toContain(queryPh);
+  });
+
   it("5.7.1 の1：部署に部長がいれば pending_manager", async () => {
     const config = loadTestCompany(paths.home, salesFiles(true));
     const decision = await handlerFor(config, "sales-mailer")(send(new Uint8Array([1, 2])));

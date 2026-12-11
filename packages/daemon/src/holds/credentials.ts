@@ -5,17 +5,22 @@
  * 範囲は、その保留の操作とパラメーターの値だけに絞る（GitHub App ならリポジトリと権限を絞る）。
  * 発行した値は、ログ・エラー・監査ログに出さない（11.5）。
  */
-import type { CompanyConfig, EffectivePermission } from "@aicoop/shared";
-import { secretGuideForKind, secretGuideHint } from "@aicoop/shared/api";
+import { type CompanyConfig, type EffectivePermission, secretIdOf } from "@aicoop/shared";
+import { secretGuideForService, secretGuideHint } from "@aicoop/shared/api";
 import type { GhCli } from "../secrets/gh-cli.ts";
 import { CredentialError, type PrepareSecretsInput, prepareBoxSecrets } from "../secrets/issue.ts";
 
+/**
+ * 発行した資格。`header` はそのヘッダーに入れる。`query` はクエリのその名前の項目に入れる
+ * （5.2.1 の6 と同じ決まりで。D-366）
+ */
+export type CredentialPlacement =
+  | { readonly header: string; readonly value: string }
+  | { readonly query: string; readonly value: string };
+
 export type IssuedCredential =
   /** credential が null なら、そのサービスは資格を使わない */
-  | {
-      readonly ok: true;
-      readonly credential: { readonly header: string; readonly value: string } | null;
-    }
+  | { readonly ok: true; readonly credential: CredentialPlacement | null }
   | { readonly ok: false; readonly message: string };
 
 export interface IssueForOperationInput {
@@ -64,24 +69,30 @@ export async function issueForOperation(input: IssueForOperationInput): Promise<
       ...(input.ghCli !== undefined && { ghCli: input.ghCli }),
     });
     const secret = prepared.secrets[0];
+    const secretId = secretIdOf(service) ?? service.id;
     if (secret === undefined) {
       // C2・D-358 の3：作り方のあるサービスは、コマンドでなく資格の画面での登録を案内する
-      const guide = secretGuideForKind(service.id, service.secret.kind);
+      const guide = secretGuideForService(service);
       if (guide !== null) {
         return {
           ok: false,
-          message: `資格 ${service.id} が登録されていません（${secretGuideHint(guide)}）`,
+          message: `資格 ${secretId} が登録されていません（${secretGuideHint(guide)}）`,
         };
       }
       return {
         ok: false,
         message:
           service.secret.kind === "gh_cli"
-            ? `資格 ${service.id} が登録されておらず、GitHub CLI（gh）のログインからも取れませんでした（Ubuntu で gh auth login を実行してください）`
-            : `資格 ${service.id} が登録されていません（aicoop secret set ${service.id}）`,
+            ? `資格 ${secretId} が登録されておらず、GitHub CLI（gh）のログインからも取れませんでした（Ubuntu で gh auth login を実行してください）`
+            : `資格 ${secretId} が登録されていません（aicoop secret set ${secretId}）`,
       };
     }
-    return { ok: true, credential: { header: service.secret.header, value: secret.value } };
+    const { header, query } = service.secret;
+    if (query !== undefined) return { ok: true, credential: { query, value: secret.value } };
+    if (header === undefined) {
+      return { ok: false, message: `サービス ${service.id} の資格の入れ先がありません` };
+    }
+    return { ok: true, credential: { header, value: secret.value } };
   } catch (error) {
     if (error instanceof CredentialError) return { ok: false, message: error.message };
     throw error;

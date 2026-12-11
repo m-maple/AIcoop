@@ -1,7 +1,7 @@
 /**
  * 5.14 の4の8・5.2.3・D-268〜D-274：設定の画面の「サービス（HTTP の API）」。
  *
- * - サービスの行：名前・宛先・鍵の状態・操作（読む・書く）・使っている役職と部署。組み込み（github・gmail・kaggle・web）も並べる
+ * - サービスの行：名前・宛先・鍵の状態・操作（読む・書く）・使っている役職と部署。組み込み（fred・github・gmail・kaggle・web）も並べる
  * - 「足す」「変える」のフォーム（ひな形・ID・名前・宛先・鍵・操作の一覧）、「消す」（使っている役職・部署があれば押せない）
  * - 足す・変える・消すは `services/<ID>.yaml` の設定の変更（署名）。設定の画面と同じ確かめの欄（ConfigChangeReview）で決める
  * - 役職への付け外しは、組織の画面の部署の上限・役職の許可の欄で、登録した操作を選ぶ（D-268 の6）
@@ -35,7 +35,7 @@ import { SafeText } from "./text.tsx";
 import { ErrorBox, StatusText } from "./ui.tsx";
 import "./ExtensionsSettings.css";
 
-/** 鍵の状態（行の点と言葉）。資格の ID はサービスの ID と同じ（5.2.8） */
+/** 鍵の状態（行の点と言葉）。id は資格の ID（定義の secret.id、なければサービスの ID。D-367） */
 export function serviceKeyLabel(id: string, state: ServiceKeyState | null): StatusLabel {
   switch (state) {
     case null:
@@ -207,7 +207,7 @@ function ServiceRow({
   const writes = ops("write");
   return (
     <Row
-      kind={<StatusText status={serviceKeyLabel(s.id, s.secret?.state ?? null)} />}
+      kind={<StatusText status={serviceKeyLabel(s.secret?.id ?? s.id, s.secret?.state ?? null)} />}
       title={
         s.name === null ? (
           <span className="mono">{s.id}</span>

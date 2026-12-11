@@ -14,5 +14,9 @@
   "dependencies": {
     "@aicoop/shared": "workspace:*",
     "@earendil-works/gondolin": "^0.14.0"
+  },
+  "devDependencies": {
+    "@types/node-forge": "1.3.14",
+    "node-forge": "1.4.4"
   }
 }

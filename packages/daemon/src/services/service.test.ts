@@ -144,6 +144,7 @@ describe("5.14 の4の8・D-268：サービスの一覧", () => {
     const list = service().list();
     expect(list.services.map((s) => s.id)).toEqual([
       "comfyui",
+      "fred",
       "github",
       "gmail",
       "kaggle",
@@ -180,7 +181,7 @@ describe("5.14 の4の8・D-268：サービスの一覧", () => {
 
   it("D-268 の3：組み込み（上書きしていない）は、フォームで変えない", () => {
     const list = service().list();
-    for (const id of ["github", "gmail", "kaggle", "web"]) {
+    for (const id of ["fred", "github", "gmail", "kaggle", "web"]) {
       const view = list.services.find((s) => s.id === id);
       expect(view, id).toMatchObject({ builtin: true, file: null, editable: false, entry: null });
       expect(view?.not_editable_reason).toContain("組み込み");
@@ -193,9 +194,11 @@ describe("5.14 の4の8・D-268：サービスの一覧", () => {
         .list()
         .services.find((s) => s.id === "lanllm")?.secret;
     expect(lanllm()).toEqual({
+      id: "lanllm",
       env: "LANLLM_KEY",
       kind: "static_token",
       header: "authorization",
+      query: null,
       state: "missing",
     });
     setSecret(secretsPath, "lanllm", "google_oauth", {
@@ -213,6 +216,33 @@ describe("5.14 の4の8・D-268：サービスの一覧", () => {
         .list()
         .services.find((s) => s.id === "github")?.secret?.state,
     ).toBe("gh_login");
+  });
+
+  it("D-367：fred の鍵は資格の ID fred-api-key で引き、クエリの名前を返す（サービスの ID の資格は見ない）", () => {
+    const fred = () =>
+      service()
+        .list()
+        .services.find((s) => s.id === "fred")?.secret;
+    expect(fred()).toEqual({
+      id: "fred-api-key",
+      env: "FRED_API_KEY",
+      kind: "static_token",
+      header: null,
+      query: "api_key",
+      state: "missing",
+    });
+    // 拒否側：サービスの ID（fred）で登録したものは、fred の鍵ではない
+    setSecret(secretsPath, "fred", "static_token", { token: KEY });
+    expect(fred()?.state).toBe("missing");
+    setSecret(secretsPath, "fred-api-key", "google_oauth", {
+      client_id: "c",
+      client_secret: "s",
+      refresh_token: "r",
+    });
+    expect(fred()?.state).toBe("wrong_kind");
+    setSecret(secretsPath, "fred-api-key", "static_token", { token: KEY });
+    expect(fred()?.state).toBe("ok");
+    expect(JSON.stringify(service().list())).not.toContain(KEY);
   });
 
   it("D-268 の3：ファイルの名前が ID と違う定義・組み込みを上書きする定義・フォームで書けない項目のある定義は、変えない", () => {
@@ -315,8 +345,8 @@ describe("D-268 の1・2：足す・変える（services/<ID>.yaml を丸ごと�
     expect(loaded.ok, JSON.stringify(loaded.ok ? [] : loaded.issues)).toBe(true);
   });
 
-  it("拒否側：組み込みと同じ ID（github・gmail・kaggle・web）は、足すことも上書きすることもできない（422）", () => {
-    for (const id of ["github", "gmail", "kaggle", "web"]) {
+  it("拒否側：組み込みと同じ ID（fred・github・gmail・kaggle・web）は、足すことも上書きすることもできない（422）", () => {
+    for (const id of ["fred", "github", "gmail", "kaggle", "web"]) {
       const error = expectRefused({ op: "upsert", id, entry: NEW_API }, 422);
       expect(error.message).toContain("組み込み");
     }

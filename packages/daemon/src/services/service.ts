@@ -13,6 +13,7 @@ import {
   ID_PATTERN,
   parseServiceEntry,
   type ServiceDefinition,
+  secretIdOf,
   serviceEntryOf,
   serviceFormUnsupported,
   serviceYamlFrom,
@@ -117,10 +118,11 @@ export function inFlightOfService(db: StateDb, id: string, now: Date): string[] 
   return [...holds, ...grants].sort();
 }
 
-/** 鍵の状態（5.2.8。資格の ID はサービスの ID）。中身は読まない（種類だけ） */
+/** 鍵の状態（5.2.8。資格の ID は定義の secret.id、なければサービスの ID。D-367）。中身は読まない（種類だけ） */
 function keyStateOf(def: ServiceDefinition, secrets: readonly SecretListEntry[]): ServiceKeyState {
   const expected = def.secret?.kind;
-  const stored = secrets.find((s) => s.id === def.id);
+  const secretId = secretIdOf(def);
+  const stored = secrets.find((s) => s.id === secretId);
   if (stored === undefined) return expected === "gh_cli" ? "gh_login" : "missing";
   switch (stored.kind) {
     case "static_token":
@@ -142,7 +144,7 @@ function notEditableReason(config: CompanyConfig, def: ServiceDefinition): strin
   if (origin === undefined) return "設定に読み込まれていないサービスです";
   if (origin.builtin) {
     return origin.file === null
-      ? "組み込みのサービス（github・gmail・kaggle・web）は、画面では変えません"
+      ? "組み込みのサービス（fred・github・gmail・kaggle・web）は、画面では変えません"
       : `組み込みのサービスを上書きしている定義（${origin.file}）なので、画面では変えません。設定のファイルとして開いて直してください`;
   }
   const file = serviceFileOf(def.id);
@@ -174,9 +176,11 @@ function viewOf(
       def.secret === null
         ? null
         : {
+            id: secretIdOf(def) ?? def.id,
             env: def.secret.env,
             kind: def.secret.kind,
-            header: def.secret.header,
+            header: def.secret.header ?? null,
+            query: def.secret.query ?? null,
             state: keyStateOf(def, secrets),
           },
     operations: Object.entries(def.operations)
