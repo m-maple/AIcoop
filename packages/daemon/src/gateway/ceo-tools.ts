@@ -15,6 +15,7 @@
  * 引数は CEO（Z2：半分だけ信頼する）から来る。型・上限に合わないものは invalid_input にする。
  */
 import { closeSync, fstatSync, readSync } from "node:fs";
+import { imageDir } from "@aicoop/box-gondolin";
 import {
   type CompanyConfig,
   fenceExternalText,
@@ -31,6 +32,7 @@ import {
   timeoutMinutesFor,
   validateMemoryContent,
 } from "@aicoop/shared";
+import type { ImageAutoState, ImageAutoView } from "@aicoop/shared/api";
 import { desc } from "drizzle-orm";
 import type { Logger } from "pino";
 import type { BackgroundService } from "../backgrounds/service.ts";
@@ -49,6 +51,7 @@ import { writeMemoryIndex } from "../memory/store.ts";
 import type { OrgService } from "../org/service.ts";
 import type { AicoopPaths } from "../paths.ts";
 import { ceoQueueStatus, taskQueuePositions } from "../queue/queue.ts";
+import { imageTargets, readImageRecord } from "../setup/image-auto.ts";
 import { setGroupBackgroundTool } from "./background-tools.ts";
 import { getOrgTool, proposeOrgChangeTool } from "./org-tools.ts";
 import { hasUnsafeChar } from "./report-result.ts";
@@ -116,6 +119,11 @@ export interface CeoToolsContext {
   readonly org?: () => OrgService | undefined;
   /** 部署の背景（set_group_background・get_org の backgrounds。5.18、D-198）。なければ not_allowed */
   readonly backgrounds?: () => BackgroundService | undefined;
+  /**
+   * 箱のイメージを自動で作る状態（get_status の images。D-351 の1）。なければ（自動で作るものがない制御サーバー）、
+   * イメージの記録を読んで、ある・ない・違うだけを出す
+   */
+  readonly images?: () => ImageAutoView | undefined;
   readonly logger?: Logger;
 }
 
@@ -442,7 +450,7 @@ function getStatusTool(ctx: CeoToolsContext): GatewayTool {
   return {
     name: "get_status",
     description:
-      "部署と社員・動いている箱・タスク（状態ごとの数と新しいもの30件）・保留・組織の提案（承認を待つ数と新しいもの10件の状態）・利用枠・ホストの道具・順番待ち（queue：部署と社員ごとの待ちの数・いちばん古い待ち・動いている数・同時に動かす数の上限・終わった実行の時間と、見直しのしきい値）の状態を見ます。タスクの中身は read_task_result で、会社の形は get_org で読みます。",
+      "部署と社員・動いている箱・タスク（状態ごとの数と新しいもの30件）・保留・組織の提案（承認を待つ数と新しいもの10件の状態）・利用枠・ホストの道具・順番待ち（queue：部署と社員ごとの待ちの数・いちばん古い待ち・動いている数・同時に動かす数の上限・終わった実行の時間と、見直しのしきい値）・vm の箱のイメージ（images：部署ごとの packages・使うイメージ・状態（ready・building・queued・failed など）・Claude Code の版）の状態を見ます。vm の部署の箱に道具を足すには、propose_org_change で部署の packages（Alpine のパッケージ名）を変えます。承認されると、制御サーバーがイメージを自動で作り直します。タスクの中身は read_task_result で、会社の形は get_org で読みます。",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     call: guarded(ctx, (args) => {
       const a = objectArgs(args, []);
@@ -489,6 +497,9 @@ function getStatusTool(ctx: CeoToolsContext): GatewayTool {
         expires_at: p.expiresAt,
         decided_at: p.decidedAt,
       }));
+
+      // D-351 の1：vm の部署ごとの箱のイメージ（数と ID と決まった値だけ。失敗の文は入れない）
+      const images = imagesStatus(ctx, config);
 
       // 部署と社員（オーナーが書いた設定）。CEO が振れる部署かどうかも出す
       const groups = Object.entries(config.groups).map(([id, g]) => ({
@@ -537,9 +548,56 @@ function getStatusTool(ctx: CeoToolsContext): GatewayTool {
             db.now(),
             running.filter((r) => r.box !== null && r.box !== "none").length,
           ),
+          images,
         },
       };
     }),
+  };
+}
+
+/**
+ * get_status の images（D-351 の1）：`images.auto_build` と、`box: vm` の部署ごとの packages・使うイメージ
+ * （packages があれば部署のもの `group`、なければ `base`）・状態・イメージの Claude Code の版・作った日時
+ */
+function imagesStatus(ctx: CeoToolsContext, config: CompanyConfig) {
+  const groups = Object.entries(config.groups).map(([id, g]) => ({
+    id,
+    name: g.name,
+    box: g.box,
+    packages: g.packages,
+  }));
+  const auto = ctx.images?.();
+  const targets: ReadonlyArray<{
+    readonly group: string | null;
+    readonly state: ImageAutoState;
+    readonly claude_code_version: string | null;
+    readonly built_at: string | null;
+  }> =
+    auto?.targets ??
+    imageTargets(groups, (group) =>
+      readImageRecord(imageDir(ctx.paths.home, group ?? undefined)),
+    ).map((t) => ({
+      group: t.group,
+      state: t.status,
+      claude_code_version: t.claudeCodeVersion,
+      built_at: t.builtAt,
+    }));
+  return {
+    auto_build: config.aicoop.images.auto_build,
+    groups: groups
+      .filter((g) => g.box === "vm")
+      .map((g) => {
+        const image = g.packages.length > 0 ? ("group" as const) : ("base" as const);
+        const t = targets.find((x) => x.group === (image === "group" ? g.id : null));
+        return {
+          group: g.id,
+          packages: [...new Set(g.packages)].sort(),
+          image,
+          state: t?.state ?? ("missing" as const),
+          claude_code_version: t?.claude_code_version ?? null,
+          built_at: t?.built_at ?? null,
+        };
+      }),
   };
 }
 

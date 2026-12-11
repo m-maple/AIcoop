@@ -794,6 +794,28 @@ export interface CeoToolsAndRulesInput {
   readonly queueReviewCooldownHours?: number;
   /** CEO の要望を頼むか（5.20 の1・2、D-282 の3）。書かなければ頼まない */
   readonly wish?: WishPromptMode;
+  /** `aicoop.yaml` の `images.auto_build`（D-346 の5・D-351 の2）。書かなければ既定の true */
+  readonly autoImageBuild?: boolean;
+}
+
+/**
+ * D-351 の2：CEO の「部署の箱の道具」の節。vm の部署の箱に足す道具（Alpine のパッケージ）は、組織の提案で
+ * 部署の `packages` に書き、承認されると制御サーバーがイメージを作り直す（D-346）
+ */
+function ceoImageToolRules(autoBuild: boolean): string[] {
+  return [
+    "## 部署の箱の道具",
+    "",
+    "- vm の部署（`box: vm`）の箱に道具を足したいときは、組織の提案で、部署の `packages` に Alpine Linux のパッケージ名を書きます（例：`py3-pip`・`go`・`imagemagick`。名前は Alpine のパッケージの一覧のものにしてください）。",
+    autoBuild
+      ? "- `packages` を変える案は、オーナーの承認を待ちます。承認されると、制御サーバーがその部署の箱のイメージを自動で作り直します（数分）。そのあいだ、その部署の仕事は待ちます。作り終えたら自動で始まります。"
+      : "- `packages` を変える案は、オーナーの承認を待ちます。承認されたあと、オーナーが準備の画面で作り直します。作り直すまで、その部署の箱には新しい道具が入りません。",
+    "- ベースのイメージにいつも入っているもの（Claude Code・git・curl・ripgrep・bash・python3・uv・nodejs・npm・Chromium）は、書かなくても使えます。",
+    "- 箱の中で `pip`・`uv`・`npm` で入れるには、その社員の役職の許可に、取ってくる先が要ります（例：PyPI は `web.read` の `params.host` に `pypi.org`・`files.pythonhosted.org`、npm は `registry.npmjs.org`）。許可にない先からは入りません。",
+    "- srt の部署（`box: srt`）は `packages` を使いません（オーナーの PC に入っている道具を使います）。",
+    "- イメージの状態（作っている・作れなかったなど）は、`mcp__aicoop__get_status` の `images` で確かめられます。",
+    "",
+  ];
 }
 
 /** D-297 の3：CEO の「順番待ちと構造の見直し」の節 */
@@ -875,7 +897,10 @@ export function buildCeoToolsAndRules(input: CeoToolsAndRulesInput): string {
         ]
       : []),
     ...(input.tools.includes("propose_org_change")
-      ? orgProposalRules(input.chat === true, input.orgChanges ?? "auto_within_ceiling")
+      ? [
+          ...orgProposalRules(input.chat === true, input.orgChanges ?? "auto_within_ceiling"),
+          ...ceoImageToolRules(input.autoImageBuild ?? true),
+        ]
       : []),
     ...(input.tools.includes("get_status")
       ? ceoQueueRules(input.queueReviewCooldownHours ?? 24, input.chat === true)

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { toTaskView } from "../api/contract.ts";
 import { createRun, finishRun } from "../db/runs.ts";
 import { createTask, listTasks, type Task, transitionTask } from "../db/tasks.ts";
 import { setUsageState } from "../db/usage.ts";
@@ -15,6 +16,7 @@ import {
   reviewQueues,
   taskQueuePositions,
   toQueueView,
+  withQueuePosition,
 } from "./queue.ts";
 
 let t: HoldTestEnv;
@@ -106,6 +108,24 @@ describe("D-294 の3・4：順番待ちの数と順番", () => {
     expect([pos.get(manual.id), pos.get(first.id), pos.get(second.id), pos.get(sales.id)]).toEqual([
       1, 2, 3, 1,
     ]);
+  });
+});
+
+describe("D-347 の4：箱のイメージを待っているタスクの image_wait", () => {
+  it("順番待ちのタスクにだけ、その部署が待っているイメージの状態を足す（待っていなければ書かない）", () => {
+    const dev = queued();
+    const sales = queued("sales-researcher");
+    const running = queued();
+    transitionTask(t.db, running.id, "starting");
+    const pos = taskQueuePositions(t.db);
+    const wait = (group: string) => (group === "dev" ? ("building" as const) : undefined);
+    const view = (task: Task) => withQueuePosition(toTaskView(task), pos, wait);
+    expect(view(dev).image_wait).toBe("building");
+    expect(view(sales)).not.toHaveProperty("image_wait");
+    const started = listTasks(t.db).find((x) => x.id === running.id);
+    expect(started?.status).toBe("starting");
+    if (started !== undefined) expect(view(started)).not.toHaveProperty("image_wait");
+    expect(withQueuePosition(toTaskView(dev), pos)).not.toHaveProperty("image_wait");
   });
 });
 

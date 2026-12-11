@@ -629,3 +629,55 @@ describe("D-266 の3・5.14 の4の7：役職が頭にしているモデルの�
     expect(fake.seen).toEqual([]);
   });
 });
+
+describe("D-346・D-350 の4：箱のイメージの項目と直し方", () => {
+  const writeMeta = (group: string | undefined, meta: Record<string, unknown>) => {
+    const d = imageDir(home, group);
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, IMAGE_METADATA_FILE), JSON.stringify(meta));
+  };
+  const withPackages = (autoBuild?: boolean) =>
+    loadTestCompany(home, {
+      groups: { ...DEFAULT_GROUPS, dev: { ...DEFAULT_GROUPS.dev, packages: ["nodejs", "jq"] } },
+      ...(autoBuild !== undefined && { aicoop: { images: { auto_build: autoBuild } } }),
+    });
+
+  it("自動で作る（既定）なら、直し方は「制御サーバーが自動で作ります」（急ぐなら aicoop image build）", async () => {
+    const items = await checkHostReadiness(host(), home, withPackages());
+    expect(byId(items, "image:base")?.hint).toBe(
+      "制御サーバーが自動で作ります（数分かかります。急ぐなら aicoop image build）",
+    );
+    expect(byId(items, "image:dev")?.hint).toBe(
+      "制御サーバーが自動で作ります（数分かかります。急ぐなら aicoop image build --group dev）",
+    );
+  });
+
+  it("images.auto_build が false なら、今までどおり aicoop image build を案内する", async () => {
+    const items = await checkHostReadiness(host(), home, withPackages(false));
+    expect(byId(items, "image:base")?.hint).toBe("aicoop image build（数分かかります）");
+    expect(byId(items, "image:dev")?.hint).toBe("aicoop image build --group dev");
+  });
+
+  it("部署の packages が記録と違えば（減らしたときも）済んでいない", async () => {
+    writeMeta(undefined, { recipe: 1, groupPackages: [], claudeCodeVersion: "2.1.3" });
+    writeMeta("dev", {
+      recipe: 1,
+      groupPackages: ["go", "jq", "nodejs"],
+      packages: ["go", "jq", "nodejs"],
+    });
+    const items = await checkHostReadiness(host(), home, withPackages());
+    expect(byId(items, "image:base")?.ok).toBe(true);
+    expect(byId(items, "image:dev")).toMatchObject({ ok: false });
+    expect(byId(items, "image:dev")?.message).toContain("packages");
+    writeMeta("dev", { recipe: 1, groupPackages: ["jq", "nodejs"] });
+    const again = await checkHostReadiness(host(), home, withPackages());
+    expect(byId(again, "image:dev")?.ok).toBe(true);
+  });
+
+  it("作り方の版だけが古いイメージは使える（済み）が、作り直すことを書く", async () => {
+    writeMeta(undefined, { claudeCodeVersion: "2.1.3" });
+    const items = await checkHostReadiness(host(), home, loadTestCompany(home));
+    expect(byId(items, "image:base")?.ok).toBe(true);
+    expect(byId(items, "image:base")?.message).toContain("制御サーバーが作り直します");
+  });
+});

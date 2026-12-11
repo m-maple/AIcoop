@@ -3,7 +3,12 @@
  * 実行の記録（`GET /tasks/{id}/log`。5.16 の4、D-69・D-144）。
  * D-201・D-203：やり直す・CEO に任せる・取り消すは、見出しの右（いちばん上）に置く（前は記録の下）。
  */
-import { ASK_CEO_STATUSES, type CancelTaskResponse, type RunView } from "@aicoop/shared/api";
+import {
+  ASK_CEO_STATUSES,
+  type CancelTaskResponse,
+  type ImageWaitState,
+  type RunView,
+} from "@aicoop/shared/api";
 import { useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
 import { AskCeoButton, AskedForNote } from "../components/AskCeo.tsx";
@@ -21,9 +26,22 @@ import {
   TimeText,
 } from "../components/ui.tsx";
 import { useApp } from "../lib/context.tsx";
-import { isTerminalTask, statusLabel, TASK_STATUS_LABELS, TRIGGER_LABELS } from "../lib/labels.ts";
+import {
+  isTerminalTask,
+  type StatusLabel,
+  statusLabel,
+  TASK_STATUS_LABELS,
+  TRIGGER_LABELS,
+} from "../lib/labels.ts";
 import { toFailure, useResource } from "../lib/resource.ts";
 import { hrefOf } from "../lib/router.ts";
+
+/** D-347 の4：順番待ちのタスクが待っている箱のイメージの状態 */
+const IMAGE_WAIT_LABELS: Readonly<Record<ImageWaitState, StatusLabel>> = {
+  building: { label: "箱のイメージを作っています", tone: "active" },
+  queued: { label: "箱のイメージを作るのを待っています", tone: "muted" },
+  failed: { label: "箱のイメージを作れませんでした", tone: "bad" },
+};
 
 const END_REASONS: Readonly<Record<string, string>> = {
   exited: "終わった",
@@ -108,16 +126,34 @@ export function TaskScreen({ id }: { readonly id: string }) {
         </div>
       </header>
       <p className="status-line">
-        {/* D-294 の4・D-298 の4：順番待ちなら、部署の中で何番目か */}
+        {/* D-294 の4・D-298 の4：順番待ちなら、部署の中で何番目か。D-347 の4：箱のイメージを待っているなら、その状態 */}
         <Badge
           status={
-            task.status === "queued" && task.queue_position !== undefined
-              ? { label: `順番待ち（${task.queue_position}番目）`, tone: "muted" }
-              : statusLabel(TASK_STATUS_LABELS, task.status)
+            task.status === "queued" && task.image_wait !== undefined
+              ? (IMAGE_WAIT_LABELS[task.image_wait] ?? IMAGE_WAIT_LABELS.queued)
+              : task.status === "queued" && task.queue_position !== undefined
+                ? { label: `順番待ち（${task.queue_position}番目）`, tone: "muted" }
+                : statusLabel(TASK_STATUS_LABELS, task.status)
           }
         />
         <span className="mono small muted">{task.id}</span>
       </p>
+      {task.status === "queued" && task.image_wait !== undefined && (
+        <p className="notice" role="status" aria-label="箱のイメージを待っています">
+          <Icon name="info" className="notice-icon" />
+          {task.image_wait === "failed" ? (
+            <>
+              この部署の箱のイメージを、制御サーバーが作れませんでした。
+              <a href="#/setup">準備の画面</a>
+              で理由を確かめ、「もう一度作る」を押してください。作り終えたら、自動で始まります。
+            </>
+          ) : task.image_wait === "building" ? (
+            "この部署の箱のイメージを、制御サーバーが作っています（数分かかります）。作り終えたら、自動で始まります。"
+          ) : (
+            "この部署の箱のイメージを、ほかのイメージのあとに制御サーバーが作ります。作り終えたら、自動で始まります。"
+          )}
+        </p>
+      )}
       <StaleNote since={res.staleSince} />
       <AskedForNote task={task} />
 

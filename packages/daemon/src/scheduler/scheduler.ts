@@ -12,6 +12,8 @@
  * - D-290〜D-293：部署の `max_runs`・役職の `max_sessions`・同じ（社員, スレッド）・セッションの枠を
  *   pickTasksToStart に渡し、選んだ枠で `startRun` を呼ぶ。見直しの前に `drain` で、空いている部署に届ける・
  *   終える仕事を済ませ、残った部署では新しい実行を始めない
+ * - D-347：箱のイメージを待っている部署（`imageBlocked`）でも、新しい実行を始めない（順番待ちのまま待ち、
+ *   イメージができたら次の見直しで始まる）
  */
 import {
   type ActiveBox,
@@ -52,6 +54,11 @@ export interface SchedulerOptions {
    * 知らせ。SEC-2・SEC-3）を済ませ、まだ残っている部署を返す。返した部署では新しい実行を始めない
    */
   readonly drain?: (idle: (groupId: string) => boolean) => ReadonlySet<string>;
+  /**
+   * D-347：箱のイメージがない・作っている・packages が変わって作り直すのを待っている部署。新しい実行を始めず、
+   * 構造の見直し（D-295）でも数えない（`heldGroups` に入れる）
+   */
+  readonly imageBlocked?: () => ReadonlySet<string>;
   /**
    * D-292 の5：実行を動いている実行から外した直後（次の見直しの前）に呼ぶ。`stillActive` は外したあとに
    * 残っている実行。返した Promise は、止めるとき（`stop`）に待つ
@@ -269,6 +276,15 @@ export function createTaskScheduler(opts: SchedulerOptions): TaskScheduler {
         held = opts.drain(idle);
       } catch (error) {
         logger.error({ err: error }, "部署に届ける仕事を済ませられませんでした");
+      }
+    }
+    // D-347：箱のイメージを待っている部署も、新しい実行を始めない
+    if (opts.imageBlocked !== undefined) {
+      try {
+        const blocked = opts.imageBlocked();
+        if (blocked.size > 0) held = new Set([...held, ...blocked]);
+      } catch (error) {
+        logger.error({ err: error }, "箱のイメージを待っている部署を確かめられませんでした");
       }
     }
     lastHeld = held;

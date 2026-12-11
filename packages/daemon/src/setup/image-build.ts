@@ -6,6 +6,8 @@
  * - 同時に1つだけ。進み具合（段階と、ログの最後の行）をメモリにだけ持つ
  * - Windows（win32）では作れない（Gondolin は Linux・macOS だけ）
  * - 監査ログには書かない（`aicoop image build` も書かない。5.10 の表にない）。daemon のログに始めと終わりを書く
+ * - 制御サーバーが自動で作るもの（D-346。`image-auto.ts`）も、同じ枠で作る（`start(…, { auto: true })`）。
+ *   終わったら `onFinished` に知らせる（自動で作るものが、次を作るか・失敗を数えるかを決める）
  */
 import { randomUUID } from "node:crypto";
 import { ID_PATTERN, visibleText } from "@aicoop/shared";
@@ -44,11 +46,16 @@ export interface ImageBuildsDeps {
   }>;
   now(): Date;
   readonly logger: Logger;
+  /** 作り終えたとき（済み・失敗・止めた）に、終わった進み具合を渡す（D-346 の3） */
+  readonly onFinished?: (view: ImageBuildView) => void;
 }
 
 export interface ImageBuilds {
-  /** 作り始める（202）。本文は空・`{}`・`{ group?, claude_version? }`（D-150）。作っているあいだは 409 */
-  start(body?: unknown): ImageBuildView;
+  /**
+   * 作り始める（202）。本文は空・`{}`・`{ group?, claude_version? }`（D-150）。作っているあいだは 409。
+   * `auto` は制御サーバーが自動で始めたもの（D-346。進み具合の `auto` に出す）
+   */
+  start(body?: unknown, options?: { readonly auto?: boolean }): ImageBuildView;
   current(): ImageBuildView | null;
   /** daemon を止めるとき：作っているものを止めて待つ */
   stop(): Promise<void>;
@@ -71,6 +78,7 @@ interface Build {
   done: Promise<void>;
   readonly group: string | null;
   readonly claudeVersion: string | null;
+  readonly auto: boolean;
 }
 
 export function createImageBuilds(deps: ImageBuildsDeps): ImageBuilds {
@@ -87,6 +95,7 @@ export function createImageBuilds(deps: ImageBuildsDeps): ImageBuilds {
     message: b.message,
     group: b.group,
     claude_version: b.claudeVersion,
+    auto: b.auto,
   });
 
   /** 本文を確かめる（D-150）。部署は、いまの設定の packages のある vm の部署だけ */
@@ -158,7 +167,7 @@ export function createImageBuilds(deps: ImageBuildsDeps): ImageBuilds {
   };
 
   return {
-    start(body) {
+    start(body, options = {}) {
       const request = parse(body);
       if (build?.state === "running") {
         throw new ApprovalFailure(
@@ -190,11 +199,14 @@ export function createImageBuilds(deps: ImageBuildsDeps): ImageBuilds {
         done: Promise.resolve(),
         group: request.group,
         claudeVersion: request.claudeVersion,
+        auto: options.auto === true,
       };
       build = b;
       logger.info(
-        { build_id: b.id, group: b.group, claude_version: b.claudeVersion },
-        "箱のイメージを作り始めました（準備の画面。aicoop image build）",
+        { build_id: b.id, group: b.group, claude_version: b.claudeVersion, auto: b.auto },
+        b.auto
+          ? "箱のイメージを自動で作り始めました（D-346。aicoop image build）"
+          : "箱のイメージを作り始めました（準備の画面。aicoop image build）",
       );
       const end = (state: "succeeded" | "failed", message: string) => {
         if (b.state !== "running") return;
@@ -232,6 +244,14 @@ export function createImageBuilds(deps: ImageBuildsDeps): ImageBuilds {
           { build_id: b.id, state: b.state },
           b.state === "succeeded" ? "箱のイメージを作りました" : "箱のイメージを作れませんでした",
         );
+        try {
+          deps.onFinished?.(view(b));
+        } catch (error) {
+          logger.error(
+            { err: error, build_id: b.id },
+            "イメージを作り終えたあとの処理に失敗しました",
+          );
+        }
       })();
       return view(b);
     },

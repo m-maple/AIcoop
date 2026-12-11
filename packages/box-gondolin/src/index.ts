@@ -21,6 +21,7 @@ export {
   IMAGE_BROWSER_DIR,
   IMAGE_ENV,
   IMAGE_METADATA_FILE,
+  IMAGE_RECIPE,
   type ImageBuildConfigInput,
   imageDir,
 } from "./image.ts";

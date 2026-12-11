@@ -479,6 +479,37 @@ describe("D-290〜D-293：同じ部署・同じ社員を同時に動かす（順
     expect([...s.heldGroups()]).toEqual([]);
   });
 
+  it("D-347 の1：箱のイメージを待っている部署（imageBlocked）では始めず、イメージができたら次の見直しで始める", async () => {
+    config = parallel(2, 1);
+    const fake = fakeStartRun();
+    let blocked = new Set(["g1"]);
+    const s = createTaskScheduler({
+      db,
+      env,
+      startRun: fake.startRun,
+      config: () => config,
+      timers: clock,
+      now: clock.now,
+      logger: env.logger,
+      imageBlocked: () => blocked,
+    });
+    schedulers.push(s);
+    const a = threadTask("m1", "g1", "a");
+    const other = threadTask("m2", "g2", "x");
+    s.kick();
+    await flushMicrotasks();
+    // 失敗にせず、順番待ちのまま待つ。ほかの部署は始まる
+    expect(fake.running()).toEqual([other.id]);
+    expect(statusOf(a.id)).toBe("queued");
+    // D-347 の5：待っている部署は、順番待ちの見直し（D-295）で数えない
+    expect([...s.heldGroups()]).toEqual(["g1"]);
+    blocked = new Set();
+    s.kick();
+    await flushMicrotasks();
+    expect(fake.running()).toEqual([other.id, a.id]);
+    expect([...s.heldGroups()]).toEqual([]);
+  });
+
   it("D-292 の5：実行を外した直後（次の見直しの前）に onRunEnded を呼び、残っている実行を渡す", async () => {
     config = parallel(2, 2);
     const fake = fakeStartRun();

@@ -50,7 +50,8 @@ describe("9.1 aicoop init：雛形と .gitignore を作り、company.id を発�
       "aicoop login",
       "gh auth login",
       "aicoop check",
-      "aicoop image build",
+      // D-350 の4：箱のイメージは制御サーバーが自動で作るので、手で作る手順は案内しない
+      "制御サーバーが自動で作ります",
       "aicoop start",
       "aicoop run ",
     ];
@@ -61,7 +62,9 @@ describe("9.1 aicoop init：雛形と .gitignore を作り、company.id を発�
       at = found;
     }
     expect(r.stdout).toMatch(/^\s+1\. /m);
-    expect(r.stdout).toMatch(/^\s+7\. /m);
+    expect(r.stdout).toMatch(/^\s+6\. /m);
+    expect(r.stdout).not.toMatch(/^\s+7\. /m);
+    expect(r.stdout).not.toContain("aicoop image build");
   });
 
   it("会社の名前を書かなければ「わたしの会社」", async () => {

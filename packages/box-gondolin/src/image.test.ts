@@ -14,6 +14,7 @@ import {
   downloadClaudeCode,
   GIT_CONFIG,
   IMAGE_ENV,
+  IMAGE_RECIPE,
   imageDir,
 } from "./image.ts";
 
@@ -235,6 +236,40 @@ describe("5.1.8：aicoop image build から呼ぶ buildImage", () => {
     const meta = JSON.parse(readFileSync(join(outputDir, "aicoop-image.json"), "utf8"));
     expect(meta).toMatchObject({ claudeCodeVersion: "2.3.4", claudeCodeSha256: SHA });
     expect(meta.packages).toContain("jq");
+  });
+
+  it("D-346 の4：記録に、作り方の版（recipe）と部署の packages（並べ替えて重なりを除いたもの）を書く", async () => {
+    const { fetchImpl } = fakeFetch();
+    const { buildAssetsImpl } = fakeBuild();
+    const outputDir = join(dir, "images", "groups", "dev");
+    await buildImage({
+      outputDir,
+      arch: "x86_64",
+      packages: ["nodejs", "jq", "nodejs"],
+      fetch: fetchImpl,
+      buildAssets: buildAssetsImpl,
+      verbose: false,
+    });
+    const meta = JSON.parse(readFileSync(join(outputDir, "aicoop-image.json"), "utf8"));
+    expect(IMAGE_RECIPE).toBe(1);
+    expect(meta.recipe).toBe(IMAGE_RECIPE);
+    expect(meta.groupPackages).toEqual(["jq", "nodejs"]);
+  });
+
+  it("D-346 の4：packages のないベースの記録の groupPackages は空", async () => {
+    const { fetchImpl } = fakeFetch();
+    const { buildAssetsImpl } = fakeBuild();
+    const outputDir = join(dir, "images", "base");
+    await buildImage({
+      outputDir,
+      arch: "x86_64",
+      fetch: fetchImpl,
+      buildAssets: buildAssetsImpl,
+      verbose: false,
+    });
+    const meta = JSON.parse(readFileSync(join(outputDir, "aicoop-image.json"), "utf8"));
+    expect(meta.recipe).toBe(IMAGE_RECIPE);
+    expect(meta.groupPackages).toEqual([]);
   });
 
   it("5.1.8 の6・D-229 の1：ブラウザの束を渡すと、Chromium と字体を足して /opt/aicoop/browser に置き、記録に browser: true を書く", async () => {

@@ -23,7 +23,12 @@ import { ConfigChangeReview } from "../components/ChangeReview.tsx";
 import { IssueList } from "../components/IssueList.tsx";
 import { Icon } from "../components/icons.tsx";
 import { NextPending } from "../components/NextPending.tsx";
-import { OrgProposalCard, OrgSummaryView, PermissionLine } from "../components/OrgProposalCard.tsx";
+import {
+  ImageRebuildNotice,
+  OrgProposalCard,
+  OrgSummaryView,
+  PermissionLine,
+} from "../components/OrgProposalCard.tsx";
 import { Row } from "../components/Row.tsx";
 import { SafeText } from "../components/text.tsx";
 import {
@@ -669,16 +674,9 @@ function deleteNotes(org: OrgResponse, id: string): string[] {
     : [];
 }
 
-/** 箱のイメージの作り直しの案内（D-133） */
+/** 箱のイメージの作り直しの案内（D-133・D-350 の5） */
 function ImageRebuild({ groups }: { readonly groups: readonly string[] | undefined }) {
-  if (groups === undefined || groups.length === 0) return null;
-  return (
-    <p className="notice notice-warn">
-      <Icon name="alert" className="notice-icon" />
-      部署 {groups.join("・")} の箱のパッケージが変わります。保存したら、
-      <a href="#/setup">準備の画面</a>で、この部署の箱のイメージを作り直してください。
-    </p>
-  );
+  return <ImageRebuildNotice groups={groups} when="保存したら" />;
 }
 
 export function OrgScreen({ hire }: { readonly hire?: string }) {

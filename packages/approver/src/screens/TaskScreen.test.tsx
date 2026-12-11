@@ -265,4 +265,34 @@ describe("D-294 の4・D-298 の4：タスクの順番待ち", () => {
     expect(await screen.findByText("順番待ち")).toBeTruthy();
     expect(screen.queryByText(/番目/)).toBeNull();
   });
+
+  test.each([
+    ["building", "箱のイメージを作っています"],
+    ["queued", "箱のイメージを作るのを待っています"],
+    ["failed", "箱のイメージを作れませんでした"],
+  ] as const)(
+    "D-347 の4：箱のイメージを待っている（%s）なら、その状態と、できたら自動で始まることを出す",
+    async (wait, text) => {
+      renderApp({
+        hash: `#/tasks/${T}`,
+        routes: {
+          ...PENDING,
+          [`GET /tasks/${T}`]: ok({
+            task: task({
+              status: "queued",
+              queue_position: 1,
+              image_wait: wait,
+              result_summary: null,
+            }),
+            runs: [],
+          }),
+        },
+      });
+      expect(await screen.findByText(text)).toBeTruthy();
+      const note = screen.getByRole("status", { name: "箱のイメージを待っています" });
+      expect(note.textContent).toContain(
+        wait === "failed" ? "準備の画面" : "作り終えたら、自動で始まります",
+      );
+    },
+  );
 });

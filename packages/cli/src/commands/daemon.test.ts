@@ -121,6 +121,40 @@ describe("9.1 aicoop daemon：前面で動かし、Ctrl+C で止める", () => {
     }
   });
 
+  it("D-350 の4：vm の箱のイメージがなければ、制御サーバーが自動で作ることを知らせる（auto_build: false なら aicoop image build を案内する）", async () => {
+    const withVm = createTestCli({
+      deps: {
+        loadDaemonEntry: async () => fake.entry,
+        createDrivers: async () => ({ vm: {} as never }),
+      },
+    });
+    try {
+      await withVm.run(["init", "--template", "sample"]);
+      useVm(withVm.home);
+      const auto = withVm.start(["daemon"]);
+      await waitFor(() => auto.stderr.text.includes("起動しました"));
+      expect(auto.stderr.text).toContain(
+        "vm の箱のイメージがまだありません。制御サーバーが自動で作ります",
+      );
+      expect(auto.stderr.text).not.toContain("先に aicoop image build を実行してください");
+      withVm.interrupts.fire();
+      await auto.done;
+
+      const yaml = join(withVm.home, "aicoop.yaml");
+      writeFileSync(
+        yaml,
+        readFileSync(yaml, "utf8").replace("auto_build: true", "auto_build: false"),
+      );
+      const manual = withVm.start(["daemon"]);
+      await waitFor(() => manual.stderr.text.includes("起動しました"));
+      expect(manual.stderr.text).toContain("先に aicoop image build を実行してください");
+      withVm.interrupts.fire();
+      await manual.done;
+    } finally {
+      withVm.cleanup();
+    }
+  });
+
   it("5.8 の8の2：本体が持つ、この PC の OS の通知を daemon に差し込む（なければ渡さない）", async () => {
     const notifier = { kind: "notify-send" as const, notify: async () => true };
     const withNotifier: DaemonEntry = { ...fake.entry, desktopNotifier: () => notifier };

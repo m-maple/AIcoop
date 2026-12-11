@@ -753,7 +753,8 @@ export function GroupForm({
                 <input value={cpus} onChange={(e) => setCpus(e.target.value)} inputMode="numeric" />
               </label>
               <label>
-                パッケージ（改行・空白で区切る。変えたら、準備の画面でイメージを作り直してください）
+                パッケージ（Alpine
+                のパッケージ名。改行・空白で区切る。効いたら、制御サーバーがこの部署の箱のイメージを自動で作り直します（数分。そのあいだ、この部署の仕事は待ちます））
                 <textarea rows={2} value={packages} onChange={(e) => setPackages(e.target.value)} />
               </label>
             </>

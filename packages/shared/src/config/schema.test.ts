@@ -49,6 +49,8 @@ describe("6.2 aicoop.yaml", () => {
       notifications: { desktop: true },
       approver: { local_passkey: false, open_on_start: true },
       ceo: { org_changes: "auto_within_ceiling" },
+      // D-346 の5：vm の箱のイメージは、既定で制御サーバーが自動で作る
+      images: { auto_build: true },
       wishes: { collect: true, auto_review: true, review_count: 20, review_days: 7 },
     });
   });
@@ -170,6 +172,20 @@ describe("6.2 aicoop.yaml", () => {
     ["approver.open_on_start", { approver: { open_on_start: 0 } }],
     ["approver", { approver: { open_on_startup: false } }],
   ])("6.10 E-013：approver の誤り（%s）は黙って無視しない（拒否側）", (path, over) => {
+    expectE013("aicoop.yaml", { company: COMPANY, ...over }, path);
+  });
+
+  it("5.1.8 の2・6.2・D-346 の5：images.auto_build は既定 true。false にすると自動では作らない", () => {
+    expect(ok("aicoop.yaml", { company: COMPANY }).images.auto_build).toBe(true);
+    const c = ok("aicoop.yaml", { company: COMPANY, images: { auto_build: false } });
+    expect(c.images.auto_build).toBe(false);
+  });
+
+  it.each([
+    ["images.auto_build", { images: { auto_build: "false" } }],
+    ["images.auto_build", { images: { auto_build: 0 } }],
+    ["images", { images: { autobuild: false } }],
+  ])("6.10 E-013・D-346：images の誤り（%s）は黙って無視しない（拒否側）", (path, over) => {
     expectE013("aicoop.yaml", { company: COMPANY, ...over }, path);
   });
 

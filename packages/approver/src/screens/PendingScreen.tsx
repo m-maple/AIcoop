@@ -13,6 +13,7 @@ import type {
   GrantView,
   HoldStatus,
   HoldView,
+  ImageAutoTargetView,
   OrgProposalView,
   SetupItem,
   ToolPinView,
@@ -391,6 +392,79 @@ function SetupRow({ item, kind }: { readonly item: SetupItem; readonly kind: "lo
   );
 }
 
+/**
+ * D-349 の2・3：自動で作れなかった箱のイメージ。理由と「もう一度作る」（すぐ作り直す）・準備の画面を出す。
+ * スマホ（中継）には並ばない（D-336）
+ */
+function ImageRow({ target }: { readonly target: ImageAutoTargetView }) {
+  const app = useApp();
+  const board = useBoard();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const retry = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await app.api.retryImageAuto();
+      await board.setup.reload();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Row
+      kind="箱のイメージ"
+      title={
+        target.group === null ? (
+          "ベースの箱のイメージを作れませんでした"
+        ) : (
+          <>
+            <SafeText text={target.name ?? target.group} />（<SafeText text={target.group} />
+            ）の箱のイメージを作れませんでした
+          </>
+        )
+      }
+      sub={
+        <>
+          <SafeText text={target.failure ?? "箱のイメージを作れませんでした"} />。
+          {target.group === null
+            ? "このイメージを使う部署の仕事は待っています。"
+            : "この部署の仕事は待っています。"}
+          {target.retry_at !== null ? (
+            <>
+              <TimeText iso={target.retry_at} /> にもう一度、自動で作ります。
+            </>
+          ) : (
+            "自動ではもうやり直しません。"
+          )}
+        </>
+      }
+    >
+      <span className="row-actions">
+        <button
+          type="button"
+          className="button-small button-solid"
+          disabled={busy}
+          onClick={() => void retry()}
+        >
+          もう一度作る
+        </button>
+        <a className="button-link button-small button-quiet" href={hrefOf({ name: "setup" })}>
+          準備の画面を開く
+        </a>
+      </span>
+      {error !== null && (
+        <span className="row-sub row-attention" role="alert">
+          もう一度作れませんでした（
+          <SafeText text={error} />）
+        </span>
+      )}
+    </Row>
+  );
+}
+
 function DecisionRow({
   item,
   gone,
@@ -421,6 +495,8 @@ function DecisionRow({
       return <SetupRow item={item.item} kind="secret" />;
     case "worktree":
       return <WorktreeRow worktree={item.worktree} onSeen={board.markSeen} />;
+    case "image":
+      return <ImageRow target={item.target} />;
   }
 }
 

@@ -7,6 +7,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { aicoopPaths, defaultClaudeLoginHost } from "@aicoop/daemon";
+import { loadConfig } from "@aicoop/shared";
 import { probeDaemon } from "../api/client.ts";
 import type { CommandInput } from "../command.ts";
 import { CliError } from "../errors.ts";
@@ -48,9 +49,17 @@ export async function run(input: CommandInput): Promise<number> {
   } else {
     const { imageDir } = await import("@aicoop/box-gondolin");
     if (!existsSync(imageDir(home))) {
-      err.line(
-        `${style.yellow("注意：")}vm の箱のイメージがありません。先に aicoop image build を実行してください`,
-      );
+      // D-350 の4：自動で作る（既定）なら、制御サーバーが作ることを知らせる。設定が読めなければ既定とみなす
+      const loaded = loadConfig(home, { now: ctx.deps.now() });
+      const usesVm = !loaded.ok || Object.values(loaded.config.groups).some((g) => g.box === "vm");
+      const auto = loaded.ok ? loaded.config.aicoop.images.auto_build : true;
+      if (usesVm) {
+        err.line(
+          auto
+            ? `${style.yellow("注意：")}vm の箱のイメージがまだありません。制御サーバーが自動で作ります（数分かかります。そのあいだ、vm の部署の仕事は待ちます。急ぐなら aicoop image build）`
+            : `${style.yellow("注意：")}vm の箱のイメージがありません。先に aicoop image build を実行してください`,
+        );
+      }
     }
   }
 

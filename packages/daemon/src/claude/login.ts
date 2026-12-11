@@ -391,7 +391,8 @@ export type RunAuthStatus = (
 
 const MAX_OUTPUT = 64 * 1024;
 
-const defaultRun: RunAuthStatus = (file, args, env) =>
+/** `claude` を動かして、終了コードと標準出力を受け取る（15秒・64KiB まで） */
+export const runClaudeCommand: RunAuthStatus = (file, args, env) =>
   new Promise((resolve, reject) => {
     execFile(
       file,
@@ -500,7 +501,7 @@ export async function readClaudeAuthStatus(options: {
   const env: Record<string, string | undefined> = { ...options.env };
   for (const name of TOKEN_ENV) delete env[name];
   try {
-    const { stdout } = await (options.run ?? defaultRun)(
+    const { stdout } = await (options.run ?? runClaudeCommand)(
       options.claude,
       ["auth", "status", "--json"],
       env,

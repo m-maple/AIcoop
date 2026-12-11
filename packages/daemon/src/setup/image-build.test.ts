@@ -1,4 +1,4 @@
-import { MAX_IMAGE_BUILD_LINES } from "@aicoop/shared/api";
+import { type ImageBuildView, MAX_IMAGE_BUILD_LINES } from "@aicoop/shared/api";
 import { pino } from "pino";
 import { describe, expect, it } from "vitest";
 import { ApprovalFailure } from "../approvals/errors.ts";
@@ -40,11 +40,16 @@ function controlled(): Controlled {
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-function make(runner: ImageBuildRunner | undefined, platform: NodeJS.Platform = "linux") {
+function make(
+  runner: ImageBuildRunner | undefined,
+  platform: NodeJS.Platform = "linux",
+  onFinished?: (view: ImageBuildView) => void,
+) {
   return createImageBuilds({
     home: "/home/a/.aicoop",
     platform,
     ...(runner !== undefined && { runner }),
+    ...(onFinished !== undefined && { onFinished }),
     groups: () => [
       { id: "dev", box: "vm", packages: ["nodejs"] },
       { id: "plain", box: "vm", packages: [] },
@@ -136,6 +141,34 @@ describe("5.14 の3の4：箱のイメージを作る（aicoop image build と�
     await builds.stop();
     expect(c.aborted()).toBe(true);
     expect(builds.current()?.state).toBe("failed");
+  });
+
+  it("D-350 の1：進み具合に、自動で始めたか（auto）を出す。手で始めたものは false", async () => {
+    const c = controlled();
+    const builds = make(c.runner);
+    expect(builds.start()).toMatchObject({ auto: false });
+    c.finish(0);
+    await flush();
+    expect(builds.start({ group: "dev" }, { auto: true })).toMatchObject({
+      auto: true,
+      group: "dev",
+    });
+  });
+
+  it("D-346 の3：作り終えたら（済みでも失敗でも）、onFinished に終わった進み具合を1回渡す", async () => {
+    const c = controlled();
+    const seen: ImageBuildView[] = [];
+    const builds = make(c.runner, "linux", (v) => seen.push(v));
+    builds.start({ group: "dev" }, { auto: true });
+    expect(seen).toHaveLength(0);
+    c.finish(1);
+    await flush();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ state: "failed", group: "dev", auto: true });
+    builds.start();
+    c.finish(0);
+    await flush();
+    expect(seen.map((v) => v.state)).toEqual(["failed", "succeeded"]);
   });
 
   it("まだ作っていなければ null", () => {

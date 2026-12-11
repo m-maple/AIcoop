@@ -1,7 +1,9 @@
 import type {
   CreateConfigChangeResponse,
   CreateSecretChangeResponse,
+  ImageAutoTargetView,
   ImageBuildView,
+  SetupItem,
   SetupResponse,
   SetupStepId,
 } from "@aicoop/shared/api";
@@ -517,6 +519,7 @@ describe("5.14 の3の4：箱のイメージ", () => {
     message: null,
     group: null,
     claude_version: null,
+    auto: false,
     ...over,
   });
 
@@ -532,7 +535,7 @@ describe("5.14 の3の4：箱のイメージ", () => {
         }),
       }),
     );
-    fireEvent.click(await screen.findByRole("button", { name: "イメージを作る" }));
+    fireEvent.click(await screen.findByRole("button", { name: "作り直す" }));
     const busy = await screen.findByRole("button", { name: "イメージを作っています…" });
     expect((busy as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(await screen.findByRole("button", { name: "進み具合を読み直す" }));
@@ -571,7 +574,7 @@ describe("5.14 の3の4：箱のイメージ", () => {
       "ベースと、packages のある部署のすべて",
       "開発部（dev。nodejs・npm）",
     ]);
-    fireEvent.click(screen.getByRole("button", { name: "イメージを作る" }));
+    fireEvent.click(screen.getByRole("button", { name: "作り直す" }));
     await waitFor(() => expect(api.count("POST /images/build")).toBe(1));
     expect(postedImageBuild(api)).toEqual({});
   });
@@ -589,14 +592,129 @@ describe("5.14 の3の4：箱のイメージ", () => {
     });
     const version = screen.getByRole("textbox", { name: /Claude Code の版/ });
     fireEvent.change(version, { target: { value: "2.1; rm" } });
-    fireEvent.click(screen.getByRole("button", { name: "イメージを作る" }));
+    fireEvent.click(screen.getByRole("button", { name: "作り直す" }));
     expect((await screen.findByRole("alert")).textContent).toContain("2.1.3 のように");
     expect(api.count("POST /images/build")).toBe(0);
 
     fireEvent.change(version, { target: { value: " 2.1.3 " } });
-    fireEvent.click(screen.getByRole("button", { name: "イメージを作る" }));
+    fireEvent.click(screen.getByRole("button", { name: "作り直す" }));
     await waitFor(() => expect(api.count("POST /images/build")).toBe(1));
     expect(postedImageBuild(api)).toEqual({ group: "dev", claude_version: "2.1.3" });
+  });
+
+  const target = (over: Partial<ImageAutoTargetView>): ImageAutoTargetView => ({
+    group: null,
+    name: null,
+    packages: [],
+    state: "ready",
+    reason: null,
+    claude_code_version: "2.1.300",
+    built_at: iso(NOW),
+    failure: null,
+    failures: 0,
+    retry_at: null,
+    ...over,
+  });
+  const imageStep = (items: readonly SetupItem[]) =>
+    setupResponse({}, ["company", "claude", "github"]).steps.map((st) =>
+      st.id === "image" ? { ...st, ok: items.every((i) => i.ok || i.working), items } : st,
+    );
+
+  test("D-350 の2・3：自動で作っているあいだは、段と項目を「作っています」とし、イメージごとの状態と進み具合を出す", async () => {
+    const working: SetupItem = {
+      id: "image:base",
+      ok: false,
+      working: true,
+      message: "vm の箱のイメージを、制御サーバーが自動で作っています（数分かかります）",
+    };
+    setup({
+      setup: setupResponse({
+        ready: true,
+        steps: imageStep([working]),
+        image_build: running({
+          auto: true,
+          stage: { index: 1, total: 2, label: "ベースのイメージを作っています" },
+        }),
+        image_auto: {
+          enabled: true,
+          available: true,
+          targets: [
+            target({ state: "building", reason: "missing", claude_code_version: null }),
+            target({ group: "dev", name: "開発部", packages: ["jq"], state: "queued" }),
+          ],
+        },
+      }),
+    });
+    const heading = await screen.findByRole("heading", { name: /4\. 箱のイメージ/ });
+    expect(heading.textContent).toContain("作っています");
+    expect(heading.textContent).not.toContain("まだ");
+    const auto = screen.getByRole("list", { name: "自動で作る箱のイメージ" });
+    expect(auto.textContent).toContain("ベース");
+    expect(auto.textContent).toContain("作っています");
+    expect(auto.textContent).toContain("開発部（dev。jq）");
+    expect(auto.textContent).toContain("作るのを待っています");
+    expect(document.body.textContent).toContain("制御サーバーが自動で作ります");
+    expect(document.body.textContent).toContain("段階 1/2：ベースのイメージを作っています");
+    // 作れなかったものがなければ、もう一度作るは出さない
+    expect(screen.queryByRole("button", { name: "もう一度作る" })).toBeNull();
+  });
+
+  test("D-349 の3：作れなかったイメージには理由と「もう一度作る」を出し、押すと POST /images/auto/retry して読み直す", async () => {
+    const failedItem: SetupItem = {
+      id: "image:dev",
+      ok: false,
+      message:
+        "部署 dev の箱のイメージを自動で作れませんでした：箱のイメージを作れませんでした（終了コード 1）",
+      hint: "「もう一度作る」を押してください（自動ではもうやり直しません）",
+    };
+    const { api } = setup({
+      setup: setupResponse({
+        steps: imageStep([failedItem]),
+        image_auto: {
+          enabled: true,
+          available: true,
+          targets: [
+            target({}),
+            target({
+              group: "dev",
+              name: "開発部",
+              packages: ["nope"],
+              state: "failed",
+              reason: "packages",
+              failure: "箱のイメージを作れませんでした（終了コード 1）",
+              failures: 3,
+            }),
+          ],
+        },
+      }),
+    });
+    api.on("POST /images/auto/retry", {
+      status: 202,
+      body: { enabled: true, available: true, targets: [] },
+    });
+    api.on("GET /images/build", ok({ build: null }));
+    const auto = await screen.findByRole("list", { name: "自動で作る箱のイメージ" });
+    expect(auto.textContent).toContain("作れませんでした");
+    expect(auto.textContent).toContain("終了コード 1");
+    const before = api.count("GET /setup");
+    fireEvent.click(screen.getByRole("button", { name: "もう一度作る" }));
+    await waitFor(() => expect(api.count("POST /images/auto/retry")).toBe(1));
+    expect(lastBody(api, "/images/auto/retry")).toEqual({});
+    await waitFor(() => expect(api.count("GET /setup")).toBeGreaterThan(before));
+  });
+
+  test("D-346 の5：自動で作らない設定なら、そう書き、「作り直す」で作るように言う", async () => {
+    setup({
+      setup: setupResponse({
+        image_auto: {
+          enabled: false,
+          available: true,
+          targets: [target({ state: "missing", reason: "missing" })],
+        },
+      }),
+    });
+    expect(await screen.findByText(/images\.auto_build が false なので/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "もう一度作る" })).toBeNull();
   });
 
   test("二重に作ろうとしたとき（409）・Windows（unavailable）は、理由を出す", async () => {
@@ -605,7 +723,7 @@ describe("5.14 の3の4：箱のイメージ", () => {
       "POST /images/build",
       fail(409, "unavailable", "Windows では vm の箱のイメージを作れません"),
     );
-    fireEvent.click(await screen.findByRole("button", { name: "イメージを作る" }));
+    fireEvent.click(await screen.findByRole("button", { name: "作り直す" }));
     expect((await screen.findByRole("alert")).textContent).toContain("Windows では");
   });
 });

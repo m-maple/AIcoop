@@ -130,7 +130,15 @@ export interface TaskView {
    * 順番待ちでないタスクと、数えない応答では書かない
    */
   readonly queue_position?: number;
+  /**
+   * D-347 の4：順番待ちのタスクが、部署の箱のイメージを待っているとき、その状態（`building`：作っている、
+   * `queued`：ほかのイメージのあとに作る、`failed`：作れなかった）。作り終えたら自動で始まる。待っていなければ書かない
+   */
+  readonly image_wait?: ImageWaitState;
 }
+
+/** D-347 の4：タスクが待っている箱のイメージの状態 */
+export type ImageWaitState = "building" | "queued" | "failed";
 
 export interface RunView {
   readonly id: string;
@@ -1681,6 +1689,11 @@ export interface SetupItem {
   readonly message: string;
   /** 用意のしかた（ok でないとき） */
   readonly hint?: string;
+  /**
+   * D-350 の2：済んでいないが、制御サーバーが自動で進めている（箱のイメージを作っている・作るのを待っている）。
+   * オーナーのすることはないので、準備が済んだか（`ready`）では済んだものとして数える
+   */
+  readonly working?: boolean;
 }
 
 /** 準備の画面の段階（この順に進める。5.14 の3の1〜4） */
@@ -1716,6 +1729,49 @@ export interface ImageBuildView {
   readonly group: string | null;
   /** 頼んだ Claude Code の版（null は最新。D-150） */
   readonly claude_version: string | null;
+  /** 制御サーバーが自動で始めたか（D-350 の1。手で始めたものは false） */
+  readonly auto: boolean;
+}
+
+/**
+ * 箱のイメージを自動で作る状態（D-346・D-349・D-350 の1）。`ready`：記録と同じ、`queued`：作るのを待っている、
+ * `building`：作っている、`failed`：作れなかった。自動で作らないときは `ready`・`missing`（ない）・`stale`（違う）だけ
+ */
+export type ImageAutoState = "ready" | "missing" | "stale" | "queued" | "building" | "failed";
+
+/** 記録と違う理由（D-346 の2）：ない・部署の packages が違う・作り方の版が違う */
+export type ImageAutoReason = "missing" | "packages" | "recipe";
+
+export interface ImageAutoTargetView {
+  /** 部署の ID（ベースのイメージは null） */
+  readonly group: string | null;
+  /** 部署の名前（ベースは null） */
+  readonly name: string | null;
+  /** 部署の packages（並べ替えて重なりを除いたもの。ベースは空） */
+  readonly packages: readonly string[];
+  readonly state: ImageAutoState;
+  /** 記録と違う理由（同じなら null） */
+  readonly reason: ImageAutoReason | null;
+  /** いまのイメージの Claude Code の版（なければ null） */
+  readonly claude_code_version: string | null;
+  /** いまのイメージを作った日時（なければ null） */
+  readonly built_at: string | null;
+  /** 作れなかったときの、制御サーバーの決まった文（作れなかったのでなければ null） */
+  readonly failure: string | null;
+  /** 同じ中身で続けて作れなかった数 */
+  readonly failures: number;
+  /** 次に自動でやり直す時刻（やり直さない・作れなかったのでなければ null。D-349 の1） */
+  readonly retry_at: string | null;
+}
+
+/** `GET /setup` の `image_auto`・`POST /images/auto/retry` の応答（D-350 の1） */
+export interface ImageAutoView {
+  /** `aicoop.yaml` の `images.auto_build` */
+  readonly enabled: boolean;
+  /** この制御サーバーでイメージを作れるか（Windows・`aicoop daemon` で起こしていないものは false） */
+  readonly available: boolean;
+  /** 要るイメージ（`box: vm` の部署があればベース、packages のある vm の部署ごとのもの） */
+  readonly targets: readonly ImageAutoTargetView[];
 }
 
 /** `aicoop image build --claude-version` と同じ版の形（D-150）。`latest` は書かないのと同じ */
@@ -1794,6 +1850,8 @@ export interface SetupResponse {
   readonly image_build: ImageBuildView | null;
   /** イメージを作る部署として選べるもの（D-150） */
   readonly image_groups: readonly ImageGroupView[];
+  /** 箱のイメージを自動で作る状態（D-350 の1。前の版の制御サーバーは書かない） */
+  readonly image_auto?: ImageAutoView;
 }
 
 /** `POST /setup/company` */

@@ -112,7 +112,13 @@ const stepOf = (body: { steps: Array<{ id: string; ok: boolean }> }, id: string)
 beforeAll(async () => {
   dir = tempDir();
   home = join(dir.path, ".aicoop");
-  writeCompanyFiles(home, { aicoop: { company: { ...TEST_COMPANY, name: DEFAULT_COMPANY_NAME } } });
+  writeCompanyFiles(home, {
+    aicoop: {
+      company: { ...TEST_COMPANY, name: DEFAULT_COMPANY_NAME },
+      // 手で作るときの道を確かめる（自動で作るものは image-auto-acceptance.test.ts。D-346）
+      images: { auto_build: false },
+    },
+  });
   // 雛形と同じく、部署の上限は your-org のまま
   writeFileSync(join(home, "groups.yaml"), read("groups.yaml").replaceAll("myorg/*", "your-org/*"));
   daemon = await startDaemon({

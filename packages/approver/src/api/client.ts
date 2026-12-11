@@ -51,6 +51,7 @@ import type {
   GrantStatusView,
   HoldStatus,
   HostToolActionResponse,
+  ImageAutoView,
   ImageBuildRequest,
   ImageBuildView,
   InstallExtensionRequest,
@@ -476,6 +477,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
       post<LoginTerminalResponse>(`/setup/${target}/login-terminal`, {}),
     startImageBuild: (req: ImageBuildRequest = {}) => post<ImageBuildView>("/images/build", req),
     imageBuild: () => get<GetImageBuildResponse>("/images/build"),
+    // D-349 の3：自動で作れなかった箱のイメージを、すぐもう一度作る
+    retryImageAuto: () => post<ImageAutoView>("/images/auto/retry", {}),
 
     // ---- 読み直す・起動し直す・止める（5.16 の2、D-67・D-74・D-111・D-112。PC のブラウザの設定の画面） ----
     reload: () => post<ReloadResponse>("/reload", {}),

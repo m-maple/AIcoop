@@ -16,6 +16,7 @@ import type { CompanyConfig } from "@aicoop/shared";
 import {
   type CreateConfigChangeResponse,
   type GhLoginView,
+  type ImageAutoView,
   isRepositoryPattern,
   type LoginTerminalResponse,
   MAX_COMPANY_NAME_CHARS,
@@ -32,6 +33,7 @@ import { ApprovalFailure, invalidInput } from "../approvals/errors.ts";
 import { GH_HOSTNAME } from "../secrets/issue.ts";
 import { listSecrets } from "../secrets/store.ts";
 import type { Settings } from "../settings/service.ts";
+import type { AutoImages } from "./image-auto.ts";
 import type { ImageBuilds } from "./image-build.ts";
 import type { LoginTarget, LoginTerminal } from "./login-terminal.ts";
 import {
@@ -54,6 +56,8 @@ export interface SetupDeps {
   readonly settings: Settings;
   config(): CompanyConfig;
   readonly images: ImageBuilds;
+  /** 箱のイメージを自動で作るもの（D-346。なければ、準備の確認の項目をそのまま出す） */
+  readonly autoImages?: AutoImages;
   /** ログインの窓（D-105・D-106）。既定は開かない（NO_LOGIN_TERMINAL） */
   readonly loginTerminal: LoginTerminal;
   /**
@@ -75,6 +79,10 @@ export interface Setup {
    */
   openLoginTerminal(target: LoginTarget): LoginTerminalResponse;
   readonly images: ImageBuilds;
+  /** 箱のイメージを自動で作るもの（D-346〜D-349） */
+  readonly autoImages?: AutoImages;
+  /** `POST /images/auto/retry`（D-349 の3）。自動で作るものがなければ 409 */
+  retryAutoImages(): ImageAutoView;
 }
 
 const BAD_NAME_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
@@ -94,6 +102,42 @@ function stepOf(id: string): SetupStepId | null {
   if (id.startsWith("image:") || id.startsWith("os:") || id.startsWith("browser:")) return "image";
   return null;
 }
+
+/**
+ * D-350 の2：自動で作っている・作るのを待っている（失敗していない）イメージの項目は `working`（オーナーのすることはない）。
+ * 作れなかったものは、その理由と「もう一度作る」を書く（D-349 の2）
+ */
+function withImageAuto(item: SetupItem, auto: ImageAutoView | undefined): SetupItem {
+  if (auto === undefined || item.ok || !item.id.startsWith("image:")) return item;
+  const group = item.id === "image:base" ? null : item.id.slice("image:".length);
+  const target = auto.targets.find((t) => t.group === group);
+  if (target === undefined) return item;
+  const what = group === null ? "vm の箱のイメージ" : `部署 ${group} の箱のイメージ`;
+  if (target.state === "building" || target.state === "queued") {
+    const { hint: _hint, ...rest } = item;
+    return {
+      ...rest,
+      working: true,
+      message:
+        target.state === "building"
+          ? `${what}を、制御サーバーが自動で作っています（数分かかります）`
+          : `${what}を、制御サーバーが自動で作ります（ほかのイメージのあとに作ります）`,
+    };
+  }
+  if (target.state === "failed") {
+    return {
+      ...item,
+      message: `${what}を自動で作れませんでした${target.failure !== null ? `：${target.failure}` : ""}`,
+      hint:
+        target.retry_at !== null
+          ? "少し待つと、もう一度自動で作ります。すぐ作るなら「もう一度作る」を押してください"
+          : "「もう一度作る」を押してください（自動ではもうやり直しません）",
+    };
+  }
+  return item;
+}
+
+const settled = (i: SetupItem) => i.ok || i.working === true;
 
 function onlyKeys(body: Record<string, unknown>, allowed: readonly string[]): void {
   const extra = Object.keys(body).filter((k) => !allowed.includes(k));
@@ -145,6 +189,18 @@ export function createSetup(deps: SetupDeps): Setup {
 
   return {
     images: deps.images,
+    ...(deps.autoImages !== undefined && { autoImages: deps.autoImages }),
+
+    retryAutoImages() {
+      if (deps.autoImages === undefined) {
+        throw new ApprovalFailure(
+          409,
+          "unavailable",
+          "この制御サーバーは、箱のイメージを自動で作れません",
+        );
+      }
+      return deps.autoImages.retry();
+    },
 
     openLoginTerminal(target) {
       const result = deps.loginTerminal.open(target);
@@ -160,16 +216,19 @@ export function createSetup(deps: SetupDeps): Setup {
 
     async status() {
       const config = deps.config();
+      // 記録を読み直してから、準備の確認と同じ時点の状態を出す（D-350 の1）
+      const auto = deps.autoImages?.view();
       const items: SetupItem[] = [
         companyNameItem(config.aicoop.company.name),
         ...(await checkHostReadiness(deps.host, deps.home, config, {
           acceptStaticToken: true,
           ...(deps.modelEndpoints !== undefined && { modelEndpoints: deps.modelEndpoints }),
         })),
-      ];
+      ].map((i) => withImageAuto(i, auto));
+      // D-350 の2：自動で作っている・待っているだけの項目は、済んだものとして数える
       const steps: SetupStep[] = (["company", "claude", "github", "image"] as const).map((id) => {
         const mine = items.filter((i) => stepOf(i.id) === id);
-        return { id, ok: mine.every((i) => i.ok), items: mine };
+        return { id, ok: mine.every(settled), items: mine };
       });
       let secretKind: SetupResponse["github"]["secret_kind"] = null;
       try {
@@ -215,6 +274,7 @@ export function createSetup(deps: SetupDeps): Setup {
         image_groups: Object.entries(config.groups)
           .filter(([, g]) => g.box === "vm" && g.packages.length > 0)
           .map(([id, g]) => ({ id, name: g.name, packages: [...g.packages] })),
+        ...(auto !== undefined && { image_auto: auto }),
       };
     },
 

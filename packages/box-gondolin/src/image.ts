@@ -38,6 +38,12 @@ export const BROWSER_PACKAGES = ["chromium", "font-noto", "font-noto-cjk"] as co
 /** 5.1.8 の6：ブラウザの起動の台と Playwright MCP を置くところ */
 export const IMAGE_BROWSER_DIR = "/opt/aicoop/browser";
 
+/**
+ * D-346 の4：イメージの作り方の版。ベースに入れるもの（5.1.8 の1・6：BASE_PACKAGES・BROWSER_PACKAGES・
+ * Gondolin の既定の Alpine・起動の台）を変えたら1つ上げる。制御サーバーは、記録の版が違うイメージを自動で作り直す
+ */
+export const IMAGE_RECIPE = 1;
+
 /** Claude Code の配布元（公式のインストーラー `https://claude.ai/install.sh` と同じ） */
 export const CLAUDE_CODE_DOWNLOAD_BASE = "https://downloads.claude.ai/claude-code-releases";
 
@@ -266,6 +272,9 @@ export async function buildImage(options: BuildImageOptions): Promise<BuildImage
           claudeCodeSha256: claude.sha256,
           arch,
           packages,
+          // D-346 の4：作り方の版と、部署の packages（並べ替えて重なりを除いたもの。ベースは空）
+          recipe: IMAGE_RECIPE,
+          groupPackages: [...new Set(options.packages ?? [])].sort(),
           // D-229 の1：ブラウザ（5.19）が入っている
           ...(options.browserBundleDir === undefined ? {} : { browser: true }),
           builtAt: new Date().toISOString(),

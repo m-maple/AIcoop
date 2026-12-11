@@ -9,6 +9,7 @@
  * | `POST /setup/claude/login-terminal` | WSL2 なら、Windows の側にターミナルの窓を開き、`aicoop login --pause` を動かす（D-105） |
  * | `POST /setup/github/login-terminal` | 同じく `aicoop login --github --pause`（D-106） |
  * | `POST /images/build` / `GET /images/build` | 箱のイメージを作る（同時に1つ。`{group?, claude_version?}`。D-150）・進み具合 |
+ * | `POST /images/auto/retry` | 自動で作れなかったイメージの失敗の数を消し、すぐ作り始める（本文は空か `{}`。D-349 の3） |
  *
  * どれも PC のブラウザのセッションだけ（`requireLocalSession`。Bearer は 401、P3 の中継から来たものは 404）。
  * GitHub の資格は、資格の画面と同じ `POST /secrets/changes` で登録する。
@@ -62,6 +63,16 @@ export function setupRoutes(options: SetupRoutesOptions): Hono {
     return c.json(setup.images.start(body), 202);
   });
   app.get("/images/build", (c) => c.json({ build: setup.images.current() }));
+  // D-349 の3：設定・権限を変えないので署名は要らない（POST /images/build と同じ）
+  app.post("/images/auto/retry", async (c) => {
+    if (!(await emptyBody(c))) {
+      const body: ApiError = { error: "invalid_input", message: "本文は {} にしてください" };
+      return c.json(body, 400);
+    }
+    const view = setup.retryAutoImages();
+    options.logger.info("自動で作れなかった箱のイメージを、もう一度作ります（D-349）");
+    return c.json(view, 202);
+  });
 
   return withErrors(app, options.logger);
 }
