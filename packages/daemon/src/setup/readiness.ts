@@ -404,10 +404,26 @@ export function placeholderLocations(config: CompanyConfig): string[] {
   return found;
 }
 
-/** D-350 の4：直し方。自動で作るなら、制御サーバーが作ることを書く（急ぐときのコマンドを添える） */
+/**
+ * D-350 の4：制御サーバーが、要る箱のイメージを自動で作るか（`images.auto_build` が true で、イメージを作れる OS）。
+ * 設定が読めないときは既定（true）とみなす
+ */
+export function autoBuildsImages(
+  config: CompanyConfig | undefined,
+  platform: NodeJS.Platform,
+): boolean {
+  return (
+    (config?.aicoop.images.auto_build ?? true) && (platform === "linux" || platform === "darwin")
+  );
+}
+
+/** D-350 の4：自動で作るときの直し方（手で aicoop image build を打つことは勧めない。D-346 の3 のロックで止まるので） */
+export const AUTO_IMAGE_HINT = "制御サーバーが自動で作ります（数分かかります）";
+
+/** D-350 の4：直し方。自動で作るなら、制御サーバーが作ることを書く */
 function imageHint(auto: boolean, group: string | null): string {
+  if (auto) return AUTO_IMAGE_HINT;
   const command = group === null ? "aicoop image build" : `aicoop image build --group ${group}`;
-  if (auto) return `制御サーバーが自動で作ります（数分かかります。急ぐなら ${command}）`;
   return group === null ? `${command}（数分かかります）` : command;
 }
 
@@ -415,8 +431,12 @@ function imageHint(auto: boolean, group: string | null): string {
  * 箱のイメージ（`image:base`・`image:<部署ID>`）。要るイメージと記録との比べ方は、自動で作るもの（D-346 の2）と同じ。
  * 作り方の版だけが古いものは使える（D-347 の2）ので済みとし、作り直すことを書く
  */
-function imageItems(home: string, config: CompanyConfig | undefined): ReadinessItem[] {
-  const auto = config?.aicoop.images.auto_build ?? true;
+function imageItems(
+  home: string,
+  config: CompanyConfig | undefined,
+  platform: NodeJS.Platform,
+): ReadinessItem[] {
+  const auto = autoBuildsImages(config, platform);
   const groups: AutoImageGroup[] =
     config === undefined
       ? // 設定が読めないときは、ベースだけを確かめる
@@ -462,14 +482,8 @@ function imageItems(home: string, config: CompanyConfig | undefined): ReadinessI
         message: `${what}があります（${version}${built}。作り方が古いので、${auto ? "制御サーバーが作り直します" : "aicoop image build で作り直せます"}）`,
       };
     }
-    return {
-      id,
-      ok: true,
-      message:
-        t.group === null
-          ? `vm の箱のイメージがあります（${version}${built}）`
-          : `部署 ${t.group} のイメージがあります`,
-    };
+    // D-348 の4：部署のイメージにも、入っている版を出す
+    return { id, ok: true, message: `${what}があります（${version}${built}）` };
   });
 }
 
@@ -662,7 +676,10 @@ function browserItems(host: ReadinessHost, home: string, config: CompanyConfig):
             id: "browser:image",
             ok: false,
             message: `vm の箱のイメージにブラウザが入っていないので、${missing.flatMap(([, m]) => m).join("・")} はブラウザを使えません`,
-            hint: `aicoop image build${missing.some(([g]) => (config.groups[g]?.packages.length ?? 0) > 0) ? "（packages のある部署は --group <id> も）" : ""} で作り直してください`,
+            // D-350 の4：自動で作るなら、ブラウザの入っていないイメージは制御サーバーが作り直す（作り方の版が古いので）
+            hint: autoBuildsImages(config, host.platform)
+              ? "制御サーバーが自動で作り直します（数分かかります）"
+              : `aicoop image build${missing.some(([g]) => (config.groups[g]?.packages.length ?? 0) > 0) ? "（packages のある部署は --group <id> も）" : ""} で作り直してください`,
           },
     );
   }
@@ -756,7 +773,7 @@ export async function checkHostReadiness(
     }
   }
 
-  items.push(...imageItems(home, config));
+  items.push(...imageItems(home, config, host.platform));
   items.push(...osItems(host, boxUse(config)));
   if (config !== undefined) items.push(...browserItems(host, home, config));
   if (config?.hostTools.comfyui?.runs_on === "windows") items.push(windowsComfyuiItem(host));

@@ -157,6 +157,8 @@ export function createTestCli(options: TestCliOptions = {}): TestCli {
     buildImage: async () => {
       throw new Error("テストでは buildImage を差し込んでください");
     },
+    // 本物の一時フォルダは触らない（ほかのテストの作りかけを消さない）
+    cleanupImageLeftovers: async () => [],
     runImageBuild: async () => {
       throw new Error("テストでは runImageBuild を差し込んでください");
     },

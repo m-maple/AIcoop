@@ -676,6 +676,7 @@ export function mockFetch(): typeof fetch {
                 built_at: null,
                 failure: null,
                 failures: 0,
+                blocking: true,
                 retry_at: null,
               },
               {
@@ -688,6 +689,7 @@ export function mockFetch(): typeof fetch {
                 built_at: "2026-12-01T00:00:00.000Z",
                 failure: "箱のイメージを作れませんでした（終了コード 1）",
                 failures: 3,
+                blocking: false,
                 retry_at: null,
               },
             ],

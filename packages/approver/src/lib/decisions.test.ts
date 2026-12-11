@@ -95,6 +95,7 @@ function imageTarget(over: Partial<ImageAutoTargetView>): ImageAutoTargetView {
     built_at: null,
     failure: "箱のイメージを作れませんでした（終了コード 1）",
     failures: 3,
+    blocking: true,
     retry_at: null,
     ...over,
   };

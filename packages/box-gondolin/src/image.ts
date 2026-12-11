@@ -19,6 +19,7 @@ import {
   getDefaultBuildConfig,
   buildAssets as gondolinBuildAssets,
 } from "@earendil-works/gondolin";
+import { imageWorkDirPrefix } from "./image-lock.ts";
 
 /**
  * vm のベースイメージ（5.1.8）。`aicoop image build` から呼ぶ。
@@ -216,6 +217,11 @@ export interface BuildImageOptions {
   readonly verbose?: boolean;
   /** 5.1.8 の6：ブラウザの起動の台と Playwright MCP を組み立てたフォルダ（`aicoop image build` が用意する） */
   readonly browserBundleDir?: string;
+  /**
+   * D-352 の7：止める合図（`aicoop image build` が SIGTERM・SIGINT を受けたとき）。来たら作るのをやめ、
+   * 作りかけを消して前のイメージを残す（組み立ての途中でも待たない）
+   */
+  readonly signal?: AbortSignal;
   /** テスト用 */
   readonly fetch?: FetchLike;
   /** テスト用 */
@@ -231,21 +237,58 @@ export interface BuildImageResult {
 /** イメージに添える aicoop の記録 */
 export const IMAGE_METADATA_FILE = "aicoop-image.json";
 
+/** 止める合図で止めたときのエラー */
+export class ImageBuildAborted extends Error {
+  constructor() {
+    super("イメージを作るのを止めました（作りかけは消しました）");
+    this.name = "ImageBuildAborted";
+  }
+}
+
+/** D-352 の7：止める合図が来たら、終わるのを待たずに ImageBuildAborted で断る（終わらない仕事は置いていく） */
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (signal === undefined) return work;
+  if (signal.aborted) {
+    work.catch(() => undefined);
+    return Promise.reject(new ImageBuildAborted());
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new ImageBuildAborted());
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 export async function buildImage(options: BuildImageOptions): Promise<BuildImageResult> {
+  const { signal } = options;
+  if (signal?.aborted) throw new ImageBuildAborted();
   const arch = options.arch ?? getDefaultArch();
   const build = options.buildAssets ?? gondolinBuildAssets;
-  const workDir = mkdtempSync(join(tmpdir(), "aicoop-image-"));
+  // D-352 の7：名前に pid を入れる（止められて残ったものを、あとで cleanupImageLeftovers が見分ける）
+  const workDir = mkdtempSync(join(tmpdir(), imageWorkDirPrefix()));
   const suffix = `${process.pid}-${randomBytes(4).toString("hex")}`;
   const stagingDir = `${options.outputDir}.building-${suffix}`;
   try {
     const claudeBinaryPath = join(workDir, "claude");
     const gitConfigPath = join(workDir, "gitconfig");
-    const claude = await downloadClaudeCode({
-      arch,
-      destPath: claudeBinaryPath,
-      ...(options.claudeCodeVersion === undefined ? {} : { version: options.claudeCodeVersion }),
-      ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-    });
+    const claude = await untilAborted(
+      downloadClaudeCode({
+        arch,
+        destPath: claudeBinaryPath,
+        ...(options.claudeCodeVersion === undefined ? {} : { version: options.claudeCodeVersion }),
+        ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+      }),
+      signal,
+    );
     writeFileSync(gitConfigPath, GIT_CONFIG, { mode: 0o644 });
 
     const config = createImageBuildConfig({
@@ -258,11 +301,15 @@ export async function buildImage(options: BuildImageOptions): Promise<BuildImage
         : { browserBundleDir: options.browserBundleDir }),
     });
     mkdirSync(dirname(options.outputDir), { recursive: true });
-    await build(config, {
-      outputDir: stagingDir,
-      verbose: options.verbose ?? true,
-      workDir: join(workDir, "build"),
-    });
+    await untilAborted(
+      build(config, {
+        outputDir: stagingDir,
+        verbose: options.verbose ?? true,
+        workDir: join(workDir, "build"),
+      }),
+      signal,
+    );
+    if (signal?.aborted) throw new ImageBuildAborted();
     const packages = config.alpine?.rootfsPackages ?? [];
     writeFileSync(
       join(stagingDir, IMAGE_METADATA_FILE),

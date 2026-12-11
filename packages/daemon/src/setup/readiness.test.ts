@@ -507,8 +507,9 @@ describe("5.14 の3の3・D-81〜D-84：GitHub CLI（gh）のログイン", () =
 });
 
 describe("D-229 の3：ブラウザ（5.19）の用意", () => {
-  const withBrowser = (box: "srt" | "vm") =>
+  const withBrowser = (box: "srt" | "vm", autoBuild?: boolean) =>
     loadTestCompany(home, {
+      ...(autoBuild !== undefined && { aicoop: { images: { auto_build: autoBuild } } }),
       groups: {
         ...DEFAULT_GROUPS,
         research: { name: "調査部", box, ceiling: [{ op: "web.read" }] },
@@ -556,14 +557,23 @@ describe("D-229 の3：ブラウザ（5.19）の用意", () => {
     expect(byId(ng, "browser:image")).toBeUndefined();
   });
 
-  it("vm：使うイメージにブラウザがなければ、作り直しを案内する", async () => {
+  it("vm：使うイメージにブラウザがなければ、作り直しを案内する（D-350 の4：自動で作るなら、制御サーバーが作り直す）", async () => {
     const config = withBrowser("vm");
     const base = imageDir(home);
     mkdirSync(base, { recursive: true });
     writeFileSync(join(base, IMAGE_METADATA_FILE), JSON.stringify({ claudeCodeVersion: "2.1.3" }));
     const old = byId(await checkHostReadiness(host(), home, config), "browser:image");
     expect(old?.ok).toBe(false);
-    expect(old?.hint).toContain("aicoop image build");
+    expect(old?.hint).toBe("制御サーバーが自動で作り直します（数分かかります）");
+    const manual = withBrowser("vm", false);
+    const off = byId(await checkHostReadiness(host(), home, manual), "browser:image");
+    expect(off?.hint).toContain("aicoop image build");
+    // 作れない OS では、自動で作るとは書かない
+    const win = byId(
+      await checkHostReadiness(host({ platform: "win32" }), home, withBrowser("vm")),
+      "browser:image",
+    );
+    expect(win?.hint).toContain("aicoop image build");
     writeFileSync(
       join(base, IMAGE_METADATA_FILE),
       JSON.stringify({ claudeCodeVersion: "2.1.3", browser: true }),
@@ -642,13 +652,30 @@ describe("D-346・D-350 の4：箱のイメージの項目と直し方", () => {
       ...(autoBuild !== undefined && { aicoop: { images: { auto_build: autoBuild } } }),
     });
 
-  it("自動で作る（既定）なら、直し方は「制御サーバーが自動で作ります」（急ぐなら aicoop image build）", async () => {
+  it("自動で作る（既定）なら、直し方は「制御サーバーが自動で作ります」。拒否：手で aicoop image build を打つことは勧めない（ロックで止まるので）", async () => {
     const items = await checkHostReadiness(host(), home, withPackages());
-    expect(byId(items, "image:base")?.hint).toBe(
-      "制御サーバーが自動で作ります（数分かかります。急ぐなら aicoop image build）",
-    );
-    expect(byId(items, "image:dev")?.hint).toBe(
-      "制御サーバーが自動で作ります（数分かかります。急ぐなら aicoop image build --group dev）",
+    expect(byId(items, "image:base")?.hint).toBe("制御サーバーが自動で作ります（数分かかります）");
+    expect(byId(items, "image:dev")?.hint).toBe("制御サーバーが自動で作ります（数分かかります）");
+    expect(JSON.stringify(items)).not.toContain("急ぐなら");
+  });
+
+  it("拒否：イメージを作れない OS（Windows など）では、自動で作るとは書かない", async () => {
+    const items = await checkHostReadiness(host({ platform: "win32" }), home, withPackages());
+    expect(byId(items, "image:base")?.hint).toBe("aicoop image build（数分かかります）");
+    expect(JSON.stringify(items)).not.toContain("制御サーバーが自動で作ります");
+  });
+
+  it("D-348 の4：部署のイメージの項目にも、入っている Claude Code の版を出す", async () => {
+    writeMeta(undefined, { recipe: 1, groupPackages: [], claudeCodeVersion: "2.1.3" });
+    writeMeta("dev", {
+      recipe: 1,
+      groupPackages: ["jq", "nodejs"],
+      claudeCodeVersion: "2.1.332",
+      builtAt: "2026-12-10T00:00:00.000Z",
+    });
+    const items = await checkHostReadiness(host(), home, withPackages());
+    expect(byId(items, "image:dev")?.message).toBe(
+      "部署 dev のイメージがあります（Claude Code 2.1.332、2026-12-10 に作成）",
     );
   });
 

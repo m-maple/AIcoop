@@ -346,6 +346,13 @@ describe("5.8 の2（P3：スマホ）・D-37：中継を通した端末の登�
       404,
     );
     expect((await mobile.post("/relay/register", {})).status).toBe(404);
+    // D-349 の2・5.14 の6：イメージを作る・もう一度作る道も、スマホにはない
+    for (const path of ["/images/build", "/images/auto/retry"]) {
+      const res = await mobile.post(path, {});
+      expect(res.status, path).toBe(404);
+      expect(res.json.error, path).toBe("not_found");
+    }
+    expect((await mobile.get("/images/build")).status).toBe(404);
   });
 
   it("5.16 の6・D-145 拒否：スマホ（中継）からは、端末の登録（localhost・スマホ）と中継の道は道がないもの（404）で、PC で始めた登録も有効にできない", async () => {

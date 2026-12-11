@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { startFakeDaemon } from "../testing/fake-daemon.ts";
 import { createTestCli, type TestCli } from "../testing/harness.ts";
 import { useVm } from "../testing/template.ts";
+import { waitsOnlyForAutoImages } from "./check.ts";
 
 let cli: TestCli;
 beforeEach(async () => {
@@ -223,21 +224,46 @@ describe("aicoop check の「準備の確認」（エラーにはしない）", 
     expect(ids).not.toContain("host_tool:comfyui");
   });
 
-  it("vm のイメージがなければ aicoop image build を案内し、あれば版を出す", async () => {
+  it("D-350 の4：vm のイメージがなければ、制御サーバーが自動で作ると出し（auto_build: false なら aicoop image build を案内）、あれば版を出す", async () => {
     useVm(cli.home);
-    expect((await cli.run(["check"])).stdout).toContain("aicoop image build");
+    const hintOf = async (id: string) =>
+      JSON.parse((await cli.run(["check", "--json"])).stdout).readiness.find(
+        (x: { id: string }) => x.id === id,
+      )?.hint;
+    expect((await cli.run(["check"])).stdout).toContain("制御サーバーが自動で作ります");
+    expect(await hintOf("image:base")).toBe("制御サーバーが自動で作ります（数分かかります）");
+    edit("aicoop.yaml", "auto_build: true", "auto_build: false");
+    expect(await hintOf("image:base")).toContain("aicoop image build");
+    edit("aicoop.yaml", "auto_build: false", "auto_build: true");
     makeImage();
     makeImage("dev", ["nodejs", "npm"]);
     const r = await cli.run(["check"]);
     expect(r.stdout).toMatch(/✓ .*イメージ.*2\.3\.4/);
   });
 
-  it("部署のイメージが packages より古ければ、作り直すように言う", async () => {
+  it("部署のイメージが packages より古ければ、作り直すように言う（自動で作るなら、制御サーバーが作る）", async () => {
     useVm(cli.home);
     makeImage();
     makeImage("dev", ["nodejs"]);
     const r = await cli.run(["check"]);
-    expect(r.stdout).toContain("aicoop image build --group dev");
+    expect(r.stdout).toContain("packages");
+    expect(r.stdout).toContain("制御サーバーが自動で作ります");
+    edit("aicoop.yaml", "auto_build: true", "auto_build: false");
+    expect((await cli.run(["check"])).stdout).toContain("aicoop image build --group dev");
+  });
+
+  it("D-350 の4：締めの文。足りないのが自動で作るイメージ（と browser:image）だけなら「動かす前に」と言わない", () => {
+    const item = (id: string, ok: boolean) => ({ id, ok, message: id });
+    const images = [
+      item("image:base", false),
+      item("image:dev", false),
+      item("browser:image", false),
+    ];
+    expect(waitsOnlyForAutoImages([item("company:name", true), ...images], true)).toBe(true);
+    // 拒否：ほかに足りないものがある・自動で作らない（設定・作れない OS）・何も足りなくない
+    expect(waitsOnlyForAutoImages([item("secret:github", false), ...images], true)).toBe(false);
+    expect(waitsOnlyForAutoImages(images, false)).toBe(false);
+    expect(waitsOnlyForAutoImages([item("image:base", true)], true)).toBe(false);
   });
 
   it("Windows では、WSL2 の中で動かすように言う", async () => {

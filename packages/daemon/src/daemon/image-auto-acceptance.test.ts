@@ -5,7 +5,7 @@
  * - ホストの Claude Code の版（D-348）も差し込む（本物の claude は動かさない）
  * - 作れなかったあとのやり直しの間（15分・60分。D-349）は、image-auto.test.ts で確かめる
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { IMAGE_METADATA_FILE, IMAGE_RECIPE, imageDir } from "@aicoop/box-gondolin";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -31,6 +31,10 @@ let fake: FakeStartRun;
 /** 偽の aicoop image build に頼んだもの */
 const requests: Array<{ group?: string; claudeVersion?: string }> = [];
 let finishBuild: ((code: number) => void) | undefined;
+
+/** D-352 の7：止められて残った作りかけ（生きていない pid のもの）と、いま動いているプロセスのもの */
+let deadLeftover: string;
+let liveLeftover: string;
 
 const read = (relative: string) => readFileSync(join(home, relative), "utf8");
 const bearer = (req: TestRequest) => apiRequest(daemon.port, { token: daemon.token, ...req });
@@ -116,6 +120,10 @@ beforeAll(async () => {
   home = join(dir.path, ".aicoop");
   // 開発部・営業部は box: vm（packages なし）
   writeCompanyFiles(home);
+  deadLeftover = `${imageDir(home)}.building-99999999-ab12`;
+  liveLeftover = `${imageDir(home, "dev")}.building-${process.pid}-cd34`;
+  mkdirSync(deadLeftover, { recursive: true });
+  mkdirSync(liveLeftover, { recursive: true });
   fake = fakeStartRun();
   daemon = await startDaemon({
     claudeLogin: fakeClaudeLoginNear(home),
@@ -148,6 +156,11 @@ afterAll(async () => {
 });
 
 describe("D-346〜D-350：要る箱のイメージを自動で作り、そのあいだ部署の仕事は待つ", () => {
+  it("D-352 の7：起動したとき、止められて残った作りかけ（名前の pid が生きていないもの）を消す。拒否：動いているプロセスのものは消さない", () => {
+    expect(existsSync(deadLeftover)).toBe(false);
+    expect(existsSync(liveLeftover)).toBe(true);
+  });
+
   it("起動したらベースを（ホストの版で）作り始め、vm の部署のタスクは失敗せずに待つ。作り終えたら自動で始まる", async () => {
     await waitFor("ベースを作り始める", () => (requests.length > 0 ? true : undefined));
     expect(requests).toEqual([{ claudeVersion: HOST_VERSION }]);

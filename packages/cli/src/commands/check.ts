@@ -4,13 +4,30 @@
  *
  * 終了コード：エラーがあれば 1、警告だけなら 0。
  */
+import { autoBuildsImages } from "@aicoop/daemon";
 import { loadConfig } from "@aicoop/shared";
 import type { CommandInput } from "../command.ts";
 import { EXIT } from "../exit-codes.ts";
 import { requireInitialized, shortPath } from "../home.ts";
-import { checkReadiness } from "../readiness.ts";
+import { checkReadiness, type ReadinessItem } from "../readiness.ts";
 import { errorsOf, issueJson, renderIssues, warningsOf } from "../ui/issues.ts";
 import { readinessJson, renderReadiness } from "../ui/readiness.ts";
+
+/**
+ * D-350 の4：足りないのが、制御サーバーが自動で作る箱のイメージ（`image:*` と、その `browser:image`）だけか。
+ * そうなら、オーナーが「動かす前に」することはない
+ */
+export function waitsOnlyForAutoImages(
+  readiness: readonly ReadinessItem[],
+  autoBuilds: boolean,
+): boolean {
+  const pending = readiness.filter((r) => !r.ok);
+  return (
+    autoBuilds &&
+    pending.length > 0 &&
+    pending.every((r) => r.id.startsWith("image:") || r.id === "browser:image")
+  );
+}
 
 export async function run(input: CommandInput): Promise<number> {
   const { home, values, out, ctx } = input;
@@ -53,6 +70,15 @@ export async function run(input: CommandInput): Promise<number> {
   out.line("");
   if (errors.length > 0) {
     out.line(`${style.red("エラーを直してから")}、もう一度 aicoop check を実行してください。`);
+  } else if (
+    waitsOnlyForAutoImages(
+      readiness,
+      autoBuildsImages(result.ok ? result.config : undefined, ctx.platform),
+    )
+  ) {
+    out.line(
+      `${style.green("設定は通りました。")}箱のイメージは、制御サーバーを起動すると自動で作ります（数分かかります）。aicoop start で起動できます。`,
+    );
   } else if (readiness.some((r) => !r.ok)) {
     out.line("設定は通りました。動かす前に、上の → の準備をしてください。");
   } else {

@@ -1,6 +1,10 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { BuildImageOptions } from "@aicoop/box-gondolin";
+import {
+  type BuildImageOptions,
+  ImageBuildAborted,
+  imageBuildLockPath,
+} from "@aicoop/box-gondolin";
 import type { DaemonInfo, StartRun } from "@aicoop/daemon";
 import type { ConfigIssue } from "@aicoop/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -137,6 +141,8 @@ describe("9.1 aicoop daemon：前面で動かし、Ctrl+C で止める", () => {
         "vm の箱のイメージがまだありません。制御サーバーが自動で作ります",
       );
       expect(auto.stderr.text).not.toContain("先に aicoop image build を実行してください");
+      // 手で aicoop image build を打つことは勧めない（制御サーバーと同時に作らないよう、ロックで止まる）
+      expect(auto.stderr.text).not.toContain("急ぐなら");
       withVm.interrupts.fire();
       await auto.done;
 
@@ -516,14 +522,38 @@ describe("9.1 aicoop image build：buildImage でイメージを作る（5.1.8�
   let cli: TestCli;
   let builds: BuildImageOptions[];
   let failWith: Error | undefined;
+  /** 作り始めたときのロックの中身・後始末を呼んだ順 */
+  let events: string[];
+  /** 止める合図が来るまで終わらない */
+  let hang: boolean;
+  const alive = new Set<number>();
   beforeEach(async () => {
     builds = [];
     failWith = undefined;
+    events = [];
+    hang = false;
+    alive.clear();
     cli = createTestCli({
       deps: {
+        isProcessAlive: (pid) => alive.has(pid),
+        cleanupImageLeftovers: async (home) => {
+          events.push(existsSync(imageBuildLockPath(home)) ? "cleanup（ロックあり）" : "cleanup");
+          return ["作りかけを消しました：/tmp/x"];
+        },
         buildImage: async (options) => {
           builds.push(options);
+          const lock = imageBuildLockPath(cli.home);
+          events.push(
+            existsSync(lock)
+              ? `build pid=${JSON.parse(readFileSync(lock, "utf8")).pid}`
+              : "build（ロックなし）",
+          );
           if (failWith) throw failWith;
+          if (hang) {
+            await new Promise<never>((_, reject) =>
+              options.signal?.addEventListener("abort", () => reject(new ImageBuildAborted())),
+            );
+          }
           return {
             outputDir: options.outputDir,
             claudeCodeVersion: options.claudeCodeVersion ?? "2.3.4",
@@ -558,11 +588,69 @@ describe("9.1 aicoop image build：buildImage でイメージを作る（5.1.8�
     expect(builds[0]).toMatchObject({ packages: ["nodejs", "npm"], claudeCodeVersion: "2.1.3" });
   });
 
-  it("packages のない部署は、ベースを使うと言って作らない（0）", async () => {
+  it("D-346 の7 拒否：packages のない部署は、ベースを使うと言って作らず、終了コード 1（作れたことにしない）", async () => {
     const r = await cli.run(["image", "build", "--group", "sales"]);
-    expect(r.code).toBe(0);
-    expect(r.stdout).toContain("ベースイメージ");
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("ベースイメージ");
     expect(builds).toHaveLength(0);
+  });
+
+  it("D-346 の3：作っているあいだは images/.build.lock（この pid）を持ち、作りかけの後始末はロックを取ってから。終わったら離す", async () => {
+    const r = await cli.run(["image", "build"]);
+    expect(r.code, r.stderr).toBe(0);
+    expect(events).toEqual([
+      "cleanup（ロックあり）",
+      `build pid=${process.pid}`,
+      `build pid=${process.pid}`,
+    ]);
+    expect(existsSync(imageBuildLockPath(cli.home))).toBe(false);
+  });
+
+  it("D-346 の3：作れなかったときも、ロックを離す", async () => {
+    failWith = new Error("HTTP 503");
+    expect((await cli.run(["image", "build"])).code).toBe(1);
+    expect(existsSync(imageBuildLockPath(cli.home))).toBe(false);
+  });
+
+  it("D-346 の3 拒否：ほかの（生きている）プロセスがロックを持っていれば作らず、その pid と理由を出す（1）。ロックはそのまま", async () => {
+    mkdirSync(join(cli.home, "images"), { recursive: true });
+    const held = JSON.stringify({
+      pid: 4242,
+      group: "dev",
+      started_at: "2026-12-11T00:00:00.000Z",
+    });
+    writeFileSync(imageBuildLockPath(cli.home), held);
+    alive.add(4242);
+    const r = await cli.run(["image", "build"]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("ほかで箱のイメージを作っています");
+    expect(r.stderr).toContain("4242");
+    expect(builds).toHaveLength(0);
+    expect(events).toEqual([]);
+    expect(readFileSync(imageBuildLockPath(cli.home), "utf8")).toBe(held);
+  });
+
+  it("D-346 の3：書いた pid が生きていないロックは、取り直して作る", async () => {
+    mkdirSync(join(cli.home, "images"), { recursive: true });
+    writeFileSync(imageBuildLockPath(cli.home), JSON.stringify({ pid: 4242, group: null }));
+    const r = await cli.run(["image", "build", "--group", "dev"]);
+    expect(r.code, r.stderr).toBe(0);
+    expect(builds).toHaveLength(1);
+  });
+
+  it("D-352 の7：Ctrl+C・SIGTERM を受けたら、buildImage に止める合図を送り、作りかけを消したと出して 130 で終える（ロックも離す）", async () => {
+    hang = true;
+    const running = cli.start(["image", "build"]);
+    await waitFor(() => builds.length === 1);
+    expect(builds[0]?.signal?.aborted).toBe(false);
+    cli.interrupts.fire();
+    const r = await running.done;
+    expect(r.code).toBe(130);
+    expect(builds[0]?.signal?.aborted).toBe(true);
+    expect(builds).toHaveLength(1);
+    expect(r.stderr).toContain("止めました");
+    expect(existsSync(imageBuildLockPath(cli.home))).toBe(false);
+    expect(cli.interrupts.count).toBe(0);
   });
 
   it("ない部署には「もしかして」（2）。版の形が違えば 2", async () => {

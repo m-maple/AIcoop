@@ -105,10 +105,28 @@ function stepOf(id: string): SetupStepId | null {
 
 /**
  * D-350 の2：自動で作っている・作るのを待っている（失敗していない）イメージの項目は `working`（オーナーのすることはない）。
- * 作れなかったものは、その理由と「もう一度作る」を書く（D-349 の2）
+ * 作れなかったものは、その理由と「もう一度作る」を書く（D-349 の2）。
+ * `browser:image`（D-229 の3）は、要るイメージがどれも作っている・待っているなら `working`（ブラウザの入っていない
+ * イメージは、作り方の版が古いか、ないので、どれも要るイメージに入っている）
  */
-function withImageAuto(item: SetupItem, auto: ImageAutoView | undefined): SetupItem {
-  if (auto === undefined || item.ok || !item.id.startsWith("image:")) return item;
+export function withImageAuto(item: SetupItem, auto: ImageAutoView | undefined): SetupItem {
+  if (auto === undefined || item.ok) return item;
+  if (item.id === "browser:image") {
+    const pending = auto.targets.filter((t) => t.state !== "ready");
+    if (
+      pending.length === 0 ||
+      !pending.every((t) => t.state === "building" || t.state === "queued")
+    ) {
+      return item;
+    }
+    const { hint: _hint, ...rest } = item;
+    return {
+      ...rest,
+      working: true,
+      message: `${item.message}。ブラウザの入ったイメージを、制御サーバーが自動で作っています（数分かかります）`,
+    };
+  }
+  if (!item.id.startsWith("image:")) return item;
   const group = item.id === "image:base" ? null : item.id.slice("image:".length);
   const target = auto.targets.find((t) => t.group === group);
   if (target === undefined) return item;

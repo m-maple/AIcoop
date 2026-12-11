@@ -22,9 +22,21 @@ export {
   IMAGE_ENV,
   IMAGE_METADATA_FILE,
   IMAGE_RECIPE,
+  ImageBuildAborted,
   type ImageBuildConfigInput,
   imageDir,
 } from "./image.ts";
+export {
+  type AcquiredImageBuildLock,
+  acquireImageBuildLock,
+  browserBundleDirPrefix,
+  cleanupImageLeftovers,
+  IMAGE_BUILD_LOCK_FILE,
+  type ImageBuildLockHolder,
+  imageBuildLockPath,
+  imageWorkDirPrefix,
+  readImageBuildLock,
+} from "./image-lock.ts";
 export type { DriverDenyReason } from "./proxy.ts";
 export {
   DEFAULT_CPUS,

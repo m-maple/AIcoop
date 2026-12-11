@@ -791,6 +791,7 @@ describe("5.3.3：get_status", () => {
     built_at: "2026-12-01T00:00:00.000Z",
     failure: null,
     failures: 0,
+    blocking: false,
     retry_at: null,
     ...over,
   });

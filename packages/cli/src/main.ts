@@ -116,16 +116,21 @@ export const realDeps: CliDeps = {
     };
   },
   buildImage: async (options) => {
-    const { buildImage } = await import("@aicoop/box-gondolin");
+    const { browserBundleDirPrefix, buildImage } = await import("@aicoop/box-gondolin");
     // 5.1.8 の6（D-229 の1）：どのイメージにも、ブラウザの起動の台と Playwright MCP を入れる
     const { stageBrowserBundle } = await import("@aicoop/daemon");
-    const bundle = mkdtempSync(join(tmpdir(), "aicoop-browser-bundle-"));
+    // D-352 の7：名前に pid を入れる（止められて残ったものを、あとで見分ける）
+    const bundle = mkdtempSync(join(tmpdir(), browserBundleDirPrefix()));
     try {
       stageBrowserBundle(bundle);
       return await buildImage({ ...options, browserBundleDir: bundle });
     } finally {
       rmSync(bundle, { recursive: true, force: true });
     }
+  },
+  cleanupImageLeftovers: async (home) => {
+    const { cleanupImageLeftovers } = await import("@aicoop/box-gondolin");
+    return cleanupImageLeftovers(home, { isAlive: realDeps.isProcessAlive });
   },
   runImageBuild: ({ home, group, claudeVersion, onLine, signal }) =>
     new Promise((resolve) => {
@@ -134,9 +139,11 @@ export const realDeps: CliDeps = {
       const args = [BIN_PATH, "image", "build", "--home", home];
       if (group !== undefined) args.push(`--group=${group}`);
       if (claudeVersion !== undefined) args.push(`--claude-version=${claudeVersion}`);
+      // D-352 の7：子を新しいプロセスグループにし、止めるときはグループごと止める（Gondolin が起こしたものも）
       const child = spawn(process.execPath, args, {
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
+        detached: process.platform !== "win32",
         env: { ...process.env, NO_COLOR: "1" },
       });
       const split = (stream: NodeJS.ReadableStream) => {
@@ -153,7 +160,15 @@ export const realDeps: CliDeps = {
       };
       split(child.stdout);
       split(child.stderr);
-      const abort = () => child.kill("SIGTERM");
+      const abort = () => {
+        try {
+          if (process.platform !== "win32" && child.pid !== undefined)
+            process.kill(-child.pid, "SIGTERM");
+          else child.kill("SIGTERM");
+        } catch {
+          child.kill("SIGTERM");
+        }
+      };
       signal.addEventListener("abort", abort, { once: true });
       child.once("error", () => resolve({ exitCode: null }));
       child.once("close", (code) => {

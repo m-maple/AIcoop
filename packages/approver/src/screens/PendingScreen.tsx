@@ -429,9 +429,14 @@ function ImageRow({ target }: { readonly target: ImageAutoTargetView }) {
       sub={
         <>
           <SafeText text={target.failure ?? "箱のイメージを作れませんでした"} />。
-          {target.group === null
-            ? "このイメージを使う部署の仕事は待っています。"
-            : "この部署の仕事は待っています。"}
+          {/* D-349 の2：待たせているか（blocking）。待たせていなければ、前のイメージで動いている */}
+          {target.blocking !== false
+            ? target.group === null
+              ? "このイメージを使う部署の仕事は待っています。"
+              : "この部署の仕事は待っています。"
+            : target.reason === "packages"
+              ? "この部署の仕事は、前のイメージ（新しい packages は入っていない）で動いています。"
+              : "仕事は、前のイメージで動いています。"}
           {target.retry_at !== null ? (
             <>
               <TimeText iso={target.retry_at} /> にもう一度、自動で作ります。

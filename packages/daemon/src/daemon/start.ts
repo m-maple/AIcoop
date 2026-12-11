@@ -22,7 +22,12 @@ import { readFileSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
-import { createGondolinDriver, imageDir } from "@aicoop/box-gondolin";
+import {
+  cleanupImageLeftovers,
+  createGondolinDriver,
+  imageDir,
+  readImageBuildLock,
+} from "@aicoop/box-gondolin";
 import {
   type AuditActor,
   type BoxDriver,
@@ -1109,6 +1114,16 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
           box: g.box,
           packages: g.packages,
         }));
+      // D-352 の7：止められて残った作りかけ（名前の pid が生きていないもの）を消し、入れ替えの途中のものを戻す
+      if (host.platform !== "win32") {
+        try {
+          for (const done of cleanupImageLeftovers(home, { tmpDir: null })) logger.warn(done);
+        } catch (error) {
+          logger.warn({ err: error }, "箱のイメージの作りかけを確かめられませんでした");
+        }
+      }
+      // D-346 の3：ほかのプロセス（手で動かした aicoop image build）が作っているか
+      const imageLock = () => readImageBuildLock(home);
       const imageBuilds = createImageBuilds({
         home,
         platform: host.platform,
@@ -1118,7 +1133,9 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         groups: groupsForImages,
         now,
         logger,
-        // D-346 の3：作り終えたら（手で作ったものも）、次を作るか・失敗を数えるかを決める
+        lockHolder: imageLock,
+        // D-349 の1：作り始めの対象と中身を覚え、作り終えたら（手で作ったものも）、次を作るか・失敗を数えるかを決める
+        onStarted: (view) => autoImages?.started(view),
         onFinished: (view) => autoImages?.finished(view),
       });
       // D-346：要る箱のイメージを自動で作る。Windows・イメージを作る部品のない制御サーバーでは作らない
@@ -1139,6 +1156,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
             })),
         now,
         logger,
+        lockHolder: imageLock,
         // 作り終えたら、イメージを待っていたタスクを始める（D-347 の1）
         onChange: () => tasks.kick(),
       });

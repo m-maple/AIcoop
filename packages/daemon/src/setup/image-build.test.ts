@@ -44,8 +44,10 @@ function make(
   runner: ImageBuildRunner | undefined,
   platform: NodeJS.Platform = "linux",
   onFinished?: (view: ImageBuildView) => void,
+  extra: Partial<Parameters<typeof createImageBuilds>[0]> = {},
 ) {
   return createImageBuilds({
+    ...extra,
     home: "/home/a/.aicoop",
     platform,
     ...(runner !== undefined && { runner }),
@@ -169,6 +171,42 @@ describe("5.14 の3の4：箱のイメージを作る（aicoop image build と�
     c.finish(0);
     await flush();
     expect(seen.map((v) => v.state)).toEqual(["failed", "succeeded"]);
+  });
+
+  it("D-349 の1：作り始めたら onStarted に進み具合を渡す（作り始めの対象を覚えるため）", () => {
+    const c = controlled();
+    const started: ImageBuildView[] = [];
+    const builds = make(c.runner, "linux", undefined, { onStarted: (v) => started.push(v) });
+    const view = builds.start({ group: "dev" });
+    expect(started).toEqual([view]);
+  });
+
+  it("D-346 の3 拒否：ほかのプロセスが images/.build.lock を持っていれば、作らずに 409（その pid を出す）", () => {
+    const c = controlled();
+    const builds = make(c.runner, "linux", undefined, {
+      lockHolder: () => ({ pid: 4242, group: null, startedAt: null }),
+    });
+    const e = failureOf(() => builds.start());
+    expect(e.status).toBe(409);
+    expect(e.message).toContain("4242");
+    expect(c.calls).toEqual([]);
+    expect(builds.current()).toBeNull();
+  });
+
+  it("D-349 の1：上限の時間を過ぎたら、子を止めて作れなかったものとする（onFinished は1回）", async () => {
+    const c = controlled();
+    const seen: ImageBuildView[] = [];
+    const builds = make(c.runner, "linux", (v) => seen.push(v), { timeoutMs: 20 });
+    builds.start();
+    await new Promise((r) => setTimeout(r, 60));
+    expect(c.aborted()).toBe(true);
+    expect(builds.current()).toMatchObject({ state: "failed" });
+    expect(builds.current()?.message).toContain("終わらなかったので、止めました");
+    await flush();
+    expect(seen).toHaveLength(1);
+    // 時間切れのあとは、また作れる
+    builds.start();
+    expect(builds.current()?.state).toBe("running");
   });
 
   it("まだ作っていなければ null", () => {

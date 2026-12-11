@@ -1,5 +1,13 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BuildConfig } from "@earendil-works/gondolin";
@@ -346,5 +354,71 @@ describe("5.1.8：aicoop image build から呼ぶ buildImage", () => {
       }),
     ).rejects.toThrow("build failed");
     expect(readFileSync(join(outputDir, "old-file"), "utf8")).toBe("old");
+  });
+
+  it("D-352 の7：一時フォルダの名前に pid を入れる（止められて残ったものを後で見分ける）", async () => {
+    const { fetchImpl } = fakeFetch();
+    let workDir = "";
+    await buildImage({
+      outputDir: join(dir, "images", "base"),
+      arch: "x86_64",
+      fetch: fetchImpl,
+      buildAssets: async (_config, options) => {
+        workDir = options.workDir ?? "";
+        mkdirSync(options.outputDir, { recursive: true });
+        return { outputDir: options.outputDir, manifestPath: "", manifest: {} as never };
+      },
+      verbose: false,
+    });
+    expect(workDir).toContain(`aicoop-image-${process.pid}-`);
+    expect(existsSync(workDir)).toBe(false);
+  });
+
+  it("D-352 の7：止める合図（signal）が来たら、組み立ての途中でも止め、作りかけを消して前のイメージを残す", async () => {
+    const outputDir = join(dir, "images", "base");
+    mkdirSync(outputDir, { recursive: true });
+    writeFileSync(join(outputDir, "old-file"), "old");
+    const { fetchImpl } = fakeFetch();
+    const abort = new AbortController();
+    let workDir = "";
+    const building = buildImage({
+      outputDir,
+      arch: "x86_64",
+      fetch: fetchImpl,
+      signal: abort.signal,
+      buildAssets: async (_config, options) => {
+        workDir = options.workDir ?? "";
+        mkdirSync(options.outputDir, { recursive: true });
+        writeFileSync(join(options.outputDir, "half"), "half");
+        abort.abort();
+        // Gondolin の組み立ては止まらずに続く（終わらない）
+        return new Promise(() => undefined);
+      },
+      verbose: false,
+    });
+    await expect(building).rejects.toThrow(/止め/);
+    expect(readFileSync(join(outputDir, "old-file"), "utf8")).toBe("old");
+    expect(readdirSync(join(dir, "images"))).toEqual(["base"]);
+    expect(existsSync(workDir)).toBe(false);
+  });
+
+  it("拒否：はじめから止める合図が来ていれば、取ってくる前に止める", async () => {
+    const { calls, fetchImpl } = fakeFetch();
+    const abort = new AbortController();
+    abort.abort();
+    await expect(
+      buildImage({
+        outputDir: join(dir, "images", "base"),
+        arch: "x86_64",
+        fetch: fetchImpl,
+        signal: abort.signal,
+        buildAssets: async () => {
+          throw new Error("呼ばれない");
+        },
+        verbose: false,
+      }),
+    ).rejects.toThrow(/止め/);
+    expect(calls).toEqual([]);
+    expect(existsSync(join(dir, "images", "base"))).toBe(false);
   });
 });

@@ -56,7 +56,7 @@ export async function run(input: CommandInput): Promise<number> {
       if (usesVm) {
         err.line(
           auto
-            ? `${style.yellow("注意：")}vm の箱のイメージがまだありません。制御サーバーが自動で作ります（数分かかります。そのあいだ、vm の部署の仕事は待ちます。急ぐなら aicoop image build）`
+            ? `${style.yellow("注意：")}vm の箱のイメージがまだありません。制御サーバーが自動で作ります（数分かかります。そのあいだ、vm の部署の仕事は待ちます）`
             : `${style.yellow("注意：")}vm の箱のイメージがありません。先に aicoop image build を実行してください`,
         );
       }

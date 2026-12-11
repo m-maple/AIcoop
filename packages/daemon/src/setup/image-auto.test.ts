@@ -45,8 +45,12 @@ interface Harness {
   version: string | null;
   now: Date;
   kicks: number;
-  /** いま作っているものを終える。成功なら、作ったものの記録を書く */
-  finish(code: number): Promise<void>;
+  /** ほかのプロセスが持っている images/.build.lock（D-346 の3） */
+  lock: { readonly pid: number; readonly group: string | null } | null;
+  /** 子の aicoop image build が読む設定（ディスク）。null なら制御サーバーの設定と同じ */
+  disk: AutoImageGroup[] | null;
+  /** いま作っているものを終える。成功なら、作り始めたときの設定で作ったものの記録を書く（write: false なら書かない） */
+  finish(code: number, options?: { readonly write?: boolean }): Promise<void>;
   running(): boolean;
 }
 
@@ -60,13 +64,15 @@ function harness(options: {
   const records = new Map(Object.entries(options.records ?? {}));
   const calls: Harness["calls"] = [];
   let resolve: ((v: { exitCode: number | null }) => void) | undefined;
-  let current: { group?: string } | undefined;
+  let current: { group?: string; groups: AutoImageGroup[] } | undefined;
   const h = {
     groups: options.groups,
     enabled: options.enabled ?? true,
     version: options.version === undefined ? "2.1.332" : options.version,
     now: new Date("2026-12-11T00:00:00Z"),
     kicks: 0,
+    lock: null,
+    disk: null,
   } as Harness;
   const runner: ImageBuildRunner = (input) => {
     const call = {
@@ -74,23 +80,24 @@ function harness(options: {
       ...(input.claudeVersion !== undefined && { claudeVersion: input.claudeVersion }),
     };
     calls.push(call);
-    current = call;
+    // 子の aicoop image build は、作り始めたときの設定（ディスク）で作る
+    current = { ...call, groups: [...(h.disk ?? h.groups)] };
     return new Promise((r) => {
       resolve = r;
       input.signal.addEventListener("abort", () => r({ exitCode: null }));
     });
   };
-  const writeRecords = (group: string | undefined) => {
+  const writeRecords = (group: string | undefined, groups: readonly AutoImageGroup[]) => {
     const version = h.version ?? "2.2.0";
     if (group === undefined) {
       records.set("base", baseRecord({ claudeCodeVersion: version }));
-      for (const g of h.groups) {
+      for (const g of groups) {
         if (g.box === "vm" && g.packages.length > 0) {
           records.set(g.id, groupRecord([...g.packages], { claudeCodeVersion: version }));
         }
       }
     } else {
-      const g = h.groups.find((x) => x.id === group);
+      const g = groups.find((x) => x.id === group);
       records.set(group, groupRecord([...(g?.packages ?? [])], { claudeCodeVersion: version }));
     }
   };
@@ -102,6 +109,8 @@ function harness(options: {
     groups: () => h.groups,
     now: () => h.now,
     logger: pino({ level: "silent" }),
+    lockHolder: () => (h.lock === null ? null : { ...h.lock, startedAt: null }),
+    onStarted: (view) => auto?.started(view),
     onFinished: (view) => auto?.finished(view),
   });
   auto = createAutoImages({
@@ -113,6 +122,7 @@ function harness(options: {
     claudeVersion: async () => h.version,
     now: () => h.now,
     logger: pino({ level: "silent" }),
+    lockHolder: () => h.lock,
     onChange: () => {
       h.kicks++;
     },
@@ -122,12 +132,12 @@ function harness(options: {
     builds,
     calls,
     records,
-    async finish(code: number) {
+    async finish(code: number, finishOptions: { readonly write?: boolean } = {}) {
       const done = resolve;
       const call = current;
       resolve = undefined;
-      if (done === undefined) throw new Error("作っていません");
-      if (code === 0) writeRecords(call?.group);
+      if (done === undefined || call === undefined) throw new Error("作っていません");
+      if (code === 0 && finishOptions.write !== false) writeRecords(call.group, call.groups);
       done({ exitCode: code });
       await flush();
     },
@@ -194,12 +204,24 @@ describe("D-346 の2：要るイメージと、記録との比べ方", () => {
     }
   });
 
-  it("作り方の版が違えば stale（recipe）", () => {
+  it("作り方の版が古ければ stale（recipe）", () => {
     const [base] = imageTargets(
       [VM_PLAIN],
-      read({ base: baseRecord({ recipe: IMAGE_RECIPE + 1 }) }),
+      read({ base: baseRecord({ recipe: IMAGE_RECIPE - 1 }) }),
     );
     expect(base).toMatchObject({ status: "stale", reason: "recipe" });
+  });
+
+  it("D-346 の2 拒否：作り方の版が今より新しい（新しい AIcoop で作った）記録は、同じとみなして作り直さない", () => {
+    const [base, dev] = imageTargets(
+      [VM_DEV],
+      read({
+        base: baseRecord({ recipe: IMAGE_RECIPE + 1 }),
+        dev: groupRecord(["nodejs"], { recipe: IMAGE_RECIPE + 5 }),
+      }),
+    );
+    expect(base?.status).toBe("ready");
+    expect(dev?.status).toBe("ready");
   });
 
   it("D-346 の4：前の版の記録（recipe がない）は、browser: true なら今の作り方、なければ作り直す", () => {
@@ -438,6 +460,159 @@ describe("D-349：作れなかったとき", () => {
   });
 });
 
+describe("D-349 の1：作り終えたのに記録が合わない・作っているあいだに変わった・部署を選ばずに作って失敗した", () => {
+  it("作り終えた（0）のに記録が設定と合わなければ、作れなかったものとして数え、すぐには作り直さない（15分後に1回）", async () => {
+    const h = harness({ groups: [VM_DEV], records: { base: baseRecord() } });
+    await h.auto.check();
+    expect(h.calls).toEqual([{ group: "dev", claudeVersion: "2.1.332" }]);
+    // 子は 0 で終わったが、記録を書かなかった（子が読んだ設定では作るものがなかった、など）
+    await h.finish(0, { write: false });
+    for (let i = 0; i < 5; i++) await h.auto.check();
+    expect(h.calls).toHaveLength(1);
+    const dev = h.auto.view().targets.find((t) => t.group === "dev");
+    expect(dev).toMatchObject({ state: "failed", failures: 1 });
+    expect(dev?.failure).toContain("記録が設定と合いません");
+    expect(dev?.failure).toContain("aicoop reload");
+    h.now = new Date(h.now.getTime() + 15 * MIN);
+    await h.auto.check();
+    expect(h.calls).toHaveLength(2);
+  });
+
+  it("拒否：ディスクの設定が違うまま作り終えても（packages の違う記録）、作り直しを続けない", async () => {
+    const h = harness({
+      groups: [VM_DEV],
+      records: { base: baseRecord(), dev: groupRecord(["go"]) },
+    });
+    // groups.yaml（ディスク）は書き換えたが、まだ読み直していない
+    h.disk = [{ ...VM_DEV, packages: ["go"] }];
+    await h.auto.check();
+    expect(h.calls).toEqual([{ group: "dev", claudeVersion: "2.1.332" }]);
+    await h.finish(0);
+    for (let i = 0; i < 5; i++) await h.auto.check();
+    expect(h.calls).toHaveLength(1);
+    expect(h.auto.view().targets[1]).toMatchObject({ state: "failed", failures: 1 });
+  });
+
+  it("作っているあいだに packages が変わったら、前の中身の失敗を新しい中身に数えず、新しい中身ですぐ作る", async () => {
+    const h = harness({ groups: [VM_DEV], records: { base: baseRecord() } });
+    await h.auto.check();
+    h.groups = [{ ...VM_DEV, packages: ["nodejs", "jq"] }];
+    await h.finish(1);
+    expect(h.calls).toHaveLength(2);
+    expect(h.auto.view().targets[1]).toMatchObject({ state: "building", failures: 0 });
+  });
+
+  it("作っているあいだに packages が変わり、前の中身で作り終えたら、数えずに新しい中身ですぐ作り直す", async () => {
+    const h = harness({ groups: [VM_DEV], records: { base: baseRecord() } });
+    await h.auto.check();
+    h.groups = [{ ...VM_DEV, packages: ["nodejs", "jq"] }];
+    await h.finish(0);
+    expect(h.calls).toHaveLength(2);
+    expect(h.auto.view().targets[1]).toMatchObject({ state: "building", failures: 0 });
+    await h.finish(0);
+    expect(h.auto.view().targets.map((t) => t.state)).toEqual(["ready", "ready"]);
+  });
+
+  it("部署を選ばずに作って失敗したら、ベースだけを数え、作っていないかもしれない部署は数えない（次に --group で作る）", async () => {
+    const h = harness({ groups: [VM_DEV] });
+    await h.auto.check();
+    expect(h.calls).toEqual([{ claudeVersion: "2.1.332" }]);
+    await h.finish(1);
+    const [base, dev] = h.auto.view().targets;
+    expect(base).toMatchObject({ state: "failed", failures: 1 });
+    expect(dev?.failures).toBe(0);
+    expect(h.calls).toEqual([
+      { claudeVersion: "2.1.332" },
+      { group: "dev", claudeVersion: "2.1.332" },
+    ]);
+  });
+});
+
+describe("D-346 の3：ほかのプロセスが images/.build.lock を持っているとき", () => {
+  it("拒否：作り始めず、そのプロセスが作っているイメージ（部署を選んでいなければ要るものすべて）を作っているものとして扱う", async () => {
+    const h = harness({ groups: [VM_DEV, VM_PLAIN] });
+    h.lock = { pid: 4242, group: null };
+    await h.auto.check();
+    expect(h.calls).toEqual([]);
+    expect(h.auto.view().targets.map((t) => t.state)).toEqual(["building", "building"]);
+    expect(h.auto.waitOf("plain")).toBe("building");
+    expect([...h.auto.blockedGroups()].sort()).toEqual(["dev", "plain"]);
+    h.lock = null;
+    await h.auto.check();
+    expect(h.calls).toHaveLength(1);
+  });
+
+  it("部署を選んで作っているなら、その部署のイメージだけを作っているものとして扱う（ほかは作るのを待つ）", async () => {
+    const h = harness({ groups: [VM_DEV, VM_PLAIN] });
+    h.lock = { pid: 4242, group: "dev" };
+    await h.auto.check();
+    expect(h.calls).toEqual([]);
+    expect(h.auto.view().targets.map((t) => [t.group, t.state])).toEqual([
+      [null, "queued"],
+      ["dev", "building"],
+    ]);
+  });
+
+  it("拒否：準備の画面から手で作り始めることもできない（409）", () => {
+    const h = harness({ groups: [VM_DEV] });
+    h.lock = { pid: 4242, group: null };
+    const e = failureOf(() => h.builds.start({}));
+    expect(e.status).toBe(409);
+    expect(e.message).toContain("4242");
+    expect(h.calls).toEqual([]);
+  });
+});
+
+describe("D-350 の1：image_auto の出し方", () => {
+  it("記録を読み直してから出す（ほかのプロセスが作り終えたものも、見たときに ready）", async () => {
+    const h = harness({ groups: [VM_PLAIN] });
+    h.lock = { pid: 4242, group: null };
+    await h.auto.check();
+    expect(h.auto.view().targets[0]?.state).toBe("building");
+    h.records.set("base", baseRecord());
+    h.lock = null;
+    expect(h.auto.view().targets[0]?.state).toBe("ready");
+  });
+
+  it("blocking：そのイメージを使う部署のタスクを待たせているか（D-347 と同じ判定）", async () => {
+    const a = { ...VM_DEV, id: "a", packages: ["jq"] };
+    const b = { ...VM_DEV, id: "b", packages: ["go"] };
+    const h = harness({
+      groups: [b, a],
+      records: {
+        base: baseRecord(),
+        a: groupRecord(["jq"], { recipe: 0 }),
+        b: groupRecord(["nodejs"]),
+      },
+    });
+    await h.auto.check();
+    const view = h.auto.view().targets;
+    // ベースは使う部署がない（どちらも packages がある）。b は作っているので待たせる。a は前のイメージで動く
+    expect(view.map((t) => [t.group, t.state, t.blocking])).toEqual([
+      [null, "ready", false],
+      ["b", "building", true],
+      ["a", "queued", false],
+    ]);
+  });
+
+  it("blocking：もう自動ではやり直さないとき、前のイメージがある部署は待たせず、ない部署は待たせ続ける", async () => {
+    const h = harness({
+      groups: [{ ...VM_DEV, packages: ["nodejs", "nope"] }, VM_PLAIN],
+      records: { dev: groupRecord(["nodejs"]) },
+    });
+    await h.auto.check();
+    for (let i = 0; i < 10 && h.running(); i++) {
+      await h.finish(1);
+      h.now = new Date(h.now.getTime() + 2 * 60 * MIN);
+      await h.auto.check();
+    }
+    expect(h.auto.view().targets.map((t) => [t.group, t.state, t.blocking])).toEqual([
+      [null, "failed", true],
+      ["dev", "failed", false],
+    ]);
+  });
+});
+
 describe("D-347：イメージを待っている部署", () => {
   it("イメージがない・作っているあいだは、その部署を待たせる（作り終えたら待たせない）", async () => {
     const h = harness({ groups: [VM_DEV, VM_PLAIN, SRT] });
@@ -495,12 +670,21 @@ describe("D-347：イメージを待っている部署", () => {
       records: { dev: groupRecord(["nodejs"]) },
     });
     await h.auto.check();
-    for (let i = 0; i < 3; i++) {
+    // ベース（部署を選ばずに作る）が作れないと、数えなかった dev を --group で作る。どちらも3回ずつ作れない
+    for (let i = 0; i < 10 && h.running(); i++) {
       await h.finish(1);
       h.now = new Date(h.now.getTime() + 2 * 60 * MIN);
       await h.auto.check();
     }
     expect(h.running()).toBe(false);
+    expect(h.calls.map((c) => c.group ?? "base")).toEqual([
+      "base",
+      "dev",
+      "base",
+      "dev",
+      "base",
+      "dev",
+    ]);
     // ベース（ない）を使う plain は待ち続け、前のイメージがある dev は前のイメージで始める
     expect(h.auto.waitOf("plain")).toBe("failed");
     expect(h.auto.waitOf("dev")).toBeUndefined();

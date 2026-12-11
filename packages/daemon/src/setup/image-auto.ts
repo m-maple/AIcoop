@@ -6,7 +6,9 @@
  * - `createAutoImages`：起動・読み直し・作り終えたとき・1分ごとに `check` を呼ぶと、要るものを1つずつ作る。
  *   作るのは準備の画面と同じ枠（`ImageBuilds`）。ベースが要るときは部署を選ばない `aicoop image build`
  *   （packages のある部署も一緒に作る）、部署だけのときは `--group`。版はホストの Claude Code と同じ（D-348）
- * - 作れなかったら、15分後・60分後に1回ずつだけやり直す（D-349 の1）。数はメモリの中だけ
+ * - 作れなかったら、15分後・60分後に1回ずつだけやり直す（D-349 の1）。数はメモリの中だけ。作り終えたのに記録が
+ *   設定と合わないときも数える。数えるのは、作り始めのときと中身が同じイメージだけ
+ * - ほかのプロセスが `images/.build.lock` を持っているあいだは作り始めず、そのイメージを作っているものとして扱う（D-346 の3）
  * - `blockedGroups`・`waitOf`：イメージがない・作っている・packages が変わって作り直すのを待っている部署は、
  *   タスクを始めない（D-347）
  *
@@ -14,7 +16,7 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { IMAGE_METADATA_FILE, IMAGE_RECIPE } from "@aicoop/box-gondolin";
+import { IMAGE_METADATA_FILE, IMAGE_RECIPE, type ImageBuildLockHolder } from "@aicoop/box-gondolin";
 import {
   CLAUDE_VERSION_PATTERN,
   type ImageAutoReason,
@@ -155,7 +157,8 @@ function targetOf(group: AutoImageGroup | null, record: ImageRecord | null): Ima
           packages.every((p) => (stringList(record.packages) ?? []).includes(p));
     if (!same) return { ...base, ...known, status: "stale", reason: "packages" };
   }
-  if (recipeOf(record) !== IMAGE_RECIPE) {
+  // D-346 の2：古いときだけ作り直す（新しい AIcoop で作ったものは同じとみなす）
+  if (recipeOf(record) < IMAGE_RECIPE) {
     return { ...base, ...known, status: "stale", reason: "recipe" };
   }
   return { ...base, ...known, status: "ready", reason: null };
@@ -194,11 +197,15 @@ export interface AutoImagesDeps {
   readonly logger: Logger;
   /** イメージを作り終えたとき（待っていたタスクを始めるため、順番待ちを見直す） */
   readonly onChange?: () => void;
+  /** D-346 の3：ほかのプロセスが持っている `images/.build.lock`（なければ null） */
+  readonly lockHolder?: () => Pick<ImageBuildLockHolder, "group"> | null;
 }
 
 export interface AutoImages {
   /** いまの設定と記録を比べ直し、要るものがあれば（作っていなければ）作り始める。作り始めるまで待てる */
   check(): Promise<void>;
+  /** 作り始めたとき（`ImageBuilds` の onStarted から。手で作ったものも）。対象のイメージと中身を覚える */
+  started(view: ImageBuildView): void;
   /** 作り終えたとき（`ImageBuilds` の onFinished から。手で作ったものも） */
   finished(view: ImageBuildView): void;
   view(): ImageAutoView;
@@ -219,6 +226,16 @@ interface Failure {
   readonly retryAt: number | null;
 }
 
+/** D-349 の1：作り終えたのに、作り始めに対象にしたイメージが ready にならなかったとき */
+export const IMAGE_RECORD_MISMATCH =
+  "作り終えたのに、イメージの記録が設定と合いません（設定を書き換えて読み直していないなら、aicoop reload を実行してください）";
+
+/** 作っているもの：部署（部署を選んでいなければ null）と、作り始めのときの {イメージ: 中身} */
+interface Flight {
+  readonly group: string | null;
+  readonly fingerprints: ReadonlyMap<string, string>;
+}
+
 const REASON_TEXT: Readonly<Record<ImageAutoReason, string>> = {
   missing: "ない",
   packages: "部署の packages が変わった",
@@ -229,8 +246,8 @@ export function createAutoImages(deps: AutoImagesDeps): AutoImages {
   const { builds, logger } = deps;
   let targets: ImageTarget[] = [];
   const failures = new Map<string, Failure>();
-  /** 自動で作り始めた、作っているものが覆うイメージ（作り終えたときに失敗を数える） */
-  let inFlight: { readonly id: string; readonly covers: readonly string[] } | undefined;
+  /** 作っているもの（作り終えたときに、作り始めと同じ中身のイメージだけ失敗を数える。D-349 の1） */
+  const flights = new Map<string, Flight>();
   let starting: Promise<void> | undefined;
   let stopped = false;
 
@@ -247,12 +264,25 @@ export function createAutoImages(deps: AutoImagesDeps): AutoImages {
     }
   };
 
-  /** いま作っているもの（手で作っているものも）が覆うイメージ */
+  const coverage = (group: string | null): ReadonlySet<string> =>
+    group !== null ? new Set([groupKey(group)]) : new Set(targets.map((t) => t.key));
+
+  /** D-346 の3：ほかのプロセスが持っているロック（読めなければ、ないものとする） */
+  const lockHolder = (): Pick<ImageBuildLockHolder, "group"> | null => {
+    try {
+      return deps.lockHolder?.() ?? null;
+    } catch (error) {
+      logger.warn({ err: error }, "箱のイメージのロックを読めませんでした");
+      return null;
+    }
+  };
+
+  /** いま作っているもの（手で作っているもの・ほかのプロセスが作っているものも）が覆うイメージ */
   const building = (): ReadonlySet<string> => {
     const current = builds.current();
-    if (current?.state !== "running") return new Set();
-    if (current.group !== null) return new Set([groupKey(current.group)]);
-    return new Set(targets.map((t) => t.key));
+    if (current?.state === "running") return coverage(current.group);
+    const holder = lockHolder();
+    return holder === null ? new Set() : coverage(holder.group);
   };
 
   const failureOf = (t: ImageTarget): Failure | undefined => {
@@ -275,7 +305,36 @@ export function createAutoImages(deps: AutoImagesDeps): AutoImages {
     return "queued";
   };
 
+  /** D-347：その部署が使うイメージのキー */
+  const keyOf = (group: AutoImageGroup) =>
+    group.packages.length > 0 ? groupKey(group.id) : BASE_KEY;
+
+  /** D-347：このイメージを使う部署のタスクを待たせるか（待たせるなら、その状態） */
+  const waitFor = (
+    t: ImageTarget | undefined,
+    inBuild: ReadonlySet<string>,
+  ): ImageWaitState | undefined => {
+    if (!active() || t === undefined || t.status === "ready") return undefined;
+    if (inBuild.has(t.key)) return "building";
+    const f = failureOf(t);
+    if (t.reason === "missing") return f === undefined ? "queued" : "failed";
+    // 作り方の版だけが違うときは、前のイメージで始める（作っているあいだだけ待たせる。D-347 の2）
+    if (t.reason === "recipe") return undefined;
+    // packages が違う：作り直すのを待つ。もうやり直さないなら、前のイメージで始める（D-347 の3）
+    if (f === undefined) return "queued";
+    return f.retryAt === null ? undefined : "failed";
+  };
+
+  const usedBy = (t: ImageTarget) =>
+    deps.groups().some((g) => g.box === "vm" && keyOf(g) === t.key);
+
   const view = (): ImageAutoView => {
+    // D-350 の1：記録を読み直してから出す（ほかのプロセスが作り終えたものも）
+    try {
+      refresh();
+    } catch (error) {
+      logger.error({ err: error }, "箱のイメージの記録を確かめられませんでした");
+    }
     const inBuild = building();
     return {
       enabled: deps.enabled(),
@@ -293,6 +352,7 @@ export function createAutoImages(deps: AutoImagesDeps): AutoImages {
           built_at: t.builtAt,
           failure: f === undefined || t.status === "ready" ? null : f.message,
           failures: f?.count ?? 0,
+          blocking: usedBy(t) && waitFor(t, inBuild) !== undefined,
           retry_at:
             f === undefined || f.retryAt === null || state === "building"
               ? null
@@ -302,9 +362,23 @@ export function createAutoImages(deps: AutoImagesDeps): AutoImages {
     };
   };
 
+  /** 作り始めのときの、対象のイメージと中身を覚える（D-349 の1） */
+  const remember = (started: ImageBuildView) => {
+    if (flights.has(started.id)) return;
+    const covers = coverage(started.group);
+    flights.set(started.id, {
+      group: started.group,
+      fingerprints: new Map(
+        targets.filter((t) => covers.has(t.key)).map((t) => [t.key, t.fingerprint]),
+      ),
+    });
+  };
+
   const startNext = async (): Promise<void> => {
     if (!active() || starting !== undefined) return;
     if (builds.current()?.state === "running") return;
+    // D-346 の3：ほかのプロセスが作っているあいだは作り始めない
+    if (lockHolder() !== null) return;
     const at = deps.now().getTime();
     const waiting = targets.filter((t) => due(t, at));
     if (waiting.length === 0) return;
@@ -318,7 +392,7 @@ export function createAutoImages(deps: AutoImagesDeps): AutoImages {
       } catch (error) {
         logger.warn({ err: error }, "ホストの Claude Code の版を読めませんでした。最新で作ります");
       }
-      if (!active() || builds.current()?.state === "running") return;
+      if (!active() || builds.current()?.state === "running" || lockHolder() !== null) return;
       try {
         const started = builds.start(
           {
@@ -327,7 +401,7 @@ export function createAutoImages(deps: AutoImagesDeps): AutoImages {
           },
           { auto: true },
         );
-        inFlight = { id: started.id, covers };
+        remember(started);
         logger.info(
           {
             build_id: started.id,
@@ -364,22 +438,13 @@ export function createAutoImages(deps: AutoImagesDeps): AutoImages {
   const targetFor = (groupId: string): ImageTarget | undefined => {
     const group = deps.groups().find((g) => g.id === groupId);
     if (group === undefined || group.box !== "vm") return undefined;
-    const key = group.packages.length > 0 ? groupKey(group.id) : BASE_KEY;
+    const key = keyOf(group);
     return targets.find((t) => t.key === key);
   };
 
   const waitOf = (groupId: string): ImageWaitState | undefined => {
     if (!active()) return undefined;
-    const t = targetFor(groupId);
-    if (t === undefined || t.status === "ready") return undefined;
-    if (building().has(t.key)) return "building";
-    const f = failureOf(t);
-    if (t.reason === "missing") return f === undefined ? "queued" : "failed";
-    // 作り方の版だけが違うときは、前のイメージで始める（作っているあいだだけ待たせる。D-347 の2）
-    if (t.reason === "recipe") return undefined;
-    // packages が違う：作り直すのを待つ。もうやり直さないなら、前のイメージで始める（D-347 の3）
-    if (f === undefined) return "queued";
-    return f.retryAt === null ? undefined : "failed";
+    return waitFor(targetFor(groupId), building());
   };
 
   return {
@@ -387,40 +452,52 @@ export function createAutoImages(deps: AutoImagesDeps): AutoImages {
     view,
     waitOf,
 
-    finished(result) {
+    started(result) {
       if (stopped) return;
-      const flight = inFlight?.id === result.id ? inFlight : undefined;
-      if (flight !== undefined) inFlight = undefined;
       try {
         refresh();
       } catch (error) {
         logger.error({ err: error }, "箱のイメージの記録を確かめられませんでした");
       }
-      // 覆っていたイメージ（手で作ったものも、部署を選ばなければすべて）
-      const covers =
-        flight?.covers ??
-        (result.group === null ? targets.map((t) => t.key) : [groupKey(result.group)]);
-      if (result.state === "failed") {
-        const at = deps.now().getTime();
-        for (const key of covers) {
-          const t = targets.find((x) => x.key === key);
-          if (t === undefined || t.status === "ready") continue;
-          const before = failureOf(t);
-          const count = (before?.count ?? 0) + 1;
-          const delay = IMAGE_AUTO_RETRY_DELAYS_MS[count - 1];
-          failures.set(key, {
-            fingerprint: t.fingerprint,
-            count,
-            message: result.message ?? "箱のイメージを作れませんでした",
-            retryAt: delay === undefined ? null : at + delay,
-          });
-          logger.warn(
-            { group: t.group, failures: count, retry: delay !== undefined },
+      remember(result);
+    },
+
+    finished(result) {
+      if (stopped) return;
+      const flight = flights.get(result.id);
+      flights.delete(result.id);
+      try {
+        refresh();
+      } catch (error) {
+        logger.error({ err: error }, "箱のイメージの記録を確かめられませんでした");
+      }
+      const at = deps.now().getTime();
+      for (const [key, fingerprint] of flight?.fingerprints ?? []) {
+        const t = targets.find((x) => x.key === key);
+        // できた・要らなくなった・作っているあいだに中身が変わった（新しい中身として作る）ものは数えない
+        if (t === undefined || t.status === "ready" || t.fingerprint !== fingerprint) continue;
+        // 部署を選ばずに作って失敗したら、ベースだけを数える（どこまで作ったか分からない）
+        if (result.state === "failed" && flight?.group === null && key !== BASE_KEY) continue;
+        const mismatch = result.state === "succeeded";
+        const before = failureOf(t);
+        const count = (before?.count ?? 0) + 1;
+        const delay = IMAGE_AUTO_RETRY_DELAYS_MS[count - 1];
+        failures.set(key, {
+          fingerprint: t.fingerprint,
+          count,
+          message: mismatch
+            ? IMAGE_RECORD_MISMATCH
+            : (result.message ?? "箱のイメージを作れませんでした"),
+          retryAt: delay === undefined ? null : at + delay,
+        });
+        logger.warn(
+          { group: t.group, failures: count, retry: delay !== undefined },
+          `${mismatch ? IMAGE_RECORD_MISMATCH : "箱のイメージを作れませんでした"}。${
             delay === undefined
-              ? "箱のイメージを作れませんでした。自動ではもうやり直しません（決めることに出します。D-349）"
-              : "箱のイメージを作れませんでした。少し待ってから自動でやり直します（D-349）",
-          );
-        }
+              ? "自動ではもうやり直しません（決めることに出します。D-349）"
+              : "少し待ってから自動でやり直します（D-349）"
+          }`,
+        );
       }
       deps.onChange?.();
       void check();

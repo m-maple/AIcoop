@@ -1760,6 +1760,11 @@ export interface ImageAutoTargetView {
   readonly failure: string | null;
   /** 同じ中身で続けて作れなかった数 */
   readonly failures: number;
+  /**
+   * そのイメージを使う部署のタスクを待たせているか（D-347 と同じ判定。D-349 の2・D-350 の1）。
+   * false なら、前のイメージで動いている（か、使う部署がない）
+   */
+  readonly blocking: boolean;
   /** 次に自動でやり直す時刻（やり直さない・作れなかったのでなければ null。D-349 の1） */
   readonly retry_at: string | null;
 }

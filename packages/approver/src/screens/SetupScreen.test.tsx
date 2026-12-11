@@ -612,6 +612,7 @@ describe("5.14 の3の4：箱のイメージ", () => {
     built_at: iso(NOW),
     failure: null,
     failures: 0,
+    blocking: false,
     retry_at: null,
     ...over,
   });

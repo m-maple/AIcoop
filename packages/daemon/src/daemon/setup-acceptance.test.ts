@@ -177,6 +177,8 @@ describe("5.14 の6：準備・イメージの道は、PC のブラウザのセ�
     { method: "POST", path: "/setup/github/repositories", body: { repositories: ["a/b"] } },
     { method: "POST", path: "/images/build", body: {} },
     { path: "/images/build" },
+    // D-349 の2：作れなかったイメージを、もう一度作る
+    { method: "POST", path: "/images/auto/retry", body: {} },
     { method: "POST", path: "/setup/claude/login-terminal", body: {} },
     { method: "POST", path: "/setup/github/login-terminal", body: {} },
   ];
