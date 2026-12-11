@@ -24,6 +24,7 @@ import {
   GIT_CONFIG,
   IMAGE_ENV,
   IMAGE_RECIPE,
+  ImageBuildAborted,
   imageDir,
 } from "./image.ts";
 import { type ApkPackage, apkIndexTarGz } from "./testing/apk-index.ts";
@@ -46,8 +47,8 @@ function fakeFetch(
     checksum?: string;
     binary?: Buffer;
     status?: number;
-    /** 版ごとの manifest.json の返し方（HTTP の状態か、musl 版のない manifest） */
-    manifests?: Readonly<Record<string, number | "no-musl">>;
+    /** 版ごとの manifest.json の返し方（HTTP の状態か、musl 版のない manifest か、そのままの中身） */
+    manifests?: Readonly<Record<string, number | "no-musl" | { readonly body: unknown }>>;
   } = {},
 ) {
   const calls: string[] = [];
@@ -64,6 +65,7 @@ function fakeFetch(
       const version = url.slice(CLAUDE_CODE_DOWNLOAD_BASE.length + 1, -"/manifest.json".length);
       const special = overrides.manifests?.[version];
       if (typeof special === "number") return new Response("x", { status: special });
+      if (typeof special === "object") return Response.json(special.body);
       const entry = { checksum: overrides.checksum ?? SHA, size: BINARY.length };
       return Response.json({
         version,
@@ -229,6 +231,34 @@ describe("D-385：その版の musl 版が配布元になければ、最新を�
     expect(calls).not.toContain(`${CLAUDE_CODE_DOWNLOAD_BASE}/latest`);
     expect(existsSync(join(dir, "claude"))).toBe(false);
   });
+
+  it.each([
+    ["null", null],
+    ["配列", []],
+    ["文字列", "2.0.1"],
+    ["platforms がない", { version: "2.0.1" }],
+    ["platforms が配列", { version: "2.0.1", platforms: [] }],
+  ])("D-385 拒否：manifest の形が違う（%s）ときは、最新に替えずに失敗する", async (_, body) => {
+    const { fetchImpl, calls } = fakeFetch({ manifests: { "2.0.1": { body } } });
+    await expect(download(fetchImpl)).rejects.toThrow(/manifest.json の形が違います/);
+    expect(calls).not.toContain(`${CLAUDE_CODE_DOWNLOAD_BASE}/latest`);
+    expect(existsSync(join(dir, "claude"))).toBe(false);
+  });
+
+  it.each([
+    ["項目が object でない", "abc"],
+    ["項目が null", null],
+    ["SHA-256 がない", { size: 1 }],
+    ["SHA-256 の形が違う", { checksum: "XYZ" }],
+  ])(
+    "D-385 拒否：その musl 版のキーはあるのに形が違う（%s）ときは、最新に替えずに失敗する",
+    async (_, entry) => {
+      const body = { version: "2.0.1", platforms: { "linux-x64-musl": entry } };
+      const { fetchImpl, calls } = fakeFetch({ manifests: { "2.0.1": { body } } });
+      await expect(download(fetchImpl)).rejects.toThrow(/linux-x64-musl の SHA-256 の形が違います/);
+      expect(calls).not.toContain(`${CLAUDE_CODE_DOWNLOAD_BASE}/latest`);
+    },
+  );
 
   it("拒否：最新にも musl 版がなければ失敗する", async () => {
     const { fetchImpl } = fakeFetch({ manifests: { "2.0.1": 404, "2.3.4": "no-musl" } });
@@ -572,7 +602,60 @@ describe("5.1.8：aicoop image build から呼ぶ buildImage", () => {
       buildAssets: buildAssetsImpl,
       verbose: false,
     });
+    // 取ってきたのは Claude Code だけ（何も取ってこずに通ったのではない）
+    expect(calls.length).toBeGreaterThan(0);
     expect(calls.every(isClaude)).toBe(true);
+  });
+
+  it("D-383 の2：渡された索引（同じアーキテクチャ）で確かめ、索引を取り直さない。違うアーキテクチャの索引は使わない", async () => {
+    const index = { arch: "x86_64" as const, branch: "v3.23", has: (n: string) => n === "jq" };
+    const { fetchImpl, calls } = fakeFetch();
+    const { buildAssetsImpl } = fakeBuild();
+    const options = {
+      outputDir: join(dir, "images", "groups", "dev"),
+      arch: "x86_64" as const,
+      fetch: fetchImpl,
+      buildAssets: buildAssetsImpl,
+      verbose: false,
+      alpineIndex: index,
+    };
+    await buildImage({ ...options, packages: ["jq"] });
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.every(isClaude)).toBe(true);
+    const error = await buildImage({ ...options, packages: ["nodejs"] }).catch((e: unknown) => e);
+    expect((error as AlpinePackagesMissing).missing).toEqual(["nodejs"]);
+    calls.length = 0;
+    await buildImage({
+      ...options,
+      packages: ["nodejs"],
+      alpineIndex: { ...index, arch: "aarch64" },
+    });
+    expect(calls.slice(0, 2)).toEqual(alpineIndexUrls("x86_64"));
+  });
+
+  it("D-352 の7・D-383：索引を取るあいだに止めたら、Claude Code を取らず、組み立てずに ImageBuildAborted", async () => {
+    const controller = new AbortController();
+    const calls: string[] = [];
+    const hang = (url: string, init?: { readonly signal?: AbortSignal }) => {
+      calls.push(url);
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+        controller.abort();
+      });
+    };
+    const { calls: built, buildAssetsImpl } = fakeBuild();
+    const error = await buildImage({
+      outputDir: join(dir, "images", "groups", "dev"),
+      arch: "x86_64",
+      packages: ["jq"],
+      fetch: hang,
+      buildAssets: buildAssetsImpl,
+      verbose: false,
+      signal: controller.signal,
+    }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ImageBuildAborted);
+    expect(calls).toEqual([alpineIndexUrls("x86_64")[0]]);
+    expect(built).toEqual([]);
   });
 
   it("D-385：claudeCodeFallbackLatest なら、その版がないとき最新を入れ、替えたことを返す。記録には入れた版を書く", async () => {

@@ -1137,7 +1137,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         lockHolder: imageLock,
         // D-349 の1：作り始めの対象と中身を覚え、作り終えたら（手で作ったものも）、次を作るか・失敗を数えるかを決める
         onStarted: (view) => autoImages?.started(view),
-        onFinished: (view) => autoImages?.finished(view),
+        onFinished: (view, outcome) => autoImages?.finished(view, outcome),
       });
       // D-346：要る箱のイメージを自動で作る。Windows・イメージを作る部品のない制御サーバーでは作らない
       const images = createAutoImages({

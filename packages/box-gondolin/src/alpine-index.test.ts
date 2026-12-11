@@ -2,9 +2,14 @@ import { gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import {
   ALPINE_INDEX_MAX_BYTES,
+  ALPINE_INDEX_MAX_COMPRESSED_BYTES,
+  ALPINE_INDEX_TIMEOUT_MS,
   AlpinePackagesMissing,
   alpineIndexUrls,
+  alpineSource,
+  loadAlpinePackageIndex,
   missingAlpinePackages,
+  missingFromIndex,
 } from "./alpine-index.ts";
 import { apkIndexTarGz } from "./testing/apk-index.ts";
 
@@ -128,7 +133,7 @@ describe("D-383：部署の packages を Alpine の索引で確かめる", () =>
         fetch: fetchImpl,
         maxIndexBytes: 1024,
       }),
-    ).rejects.toThrow(/索引/);
+    ).rejects.toThrow(/展けません|大きすぎ/);
   });
 
   it("ない名前のエラーは、ない名前と Alpine の版を持ち、文にも書く", () => {
@@ -139,5 +144,80 @@ describe("D-383：部署の packages を Alpine の索引で確かめる", () =>
     expect(e.branch).toBe("v3.23");
     expect(e.message).toContain("v3.23");
     expect(e.message).toContain("nope、imagemagik");
+  });
+});
+
+describe("D-383 の3：索引の取り方の守り（大きさ・時間・https）", () => {
+  it("圧縮されたままで 16 MiB を超える索引は、読み切らずに断る（Content-Length でも、読んだ大きさでも）", async () => {
+    expect(ALPINE_INDEX_MAX_COMPRESSED_BYTES).toBe(16 * 1024 * 1024);
+    const { fetchImpl } = fakeMirror();
+    await expect(
+      missingAlpinePackages({
+        arch: "x86_64",
+        packages: ["jq"],
+        fetch: fetchImpl,
+        maxCompressedBytes: 64,
+      }),
+    ).rejects.toThrow(/大きすぎ/);
+    const declared = async () =>
+      new Response(new Uint8Array(apkIndexTarGz(MAIN)), {
+        headers: { "content-length": String(ALPINE_INDEX_MAX_COMPRESSED_BYTES + 1) },
+      });
+    await expect(
+      missingAlpinePackages({ arch: "x86_64", packages: ["jq"], fetch: declared }),
+    ).rejects.toThrow(/大きすぎ/);
+  });
+
+  it("拒否：https でないところ（リダイレクトの先）から受け取った索引は使わない", async () => {
+    const redirected = async () => {
+      const res = new Response(new Uint8Array(apkIndexTarGz(MAIN)));
+      Object.defineProperty(res, "url", { value: "http://mirror.example/alpine/APKINDEX.tar.gz" });
+      return res;
+    };
+    await expect(
+      missingAlpinePackages({ arch: "x86_64", packages: ["jq"], fetch: redirected }),
+    ).rejects.toThrow(/https でない/);
+  });
+
+  it("拒否：決まった時間（2分）たっても返らなければ、止めて失敗する", async () => {
+    expect(ALPINE_INDEX_TIMEOUT_MS).toBe(2 * 60_000);
+    const signals: AbortSignal[] = [];
+    const hang = (_url: string, init?: { readonly signal?: AbortSignal }) =>
+      new Promise<Response>((_, reject) => {
+        if (init?.signal) signals.push(init.signal);
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+      });
+    await expect(
+      missingAlpinePackages({ arch: "x86_64", packages: ["jq"], fetch: hang, timeoutMs: 20 }),
+    ).rejects.toThrow(/たっても/);
+    expect(signals).toHaveLength(1);
+  });
+
+  it("止める合図が来たら、索引を取るのをやめる（次の索引も取らない）", async () => {
+    const controller = new AbortController();
+    const calls: string[] = [];
+    const hang = (url: string, init?: { readonly signal?: AbortSignal }) =>
+      new Promise<Response>((_, reject) => {
+        calls.push(url);
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+        controller.abort();
+      });
+    await expect(
+      loadAlpinePackageIndex({ arch: "x86_64", fetch: hang, signal: controller.signal }),
+    ).rejects.toThrow();
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe("D-383 の2：索引を1回取って、いくつもの部署の packages を確かめる", () => {
+  it("loadAlpinePackageIndex は main・community を1回ずつ取り、missingFromIndex は取らずに確かめる", async () => {
+    const { fetchImpl, calls } = fakeMirror();
+    const index = await loadAlpinePackageIndex({ arch: "x86_64", fetch: fetchImpl });
+    expect(index.arch).toBe("x86_64");
+    expect(index.branch).toBe(alpineSource().branch);
+    expect(missingFromIndex(index, ["jq", "nope", "jq"])).toEqual(["nope"]);
+    expect(missingFromIndex(index, ["go", "nodejs-lts"])).toEqual([]);
+    expect(missingFromIndex(index, [])).toEqual([]);
+    expect(calls).toEqual(alpineIndexUrls("x86_64"));
   });
 });

@@ -6,10 +6,12 @@
  * 入ったことにする、のを防ぐため、作る前にここで見つける。
  *
  * 見るのは、Gondolin が入れるときと同じところ（既定の Alpine の版の main・community）。
- * `APKINDEX.tar.gz` は、署名の tar と索引の tar を別々の gzip にしてつないだもの
+ * `APKINDEX.tar.gz` は、署名の tar と索引の tar を別々の gzip にしてつないだもの。
+ * 索引は1回取れば、いくつもの部署の packages を確かめられる（`loadAlpinePackageIndex`・`missingFromIndex`。D-383 の2）。
+ * 取るときは、圧縮されたままの大きさ・展いた大きさ・時間に上限を置き、https で受け取ったものだけを使う（D-383 の3）
  */
 import { gunzipSync } from "node:zlib";
-import { type Architecture, getDefaultBuildConfig } from "@earendil-works/gondolin";
+import { type Architecture, getDefaultArch, getDefaultBuildConfig } from "@earendil-works/gondolin";
 
 /** Gondolin の既定のミラー（`alpine.mirror` がないとき） */
 const DEFAULT_MIRROR = "https://dl-cdn.alpinelinux.org/alpine";
@@ -18,8 +20,34 @@ const REPOSITORIES = ["main", "community"] as const;
 
 /** 展いた索引の大きさの上限（community の索引は 10 MB ほど） */
 export const ALPINE_INDEX_MAX_BYTES = 64 * 1024 * 1024;
+/** D-383 の3：圧縮されたままの索引の大きさの上限（community の索引は 2 MB ほど） */
+export const ALPINE_INDEX_MAX_COMPRESSED_BYTES = 16 * 1024 * 1024;
+/** D-383 の3：1つの索引を取ってくる時間の上限 */
+export const ALPINE_INDEX_TIMEOUT_MS = 2 * 60_000;
 
-type FetchLike = (input: string) => Promise<Response>;
+type FetchLike = (input: string, init?: { readonly signal?: AbortSignal }) => Promise<Response>;
+
+/** 取ってきた Alpine の索引（main・community のパッケージの名前と provides の名前） */
+export interface AlpinePackageIndex {
+  readonly arch: Architecture;
+  /** Alpine の版（`v3.23` の形） */
+  readonly branch: string;
+  has(name: string): boolean;
+}
+
+export interface LoadAlpineIndexOptions {
+  /** 既定は Gondolin の既定（buildImage と同じ） */
+  readonly arch?: Architecture;
+  readonly fetch?: FetchLike;
+  /** 止める合図（`aicoop image build` の Ctrl+C・SIGTERM） */
+  readonly signal?: AbortSignal;
+  /** テスト用 */
+  readonly maxIndexBytes?: number;
+  /** テスト用 */
+  readonly maxCompressedBytes?: number;
+  /** テスト用 */
+  readonly timeoutMs?: number;
+}
 
 /** Alpine にないパッケージ名があるときのエラー */
 export class AlpinePackagesMissing extends Error {
@@ -87,19 +115,80 @@ function indexNames(text: string, into: Set<string>): void {
   }
 }
 
+/** 中身を上限まで読む。上限を超えたら（Content-Length でも、読んだ大きさでも）読み切らずに null */
+async function readLimited(res: Response, max: number): Promise<Buffer | null> {
+  const declared = Number(res.headers.get("content-length") ?? "0");
+  if (Number.isFinite(declared) && declared > max) {
+    await res.body?.cancel();
+    return null;
+  }
+  if (res.body === null) return Buffer.alloc(0);
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks);
+}
+
+interface Limits {
+  readonly maxIndexBytes: number;
+  readonly maxCompressedBytes: number;
+  readonly timeoutMs: number;
+}
+
 async function readIndex(
   fetchImpl: FetchLike,
   url: string,
-  maxBytes: number,
+  limits: Limits,
+  signal: AbortSignal | undefined,
   into: Set<string>,
 ): Promise<void> {
-  const res = await fetchImpl(url);
-  if (!res.ok) {
-    throw new Error(`Alpine のパッケージの索引を取ってこられません（HTTP ${res.status}）：${url}`);
+  // D-383 の3：時間の上限と、止める合図の両方で止める
+  const timeout = AbortSignal.timeout(limits.timeoutMs);
+  const combined = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
+  let compressed: Buffer | null;
+  try {
+    const res = await fetchImpl(url, { signal: combined });
+    if (!res.ok) {
+      throw new Error(
+        `Alpine のパッケージの索引を取ってこられません（HTTP ${res.status}）：${url}`,
+      );
+    }
+    // D-383 の3：リダイレクトの先も https でなければ使わない（本物の fetch は、たどった先を url に入れる）
+    const received = res.url === "" ? url : res.url;
+    if (!received.startsWith("https://")) {
+      await res.body?.cancel();
+      throw new Error(
+        `Alpine のパッケージの索引を https でないところから受け取りました：${received.slice(0, 200)}`,
+      );
+    }
+    compressed = await readLimited(res, limits.maxCompressedBytes);
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    if (timeout.aborted) {
+      throw new Error(
+        `Alpine のパッケージの索引を取ってこられません（${Math.max(1, Math.round(limits.timeoutMs / 60_000))}分たっても終わりません）：${url}`,
+      );
+    }
+    throw error;
+  }
+  if (compressed === null) {
+    throw new Error(
+      `Alpine のパッケージの索引が大きすぎます（圧縮で ${Math.round(limits.maxCompressedBytes / 1024 / 1024)} MiB を超えます）：${url}`,
+    );
   }
   let raw: Buffer;
   try {
-    raw = gunzipSync(Buffer.from(await res.arrayBuffer()), { maxOutputLength: maxBytes });
+    raw = gunzipSync(compressed, { maxOutputLength: limits.maxIndexBytes });
   } catch {
     throw new Error(`Alpine のパッケージの索引を展けません（形が違うか、大きすぎます）：${url}`);
   }
@@ -111,22 +200,38 @@ async function readIndex(
 }
 
 /**
+ * D-383 の2：Alpine の main・community の索引を1回ずつ取ってくる。取ってこられない・形が違う・大きすぎる・時間を過ぎた・
+ * https でないときは失敗する（あるものとして通さない）
+ */
+export async function loadAlpinePackageIndex(
+  options: LoadAlpineIndexOptions = {},
+): Promise<AlpinePackageIndex> {
+  const arch = options.arch ?? getDefaultArch();
+  const fetchImpl: FetchLike = options.fetch ?? ((url, init) => fetch(url, init));
+  const limits: Limits = {
+    maxIndexBytes: options.maxIndexBytes ?? ALPINE_INDEX_MAX_BYTES,
+    maxCompressedBytes: options.maxCompressedBytes ?? ALPINE_INDEX_MAX_COMPRESSED_BYTES,
+    timeoutMs: options.timeoutMs ?? ALPINE_INDEX_TIMEOUT_MS,
+  };
+  const names = new Set<string>();
+  for (const url of alpineIndexUrls(arch)) {
+    await readIndex(fetchImpl, url, limits, options.signal, names);
+  }
+  return { arch, branch: alpineSource().branch, has: (name) => names.has(name) };
+}
+
+/** 索引のどこにもない名前（並べ替えて重なりを除いたもの） */
+export function missingFromIndex(index: AlpinePackageIndex, packages: readonly string[]): string[] {
+  return [...new Set(packages)].sort().filter((p) => !index.has(p));
+}
+
+/**
  * Alpine の main・community のどちらにもない名前（並べ替えて重なりを除いたもの）。
  * 確かめる名前がなければ、索引を取ってこない。索引を取ってこられない・形が違うときは失敗する
  */
-export async function missingAlpinePackages(options: {
-  readonly arch: Architecture;
-  readonly packages: readonly string[];
-  readonly fetch?: FetchLike;
-  /** テスト用 */
-  readonly maxIndexBytes?: number;
-}): Promise<string[]> {
-  const wanted = [...new Set(options.packages)].sort();
-  if (wanted.length === 0) return [];
-  const fetchImpl: FetchLike = options.fetch ?? ((url) => fetch(url));
-  const names = new Set<string>();
-  for (const url of alpineIndexUrls(options.arch)) {
-    await readIndex(fetchImpl, url, options.maxIndexBytes ?? ALPINE_INDEX_MAX_BYTES, names);
-  }
-  return wanted.filter((p) => !names.has(p));
+export async function missingAlpinePackages(
+  options: LoadAlpineIndexOptions & { readonly packages: readonly string[] },
+): Promise<string[]> {
+  if (options.packages.length === 0) return [];
+  return missingFromIndex(await loadAlpinePackageIndex(options), options.packages);
 }

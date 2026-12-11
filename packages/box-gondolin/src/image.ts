@@ -19,7 +19,12 @@ import {
   getDefaultBuildConfig,
   buildAssets as gondolinBuildAssets,
 } from "@earendil-works/gondolin";
-import { AlpinePackagesMissing, alpineSource, missingAlpinePackages } from "./alpine-index.ts";
+import {
+  type AlpinePackageIndex,
+  AlpinePackagesMissing,
+  loadAlpinePackageIndex,
+  missingFromIndex,
+} from "./alpine-index.ts";
 import { imageWorkDirPrefix } from "./image-lock.ts";
 
 /**
@@ -133,7 +138,7 @@ async function manifestChecksum(
   if (res.status === 404 && missingIsNull) return null;
   if (!res.ok) throw new Error(`${url} を取ってこられません（HTTP ${res.status}）`);
   const manifest: unknown = JSON.parse(await res.text());
-  const checksum = readChecksum(manifest, platform);
+  const checksum = readChecksum(manifest, platform, version);
   if (checksum === null && !missingIsNull) {
     throw new Error(
       `Claude Code ${version} の manifest.json に ${platform} の SHA-256 がありません`,
@@ -187,14 +192,26 @@ async function fetchText(fetchImpl: FetchLike, url: string): Promise<string> {
   return res.text();
 }
 
-function readChecksum(manifest: unknown, platform: string): string | null {
-  if (typeof manifest !== "object" || manifest === null) return null;
-  const platforms = (manifest as { platforms?: unknown }).platforms;
-  if (typeof platforms !== "object" || platforms === null) return null;
-  const entry = (platforms as Record<string, unknown>)[platform];
-  if (typeof entry !== "object" || entry === null) return null;
-  const checksum = (entry as { checksum?: unknown }).checksum;
-  return typeof checksum === "string" && SHA256.test(checksum) ? checksum : null;
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * manifest の、その musl 版の SHA-256。D-385：その musl 版のキーがないときだけ null（最新に替えてよい）。manifest・platforms・
+ * その項目の形が違うときは例外（配布元の形が変わった・壊れたものを、版がないことと取り違えて最新を入れない）
+ */
+function readChecksum(manifest: unknown, platform: string, version: string): string | null {
+  if (!isPlainObject(manifest) || !isPlainObject(manifest.platforms)) {
+    throw new Error(`Claude Code ${version} の manifest.json の形が違います`);
+  }
+  if (!Object.hasOwn(manifest.platforms, platform)) return null;
+  const entry = manifest.platforms[platform];
+  const checksum = isPlainObject(entry) ? entry.checksum : undefined;
+  if (typeof checksum !== "string" || !SHA256.test(checksum)) {
+    throw new Error(
+      `Claude Code ${version} の manifest.json の ${platform} の SHA-256 の形が違います`,
+    );
+  }
+  return checksum;
 }
 
 export interface ImageBuildConfigInput {
@@ -270,6 +287,11 @@ export interface BuildImageOptions {
    * 作りかけを消して前のイメージを残す（組み立ての途中でも待たない）
    */
   readonly signal?: AbortSignal;
+  /**
+   * D-383 の2：もう取ってきた Alpine の索引（`aicoop image build` が、作り始める前に1回取る）。同じアーキテクチャのものなら、
+   * 索引を取り直さずにこれで確かめる
+   */
+  readonly alpineIndex?: AlpinePackageIndex;
   /** テスト用。Claude Code の配布元と、Alpine の索引（D-383）を取ってくるのに使う */
   readonly fetch?: FetchLike;
   /** テスト用 */
@@ -327,15 +349,19 @@ export async function buildImage(options: BuildImageOptions): Promise<BuildImage
   const groupPackages = options.packages ?? [];
   assertPackageNames(groupPackages);
   if (groupPackages.length > 0) {
-    const missing = await untilAborted(
-      missingAlpinePackages({
-        arch,
-        packages: groupPackages,
-        ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-      }),
-      signal,
-    );
-    if (missing.length > 0) throw new AlpinePackagesMissing(missing, alpineSource().branch);
+    const index =
+      options.alpineIndex?.arch === arch
+        ? options.alpineIndex
+        : await untilAborted(
+            loadAlpinePackageIndex({
+              arch,
+              ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+              ...(signal === undefined ? {} : { signal }),
+            }),
+            signal,
+          );
+    const missing = missingFromIndex(index, groupPackages);
+    if (missing.length > 0) throw new AlpinePackagesMissing(missing, index.branch);
   }
   // D-352 の7：名前に pid を入れる（止められて残ったものを、あとで cleanupImageLeftovers が見分ける）
   const workDir = mkdtempSync(join(tmpdir(), imageWorkDirPrefix()));

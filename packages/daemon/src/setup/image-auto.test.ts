@@ -5,11 +5,18 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { IMAGE_RECIPE } from "@aicoop/box-gondolin";
+import {
+  acquireImageBuildLock,
+  formatPackagesMissing,
+  IMAGE_RECIPE,
+  readImageBuildLock,
+} from "@aicoop/box-gondolin";
 import { pino } from "pino";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ApprovalFailure } from "../approvals/errors.ts";
@@ -19,6 +26,7 @@ import {
   hostClaudeVersion,
   IMAGE_AUTO_FAILURES_FILE,
   IMAGE_AUTO_RETRY_DELAYS_MS,
+  IMAGE_LOCK_READY_WAIT_MS,
   type ImageRecord,
   imageAutoFailureFile,
   imageTargets,
@@ -69,13 +77,26 @@ interface Harness {
   failWrites: boolean;
   /** 壁時計と単調な時計を、同じだけ進める */
   advance(ms: number): void;
-  /** ほかのプロセスが持っている images/.build.lock（D-346 の3） */
-  lock: { readonly pid: number; readonly group: string | null } | null;
+  /** ほかのプロセスが持っている images/.build.lock（D-346 の3）。startedAt を書かなければ、いま作り始めたもの */
+  lock: {
+    readonly pid: number;
+    readonly group: string | null;
+    readonly startedAt?: string | null;
+  } | null;
   /** 子の aicoop image build が読む設定（ディスク）。null なら制御サーバーの設定と同じ */
   disk: AutoImageGroup[] | null;
-  /** いま作っているものを終える。成功なら、作り始めたときの設定で作ったものの記録を書く（write: false なら書かない） */
-  finish(code: number, options?: { readonly write?: boolean }): Promise<void>;
+  /**
+   * いま作っているものを終える。成功なら、作り始めたときの設定で作ったものの記録を書く（write: false なら書かない。
+   * write: true なら成功でなくても書く。skip の部署は書かない）。lines は、終える前に子が出す行
+   */
+  finish(code: number, options?: FinishOptions): Promise<void>;
   running(): boolean;
+}
+
+interface FinishOptions {
+  readonly write?: boolean;
+  readonly skip?: readonly string[];
+  readonly lines?: readonly string[];
 }
 
 function harness(options: {
@@ -90,11 +111,14 @@ function harness(options: {
   now?: Date;
   /** ファイルを読むと例外になる */
   readError?: boolean;
+  /** 制御サーバーが読む images/.build.lock（既定は h.lock） */
+  lockHolder?: () => { readonly group: string | null; readonly startedAt: string | null } | null;
 }): Harness {
   const records = new Map(Object.entries(options.records ?? {}));
   const calls: Harness["calls"] = [];
   const fallbacks: boolean[] = [];
   let resolve: ((v: { exitCode: number | null }) => void) | undefined;
+  let onLine: ((line: string) => void) | undefined;
   let current: { group?: string; groups: AutoImageGroup[] } | undefined;
   const h = {
     groups: options.groups,
@@ -121,6 +145,7 @@ function harness(options: {
     fallbacks.push(input.fallbackLatest === true);
     // 子の aicoop image build は、作り始めたときの設定（ディスク）で作る
     current = { ...call, groups: [...(h.disk ?? h.groups)] };
+    onLine = input.onLine;
     return new Promise((r) => {
       resolve = r;
       input.signal.addEventListener("abort", () => r({ exitCode: null }));
@@ -150,7 +175,7 @@ function harness(options: {
     logger: pino({ level: "silent" }),
     lockHolder: () => (h.lock === null ? null : { ...h.lock, startedAt: null }),
     onStarted: (view) => auto?.started(view),
-    onFinished: (view) => auto?.finished(view),
+    onFinished: (view, outcome) => auto?.finished(view, outcome),
   });
   auto = createAutoImages({
     builds,
@@ -172,7 +197,15 @@ function harness(options: {
       },
     },
     logger: pino({ level: "silent" }),
-    lockHolder: () => h.lock,
+    lockHolder:
+      options.lockHolder ??
+      (() =>
+        h.lock === null
+          ? null
+          : {
+              group: h.lock.group,
+              startedAt: h.lock.startedAt === undefined ? h.now.toISOString() : h.lock.startedAt,
+            }),
     onChange: () => {
       h.kicks++;
     },
@@ -183,12 +216,19 @@ function harness(options: {
     calls,
     fallbacks,
     records,
-    async finish(code: number, finishOptions: { readonly write?: boolean } = {}) {
+    async finish(code: number, finishOptions: FinishOptions = {}) {
       const done = resolve;
       const call = current;
       resolve = undefined;
       if (done === undefined || call === undefined) throw new Error("作っていません");
-      if (code === 0 && finishOptions.write !== false) writeRecords(call.group, call.groups);
+      for (const line of finishOptions.lines ?? []) onLine?.(line);
+      if ((code === 0 && finishOptions.write !== false) || finishOptions.write === true) {
+        const skip = finishOptions.skip ?? [];
+        writeRecords(
+          call.group,
+          call.groups.filter((g) => !skip.includes(g.id)),
+        );
+      }
       done({ exitCode: code });
       await flush();
     },
@@ -484,6 +524,8 @@ describe("D-349：作れなかったとき", () => {
     await h.builds.stop();
     await flush();
     expect(h.auto.view().targets[0]?.failures).toBe(0);
+    // ファイルにも書かない
+    expect(h.file).toBeNull();
   });
 
   it("もう一度作る（retry）：失敗の数を消し、すぐ作り始める", async () => {
@@ -797,6 +839,13 @@ describe("D-348：自動で作るイメージの Claude Code の版は、ホス�
     expect(h.calls.at(-1)).toEqual({ claudeVersion: "2.1.3" });
     expect(h.fallbacks).toEqual([true, false]);
   });
+
+  it("D-385 拒否：ホストの版が分からず最新で作るときは、最新に替えてよいとは頼まない（版を決めずに作る）", async () => {
+    const h = harness({ groups: [VM_PLAIN], version: null });
+    await h.auto.check();
+    expect(h.calls).toEqual([{}]);
+    expect(h.fallbacks).toEqual([false]);
+  });
 });
 
 describe("D-382：作っているあいだは、記録と同じイメージを使う部署も待たせる（5.5.4）", () => {
@@ -844,6 +893,83 @@ describe("D-382：作っているあいだは、記録と同じイメージを�
     expect([...h.auto.blockedGroups()].sort()).toEqual(["dev", "plain"]);
     h.lock = { pid: 4242, group: "dev" };
     expect([...h.auto.blockedGroups()]).toEqual(["dev"]);
+  });
+
+  it("D-382 の5：ほかのプロセスのロックは、作り始めから上限（60分＋10分）のうちだけ、記録と同じイメージを使う部署を待たせる", async () => {
+    const h = harness({ groups: [VM_DEV, VM_PLAIN], records: ready });
+    const ago = (min: number) => new Date(h.now.getTime() - min * MIN).toISOString();
+    h.lock = { pid: 4242, group: null, startedAt: ago(IMAGE_LOCK_READY_WAIT_MS / MIN - 1) };
+    await h.auto.check();
+    expect([...h.auto.blockedGroups()].sort()).toEqual(["dev", "plain"]);
+    // 拒否：上限を過ぎたら、記録と同じイメージの部署は待たせない（PR #130 の前と同じ）
+    h.lock = { pid: 4242, group: null, startedAt: ago(IMAGE_LOCK_READY_WAIT_MS / MIN + 1) };
+    expect(h.auto.blockedGroups().size).toBe(0);
+    expect(h.auto.waitOf("plain")).toBeUndefined();
+    expect(h.auto.view().targets.map((t) => [t.group, t.state])).toEqual([
+      [null, "ready"],
+      ["dev", "ready"],
+    ]);
+    expect(h.calls).toEqual([]);
+  });
+
+  it("拒否：上限を過ぎたロックでも、ないイメージ・作り直すのを待つイメージを使う部署は今までどおり待たせる", async () => {
+    const h = harness({ groups: [VM_DEV, VM_PLAIN], records: { base: baseRecord() } });
+    h.lock = {
+      pid: 4242,
+      group: null,
+      startedAt: new Date(h.now.getTime() - 3 * 60 * MIN).toISOString(),
+    };
+    await h.auto.check();
+    expect([...h.auto.blockedGroups()]).toEqual(["dev"]);
+    expect(h.auto.waitOf("dev")).toBe("building");
+    expect(h.auto.waitOf("plain")).toBeUndefined();
+  });
+
+  it("拒否：作り始めの日時が読めない・先の日時のロックでは、記録と同じイメージの部署は待たせない", async () => {
+    const h = harness({ groups: [VM_DEV, VM_PLAIN], records: ready });
+    h.lock = { pid: 4242, group: null, startedAt: null };
+    await h.auto.check();
+    expect(h.auto.blockedGroups().size).toBe(0);
+    h.lock = { pid: 4242, group: null, startedAt: "きのう" };
+    expect(h.auto.blockedGroups().size).toBe(0);
+    h.lock = {
+      pid: 4242,
+      group: null,
+      startedAt: new Date(h.now.getTime() + 3 * 60 * MIN).toISOString(),
+    };
+    expect(h.auto.blockedGroups().size).toBe(0);
+  });
+
+  describe("前の起動のときのロック（images/.build.lock を本物で読む）", () => {
+    let home: string;
+    beforeEach(() => {
+      home = mkdtempSync(join(tmpdir(), "aicoop-auto-lock-"));
+    });
+    afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+    it("拒否：電源断・wsl --shutdown の前のロック（boot_id が違う）は、pid が使い回されていても、どの部署も待たせず、作り始められる", async () => {
+      acquireImageBuildLock(home, { pid: 4242, group: null, bootId: () => "boot-before" });
+      const read = (bootId: string) => () =>
+        readImageBuildLock(home, { isAlive: () => true, bootId: () => bootId });
+      // ロックの作り始めは本物の時計で書くので、制御サーバーの時計も本物に合わせる
+      const before = harness({
+        groups: [VM_DEV, VM_PLAIN],
+        records: ready,
+        now: new Date(),
+        lockHolder: read("boot-before"),
+      });
+      await before.auto.check();
+      expect([...before.auto.blockedGroups()].sort()).toEqual(["dev", "plain"]);
+      const after = harness({
+        groups: [VM_DEV, VM_PLAIN],
+        records: { base: baseRecord() },
+        now: new Date(),
+        lockHolder: read("boot-after"),
+      });
+      await after.auto.check();
+      expect(after.calls).toEqual([{ group: "dev", claudeVersion: "2.1.332" }]);
+      expect(after.auto.waitOf("plain")).toBeUndefined();
+    });
   });
 
   it("拒否：自動で作らない設定では、作り直しているあいだも待たせない（今までどおり）", async () => {
@@ -966,7 +1092,7 @@ describe("D-384：作れなかった数を images/.auto-build-failures.json に�
       records: { base: baseRecord() },
       file: file({
         "group:dev": gaveUp({ fingerprint: devFp(["nodejs", "old"]) }),
-        base: gaveUp({ fingerprint: "recipe=0;packages=" }),
+        base: gaveUp({ fingerprint: "0".repeat(64) }),
       }),
       now: NOW,
     });
@@ -1017,7 +1143,9 @@ describe("D-384：作れなかった数を images/.auto-build-failures.json に�
     ["理由が文字列でない", { message: 5 }],
     ["理由が500字を超える", { message: "あ".repeat(501) }],
     ["中身が文字列でない", { fingerprint: 1 }],
-    ["中身が長すぎる", { fingerprint: "x".repeat(4097) }],
+    ["中身が SHA-256 の形でない（前の形）", { fingerprint: "recipe=0;packages=" }],
+    ["中身が SHA-256 の形でない（大文字）", { fingerprint: "A".repeat(64) }],
+    ["中身が SHA-256 の形でない（短い）", { fingerprint: "a".repeat(63) }],
     ["知らないキーがある", { extra: true }],
   ])("拒否：形の違う行（%s）は使わず、作る", async (_label, overrides) => {
     const h = harness({
@@ -1141,5 +1269,162 @@ describe("D-384：ファイルの置き場所と書き方（imageAutoFailureFile
     mkdirSync(join(home, "images"), { recursive: true });
     writeFileSync(join(home, "images", IMAGE_AUTO_FAILURES_FILE), "x".repeat(256 * 1024 + 1));
     expect(() => imageAutoFailureFile(home).read()).toThrow();
+  });
+
+  it("拒否：ふつうのファイルでないもの（フォルダ）は読まない（例外）", () => {
+    mkdirSync(join(home, "images", IMAGE_AUTO_FAILURES_FILE), { recursive: true });
+    expect(() => imageAutoFailureFile(home).read()).toThrow(/ふつうのファイル/);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "拒否：シンボリックリンクはたどらない（読まずに例外。POSIX だけ）",
+    () => {
+      mkdirSync(join(home, "images"), { recursive: true });
+      const target = join(home, "elsewhere.json");
+      writeFileSync(target, '{"version":1,"images":{}}');
+      symlinkSync(target, join(home, "images", IMAGE_AUTO_FAILURES_FILE));
+      expect(() => imageAutoFailureFile(home).read()).toThrow();
+    },
+  );
+
+  it.skipIf(process.platform === "win32")("0600 で書く（POSIX だけ）", () => {
+    imageAutoFailureFile(home).write('{"version":1,"images":{}}');
+    expect(statSync(join(home, "images", IMAGE_AUTO_FAILURES_FILE)).mode & 0o777).toBe(0o600);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "拒否：書くときは、前に置かれた一時ファイルの名前（リンク）を使わず、書く先のリンクもたどらない（POSIX だけ）",
+    () => {
+      const dir = join(home, "images");
+      mkdirSync(dir, { recursive: true });
+      const victim = join(home, "victim.txt");
+      writeFileSync(victim, "keep");
+      const path = join(dir, IMAGE_AUTO_FAILURES_FILE);
+      symlinkSync(victim, `${path}.tmp-${process.pid}`);
+      symlinkSync(victim, path);
+      imageAutoFailureFile(home).write('{"version":1,"images":{}}');
+      expect(readFileSync(victim, "utf8")).toBe("keep");
+      expect(readFileSync(path, "utf8")).toBe('{"version":1,"images":{}}');
+      // 書いたあと、乱数の名前の一時ファイルは残さない（前からあったものには触れない）
+      expect(readdirSync(dir).sort()).toEqual(
+        [IMAGE_AUTO_FAILURES_FILE, `${IMAGE_AUTO_FAILURES_FILE}.tmp-${process.pid}`].sort(),
+      );
+    },
+  );
+});
+
+describe("D-384 の6：中身（fingerprint）は SHA-256 にして残す", () => {
+  it("作り方の版と packages の SHA-256（16進の64字）。packages の並びには左右されず、変われば違う", () => {
+    const fp = (packages: string[]) =>
+      imageTargets([{ ...VM_DEV, packages }], () => null)[1]?.fingerprint as string;
+    const base = imageTargets([VM_PLAIN], () => null)[0]?.fingerprint as string;
+    expect(base).toMatch(/^[0-9a-f]{64}$/);
+    expect(fp(["nodejs", "jq"])).toMatch(/^[0-9a-f]{64}$/);
+    expect(fp(["nodejs", "jq"])).toBe(fp(["jq", "nodejs", "jq"]));
+    expect(fp(["nodejs", "jq"])).not.toBe(fp(["nodejs"]));
+    // packages の名前そのものは残さない
+    expect(fp(["nodejs"])).not.toContain("nodejs");
+  });
+});
+
+describe("D-383 の5・D-384 の7：Alpine にない名前（終了コード 4）と、ほかのプロセスが作っていた（5）", () => {
+  const missing = (groups: Record<string, string[]>) =>
+    formatPackagesMissing({ branch: "v3.23", groups: new Map(Object.entries(groups)) });
+
+  it("部署を選ばずに作って 4 なら、ない名前のある部署は、その名前を理由に残して自動ではやり直さない（ベースはできたので数えない）", async () => {
+    const h = harness({ groups: [VM_DEV] });
+    await h.auto.check();
+    expect(h.calls).toEqual([{ claudeVersion: "2.1.332" }]);
+    await h.finish(4, { write: true, skip: ["dev"], lines: [missing({ dev: ["nodejs"] })] });
+    const [base, dev] = h.auto.view().targets;
+    expect(base).toMatchObject({ state: "ready", failures: 0 });
+    expect(dev).toMatchObject({ state: "failed", failures: 3, retry_at: null });
+    expect(dev?.failure).toContain("nodejs");
+    expect(dev?.failure).toContain("v3.23");
+    expect(dev?.failure).toContain("groups.yaml");
+    // イメージがないので、その部署のタスクは待たせたまま（決めることに出す）
+    expect(h.auto.waitOf("dev")).toBe("failed");
+    h.advance(24 * 60 * MIN);
+    for (let i = 0; i < 3; i++) await h.auto.check();
+    expect(h.calls).toHaveLength(1);
+    // ファイルにも残し、起動し直してもやり直さない
+    expect(JSON.parse(h.file ?? "null").images["group:dev"]).toMatchObject({
+      failures: 3,
+      message: expect.stringContaining("nodejs"),
+    });
+    const again = harness({
+      groups: h.groups,
+      records: Object.fromEntries(h.records),
+      file: h.file,
+      now: h.now,
+    });
+    await again.auto.check();
+    expect(again.calls).toEqual([]);
+    expect(again.auto.view().targets[1]).toMatchObject({ state: "failed", retry_at: null });
+  });
+
+  it("--group で 4 のときも同じ。packages を直せば（中身が変わる）、すぐ作る", async () => {
+    const h = harness({ groups: [VM_DEV], records: { base: baseRecord() } });
+    await h.auto.check();
+    expect(h.calls).toEqual([{ group: "dev", claudeVersion: "2.1.332" }]);
+    await h.finish(4, { lines: [missing({ dev: ["nodejs"] })] });
+    expect(h.auto.view().targets[1]).toMatchObject({
+      state: "failed",
+      failures: 3,
+      retry_at: null,
+    });
+    h.groups = [{ ...VM_DEV, packages: ["nodejs-current"] }];
+    await h.auto.check();
+    expect(h.calls).toHaveLength(2);
+  });
+
+  it("拒否：4 でも決まった1行がなければ、ふつうの失敗として数える（15分後にやり直す）", async () => {
+    const h = harness({ groups: [VM_DEV], records: { base: baseRecord() } });
+    await h.auto.check();
+    await h.finish(4);
+    expect(h.auto.view().targets[1]).toMatchObject({
+      state: "failed",
+      failures: 1,
+      retry_at: new Date(h.now.getTime() + 15 * MIN).toISOString(),
+    });
+  });
+
+  it("拒否：決まった1行の部署が、作り始めに対象にしたものでなければ、その部署の訳としては使わない", async () => {
+    const h = harness({ groups: [VM_DEV], records: { base: baseRecord() } });
+    await h.auto.check();
+    await h.finish(4, { lines: [missing({ ops: ["nope"] })] });
+    expect(h.auto.view().targets[1]).toMatchObject({ failures: 1 });
+    expect(h.auto.view().targets[1]?.retry_at).not.toBeNull();
+  });
+
+  it("拒否：作っているあいだに packages を変えたら、ない名前の失敗として数えず、新しい中身で作る", async () => {
+    const h = harness({ groups: [VM_DEV], records: { base: baseRecord() } });
+    await h.auto.check();
+    h.groups = [{ ...VM_DEV, packages: ["jq"] }];
+    await h.finish(4, { lines: [missing({ dev: ["nodejs"] })] });
+    expect(h.calls).toHaveLength(2);
+    expect(h.auto.view().targets[1]).toMatchObject({ state: "building", failures: 0 });
+  });
+
+  it("5（ほかのプロセスが作っていた）は失敗に数えず、1分は作り始めない（そのあと作る）", async () => {
+    const h = harness({ groups: [VM_PLAIN] });
+    await h.auto.check();
+    await h.finish(5);
+    expect(h.auto.view().targets[0]).toMatchObject({ state: "queued", failures: 0 });
+    expect(h.file).toBeNull();
+    await h.auto.check();
+    expect(h.calls).toHaveLength(1);
+    h.advance(MIN);
+    await h.auto.check();
+    expect(h.calls).toHaveLength(2);
+  });
+
+  it("5 のあとでも、もう一度作る（retry）なら、すぐ作り始める", async () => {
+    const h = harness({ groups: [VM_PLAIN] });
+    await h.auto.check();
+    await h.finish(5);
+    h.auto.retry();
+    await flush();
+    expect(h.calls).toHaveLength(2);
   });
 });

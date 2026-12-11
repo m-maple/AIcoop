@@ -5,6 +5,8 @@ import {
   type BuildImageOptions,
   ImageBuildAborted,
   imageBuildLockPath,
+  PACKAGES_MISSING_PREFIX,
+  parsePackagesMissing,
 } from "@aicoop/box-gondolin";
 import type { DaemonInfo, StartRun } from "@aicoop/daemon";
 import type { ConfigIssue } from "@aicoop/shared";
@@ -529,17 +531,36 @@ describe("9.1 aicoop image build：buildImage でイメージを作る（5.1.8�
   let hang: boolean;
   /** D-385：最新に替えたことにする（頼まれた版） */
   let fallbackFrom: string | undefined;
+  /** D-383：Alpine の索引にない名前・索引を取った回数・取るのを止める合図まで返さない・取れない */
+  let notInAlpine: Set<string>;
+  let indexLoads: AbortSignal[];
+  let indexHang: boolean;
+  let indexError: Error | undefined;
   const alive = new Set<number>();
   beforeEach(async () => {
     builds = [];
     failWith = undefined;
     fallbackFrom = undefined;
+    notInAlpine = new Set();
+    indexLoads = [];
+    indexHang = false;
+    indexError = undefined;
     events = [];
     hang = false;
     alive.clear();
     cli = createTestCli({
       deps: {
         isProcessAlive: (pid) => alive.has(pid),
+        loadAlpineIndex: async (signal) => {
+          indexLoads.push(signal);
+          if (indexHang) {
+            await new Promise<never>((_, reject) =>
+              signal.addEventListener("abort", () => reject(new Error("aborted"))),
+            );
+          }
+          if (indexError) throw indexError;
+          return { arch: "x86_64", branch: "v3.23", has: (name) => !notInAlpine.has(name) };
+        },
         cleanupImageLeftovers: async (home) => {
           events.push(existsSync(imageBuildLockPath(home)) ? "cleanup（ロックあり）" : "cleanup");
           return ["作りかけを消しました：/tmp/x"];
@@ -614,10 +635,70 @@ describe("9.1 aicoop image build：buildImage でイメージを作る（5.1.8�
     );
   });
 
-  it("D-383：Alpine にない名前で作れなければ、ない名前と直し方（名前の調べ方・packages の直し方）を出す（1）", async () => {
+  it("D-383 の2：作り始める前に、索引を1回だけ取ってすべての部署の packages を確かめ、buildImage に索引を渡す", async () => {
+    const r = await cli.run(["image", "build"]);
+    expect(r.code, r.stderr).toBe(0);
+    expect(indexLoads).toHaveLength(1);
+    expect(builds).toHaveLength(2);
+    expect(builds.every((b) => b.alpineIndex?.branch === "v3.23")).toBe(true);
+    expect(r.stderr).not.toContain(PACKAGES_MISSING_PREFIX);
+  });
+
+  it("D-383 拒否：--group の部署に Alpine にない名前があれば、何も作らず（Claude Code も取らず）、ない名前と直し方を出して 4。制御サーバー向けの1行も出す", async () => {
+    notInAlpine.add("npm");
+    const r = await cli.run(["image", "build", "--group", "dev"]);
+    expect(r.code).toBe(4);
+    expect(builds).toHaveLength(0);
+    expect(r.stderr).toContain("npm");
+    expect(r.stderr).toContain("pkgs.alpinelinux.org");
+    expect(r.stderr).toContain("packages");
+    // 取ってくる先・KVM の案内は出さない（名前の間違いなので）
+    expect(r.stderr).not.toContain("downloads.claude.ai");
+    const line = r.stderr.split("\n").find((l) => l.startsWith(PACKAGES_MISSING_PREFIX));
+    expect(parsePackagesMissing(line ?? "")).toEqual({
+      branch: "v3.23",
+      groups: new Map([["dev", ["npm"]]]),
+    });
+    expect(existsSync(imageBuildLockPath(cli.home))).toBe(false);
+  });
+
+  it("D-383 の2 拒否：部署を選ばずに作るとき、ない名前のある部署は作らず、ベースとほかの部署は作って、4 で終える", async () => {
+    notInAlpine.add("nodejs");
+    const r = await cli.run(["image", "build"]);
+    expect(r.code).toBe(4);
+    expect(builds.map((b) => b.outputDir)).toEqual([join(cli.home, "images", "base")]);
+    expect(r.stdout).toContain("ベースのイメージを作りました");
+    expect(r.stderr).toContain("部署 dev");
+    expect(r.stderr).toContain("nodejs");
+    const line = r.stderr.split("\n").find((l) => l.startsWith(PACKAGES_MISSING_PREFIX));
+    expect(parsePackagesMissing(line ?? "")?.groups.get("dev")).toEqual(["nodejs"]);
+  });
+
+  it("D-352 の7・D-383：索引を取るあいだに Ctrl+C を受けたら、イメージを作らず（Claude Code を取らず）130 で終える（ロックも離す）", async () => {
+    indexHang = true;
+    const running = cli.start(["image", "build"]);
+    await waitFor(() => indexLoads.length === 1);
+    cli.interrupts.fire();
+    const r = await running.done;
+    expect(r.code).toBe(130);
+    expect(indexLoads[0]?.aborted).toBe(true);
+    expect(builds).toHaveLength(0);
+    expect(existsSync(imageBuildLockPath(cli.home))).toBe(false);
+  });
+
+  it("D-383 の3 拒否：索引を取ってこられなければ、作らずに 1（ミラーにつながるかを案内）", async () => {
+    indexError = new Error("Alpine のパッケージの索引を取ってこられません（HTTP 503）");
+    const r = await cli.run(["image", "build"]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("HTTP 503");
+    expect(r.stderr).toContain("dl-cdn.alpinelinux.org");
+    expect(builds).toHaveLength(0);
+  });
+
+  it("D-383：buildImage が Alpine にない名前で断ったときも、ない名前と直し方を出す（4）", async () => {
     failWith = new AlpinePackagesMissing(["nope-not-in-alpine"], "v3.23");
     const r = await cli.run(["image", "build", "--group", "dev"]);
-    expect(r.code).toBe(1);
+    expect(r.code).toBe(4);
     expect(r.stderr).toContain("nope-not-in-alpine");
     expect(r.stderr).toContain("pkgs.alpinelinux.org");
     expect(r.stderr).toContain("packages");
@@ -650,17 +731,14 @@ describe("9.1 aicoop image build：buildImage でイメージを作る（5.1.8�
     expect(existsSync(imageBuildLockPath(cli.home))).toBe(false);
   });
 
-  it("D-346 の3 拒否：ほかの（生きている）プロセスがロックを持っていれば作らず、その pid と理由を出す（1）。ロックはそのまま", async () => {
+  it("D-346 の3・D-384 の7 拒否：ほかの（生きている）プロセスがロックを持っていれば作らず、その pid と理由を出す（5）。ロックはそのまま", async () => {
     mkdirSync(join(cli.home, "images"), { recursive: true });
-    const held = JSON.stringify({
-      pid: 4242,
-      group: "dev",
-      started_at: "2026-12-11T00:00:00.000Z",
-    });
+    // 作り始めは今（D-382 の5：起動より前の日時のロックは古いとみなす）
+    const held = JSON.stringify({ pid: 4242, group: "dev", started_at: new Date().toISOString() });
     writeFileSync(imageBuildLockPath(cli.home), held);
     alive.add(4242);
     const r = await cli.run(["image", "build"]);
-    expect(r.code).toBe(1);
+    expect(r.code).toBe(5);
     expect(r.stderr).toContain("ほかで箱のイメージを作っています");
     expect(r.stderr).toContain("4242");
     expect(builds).toHaveLength(0);

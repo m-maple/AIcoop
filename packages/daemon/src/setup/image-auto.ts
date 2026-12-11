@@ -10,13 +10,29 @@
  *   数えるのは、作り始めのときと中身が同じイメージだけ
  * - 作れなかった数は `images/.auto-build-failures.json` に残し、起動し直しても続ける（D-384）。中身が違う・形が違う行と、
  *   読めないファイルは使わない（作る側に倒す）。やり直す時刻は単調な時計で持つ（壁時計が戻っても遅れない）
+ * - 部署の packages に Alpine にない名前があって作れなかったら（終了コード 4 と決まった1行）、その名前を理由に残し、
+ *   自動ではやり直さない（D-383 の5）。ほかのプロセスが作っていて作らなかったら（5）、数えずに1分待つ（D-384 の7）
  * - ほかのプロセスが `images/.build.lock` を持っているあいだは作り始めず、そのイメージを作っているものとして扱う（D-346 の3）
  * - `blockedGroups`・`waitOf`：イメージがない・作っている（記録と同じイメージを作り直しているときも。D-382）・
- *   packages が変わって作り直すのを待っている部署は、タスクを始めない（D-347）
+ *   packages が変わって作り直すのを待っている部署は、タスクを始めない（D-347）。ほかのプロセスのロックで記録と同じイメージまで
+ *   待たせるのは、作り始めから上限（60分＋10分）のうちだけ（D-382 の5）
  *
  * 監査ログには書かない（手で作るときと同じ。設定・権限を変えないので。D-346 の6）。
  */
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { IMAGE_METADATA_FILE, IMAGE_RECIPE, type ImageBuildLockHolder } from "@aicoop/box-gondolin";
 import { ID_PATTERN, visibleText } from "@aicoop/shared";
@@ -31,10 +47,21 @@ import {
 } from "@aicoop/shared/api";
 import type { Logger } from "pino";
 import { ApprovalFailure } from "../approvals/errors.ts";
-import type { ImageBuilds } from "./image-build.ts";
+import { IMAGE_BUILD_TIMEOUT_MS, type ImageBuildOutcome, type ImageBuilds } from "./image-build.ts";
 
 /** D-349 の1：作れなかったあと、自動でやり直すまでの間（1回目のあと15分、2回目のあと60分。3回目のあとはやり直さない） */
 export const IMAGE_AUTO_RETRY_DELAYS_MS: readonly number[] = [15 * 60_000, 60 * 60_000];
+/** D-384 の7：ほかのプロセスが作っていて作らなかったあと（終了コード 5）、自動で作り始めるまで待つ間 */
+export const IMAGE_AUTO_BUSY_BACKOFF_MS = 60_000;
+
+/**
+ * D-382 の5：ほかのプロセスのロック（images/.build.lock）で、記録と同じ（ready の）イメージを使う部署まで待たせるのは、
+ * 作り始めからこの間だけ（1回に作る上限の60分＋10分）。過ぎた・作り始めが分からないロックでは、ない・作り直すのを
+ * 待つイメージを使う部署だけを待たせる（PR #130 の前と同じ）。手で動かした長い作成・使い回された pid で、上限なしに待たない
+ */
+export const IMAGE_LOCK_READY_WAIT_MS = IMAGE_BUILD_TIMEOUT_MS + 10 * 60_000;
+/** D-382 の5：先の日時のロックを、時計のずれとして許す間 */
+const LOCK_CLOCK_SKEW_MS = 10 * 60_000;
 
 /** D-346 の4：前の版の記録（recipe がない）で、ブラウザが入っているものの作り方の版 */
 const LEGACY_RECIPE_WITH_BROWSER = 1;
@@ -135,7 +162,10 @@ function targetOf(group: AutoImageGroup | null, record: ImageRecord | null): Ima
     group: group?.id ?? null,
     name: group?.name ?? null,
     packages,
-    fingerprint: `recipe=${IMAGE_RECIPE};packages=${packages.join(",")}`,
+    // D-384 の6：中身は SHA-256（ファイルに packages の名前そのものを書かない・長さを決める）
+    fingerprint: createHash("sha256")
+      .update(`recipe=${IMAGE_RECIPE};packages=${packages.join(",")}`)
+      .digest("hex"),
   };
   if (record === null) {
     return {
@@ -206,7 +236,7 @@ export interface AutoImagesDeps {
   /** イメージを作り終えたとき（待っていたタスクを始めるため、順番待ちを見直す） */
   readonly onChange?: () => void;
   /** D-346 の3：ほかのプロセスが持っている `images/.build.lock`（なければ null） */
-  readonly lockHolder?: () => Pick<ImageBuildLockHolder, "group"> | null;
+  readonly lockHolder?: () => Pick<ImageBuildLockHolder, "group" | "startedAt"> | null;
 }
 
 /** D-384：作れなかった数のファイル。`.build.lock` の隣に置く */
@@ -215,7 +245,8 @@ export const IMAGE_AUTO_FAILURES_FILE = ".auto-build-failures.json";
 const MAX_FAILURE_FILE_BYTES = 256 * 1024;
 /** D-384 の3：理由の文・中身の長さの上限（超える行は使わない） */
 const MAX_FAILURE_MESSAGE_CHARS = 500;
-const MAX_FINGERPRINT_CHARS = 4096;
+/** D-384 の6：中身（SHA-256 の16進） */
+const FINGERPRINT = /^[0-9a-f]{64}$/;
 const FAILURE_FILE_VERSION = 1;
 const FAILURE_ENTRY_KEYS = "failed_at,failures,fingerprint,message";
 
@@ -227,23 +258,40 @@ export interface ImageAutoFailureStore {
   write(text: string | null): void;
 }
 
+/** D-384 の8：読むときは、リンクをたどらず、ふつうのファイルだけを、開いてから大きさを確かめて読む */
+const READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+
 /** D-384：`<home>/images/.auto-build-failures.json`（0600） */
 export function imageAutoFailureFile(home: string): ImageAutoFailureStore {
   const dir = join(home, "images");
   const path = join(dir, IMAGE_AUTO_FAILURES_FILE);
+  const notFile = () => new Error(`${IMAGE_AUTO_FAILURES_FILE} がふつうのファイルではありません`);
   return {
     read() {
-      let size: number;
       try {
-        size = statSync(path).size;
+        if (!lstatSync(path).isFile()) throw notFile();
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
         throw error;
       }
-      if (size > MAX_FAILURE_FILE_BYTES) {
-        throw new Error(`${IMAGE_AUTO_FAILURES_FILE} が大きすぎます（${size} バイト）`);
+      const fd = openSync(path, READ_FLAGS);
+      try {
+        const stat = fstatSync(fd);
+        if (!stat.isFile()) throw notFile();
+        if (stat.size > MAX_FAILURE_FILE_BYTES) {
+          throw new Error(`${IMAGE_AUTO_FAILURES_FILE} が大きすぎます（${stat.size} バイト）`);
+        }
+        const buffer = Buffer.alloc(stat.size);
+        let read = 0;
+        while (read < buffer.length) {
+          const n = readSync(fd, buffer, read, buffer.length - read, read);
+          if (n === 0) break;
+          read += n;
+        }
+        return buffer.subarray(0, read).toString("utf8");
+      } finally {
+        closeSync(fd);
       }
-      return readFileSync(path, "utf8");
     },
     write(text) {
       if (text === null) {
@@ -251,9 +299,10 @@ export function imageAutoFailureFile(home: string): ImageAutoFailureStore {
         return;
       }
       mkdirSync(dir, { recursive: true });
-      const temp = `${path}.tmp-${process.pid}`;
+      // D-384 の8：一時ファイルは乱数の名前で、新しく作る（あるものは使わない）
+      const temp = `${path}.tmp-${randomBytes(8).toString("hex")}`;
       try {
-        writeFileSync(temp, text, { mode: 0o600 });
+        writeFileSync(temp, text, { mode: 0o600, flag: "wx" });
         renameSync(temp, path);
       } finally {
         rmSync(temp, { force: true });
@@ -286,7 +335,7 @@ function storedFailure(key: string, value: unknown): StoredFailure | null {
   if (!keyOk || !isObject(value)) return null;
   if (Object.keys(value).sort().join(",") !== FAILURE_ENTRY_KEYS) return null;
   const { fingerprint, failures, failed_at, message } = value;
-  if (typeof fingerprint !== "string" || fingerprint.length > MAX_FINGERPRINT_CHARS) return null;
+  if (typeof fingerprint !== "string" || !FINGERPRINT.test(fingerprint)) return null;
   if (
     typeof failures !== "number" ||
     !Number.isInteger(failures) ||
@@ -332,8 +381,8 @@ export interface AutoImages {
   check(): Promise<void>;
   /** 作り始めたとき（`ImageBuilds` の onStarted から。手で作ったものも）。対象のイメージと中身を覚える */
   started(view: ImageBuildView): void;
-  /** 作り終えたとき（`ImageBuilds` の onFinished から。手で作ったものも） */
-  finished(view: ImageBuildView): void;
+  /** 作り終えたとき（`ImageBuilds` の onFinished から。手で作ったものも）。終わり方がなければ、進み具合の state から */
+  finished(view: ImageBuildView, outcome?: ImageBuildOutcome): void;
   view(): ImageAutoView;
   /** `POST /images/auto/retry`（D-349 の3）：失敗の数を消し、すぐ作り始める */
   retry(): ImageAutoView;
@@ -375,6 +424,8 @@ export function createAutoImages(deps: AutoImagesDeps): AutoImages {
   const flights = new Map<string, Flight>();
   let starting: Promise<void> | undefined;
   let stopped = false;
+  /** D-384 の7：ほかのプロセスが作っていたあと、自動で作り始めない時刻（単調な時計） */
+  let busyUntil: number | undefined;
   /** D-384：最後に書いた（読んだ）ファイルの中身（null はファイルなし、undefined は分からない） */
   let saved: string | null | undefined;
 
@@ -479,7 +530,7 @@ export function createAutoImages(deps: AutoImagesDeps): AutoImages {
     group !== null ? new Set([groupKey(group)]) : new Set(targets.map((t) => t.key));
 
   /** D-346 の3：ほかのプロセスが持っているロック（読めなければ、ないものとする） */
-  const lockHolder = (): Pick<ImageBuildLockHolder, "group"> | null => {
+  const lockHolder = (): Pick<ImageBuildLockHolder, "group" | "startedAt"> | null => {
     try {
       return deps.lockHolder?.() ?? null;
     } catch (error) {
@@ -488,12 +539,28 @@ export function createAutoImages(deps: AutoImagesDeps): AutoImages {
     }
   };
 
-  /** いま作っているもの（手で作っているもの・ほかのプロセスが作っているものも）が覆うイメージ */
+  /** D-382 の5：ほかのプロセスのロックが、作り始めから上限のうちか（作り始めが分からない・先の日時なら、うちでない） */
+  const lockedRecently = (startedAt: string | null): boolean => {
+    const started = startedAt === null ? Number.NaN : Date.parse(startedAt);
+    if (!Number.isFinite(started)) return false;
+    const age = deps.now().getTime() - started;
+    return age >= -LOCK_CLOCK_SKEW_MS && age <= IMAGE_LOCK_READY_WAIT_MS;
+  };
+
+  /**
+   * いま作っているもの（手で作っているもの・ほかのプロセスが作っているものも）が覆うイメージ。この制御サーバーが作っているものは
+   * 上限の時間で止めるので、すべて。ほかのプロセスのものは、上限を過ぎたら記録と同じイメージを除く（D-382 の5）
+   */
   const building = (): ReadonlySet<string> => {
     const current = builds.current();
     if (current?.state === "running") return coverage(current.group);
     const holder = lockHolder();
-    return holder === null ? new Set() : coverage(holder.group);
+    if (holder === null) return new Set();
+    const covered = coverage(holder.group);
+    if (lockedRecently(holder.startedAt)) return covered;
+    return new Set(
+      [...covered].filter((key) => targets.find((t) => t.key === key)?.status !== "ready"),
+    );
   };
 
   const failureOf = (t: ImageTarget): Failure | undefined => {
@@ -595,6 +662,8 @@ export function createAutoImages(deps: AutoImagesDeps): AutoImages {
     // D-346 の3：ほかのプロセスが作っているあいだは作り始めない
     if (lockHolder() !== null) return;
     const at = mono();
+    // D-384 の7：ほかのプロセスが作っていたあとは、少し待つ（すぐ作り始めて、同じことを繰り返さない）
+    if (busyUntil !== undefined && at < busyUntil) return;
     const waiting = targets.filter((t) => due(t, at));
     if (waiting.length === 0) return;
     const base = waiting.find((t) => t.group === null);
@@ -677,7 +746,7 @@ export function createAutoImages(deps: AutoImagesDeps): AutoImages {
       remember(result);
     },
 
-    finished(result) {
+    finished(result, outcome) {
       if (stopped) return;
       const flight = flights.get(result.id);
       flights.delete(result.id);
@@ -689,10 +758,37 @@ export function createAutoImages(deps: AutoImagesDeps): AutoImages {
       // D-384 の5：やり直す時刻は単調な時計で、ファイルに書く日時は壁時計で持つ
       const at = mono();
       const wall = deps.now().getTime();
+      if (outcome?.kind === "busy") {
+        // D-384 の7：作れなかったのではない（ほかのプロセスがロックを持っていた）。数えずに、少し待つ
+        busyUntil = at + IMAGE_AUTO_BUSY_BACKOFF_MS;
+        logger.info(
+          "ほかのプロセスが箱のイメージを作っていたので、作りませんでした。少し待ってから見直します（D-384 の7）",
+        );
+        deps.onChange?.();
+        void check();
+        return;
+      }
+      const missing = outcome?.kind === "packages_missing" ? outcome : undefined;
       for (const [key, fingerprint] of flight?.fingerprints ?? []) {
         const t = targets.find((x) => x.key === key);
         // できた・要らなくなった・作っているあいだに中身が変わった（新しい中身として作る）ものは数えない
         if (t === undefined || t.status === "ready" || t.fingerprint !== fingerprint) continue;
+        // D-383 の5：Alpine にない名前。直すまで同じ結果なので、自動ではやり直さない（数は上限に）
+        const names = t.group === null ? undefined : missing?.groups.get(t.group);
+        if (missing !== undefined && names !== undefined) {
+          failures.set(key, {
+            fingerprint: t.fingerprint,
+            count: IMAGE_AUTO_RETRY_DELAYS_MS.length + 1,
+            message: `部署 ${t.group} の packages に、Alpine（${missing.branch}）にない名前があります：${names.join("、")}。groups.yaml の packages を直してください（直すまで、自動では作り直しません）`,
+            failedAt: wall,
+            retryAt: null,
+          });
+          logger.warn(
+            { group: t.group, missing: names, branch: missing.branch },
+            "部署の packages に Alpine にない名前があるので、箱のイメージを作れませんでした。自動ではやり直しません（D-383 の5）",
+          );
+          continue;
+        }
         // 部署を選ばずに作って失敗したら、ベースだけを数える（どこまで作ったか分からない）
         if (result.state === "failed" && flight?.group === null && key !== BASE_KEY) continue;
         const mismatch = result.state === "succeeded";
@@ -723,6 +819,7 @@ export function createAutoImages(deps: AutoImagesDeps): AutoImages {
     },
 
     retry() {
+      busyUntil = undefined;
       if (!deps.available) {
         throw new ApprovalFailure(
           409,

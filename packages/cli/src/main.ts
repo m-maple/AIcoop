@@ -128,6 +128,11 @@ export const realDeps: CliDeps = {
       rmSync(bundle, { recursive: true, force: true });
     }
   },
+  loadAlpineIndex: async (signal) => {
+    const { loadAlpinePackageIndex } = await import("@aicoop/box-gondolin");
+    // buildImage と同じアーキテクチャ（Gondolin の既定）の索引
+    return loadAlpinePackageIndex({ signal });
+  },
   cleanupImageLeftovers: async (home) => {
     const { cleanupImageLeftovers } = await import("@aicoop/box-gondolin");
     return cleanupImageLeftovers(home, { isAlive: realDeps.isProcessAlive });

@@ -81,12 +81,15 @@ function fakeClaudeScript(): Buffer {
  * Claude Code の配布元の代わり（buildImage の fetch）。偽の claude を、その版の実行ファイルとして渡す。
  * Alpine の索引（D-383：部署の packages を確かめる）は、本物を取ってくる（本物の索引の形も確かめる。D-386 の1）
  */
-function fakeClaudeDownloads(script: Buffer): (url: string) => Promise<Response> {
+function fakeClaudeDownloads(
+  script: Buffer,
+): (url: string, init?: { readonly signal?: AbortSignal }) => Promise<Response> {
   const checksum = createHash("sha256").update(script).digest("hex");
   const base = `${CLAUDE_CODE_DOWNLOAD_BASE}/${FAKE_CLAUDE_VERSION}`;
   const alpineIndexes = new Set([...alpineIndexUrls("x86_64"), ...alpineIndexUrls("aarch64")]);
-  return async (url) => {
-    if (alpineIndexes.has(url)) return await fetch(url);
+  return async (url, init) => {
+    // 時間の上限・止める合図も本物の fetch に渡す（D-383 の3）
+    if (alpineIndexes.has(url)) return await fetch(url, init);
     if (url === `${base}/manifest.json`) {
       return Response.json({
         version: FAKE_CLAUDE_VERSION,

@@ -5,12 +5,22 @@
  * - `--group <id>`：その部署のイメージだけ。packages がない部署はベースを使うので、作らずに 1（D-346 の7）
  * - Windows では作れない（Gondolin は Linux・macOS だけ）
  * - 進み具合は、Gondolin が標準エラーに出す（verbose）。こちらは段階と結果を出す
- * - D-346 の3：作るあいだは `images/.build.lock` を持つ。ほかのプロセス（制御サーバーの子を含む）が持っていれば作らずに 1
+ * - D-346 の3・D-384 の7：作るあいだは `images/.build.lock` を持つ。ほかのプロセス（制御サーバーの子を含む）が持っていれば
+ *   作らずに 5（制御サーバーは失敗に数えない）
  * - D-352 の7：Ctrl+C・SIGTERM で止めると、作りかけを消して 130。ロックを取ったら、前に止められて残った作りかけを消す
- * - D-383：部署の packages に Alpine にない名前があれば、Claude Code を取ってくる前に 1（ない名前と直し方を出す）
+ * - D-383 の2：作り始める前に、Alpine の索引を1回だけ取って、すべての対象の部署の packages を確かめる。ない名前があれば、
+ *   `--group` なら何も作らずに 4。部署を選ばないときは、その部署を飛ばしてベースとほかの部署を作り、最後に 4。
+ *   どちらも、ない名前と直し方を出し、制御サーバー向けに決まった1行（D-383 の5）を標準エラーに出す
  * - D-385：`--fallback-latest` なら、`--claude-version` の版の musl 版が配布元になければ最新を入れる（制御サーバーが付ける）
  */
-import { AlpinePackagesMissing, acquireImageBuildLock, imageDir } from "@aicoop/box-gondolin";
+import {
+  type AlpinePackageIndex,
+  AlpinePackagesMissing,
+  acquireImageBuildLock,
+  formatPackagesMissing,
+  imageDir,
+  missingFromIndex,
+} from "@aicoop/box-gondolin";
 import { loadConfig } from "@aicoop/shared";
 import type { CommandInput } from "../command.ts";
 import { CliError, UsageError } from "../errors.ts";
@@ -18,6 +28,7 @@ import { EXIT } from "../exit-codes.ts";
 import { requireInitialized, shortPath } from "../home.ts";
 import { suggest } from "../suggest.ts";
 import { renderIssues } from "../ui/issues.ts";
+import type { Printer } from "../ui/printer.ts";
 import { formatDuration } from "../ui/time.ts";
 
 const CLAUDE_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
@@ -25,6 +36,8 @@ const CLAUDE_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 interface Target {
   readonly label: string;
   readonly outputDir: string;
+  /** 部署のイメージなら、その部署 ID */
+  readonly group?: string;
   readonly packages?: readonly string[];
 }
 
@@ -87,6 +100,7 @@ export async function run(input: CommandInput): Promise<number> {
     targets.push({
       label: `部署 ${groupFlag} の`,
       outputDir: imageDir(home, groupFlag),
+      group: groupFlag,
       packages: group.packages,
     });
   } else {
@@ -96,6 +110,7 @@ export async function run(input: CommandInput): Promise<number> {
         targets.push({
           label: `部署 ${id} の`,
           outputDir: imageDir(home, id),
+          group: id,
           packages: group.packages,
         });
       }
@@ -109,8 +124,9 @@ export async function run(input: CommandInput): Promise<number> {
   });
   if (!lock.ok) {
     const { holder } = lock;
+    // D-384 の7：作れなかったのではないので、専用の終了コード（制御サーバーは失敗に数えない）
     throw new CliError(
-      EXIT.failure,
+      EXIT.busy,
       `ほかで箱のイメージを作っています（pid ${holder.pid ?? "不明"}${holder.group !== null ? `、部署 ${holder.group}` : ""}）`,
       [
         "制御サーバーが自動で作っているなら、承認アプリの準備の画面で進み具合を見られます",
@@ -123,16 +139,99 @@ export async function run(input: CommandInput): Promise<number> {
   const offInterrupt = ctx.deps.onInterrupt(() => abort.abort());
   try {
     for (const done of await ctx.deps.cleanupImageLeftovers(home)) err.line(err.style.dim(done));
-    return await buildTargets(
+    const checked = await checkPackages(input, targets, abort.signal);
+    if (checked.missing.size > 0 && groupFlag !== undefined) return EXIT.packagesMissing;
+    const code = await buildTargets(
       input,
-      targets,
+      checked.targets,
       { version, fallbackLatest: values["fallback-latest"] === true },
       abort.signal,
+      checked.index,
     );
+    // D-383 の2：飛ばした部署があれば、ほかを作れても 4（制御サーバーは、その部署をやり直さない）
+    return code === EXIT.ok && checked.missing.size > 0 ? EXIT.packagesMissing : code;
   } finally {
     offInterrupt();
     lock.release();
   }
+}
+
+const ALPINE_PACKAGES_URL = "https://pkgs.alpinelinux.org/packages";
+
+function packagesHints(branch: string): string[] {
+  return [
+    `名前は ${ALPINE_PACKAGES_URL}（branch ${branch}、repository main・community）で確かめられます`,
+    "groups.yaml の packages を直してください（承認アプリの組織の画面か、CEO の組織の提案で）",
+  ];
+}
+
+/**
+ * D-383 の2：作り始める前に、Alpine の索引を1回だけ取って、すべての対象の部署の packages を確かめる。
+ * ない名前のある部署は、対象から除いて返す（`--group` のときは、呼ぶ側が何も作らずに終える）
+ */
+async function checkPackages(
+  input: CommandInput,
+  targets: readonly Target[],
+  signal: AbortSignal,
+): Promise<{
+  readonly targets: readonly Target[];
+  readonly index: AlpinePackageIndex | undefined;
+  readonly missing: ReadonlyMap<string, readonly string[]>;
+}> {
+  const { err, ctx } = input;
+  if (!targets.some((t) => (t.packages?.length ?? 0) > 0)) {
+    return { targets, index: undefined, missing: new Map() };
+  }
+  err.line(err.style.dim("部署の packages を Alpine のパッケージの索引で確かめています…"));
+  let index: AlpinePackageIndex;
+  try {
+    index = await ctx.deps.loadAlpineIndex(signal);
+  } catch (e) {
+    if (signal.aborted) {
+      throw new CliError(
+        EXIT.interrupted,
+        "イメージを作る前に止めました（まだ何も作っていません）",
+      );
+    }
+    throw new CliError(
+      EXIT.failure,
+      `部署の packages を確かめられませんでした：${e instanceof Error ? e.message : String(e)}`,
+      [
+        "Alpine のミラー（dl-cdn.alpinelinux.org）に https でつながるか確かめてください",
+        "まだ何も作っていません。つながるようになってから、もう一度実行してください",
+      ],
+    );
+  }
+  const missing = new Map<string, readonly string[]>();
+  for (const target of targets) {
+    if (target.group === undefined || target.packages === undefined) continue;
+    const names = missingFromIndex(index, target.packages);
+    if (names.length > 0) missing.set(target.group, names);
+  }
+  if (missing.size > 0) reportMissing(err, missing, index.branch, targets.length > 1);
+  return {
+    targets: targets.filter((t) => t.group === undefined || !missing.has(t.group)),
+    index,
+    missing,
+  };
+}
+
+function reportMissing(
+  err: Printer,
+  missing: ReadonlyMap<string, readonly string[]>,
+  branch: string,
+  skipping: boolean,
+): void {
+  const style = err.style;
+  for (const [group, names] of missing) {
+    err.line(
+      `${style.red("✗")} 部署 ${group} の packages に、Alpine（${branch}）にない名前があります：${names.join("、")}` +
+        (skipping ? "（この部署のイメージは作りません）" : ""),
+    );
+  }
+  for (const hint of packagesHints(branch)) err.line(`    ${style.dim(hint)}`);
+  // D-383 の5：制御サーバー向けの1行（承認アプリには出さない）
+  err.line(formatPackagesMissing({ branch, groups: missing }));
 }
 
 async function buildTargets(
@@ -140,6 +239,7 @@ async function buildTargets(
   targets: readonly Target[],
   claude: { readonly version: string | undefined; readonly fallbackLatest: boolean },
   signal: AbortSignal,
+  alpineIndex: AlpinePackageIndex | undefined,
 ): Promise<number> {
   const { out, err, ctx } = input;
   const style = out.style;
@@ -159,6 +259,7 @@ async function buildTargets(
         ...(target.packages !== undefined && { packages: target.packages }),
         ...(pinned && { claudeCodeVersion: version }),
         ...(pinned && claude.fallbackLatest && { claudeCodeFallbackLatest: true }),
+        ...(alpineIndex !== undefined && { alpineIndex }),
         verbose: true,
         signal,
       });
@@ -171,13 +272,20 @@ async function buildTargets(
         );
       }
       if (e instanceof AlpinePackagesMissing) {
-        // D-383：名前の間違い。Claude Code はまだ取ってきていない
+        // D-383：名前の間違い（前もって確かめた索引と違う版で確かめ直したときなど）。Claude Code はまだ取ってきていない
+        if (target.group !== undefined) {
+          input.err.line(
+            formatPackagesMissing({
+              branch: e.branch,
+              groups: new Map([[target.group, e.missing]]),
+            }),
+          );
+        }
         throw new CliError(
-          EXIT.failure,
+          EXIT.packagesMissing,
           `${target.label}イメージを作れませんでした：${e.message}`,
           [
-            `名前は https://pkgs.alpinelinux.org/packages（branch ${e.branch}、repository main・community）で確かめられます`,
-            "groups.yaml の packages を直してください（承認アプリの組織の画面か、CEO の組織の提案で）",
+            ...packagesHints(e.branch),
             ...(i > 0 ? ["ここまでに作ったイメージは残っています"] : []),
           ],
         );

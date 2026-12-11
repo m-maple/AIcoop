@@ -92,6 +92,59 @@ describe("D-346 の3：images/.build.lock（ほかのプロセスと同時に作
   });
 });
 
+describe("D-382 の5：前の起動のときのロックは古いとみなす（電源断・wsl --shutdown のあと、pid が使い回されても待ち続けない）", () => {
+  // ロックのファイルの更新時刻（本物の時計）と比べる6時間の決まりに掛からないよう、本物の時計に合わせる
+  const NOW = Date.now();
+  const now = () => NOW;
+  /** 2時間前に起動した */
+  const bootTime = () => NOW - 2 * 60 * 60_000;
+  const writeLock = (record: Record<string, unknown>) => {
+    mkdirSync(join(home, "images"), { recursive: true });
+    writeFileSync(imageBuildLockPath(home), JSON.stringify(record));
+  };
+
+  it("ロックに、起動ごとの ID（boot_id）を書く", () => {
+    acquireImageBuildLock(home, { pid: 111, group: null, isAlive, now, bootId: () => "boot-a" });
+    expect(JSON.parse(readFileSync(imageBuildLockPath(home), "utf8"))).toMatchObject({
+      pid: 111,
+      boot_id: "boot-a",
+    });
+  });
+
+  it("拒否：boot_id が今と違うロックは、書いた pid が生きていても古い（読めば null、取り直せる）", () => {
+    acquireImageBuildLock(home, { pid: 222, group: null, isAlive, now, bootId: () => "boot-a" });
+    const after = { isAlive, now, bootTime, bootId: () => "boot-b" };
+    expect(readImageBuildLock(home, after)).toBeNull();
+    expect(acquireImageBuildLock(home, { ...after, pid: 111, group: null }).ok).toBe(true);
+    expect(JSON.parse(readFileSync(imageBuildLockPath(home), "utf8"))).toMatchObject({
+      pid: 111,
+      boot_id: "boot-b",
+    });
+  });
+
+  it("boot_id が同じなら、生きている pid のロックは持たれている", () => {
+    acquireImageBuildLock(home, { pid: 222, group: "dev", isAlive, now, bootId: () => "boot-a" });
+    expect(readImageBuildLock(home, { isAlive, now, bootTime, bootId: () => "boot-a" })).toEqual({
+      pid: 222,
+      group: "dev",
+      startedAt: new Date(NOW).toISOString(),
+    });
+  });
+
+  it("拒否：boot_id が分からないとき（macOS・前の版のロック）は、作り始めが起動より前のロックを古いとみなす", () => {
+    writeLock({ pid: 222, group: null, started_at: new Date(NOW - 3 * 60 * 60_000).toISOString() });
+    expect(readImageBuildLock(home, { isAlive, now, bootTime, bootId: () => "boot-b" })).toBeNull();
+    expect(readImageBuildLock(home, { isAlive, now, bootTime, bootId: () => null })).toBeNull();
+  });
+
+  it("boot_id が分からなくても、作り始めが起動より後なら持たれている", () => {
+    writeLock({ pid: 222, group: null, started_at: new Date(NOW - 30 * 60_000).toISOString() });
+    expect(readImageBuildLock(home, { isAlive, now, bootTime, bootId: () => null })).toMatchObject({
+      pid: 222,
+    });
+  });
+});
+
 describe("D-352 の7：止められて残った作りかけの後始末", () => {
   const dir = (path: string, file = "x") => {
     mkdirSync(path, { recursive: true });
