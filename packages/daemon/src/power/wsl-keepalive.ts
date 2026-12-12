@@ -211,6 +211,8 @@ export function createWslKeepAlive(opts: {
           }
           pending = false;
           misses = 0;
+          // 現れたものが終わったら、待たずに起こし直す（15秒あけるのは、起こしてまだ現れないあいだだけ）
+          lastSpawnAt = null;
           return;
         }
         seen = null;

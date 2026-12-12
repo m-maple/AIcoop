@@ -308,6 +308,22 @@ describe("D-398 の5：確かめて、なければ起こす", () => {
     expect(h.spawns).toHaveLength(1);
   });
 
+  it("起こしたものが現れたあとに終わったら、15秒を待たずにすぐに起こし直す（WSL が止める8秒より前に）", () => {
+    const h = harness();
+    h.check();
+    h.advance(2_000);
+    h.setHolder(321);
+    h.check();
+    h.advance(2_000);
+    h.setHolder(null);
+    h.check();
+    expect(h.spawns).toHaveLength(2);
+    // 起こし直したものがまだ現れないうちは、15秒あける
+    h.advance(2_000);
+    h.check();
+    expect(h.spawns).toHaveLength(2);
+  });
+
   it("起こせなくても投げない。警告は続くあいだ1回だけで、間を空けて試し直す", () => {
     const h = harness();
     h.setFailing(true);
