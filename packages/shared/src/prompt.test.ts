@@ -476,6 +476,12 @@ describe("5.4.3 の2：ブラウザと web.send（5.19、D-225〜D-228）", () =
     expect(text).toMatch(/`blocked_address`：.*届いてはならないアドレス/);
   });
 
+  it("D-404：保留・申請の数の上限（hold_limit）は説明しない（なくした）", () => {
+    const text = buildToolsAndRules({ catalog, effective: sender, tools: [] });
+    expect(text).not.toContain("hold_limit");
+    expect(text).not.toContain("承認待ちにできる数");
+  });
+
   it("D-225：ブラウザがある実行では、MCP サーバー browser と、通信が資格プロキシを通ることを書く", () => {
     const text = buildToolsAndRules({
       catalog,

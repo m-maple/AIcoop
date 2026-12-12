@@ -1,7 +1,6 @@
 import { EXTERNAL_TEXT_BEGIN, EXTERNAL_TEXT_END } from "@aicoop/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { getHold, transitionHold } from "../db/holds.ts";
-import { MAX_ACCESS_REQUESTS_PER_RUN } from "../holds/limits.ts";
 import { createHoldTestEnv, type HoldTestEnv } from "../testing/holds.ts";
 import { holdToolNamesFor, holdTools } from "./hold-tools.ts";
 
@@ -30,19 +29,15 @@ function requestAccessOfRun() {
     });
 }
 
-describe("9.3 の daily_limit：request_access は、1つの実行で MAX_ACCESS_REQUESTS_PER_RUN 件まで", () => {
-  it("同じ実行の4件目は daily_limit。受け付けなかった申請は数えない。次の実行では、また申請できる", async () => {
+describe("D-404：request_access は、1つの実行で何件でも申請できる", () => {
+  it("同じ実行の4件目も、ふつうに申請できる（pending_manager）。上限の外の申請は今までどおり outside_ceiling", async () => {
     const call = requestAccessOfRun();
-    // 誤った入力（作らない）は数えない
-    expect(await call("other/x")).toMatchObject({ ok: false, code: "outside_ceiling" });
-    for (let i = 0; i < MAX_ACCESS_REQUESTS_PER_RUN; i++) {
+    for (let i = 0; i < 3; i++) {
       expect(await call(`myorg/r${i}`)).toMatchObject({ ok: true });
     }
-    const denied = await call("myorg/more");
-    expect(denied).toMatchObject({ ok: false, code: "daily_limit" });
-    expect(JSON.stringify(denied)).toContain(`${MAX_ACCESS_REQUESTS_PER_RUN} 件まで`);
-
-    expect(await requestAccessOfRun()("myorg/next-run")).toMatchObject({ ok: true });
+    const fourth = await call("myorg/more");
+    expect(fourth).toMatchObject({ ok: true, value: { status: "pending_manager" } });
+    expect(await call("other/x")).toMatchObject({ ok: false, code: "outside_ceiling" });
   });
 });
 
