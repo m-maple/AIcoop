@@ -6,8 +6,10 @@
  * `wsl.exe` を1つつないだままにする。その中では `aicoop keepalive`（D-399）が動き、制御サーバーがいなくなると
  * 終わる。
  *
- * - 起こすのは `conhost.exe --headless wsl.exe -d <ディストリ> -u <ユーザー> --cd ~ --exec <node> <aicoop.ts>
- *   keepalive --home <home>` だけ（窓を出さない。自動起動のタスクと同じ conhost の使い方）
+ * - 起こすのは `wsl.exe -d <ディストリ> -u <ユーザー> --cd ~ --exec <node> <aicoop.ts> keepalive --home <home>`
+ *   だけ（D-403）。`wsl.exe` は D-75 と同じ探し方で見つけたものをじかに起こす。interop で切り離して起こした
+ *   `wsl.exe` は窓を出さず、起こしたセッションが終わっても残る。`conhost.exe --headless` を通すと、入出力が
+ *   ないのですぐに終わり、何も起こさなかった（オーナーの PC で確かめた）
  * - ディストリ・ユーザー・パスは、どれも決まった形のときだけ（D-75・D-105 と同じ）。シェルを通さず、引数の配列で、
  *   切り離して起こす
  * - `WSL_INTEROP` は、init のもの（`/run/WSL/1_interop`）があればいつもそれにする（制御サーバーを起こした
@@ -15,7 +17,7 @@
  * - 鍵（`runtime/wsl-keepalive.lock`）を持つ生きた `aicoop keepalive` があれば起こさない（1つだけ）
  * - プロセスの起動は差し込む（テストで本物の wsl.exe を起こさない。startDaemon の既定は起こさない）
  */
-import { spawn as nodeSpawn } from "node:child_process";
+import { spawn as nodeSpawn, type SpawnOptions } from "node:child_process";
 import { existsSync } from "node:fs";
 import { userInfo } from "node:os";
 import { posix } from "node:path";
@@ -25,16 +27,13 @@ import { aicoopPaths } from "../paths.ts";
 import { which } from "../setup/host.ts";
 import { WINDOWS_WSL } from "./wsl-terminate.ts";
 
-/** WSL から見た Windows の conhost.exe の場所（PATH に Windows のフォルダがないとき） */
-export const WINDOWS_CONHOST = "/mnt/c/Windows/System32/conhost.exe";
-
 /** WSL の init の interop のソケット（どのセッションが終わっても残る） */
 const INIT_INTEROP = "/run/WSL/1_interop";
 /** ディストリの名前（D-75 と同じ） */
 const DISTRO_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 /** Linux のユーザー名（D-105 と同じ） */
 const USER_NAME = /^[a-z_][a-z0-9_-]{0,31}$/;
-/** conhost.exe・wsl.exe が読む引数として通す形（D-105 と同じ。空白・引用符・特別な文字を含まない） */
+/** wsl.exe が読む引数として通す形（D-105 と同じ。空白・引用符・特別な文字を含まない） */
 const SAFE_ARG = /^[A-Za-z0-9._~/:=-]+$/;
 
 /** 確かめる間隔（WSL が止める8秒より短く） */
@@ -60,10 +59,10 @@ export interface KeepAliveHost {
 export type KeepAliveChoice =
   | {
       readonly kind: "wsl";
-      /** conhost.exe（WSL から見たパス） */
+      /** wsl.exe（WSL から見たパス。D-403） */
       readonly command: string;
       readonly args: readonly string[];
-      /** 起こす場所（Windows のフォルダ） */
+      /** 起こす場所（Windows のフォルダ。wsl.exe のあるフォルダ） */
       readonly cwd: string;
     }
   /** 起こさない。`wsl` は WSL2 の中か、`reason` は WSL2 なのに起こせない理由（ログに書く） */
@@ -96,15 +95,10 @@ export function selectWslKeepAlive(
       "Node.js・aicoop・設定の置き場所のパスに、wsl.exe に渡せない文字（空白・引用符など）があります",
     );
   }
-  const find = (name: string, fallback: string) =>
-    host.which(name) ?? (host.exists(fallback) ? fallback : null);
-  if (find("wsl.exe", WINDOWS_WSL) === null) return none("Windows の wsl.exe が見つかりません");
-  const conhost = find("conhost.exe", WINDOWS_CONHOST);
-  if (conhost === null) return none("Windows の conhost.exe が見つかりません");
+  // D-75 と同じ探し方。conhost.exe は通さない（D-403）
+  const wsl = host.which("wsl.exe") ?? (host.exists(WINDOWS_WSL) ? WINDOWS_WSL : null);
+  if (wsl === null) return none("Windows の wsl.exe が見つかりません");
   const args = [
-    "--headless",
-    // conhost には名前で渡す（Windows が System32 から探す）
-    "wsl.exe",
     "-d",
     distro,
     "-u",
@@ -120,7 +114,8 @@ export function selectWslKeepAlive(
   ];
   // 念のため、もう一度すべての引数を確かめる（拒否側）
   if (!args.every((a) => SAFE_ARG.test(a))) return none("wsl.exe に渡せない引数があります");
-  return { kind: "wsl", command: conhost, args, cwd: posix.dirname(conhost) };
+  // UNC のパスで起こさないよう、wsl.exe のある Windows のフォルダ（ふつうは System32）で起こす
+  return { kind: "wsl", command: wsl, args, cwd: posix.dirname(wsl) };
 }
 
 /**
@@ -141,15 +136,23 @@ export type KeepAliveSpawn = (
   options: { readonly env: NodeJS.ProcessEnv; readonly cwd?: string },
 ) => void;
 
-export const spawnKeepAlive: KeepAliveSpawn = (command, args, options) => {
-  const child = nodeSpawn(command, [...args], {
+/**
+ * 起こすときの Node.js の設定（D-403 の3）。シェルなし・切り離し・入出力なし。オーナーの PC で、この形で
+ * `wsl.exe` をじかに起こすと効いた
+ */
+export function keepAliveSpawnOptions(options: Parameters<KeepAliveSpawn>[2]): SpawnOptions {
+  return {
     detached: true,
     stdio: "ignore",
     shell: false,
     windowsHide: true,
     env: options.env,
     ...(options.cwd !== undefined && { cwd: options.cwd }),
-  });
+  };
+}
+
+export const spawnKeepAlive: KeepAliveSpawn = (command, args, options) => {
+  const child = nodeSpawn(command, [...args], keepAliveSpawnOptions(options));
   // 起こせなかったとき（ENOENT など）に、プロセスを落とさない
   child.on("error", () => undefined);
   child.unref();

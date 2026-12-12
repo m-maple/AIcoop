@@ -9,9 +9,10 @@ import {
   type KeepAliveLog,
   type KeepAliveSpawn,
   keepAliveSpawnEnv,
+  keepAliveSpawnOptions,
   selectWslKeepAlive,
-  WINDOWS_CONHOST,
 } from "./wsl-keepalive.ts";
+import { WINDOWS_WSL } from "./wsl-terminate.ts";
 
 const SELF = ["/usr/bin/node", "/home/kaede/AIcoop/packages/cli/bin/aicoop.ts"] as const;
 const HOME = "/home/kaede/.aicoop";
@@ -21,12 +22,7 @@ function host(over: Partial<KeepAliveHost> = {}): KeepAliveHost {
     platform: "linux",
     isWsl: () => true,
     env: { WSL_DISTRO_NAME: "Ubuntu" },
-    which: (c) =>
-      c === "wsl.exe"
-        ? "/mnt/c/WINDOWS/system32/wsl.exe"
-        : c === "conhost.exe"
-          ? "/mnt/c/WINDOWS/system32/conhost.exe"
-          : null,
+    which: (c) => (c === "wsl.exe" ? "/mnt/c/WINDOWS/system32/wsl.exe" : null),
     exists: () => false,
     userName: () => "kaede",
     ...over,
@@ -37,13 +33,11 @@ const select = (h: KeepAliveHost, self: readonly string[] = SELF, home = HOME) =
   selectWslKeepAlive(h, { home, self });
 
 describe("D-398 の3：WSL のディストリを開いたままにするものの選び方", () => {
-  it("WSL2 の中なら、conhost.exe --headless で wsl.exe を起こし、その中で aicoop keepalive を動かす", () => {
+  it("D-403 の2：WSL2 の中なら、wsl.exe をじかに起こし（conhost.exe を通さない）、その中で aicoop keepalive を動かす", () => {
     expect(select(host())).toEqual({
       kind: "wsl",
-      command: "/mnt/c/WINDOWS/system32/conhost.exe",
+      command: "/mnt/c/WINDOWS/system32/wsl.exe",
       args: [
-        "--headless",
-        "wsl.exe",
         "-d",
         "Ubuntu",
         "-u",
@@ -62,18 +56,37 @@ describe("D-398 の3：WSL のディストリを開いたままにするもの�
     });
   });
 
-  it("PATH に conhost.exe・wsl.exe がなければ、/mnt/c/Windows/System32 のものを使う（自動起動は PATH がないことがある）", () => {
-    const choice = select(
-      host({
-        which: () => null,
-        exists: (p) => p === WINDOWS_CONHOST || p === "/mnt/c/Windows/System32/wsl.exe",
-      }),
-    );
+  it("D-403 の2：PATH に wsl.exe がなければ、/mnt/c/Windows/System32/wsl.exe を使う（D-75 と同じ。自動起動は PATH がないことがある）", () => {
+    const choice = select(host({ which: () => null, exists: (p) => p === WINDOWS_WSL }));
     expect(choice).toMatchObject({
       kind: "wsl",
-      command: WINDOWS_CONHOST,
+      command: "/mnt/c/Windows/System32/wsl.exe",
       cwd: "/mnt/c/Windows/System32",
     });
+    expect(choice.kind === "wsl" && choice.args[0]).toBe("-d");
+  });
+
+  it("D-403 の2：conhost.exe は探さず、引数にも入れない（--headless も渡さない）", () => {
+    const asked: string[] = [];
+    const choice = select(
+      host({
+        which: (c) => {
+          asked.push(c);
+          return c === "wsl.exe" ? "/mnt/c/WINDOWS/system32/wsl.exe" : null;
+        },
+        exists: (p) => {
+          asked.push(p);
+          return false;
+        },
+      }),
+    );
+    expect(choice.kind).toBe("wsl");
+    expect(asked.filter((a) => a.includes("conhost"))).toEqual([]);
+    if (choice.kind === "wsl") {
+      expect(choice.command).not.toContain("conhost");
+      expect(choice.args.filter((a) => /conhost|headless/.test(a))).toEqual([]);
+      expect(choice.args).not.toContain("wsl.exe");
+    }
   });
 
   it("拒否：WSL でない Linux・macOS・Windows では起こさない（何もしない）", () => {
@@ -87,13 +100,18 @@ describe("D-398 の3：WSL のディストリを開いたままにするもの�
     }
   });
 
-  it("拒否：wsl.exe か conhost.exe が見つからなければ起こさない（WSL であることと理由は知らせる）", () => {
-    const noWsl = select(host({ which: (c) => (c === "conhost.exe" ? "/c/conhost.exe" : null) }));
-    expect(noWsl).toMatchObject({ kind: "none", wsl: true });
-    expect(noWsl.kind === "none" && noWsl.reason).toContain("wsl.exe");
-    const noConhost = select(host({ which: (c) => (c === "wsl.exe" ? "/c/wsl.exe" : null) }));
-    expect(noConhost).toMatchObject({ kind: "none", wsl: true });
-    expect(noConhost.kind === "none" && noConhost.reason).toContain("conhost.exe");
+  it("拒否（D-403 の2）：wsl.exe が PATH にも /mnt/c/Windows/System32 にもなければ、conhost.exe があっても起こさない（WSL であることと理由は知らせる）", () => {
+    const noWsl = select(
+      host({
+        which: (c) => (c === "conhost.exe" ? "/mnt/c/WINDOWS/system32/conhost.exe" : null),
+        exists: (p) => p === "/mnt/c/Windows/System32/conhost.exe",
+      }),
+    );
+    expect(noWsl).toEqual({
+      kind: "none",
+      wsl: true,
+      reason: "Windows の wsl.exe が見つかりません",
+    });
   });
 
   it("拒否：WSL_DISTRO_NAME がない・形が違う（オプションに見えるもの・空白・長すぎる）なら起こさない", () => {
@@ -124,7 +142,7 @@ describe("D-398 の3：WSL のディストリを開いたままにするもの�
     }
   });
 
-  it("拒否：Node.js・aicoop・home のパスが、conhost.exe・wsl.exe に渡せる形でなければ起こさない", () => {
+  it("拒否：Node.js・aicoop・home のパスが、wsl.exe に渡せる形でなければ起こさない", () => {
     const bad = [
       "/home/ka ede/node",
       '/home/"x"/node',
@@ -185,8 +203,8 @@ function recorder(): Recorder {
 
 const WSL_CHOICE: KeepAliveChoice = {
   kind: "wsl",
-  command: "/c/conhost.exe",
-  args: ["--headless", "wsl.exe", "keepalive"],
+  command: "/c/wsl.exe",
+  args: ["-d", "Ubuntu", "keepalive"],
   cwd: "/c",
 };
 
@@ -231,8 +249,8 @@ describe("D-398 の5：確かめて、なければ起こす", () => {
     h.check();
     expect(h.spawns).toEqual([
       {
-        command: "/c/conhost.exe",
-        args: ["--headless", "wsl.exe", "keepalive"],
+        command: "/c/wsl.exe",
+        args: ["-d", "Ubuntu", "keepalive"],
         env: { WSL_INTEROP: "/run/WSL/1_interop" },
         cwd: "/c",
       },
@@ -358,5 +376,79 @@ describe("D-398 の5：確かめて、なければ起こす", () => {
     h.check();
     expect(h.spawns).toEqual([]);
     expect(h.log.lines).toEqual([]);
+  });
+});
+
+describe("D-403：制御サーバーは wsl.exe をじかに起こす", () => {
+  it("D-403 の3：起こし方はシェルなし・切り離し・入出力なし（オーナーの PC で効いた形）。環境変数と起こす場所は渡したもの", () => {
+    const env = { WSL_INTEROP: "/run/WSL/1_interop" };
+    expect(keepAliveSpawnOptions({ env, cwd: "/mnt/c/Windows/System32" })).toEqual({
+      detached: true,
+      stdio: "ignore",
+      shell: false,
+      windowsHide: true,
+      env,
+      cwd: "/mnt/c/Windows/System32",
+    });
+    expect(keepAliveSpawnOptions({ env })).not.toHaveProperty("cwd");
+  });
+
+  it("D-403 の2・3：選んだものを確かめて起こすと、wsl.exe を System32 で、init の WSL_INTEROP で、そのまま起こす", () => {
+    const choice = select(host());
+    const spawns: Array<{ command: string; args: readonly string[]; options: object }> = [];
+    const keepAlive = createWslKeepAlive({
+      choice,
+      holder: () => null,
+      spawn: (command, args, options) => spawns.push({ command, args, options }),
+      env: () => ({ PATH: "/usr/bin" }),
+      exists: (p) => p === "/run/WSL/1_interop" || p === "/mnt/c/WINDOWS/system32",
+      now: () => 0,
+    });
+    keepAlive.check(recorder());
+    expect(spawns).toEqual([
+      {
+        command: "/mnt/c/WINDOWS/system32/wsl.exe",
+        args: [
+          "-d",
+          "Ubuntu",
+          "-u",
+          "kaede",
+          "--cd",
+          "~",
+          "--exec",
+          ...SELF,
+          "keepalive",
+          "--home",
+          HOME,
+        ],
+        options: {
+          env: { PATH: "/usr/bin", WSL_INTEROP: "/run/WSL/1_interop" },
+          cwd: "/mnt/c/WINDOWS/system32",
+        },
+      },
+    ]);
+  });
+
+  it("拒否（D-403 の2）：wsl.exe が見つからなければ、何も起こさず、今までどおり理由を1回だけ警告する", () => {
+    const h = harness(
+      select(
+        host({
+          which: (c) => (c === "conhost.exe" ? "/mnt/c/WINDOWS/system32/conhost.exe" : null),
+          exists: (p) => p === "/mnt/c/Windows/System32/conhost.exe",
+        }),
+      ),
+    );
+    h.check();
+    h.advance(KEEPALIVE_SLOW_RESPAWN_MS);
+    h.check();
+    expect(h.spawns).toEqual([]);
+    expect(h.log.lines).toEqual([
+      {
+        level: "warn",
+        msg: expect.stringContaining("Windows の wsl.exe が見つかりません"),
+        data: {},
+      },
+    ]);
+    expect(h.log.lines[0]?.msg).toContain("開いたままにできません");
   });
 });
