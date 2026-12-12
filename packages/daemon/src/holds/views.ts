@@ -53,6 +53,9 @@ export function toHoldView(hold: Hold): HoldView {
     summary: holdApprovalSummary(hold),
     created_at: hold.createdAt,
     expires_at: hold.expiresAt,
+    withdrawn_at: hold.withdrawnAt,
+    withdrawn_by: hold.withdrawnBy,
+    withdrawn_reason: hold.withdrawnReason,
   };
 }
 
@@ -126,5 +129,8 @@ export function toGrantView(grant: Grant): GrantView {
     decided_by: grant.decidedBy,
     manager_comment: grant.managerComment,
     summary: grantSummaryOf(grant),
+    withdrawn_at: grant.withdrawnAt,
+    withdrawn_by: grant.withdrawnBy,
+    withdrawn_reason: grant.withdrawnReason,
   };
 }

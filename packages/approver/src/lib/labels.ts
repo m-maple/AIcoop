@@ -93,6 +93,8 @@ export const HOLD_STATUS_LABELS: Readonly<Record<HoldStatus, StatusLabel>> = {
   expired: { label: "期限切れ（却下と同じ）", tone: "muted" },
   replayed: { label: "送信済み", tone: "ok" },
   replay_failed: { label: "送信に失敗", tone: "bad" },
+  // D-392：出した AI（か CEO）が取り下げた。実行していない
+  withdrawn: { label: "取り下げ", tone: "muted" },
 };
 
 export const GRANT_STATUS_LABELS: Readonly<Record<GrantStatusView, StatusLabel>> = {
@@ -101,6 +103,7 @@ export const GRANT_STATUS_LABELS: Readonly<Record<GrantStatusView, StatusLabel>>
   active: { label: "有効", tone: "ok" },
   rejected: { label: "却下", tone: "muted" },
   expired: { label: "期限切れ", tone: "muted" },
+  withdrawn: { label: "取り下げ", tone: "muted" },
 };
 
 export const USAGE_LABELS: Readonly<Record<UsageStatus, StatusLabel>> = {
@@ -221,5 +224,16 @@ export function actorLabel(actor: string): string {
 /** decided_by（`manager:<id>` | `owner:<device_id>` | `system` | `auto_approve`） */
 export function deciderLabel(by: string | null): string {
   if (by === null) return "—";
+  return actorLabel(by);
+}
+
+/**
+ * 5.7.4・D-397：withdrawn_by（`member:<id>`）の呼び名。出した社員なら「出した社員（id）」、社員 ceo なら「CEO」。
+ * 取り下げられるのは出した社員と CEO だけ（D-393）
+ */
+export function withdrawerLabel(by: string | null, requester: string | null): string {
+  if (by === null) return "—";
+  if (requester !== null && by === `member:${requester}`) return `出した社員（${requester}）`;
+  if (by === "member:ceo") return "CEO";
   return actorLabel(by);
 }

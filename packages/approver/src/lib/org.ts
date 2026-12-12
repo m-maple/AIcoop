@@ -32,6 +32,8 @@ export const PROPOSAL_STATUS_LABELS: Readonly<Record<OrgProposalStatus, StatusLa
   stale: { label: "あいだに設定が変わったので使えません", tone: "wait" },
   expired: { label: "期限切れ", tone: "muted" },
   reverted: { label: "元に戻した", tone: "muted" },
+  // D-392：CEO が取り下げた
+  withdrawn: { label: "取り下げ", tone: "muted" },
 };
 
 /** 承認なしで効いた案（D-237）の呼び名 */

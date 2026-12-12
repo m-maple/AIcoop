@@ -130,6 +130,26 @@ describe("5.8 の4 (2) 一時権限の申請の詳細（5.7.3 の2：誰が・�
     expect(screen.queryByRole("button", { name: /承認する…/ })).toBeNull();
   });
 
+  test("5.7.4・D-397：取り下げた申請は、取り下げた者・時刻・理由を見せ、承認も却下もできない", async () => {
+    setup([
+      grantView({
+        status: "withdrawn",
+        decided_by: null,
+        withdrawn_at: iso(NOW - MIN),
+        withdrawn_by: "member:ceo",
+        withdrawn_reason: "push 先のリポジトリが違う",
+      }),
+    ]);
+    const notice = await screen.findByText(/CEO が取り下げました/);
+    expect(notice.textContent).toContain("もう承認・却下はできません");
+    const section = notice.closest("section") as HTMLElement;
+    expect(within(section).getByText("CEO")).toBeTruthy();
+    expect(
+      within(section).getByRole("region", { name: "外から来た文章：取り下げの理由" }).textContent,
+    ).toContain("push 先のリポジトリが違う");
+    expect(screen.queryByRole("button", { name: /承認する…/ })).toBeNull();
+  });
+
   test("見つからない申請", async () => {
     setup([]);
     expect(await screen.findByText(/その一時権限の申請は見つかりません/)).toBeTruthy();

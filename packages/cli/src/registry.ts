@@ -734,7 +734,7 @@ export const COMMANDS: readonly CommandDef[] = [
       "",
       "状態：pending_manager（部長のレビュー待ち）・pending_owner（オーナーの承認待ち）・",
       "approved（承認済み・送信中）・replayed（送信済み）・replay_failed（送信に失敗）・",
-      "rejected（却下）・expired（期限切れ）",
+      "rejected（却下）・expired（期限切れ）・withdrawn（取り下げ）",
     ],
     options: [
       {
@@ -777,7 +777,7 @@ export const COMMANDS: readonly CommandDef[] = [
       "承認・却下は、承認アプリ（http://localhost:<daemon.port>/app/）でパスキーの署名で行います（P-4）。",
       "",
       "状態：pending_manager（部長のレビュー待ち）・pending_owner（オーナーの承認待ち）・",
-      "active（有効）・rejected（却下）・expired（期限切れ）",
+      "active（有効）・rejected（却下）・expired（期限切れ）・withdrawn（取り下げ）",
     ],
     options: [
       {

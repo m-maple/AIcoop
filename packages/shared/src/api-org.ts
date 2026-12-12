@@ -342,7 +342,7 @@ export const CEO_ORG_CHANGES_MODES = ["auto_within_ceiling", "approve"] as const
 export type CeoOrgChangesMode = (typeof CEO_ORG_CHANGES_MODES)[number];
 
 /**
- * `reverted`：承認なしで効いた案を、オーナーが元に戻した（D-238）
+ * `reverted`：承認なしで効いた案を、オーナーが元に戻した（D-238）。`withdrawn`：CEO が取り下げた（5.7.4・D-392）
  */
 export type OrgProposalStatus =
   | "pending_owner"
@@ -350,7 +350,8 @@ export type OrgProposalStatus =
   | "rejected"
   | "expired"
   | "stale"
-  | "reverted";
+  | "reverted"
+  | "withdrawn";
 
 /** オーナーの承認が要る案（`owner`）か、部署の上限の中なので承認なしで効かせる案（`none`）か（D-236） */
 export type OrgProposalApproval = "owner" | "none";
@@ -371,6 +372,13 @@ export interface OrgProposalView {
   /** 元に戻した時刻と者（D-238） */
   readonly reverted_at: string | null;
   readonly reverted_by: string | null;
+  /**
+   * 取り下げた時刻・者（`member:<id>`）・理由（5.7.4・D-395。取り下げた案だけ）。理由は CEO が書いた文なので、
+   * そう分かるように出す
+   */
+  readonly withdrawn_at: string | null;
+  readonly withdrawn_by: string | null;
+  readonly withdrawn_reason: string | null;
   /** 提案の理由（CEO が書いた文。そう分かるように出す） */
   readonly reason: string;
   readonly changes: readonly OrgChange[];

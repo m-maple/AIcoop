@@ -244,6 +244,31 @@ describe("aicoop holds <hold_id>：保留の詳細（GET /holds/{id}）", () => 
     expect(r.stdout).not.toContain("承認アプリ");
   });
 
+  it("5.7.4・D-397：取り下げたものは「取り下げ」と、取り下げた者・時刻・理由（制御符号は出さない）を出す。承認アプリの案内は出さない", async () => {
+    daemon.on(`GET /holds/${MERGE_ID}`, {
+      body: {
+        hold: holdDetail({
+          ...merge,
+          status: "withdrawn",
+          withdrawn_at: "2026-11-28T00:00:00.000Z",
+          withdrawn_by: "member:ceo",
+          withdrawn_reason: "PR #43 に置き換わった[31m",
+        }),
+      },
+    });
+    const r = await cli.run(["holds", MERGE_ID]);
+    expect(r.code, r.stderr).toBe(0);
+    for (const text of ["取り下げ", "member:ceo", "11-28 09:00", "PR #43 に置き換わった"]) {
+      expect(r.stdout, text).toContain(text);
+    }
+    expect(r.stdout).not.toContain("[31m");
+    expect(r.stdout).not.toContain("承認アプリ");
+    // 一覧の --status にも書ける
+    daemon.on("GET /holds", { body: { holds: [] } });
+    expect((await cli.run(["holds", "--status", "withdrawn"])).code).toBe(0);
+    expect(daemon.requests.at(-1)?.query.get("status")).toBe("withdrawn");
+  });
+
   it("保存したリクエストが残っていない（決まってから30日を過ぎて消した）ときは、そう伝える", async () => {
     daemon.on(`GET /holds/${HOLD_ID}`, {
       body: {
@@ -331,6 +356,29 @@ describe("aicoop grants：一時権限の一覧（GET /grants）", () => {
     ]) {
       expect(r.stdout, text).toContain(text);
     }
+  });
+
+  it("5.7.4・D-397：取り下げた申請は「取り下げ」と、取り下げた者・理由を出す", async () => {
+    daemon.on("GET /grants", {
+      body: {
+        grants: [
+          grantView({
+            status: "withdrawn",
+            withdrawn_at: "2026-11-28T00:00:00.000Z",
+            withdrawn_by: "member:dev-implementer",
+            withdrawn_reason: "push 先を間違えた",
+          }),
+        ],
+      },
+    });
+    const r = await cli.run(["grants"]);
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stdout).toContain("取り下げ");
+    expect(r.stdout).toContain("member:dev-implementer");
+    expect(r.stdout).toContain("push 先を間違えた");
+    expect(r.stdout).not.toContain("承認アプリ");
+    await cli.run(["grants", "--status", "取り下げ"]);
+    expect(daemon.requests.at(-1)?.query.get("status")).toBe("withdrawn");
   });
 
   it("--status を送る。知らない状態は 2（保留の状態 replayed も一時権限にはない）", async () => {

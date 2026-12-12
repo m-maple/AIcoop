@@ -82,6 +82,7 @@ import {
   overdueOrgProposals,
   revertOrgProposal,
   toOrgProposalView,
+  withdrawOrgProposal,
 } from "../db/org-proposals.ts";
 import { conversations, sessions } from "../db/schema.ts";
 import { cancelTask, createTask, getTask, listTasks } from "../db/tasks.ts";
@@ -100,9 +101,12 @@ const RESULT_TEXT: Readonly<Record<"applied" | "rejected" | "stale", string>> = 
   rejected: "却下されました",
   stale: "あいだに設定が変わったので使えなくなりました",
 };
-/** 会話に残す決まった文（D-98）。`reverted` は notify を通らない（revert が自分で知らせる。D-238 の4） */
+/**
+ * 会話に残す決まった文（D-98）。`reverted`・`withdrawn` は notify を通らない（revert・withdraw が自分で知らせる。
+ * D-238 の4・D-394 の4）
+ */
 const NOTICE_TEXT: Readonly<
-  Record<Exclude<OrgProposalStatus, "pending_owner" | "reverted">, string>
+  Record<Exclude<OrgProposalStatus, "pending_owner" | "reverted" | "withdrawn">, string>
 > = {
   applied: "オーナーが承認し、効きました",
   rejected: "オーナーが却下しました",
@@ -204,6 +208,17 @@ export interface OrgService {
   createOwnerChange(body: unknown): CreateConfigChangeResponse;
   /** `GET /org/cron?schedule=`（次の3回の時刻。D-132） */
   cronPreview(schedule: string | undefined): OrgCronPreviewResponse;
+  /**
+   * CEO の `withdraw_request`（5.7.4・D-392）：承認を待つ案（`pending_owner`）を取り下げる。期限を過ぎていれば
+   * 先に expired にする。もう決まった案・ない案は何も変えずに、いまの案（ない案は null）を返す
+   */
+  withdraw(
+    id: string,
+    by: `member:${string}`,
+    reason: string,
+  ):
+    | { readonly ok: true; readonly proposal: OrgProposalView }
+    | { readonly ok: false; readonly proposal: OrgProposalView | null };
   /** 期限を過ぎた案を expired にする（daemon の見回りから呼ぶ） */
   expireOverdue(): void;
   /** 承認の対象 `org_change` */
@@ -541,7 +556,7 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
 
   const decide = (
     row: OrgProposalRow,
-    status: Exclude<OrgProposalStatus, "pending_owner" | "reverted">,
+    status: Exclude<OrgProposalStatus, "pending_owner" | "reverted" | "withdrawn">,
     by: "system" | AuditActor,
     opts: { readonly appliedFiles?: readonly AppliedOrgFile[] } = {},
   ): boolean => {
@@ -558,7 +573,14 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
   /** 決まった案を、会話と CEO に知らせる（5.11 の7、D-98） */
   const notify = (id: string) => {
     const row = getOrgProposal(db, id);
-    if (row === undefined || row.status === "pending_owner" || row.status === "reverted") return;
+    if (
+      row === undefined ||
+      row.status === "pending_owner" ||
+      row.status === "reverted" ||
+      row.status === "withdrawn"
+    ) {
+      return;
+    }
     const view = toOrgProposalView(row);
     const ceoTask = getTask(db, row.taskId);
     const ceoId = ceoTask?.memberId;
@@ -1017,6 +1039,46 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
         }
       }
       return view;
+    },
+
+    withdraw(id, by, reason) {
+      let row = getOrgProposal(db, id);
+      if (row === undefined) return { ok: false, proposal: null };
+      // 期限を過ぎた案は取り下げず、期限切れにする（承認の対象の describe と同じ）
+      if (expireOne(row)) row = getOrgProposal(db, id) ?? row;
+      const before = row;
+      // 状態の変化と監査ログは一緒に残す。オーナーの承認・承認を自動にする設定と同じく、書き込みのトランザクションの
+      // 中で pending_owner のときだけ変える（D-394 の1）
+      const done = writeTransaction(db, () => {
+        if (!withdrawOrgProposal(db, id, by, reason)) return false;
+        appendAudit(db, {
+          actor: by,
+          kind: "org_proposal.state",
+          subject: id,
+          data: { from: "pending_owner", to: "withdrawn", by, approval: before.approval },
+        });
+        return true;
+      });
+      const view = toOrgProposalView(getOrgProposal(db, id) ?? before);
+      if (!done) return { ok: false, proposal: view };
+      logger.info({ proposal: id, by }, "組織の提案を取り下げました");
+      // D-394 の4：案を出した会話に知らせる（カードの状態が変わる）。理由は CEO が書いた文なので、カードに
+      // そう分かる形で出し、system の発言には入れない
+      if (before.conversationId !== null) {
+        try {
+          deps
+            .conversations?.()
+            ?.noticeProposal(
+              before.conversationId,
+              view,
+              `組織の提案 ${id} は、CEO が取り下げました（何も書いていません）`,
+              getTask(db, before.taskId)?.memberId ?? null,
+            );
+        } catch (error) {
+          logger.warn({ err: error, proposal: id }, "取り下げたことを会話に知らせられませんでした");
+        }
+      }
+      return { ok: true, proposal: view };
     },
 
     createOwnerChange(body) {

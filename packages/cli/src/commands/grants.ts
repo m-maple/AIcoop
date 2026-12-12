@@ -73,7 +73,7 @@ export async function run(input: CommandInput): Promise<number> {
           `${g.duration_hours}時間`,
           t(g.expires_at),
         ],
-        detail: `${cleanLine(g.member_id)}：${grantParamsText(g)}・理由 ${cleanLine(g.reason)}${g.manager_comment === null ? "" : `・部長のコメント ${cleanLine(g.manager_comment)}`}`,
+        detail: `${cleanLine(g.member_id)}：${grantParamsText(g)}・理由 ${cleanLine(g.reason)}${g.manager_comment === null ? "" : `・部長のコメント ${cleanLine(g.manager_comment)}`}${g.withdrawn_by === null ? "" : `・取り下げ ${cleanLine(g.withdrawn_by)}（${cleanLine(g.withdrawn_reason ?? "")}）`}`,
       })),
       { style, width: out.columns },
     ),

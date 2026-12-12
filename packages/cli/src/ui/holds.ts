@@ -205,6 +205,13 @@ export function renderHoldDetail(
   if (hold.decided_at !== null) {
     lines.push(row("決定", `${at(hold.decided_at)}（${cleanLine(hold.decided_by ?? "不明")}）`));
   }
+  // 5.7.4・D-397：取り下げた者・時刻・理由（理由は AI の書いた文章）
+  if (hold.withdrawn_at !== null) {
+    lines.push(
+      row("取り下げ", `${at(hold.withdrawn_at)}（${cleanLine(hold.withdrawn_by ?? "不明")}）`),
+      row("取り下げの理由", cleanLine(hold.withdrawn_reason ?? "")),
+    );
+  }
   if (hold.status === "pending_owner") {
     lines.push("", ...approvalHint(options.appUrl, style));
   } else if (hold.status === "pending_manager") {

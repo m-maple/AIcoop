@@ -21,7 +21,8 @@ import { createOnHoldResolvedTask } from "./resolved.ts";
 
 const HOUR_MS = 60 * 60 * 1000;
 
-function cancelQueuedReviews(deps: Pick<HoldDeps, "db">, subjectId: string): void {
+/** 決まらなくなった（期限切れ・取り下げ）項目の、まだ始まっていない部長のレビューのタスクを取り消す */
+export function cancelQueuedReviews(deps: Pick<HoldDeps, "db">, subjectId: string): void {
   for (const task of listTasks(deps.db, { status: "queued" })) {
     if (task.triggerKind === "review" && task.reviewSubject === subjectId) {
       cancelTask(deps.db, task.id, { actor: "system" });

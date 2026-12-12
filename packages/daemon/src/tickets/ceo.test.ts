@@ -419,10 +419,10 @@ describe("5.11 の3・D-186：CEO の review_decision（pending_ceo の依頼票
     expect(getTicket(t.db, ticket.id)?.status).toBe("pending_ceo");
   });
 
-  it("道具ゲート：CEO には review_decision だけを見せ（list_my_holds・request_access は見せない）、pending_ceo の依頼票を決められる。保留は not_allowed", async () => {
-    expect(holdToolNamesFor("ceo")).toEqual(["review_decision"]);
+  it("道具ゲート：CEO には review_decision と withdraw_request（D-392）だけを見せ（list_my_holds・request_access は見せない）、pending_ceo の依頼票を決められる。保留は not_allowed", async () => {
+    expect(holdToolNamesFor("ceo")).toEqual(["review_decision", "withdraw_request"]);
     const tools = holdTools({ deps: t.deps, memberId: "ceo", roleId: "ceo", active: () => true });
-    expect(tools.map((x) => x.name)).toEqual(["review_decision"]);
+    expect(tools.map((x) => x.name)).toEqual(["review_decision", "withdraw_request"]);
     const [tool] = tools;
     const ticket = routedTicket();
     const hold = t.hold({ groupId: "solo", memberId: "solo-writer" });

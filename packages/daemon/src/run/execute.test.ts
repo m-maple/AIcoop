@@ -610,7 +610,7 @@ describe("5.1.1：部署ごとに1つの箱", () => {
 const quiet: FakeClaude = () => 0;
 
 describe("5.3.1 の受け入れ条件：箱の中の Claude Code に見える道具（役職ごとに絞る。5.3.3）", () => {
-  it("部長でない役職には report_result・list_my_holds・request_access と、依頼票の道具（部署の中の依頼。D-278）だけ。review_decision は一覧に出ず、呼べない", async () => {
+  it("部長でない役職には report_result・list_my_holds・request_access・withdraw_request（D-392）と、依頼票の道具（部署の中の依頼。D-278）だけ。review_decision は一覧に出ず、呼べない", async () => {
     let tools: string[] = [];
     let review: unknown;
     await runOnce(async (claude) => {
@@ -626,6 +626,7 @@ describe("5.3.1 の受け入れ条件：箱の中の Claude Code に見える道
       "report_result",
       "list_my_holds",
       "request_access",
+      "withdraw_request",
       "request_department",
       "list_request_targets",
     ]);
@@ -636,6 +637,7 @@ describe("5.3.1 の受け入れ条件：箱の中の Claude Code に見える道
       "utf8",
     );
     expect(claudeMd).toContain("`mcp__aicoop__request_access`");
+    expect(claudeMd).toContain("## 出した承認待ちを取り下げる");
     expect(claudeMd).not.toContain("`mcp__aicoop__review_decision`");
     // D-279：連絡できる相手（自分の部署と、部署の中の頼み方）
     expect(claudeMd).toContain("## 連絡できる相手");
@@ -653,7 +655,13 @@ describe("5.3.1 の受け入れ条件：箱の中の Claude Code に見える道
       },
       { memberId: "mgr-sales", groupId: "executives" },
     );
-    expect(tools).toEqual(["report_result", "review_decision", "list_my_holds", "request_access"]);
+    expect(tools).toEqual([
+      "report_result",
+      "review_decision",
+      "list_my_holds",
+      "request_access",
+      "withdraw_request",
+    ]);
     const claudeMd = readFileSync(
       join(t.paths.memberHome("mgr-sales"), ".claude", "CLAUDE.md"),
       "utf8",

@@ -245,6 +245,26 @@ describe("5.15 の6・D-117：提案の詳細", () => {
     expect(within(c).queryByRole("button", { name: /承認する/ })).toBeNull();
   });
 
+  test("5.7.4・D-397：CEO が取り下げた案は「取り下げ」と、取り下げた時刻・理由（外から来た文章として囲む）を出し、承認・却下は出さない", async () => {
+    const withdrawn = orgProposal({
+      status: "withdrawn",
+      withdrawn_at: iso(NOW),
+      withdrawn_by: "member:ceo",
+      withdrawn_reason: "部署の名前はそのままでよいと分かった",
+    });
+    const api = base({ [`GET /org/proposals/${P.id}`]: ok(withdrawn) });
+    renderApp({ api, hash: `#/org/proposals/${P.id}` });
+    const c = await card();
+    expect(within(c).getAllByText("取り下げ").length).toBeGreaterThan(0);
+    expect(c.textContent).toContain("取り下げた");
+    expect(within(c).getByText(/CEO が取り下げました。設定は変えていません/)).toBeTruthy();
+    expect(
+      within(c).getByRole("region", { name: "外から来た文章：取り下げの理由" }).textContent,
+    ).toContain("部署の名前はそのままでよいと分かった");
+    expect(within(c).queryByRole("button", { name: /承認する/ })).toBeNull();
+    expect(within(c).queryByRole("button", { name: /却下する/ })).toBeNull();
+  });
+
   test("拒否側：オーナーが承認した案には「自動の承認（設定）」と出さない", async () => {
     const owner = orgProposal({
       status: "applied",
