@@ -7,6 +7,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { createSocket, type Socket } from "node:dgram";
+import dns from "node:dns";
 import { lookup } from "node:dns/promises";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -22,7 +23,7 @@ import {
   type ProxyDecision,
 } from "@aicoop/shared";
 import { type HttpFetch, VM } from "@earendil-works/gondolin";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createGondolinDriver } from "./driver.ts";
 import { buildImage, IMAGE_METADATA_FILE } from "./image.ts";
 
@@ -81,6 +82,43 @@ async function curlInBox(box: Box, args: string): Promise<CurlResult> {
 /** 失敗のときに見せる説明。本物の資格は伏せる（5.2.8、11.5） */
 function describeCurl(label: string, r: CurlResult): string {
   return `${label}: HTTP ${r.status}\n${r.head}\n${r.body}\n${r.stderr}`.replaceAll(REAL, "<REAL>");
+}
+
+/**
+ * 箱の外へ出さずに受ける宛先（`upstreamFetch` の偽の上流）。Gondolin は判定の forward のあと、fetch の前に
+ * ホストの DNS でこの名前を引き、届いてはならないアドレス（5.1.4）なら 403 で止める（`qemu/http.js` の
+ * `ensureIpAllowed`）。GitHub のランナーの1割ほどでは api.github.com が 127.0.0.2 に引け、5.2.1 のテストが
+ * `["403","403"]` で落ちていた。上流を偽物にしている宛先なので、ホストでの名前解決も固定する
+ * （本物の名前解決とアドレスの判定は、example.com と「5.1.4・未決 #2」のテストで確かめる）
+ */
+const FAKE_UPSTREAM_HOST = "api.github.com";
+const FAKE_UPSTREAM_ADDRESS = "127.0.0.2";
+
+type LookupCallback = (error: null, address: unknown, family?: number) => void;
+
+/** `dns.lookup`（Gondolin が呼ぶたびに `dns.lookup.bind(dns)` で使う）を包み、偽の上流の名前だけを固定する */
+function pinFakeUpstreamLookup(): { readonly hits: () => number; readonly restore: () => void } {
+  const real = dns.lookup.bind(dns) as (...args: unknown[]) => void;
+  let hits = 0;
+  const spy = vi.spyOn(dns, "lookup").mockImplementation(((
+    hostname: string,
+    ...rest: unknown[]
+  ) => {
+    if (hostname.toLowerCase() !== FAKE_UPSTREAM_HOST) {
+      real(hostname, ...rest);
+      return;
+    }
+    hits += 1;
+    const callback = rest.at(-1) as LookupCallback;
+    const options = rest.length > 1 ? rest[0] : undefined;
+    const all = typeof options === "object" && options !== null && "all" in options && options.all;
+    process.nextTick(() =>
+      all
+        ? callback(null, [{ address: FAKE_UPSTREAM_ADDRESS, family: 4 }])
+        : callback(null, FAKE_UPSTREAM_ADDRESS, 4),
+    );
+  }) as unknown as typeof dns.lookup);
+  return { hits: () => hits, restore: () => spy.mockRestore() };
 }
 
 /** ホストでの名前解決（Gondolin が判定の forward のあとに引き、届いてはならないアドレスなら 403 で止める） */
@@ -159,6 +197,8 @@ describe.skipIf(!ENABLED)("Gondolin の VM（実機）", () => {
   const upstream: { url: string; headers: Record<string, string>; body: string }[] = [];
   /** Gondolin が外へ送ろうとした URL（すべて。内部アドレスへ送ろうとしていないことを確かめる） */
   const fetched: string[] = [];
+  /** 偽の上流（api.github.com）のホストでの名前解決を固定する（ランナーの DNS に依らない） */
+  let pinnedLookup: ReturnType<typeof pinFakeUpstreamLookup> | null = null;
 
   let vm: VM | null = null;
   let box: Box | null = null;
@@ -180,6 +220,7 @@ describe.skipIf(!ENABLED)("Gondolin の VM（実機）", () => {
   ]);
 
   beforeAll(async () => {
+    pinnedLookup = pinFakeUpstreamLookup();
     root = mkdtempSync(join(tmpdir(), "aicoop-vm-it-"));
     work = join(root, "work");
     home = join(root, "home");
@@ -275,6 +316,7 @@ describe.skipIf(!ENABLED)("Gondolin の VM（実機）", () => {
       tcpServer ? tcpServer.close(() => resolve()) : resolve(),
     );
     udp?.close();
+    pinnedLookup?.restore();
     if (root) rmSync(root, { recursive: true, force: true });
   }, 120_000);
 
@@ -296,6 +338,7 @@ describe.skipIf(!ENABLED)("Gondolin の VM（実機）", () => {
     "5.2.1：forward のとき、hosts 宛てのヘッダー（Basic 認証の中も）だけが本物に置き換わる。本文・クエリは置き換わらない",
     async () => {
       const before = upstream.length;
+      const lookupsBefore = pinnedLookup?.hits() ?? 0;
       const bearerReply = await curlInBox(
         boxOf(),
         [
@@ -308,17 +351,22 @@ describe.skipIf(!ENABLED)("Gondolin の VM（実機）", () => {
         boxOf(),
         '-u "x-access-token:$GITHUB_TOKEN" https://api.github.com/basic',
       );
-      const resolved = await hostResolution("api.github.com");
-      console.log(`[5.2.1] ホストでの api.github.com の名前解決: ${resolved}`);
+      // ランナーの DNS が引く本当のアドレス（テストでは使わない。固定した名前解決が効いていることを見せる）
+      const resolved = await hostResolution(FAKE_UPSTREAM_HOST);
       expect(
         [bearerReply.status, basicReply.status],
         [
           describeCurl("Bearer", bearerReply),
           describeCurl("Basic", basicReply),
           `外へ出した数: ${upstream.length - before}`,
-          `ホストでの api.github.com の名前解決: ${resolved}`,
+          `ランナーの DNS での ${FAKE_UPSTREAM_HOST}: ${resolved}（テストでは ${FAKE_UPSTREAM_ADDRESS} に固定）`,
         ].join("\n"),
       ).toEqual(["200", "200"]);
+      // Gondolin は固定した名前解決で引いた（ランナーの DNS に依っていない）
+      expect(pinnedLookup?.hits() ?? 0).toBeGreaterThan(lookupsBefore);
+      console.log(
+        `[5.2.1] ${FAKE_UPSTREAM_HOST} の名前解決は ${FAKE_UPSTREAM_ADDRESS} に固定（ランナーの DNS では ${resolved}）`,
+      );
       const [bearer, basic] = upstream.slice(-2);
       expect(bearer?.headers.authorization).toBe(`Bearer ${REAL}`);
       expect(bearer?.url).toContain("GONDOLIN_SECRET_");
@@ -637,10 +685,12 @@ for target in [('${ip}', ${tcpPort}), ('192.168.127.1', ${tcpPort})]:
       expect(own).not.toBe(first);
 
       const before = upstream.length;
-      await sh(
+      const sent = await curlInBox(
         second,
-        `curl -sS -o /dev/null -w "%{http_code}" -H "Authorization: Bearer ${first}" https://api.github.com/other-run`,
+        `-H "Authorization: Bearer ${first}" https://api.github.com/other-run`,
       );
+      // 外（偽の上流）まで届いたうえで、本物になっていない（届かずに 403 なら、下の確かめが空振りになる）
+      expect(sent.status, describeCurl("D-291", sent)).toBe("200");
       expect(JSON.stringify(upstream.slice(before))).not.toContain(REAL);
 
       // 2つの箱は同じ部署の作業フォルダを見る。ホームは枠ごとに別
