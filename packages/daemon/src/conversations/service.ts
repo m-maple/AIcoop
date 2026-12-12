@@ -465,7 +465,7 @@ const RESULT_TEXT: Readonly<Partial<Record<TaskStatus, string>>> = {
   cancelled: "取り消されました",
 };
 
-/** D-123 の2・3：起こさないときに残す文 */
+/** D-123 の2・3：起こさないときに残す文（回数は `wakesPerOwnerMessage`。D-402） */
 export const WAKE_LIMIT_TEXT = `CEO を自動で起こすのは、あなたの発言のあと${CONVERSATION_LIMITS.wakesPerOwnerMessage}回までです。続けるときは話しかけてください`;
 export const WAKE_PAUSED_TEXT =
   "自動で CEO を起こすのを止めています。続けるときは話しかけてください";
