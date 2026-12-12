@@ -268,31 +268,41 @@ describe("5.17 の11の4・D-123：振った仕事がすべて終わったら CE
     expect(wakeTurns()).toHaveLength(1);
   });
 
-  it("上限：オーナーの発言のあと3回まで。4回目は起こさずにそう残し、オーナーが話すとまた起こせる", () => {
+  it("上限（D-402）：オーナーの発言のあと5回まで。6回目は起こさずにそう残し、オーナーが話すとまた起こせる", () => {
     let ceo = ownerSays();
-    for (let i = 0; i < 3; i++) {
-      const task = assign(ceo, "dev-implementer");
+    let lastAssigned: Task | undefined;
+    for (let i = 0; i < 5; i++) {
+      lastAssigned = assign(ceo, "dev-implementer");
       ceoReplies(ceo);
-      finish(task, "done", `結果${i}`);
+      finish(lastAssigned, "done", `結果${i}`);
       const wake = wakeTurns().at(-1);
       expect(wakeTurns()).toHaveLength(i + 1);
       ceo = start(wake?.taskId ?? "");
     }
-    const fourth = assign(ceo, "dev-implementer");
+    // 5回目は起こす（上限の文はまだ出ない）
+    expect(wakeTurns()).toHaveLength(5);
+    expect(getTask(db, wakeTurns().at(-1)?.taskId ?? "")?.purpose).toContain(
+      `${lastAssigned?.id}（done）`,
+    );
+    expect(systemBodies().filter((b) => b.startsWith("CEO を自動で起こすのは"))).toHaveLength(0);
+
+    // 6回目は起こさず、上限の文を1回だけ残す
+    const sixth = assign(ceo, "dev-implementer");
     ceoReplies(ceo);
-    finish(fourth, "done", "結果3");
-    expect(wakeTurns()).toHaveLength(3);
+    finish(sixth, "done", "結果5");
+    expect(wakeTurns()).toHaveLength(5);
     expect(systemBodies()).toContain(
-      "CEO を自動で起こすのは、あなたの発言のあと3回までです。続けるときは話しかけてください",
+      "CEO を自動で起こすのは、あなたの発言のあと5回までです。続けるときは話しかけてください",
     );
     svc.syncAssignments();
-    expect(systemBodies().filter((b) => b.includes("3回まで"))).toHaveLength(1);
+    expect(wakeTurns()).toHaveLength(5);
+    expect(systemBodies().filter((b) => b.startsWith("CEO を自動で起こすのは"))).toHaveLength(1);
 
     const again = ownerSays("続けて");
-    const fifth = assign(again, "sales-researcher");
+    const seventh = assign(again, "sales-researcher");
     ceoReplies(again);
-    finish(fifth, "done", "結果4");
-    expect(wakeTurns()).toHaveLength(4);
+    finish(seventh, "done", "結果6");
+    expect(wakeTurns()).toHaveLength(6);
   });
 
   it("CEO を動かせないときは起こさず、理由を残す", () => {
