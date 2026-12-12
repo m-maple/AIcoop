@@ -33,7 +33,6 @@ import {
 } from "@aicoop/shared";
 import {
   AUTO_APPROVE_KINDS,
-  type AutoApproveKind,
   type ConfigChangeSummary,
   type CreateConfigChangeResponse,
   type CreateSecretChangeResponse,
@@ -49,6 +48,7 @@ import {
   UNDELETABLE_CONFIG_FILES,
 } from "@aicoop/shared/api";
 import type { Logger } from "pino";
+import type { AutoApproveWidening } from "../approvals/auto.ts";
 import { isRecord } from "../approvals/context.ts";
 import { ApprovalFailure, invalidInput } from "../approvals/errors.ts";
 import type {
@@ -183,10 +183,11 @@ interface PendingConfig {
   readonly expiresAt: number;
   readonly onApplied?: (by: `owner:${string}`) => void;
   /**
-   * この変更でオンになる `auto_approve` の種類（作ったときに W-007 を出したもの。止めた印があれば、ファイルで
-   * true のままの種類も）。署名で保存したら、止めた印を消す（D-380 の4）
+   * この変更で広がる `auto_approve`（作ったときに W-007 を出したもの。オンになる種類と、`except_external_sends`
+   * を false にすること。止めた印があれば、ファイルで true のままの種類も）。オンになる種類があり、署名で保存
+   * したら、止めた印を消す（D-380 の4・D-390 の2）
    */
-  readonly turnsOn: readonly AutoApproveKind[];
+  readonly turnsOn: readonly AutoApproveWidening[];
 }
 
 interface PendingSecret {
@@ -277,7 +278,8 @@ function sameHashes(
 
 /**
  * D-380 の3の (b)：`next` が `loaded` と「auto_approve の種類が true から false になったこと」だけが違うか
- * （aicoop.yaml のほかのファイルのハッシュ・aicoop.yaml のほかの値が同じで、true になる種類がなく、1つ以上が false になる）
+ * （aicoop.yaml のほかのファイルのハッシュ・aicoop.yaml のほかの値が同じで、true になる種類がなく、1つ以上が false になる。
+ * `except_external_sends` が true から false になるものは違う（D-390 の4）
  */
 function onlyLowersAutoApprove(loaded: CompanyConfig, next: CompanyConfig): boolean {
   if (!sameHashes(loaded.fileHashes, next.fileHashes, "aicoop.yaml")) return false;
@@ -286,6 +288,7 @@ function onlyLowersAutoApprove(loaded: CompanyConfig, next: CompanyConfig): bool
   const { auto_approve: after, ...restAfter } = next.aicoop;
   if (!isDeepStrictEqual(restBefore, restAfter)) return false;
   if (AUTO_APPROVE_KINDS.some((k) => after[k] && !before[k])) return false;
+  if (before.except_external_sends && !after.except_external_sends) return false;
   return AUTO_APPROVE_KINDS.some((k) => before[k] && !after[k]);
 }
 
@@ -548,8 +551,9 @@ export function createSettings(deps: SettingsDeps): Settings {
       );
     }
     p.onApplied?.(by);
-    // D-380 の4：オンにする変更をオーナーが署名で保存したら、止めた印を消す（署名なしの書き換えでは消さない）
-    if (method === undefined && p.turnsOn.length > 0) {
+    // D-380 の4：オンにする変更をオーナーが署名で保存したら、止めた印を消す（署名なしの書き換えでは消さない）。
+    // 外へ送るものを外すのをやめるだけの変更は、オンにする種類がないので消さない（D-390 の2）
+    if (method === undefined && p.turnsOn.some((k) => k !== "except_external_sends")) {
       if (clearAutoApproveStop(db, by, p.id)) {
         logger.info(
           { change_id: p.id, kinds: p.turnsOn, by },
@@ -721,17 +725,20 @@ export function createSettings(deps: SettingsDeps): Settings {
       })),
       ...(extra?.org !== undefined && { org: extra.org }),
     };
-    // D-375 の3・D-380 の4：オンになる auto_approve の種類（止めた印があれば、ファイルで true のままのものも）
+    // D-375 の3・D-380 の4：オンになる auto_approve の種類（止めた印があれば、ファイルで true のままのものも）と、
+    // except_external_sends を true から false にすること（D-390 の2。止めた印は種類だけのものなので、前の
+    // ファイルの値と比べる。止めるときは書き換えないので、false のままのものは広がったことにしない）
     const yaml = files.find((f) => f.path === "aicoop.yaml");
-    const turnsOn =
-      yaml === undefined || yaml.content === null
-        ? []
-        : raisedAutoApprove(
-            getAutoApproveStop(db) !== undefined
-              ? autoApproveOfYaml(null)
-              : autoApproveOfYaml(yaml.before),
-            autoApproveOfYaml(yaml.content),
-          );
+    const turnsOn = (() => {
+      if (yaml === undefined || yaml.content === null) return [];
+      const before = autoApproveOfYaml(yaml.before);
+      return raisedAutoApprove(
+        getAutoApproveStop(db) !== undefined
+          ? { ...autoApproveOfYaml(null), except_external_sends: before.except_external_sends }
+          : before,
+        autoApproveOfYaml(yaml.content),
+      );
+    })();
     return {
       change: {
         kind: "config",

@@ -694,7 +694,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         return { ok: false, issues: result.issues };
       }
       let next = result.config;
-      // D-377 の7：者が owner:* でない読み直しでは、auto_approve の種類を増やさない（前の値のまま）
+      // D-377 の7・D-390 の3：者が owner:* でない読み直しでは、auto_approve を広げない（前の値のまま）
       const guarded = keepAutoApproveRaise(
         actor,
         config?.aicoop.auto_approve,
@@ -703,7 +703,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       if (guarded.kept.length > 0) {
         logger.warn(
           { actor, kinds: guarded.kept },
-          "オーナーでない読み直しで auto_approve がオンになるので、その種類は前の値のままにしました（D-377 の7）",
+          "オーナーでない読み直しで auto_approve が広がる（種類がオンになる・外へ送るものを外すのをやめる）ので、そこは前の値のままにしました（D-377 の7・D-390 の3）",
         );
         next = { ...next, aicoop: { ...next.aicoop, auto_approve: guarded.value } };
       }

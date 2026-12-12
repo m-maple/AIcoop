@@ -96,6 +96,8 @@ export {
   HOLD_MESSAGE,
   holdResponse,
 } from "./decision-response.ts";
+// GitHub 以外の外へ送る操作（5.8 の16、D-388）
+export { GITHUB_SERVICE_ID, opSendsOutsideGitHub, sendsOutsideGitHub } from "./external-send.ts";
 export { matchesGlob } from "./glob.ts";
 export { ID_PREFIXES, type IdKind, idKind, isId, newId } from "./ids.ts";
 export {

@@ -885,6 +885,7 @@ describe("5.3.3：get_status", () => {
       grants: false,
       tool_pins: false,
       org_proposals: false,
+      except_external_sends: true,
     });
     const off = readFileSync(join(t.paths.memberHome("ceo"), ".claude", "CLAUDE.md"), "utf8");
     expect(off).not.toContain("## オーナーの承認（自動）");
@@ -900,10 +901,13 @@ describe("5.3.3：get_status", () => {
       grants: false,
       tool_pins: false,
       org_proposals: true,
+      except_external_sends: true,
     });
     const on = readFileSync(join(t.paths.memberHome("ceo"), ".claude", "CLAUDE.md"), "utf8");
     expect(on).toContain("## オーナーの承認（自動）");
     expect(on).toContain("オーナーに承認を頼まないでください");
+    // D-390 の5：外へ送るものを外していれば（既定）、それはオーナーが決めることを書く
+    expect(on).toContain("GitHub 以外の外へ送るもの");
   });
 
   it("D-351 の3：get_status と propose_org_change の説明に、packages で道具を足せることを書く", () => {

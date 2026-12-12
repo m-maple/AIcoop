@@ -17,12 +17,17 @@ const PORT = 7070;
 const TOKEN = "t".repeat(43);
 const ORIGIN = `http://localhost:${PORT}`;
 const VIEW = {
-  settings: { holds: false, grants: false, tool_pins: false, org_proposals: false },
+  settings: {
+    holds: false,
+    grants: false,
+    tool_pins: false,
+    org_proposals: false,
+    except_external_sends: true,
+  },
   stopped_at: null,
   last_24h: 0,
-  capped: false,
-  max_per_hour: 120,
   recent: [],
+  kept: [],
 };
 
 function setup() {
@@ -104,7 +109,13 @@ async function call(caller: Caller, method: "GET" | "POST", path: string, body: 
   return { status: res.status, calls, json: (await res.json()) as unknown };
 }
 
-const ON = { holds: true, grants: true, tool_pins: true, org_proposals: true };
+const ON = {
+  holds: true,
+  grants: true,
+  tool_pins: true,
+  org_proposals: true,
+  except_external_sends: true,
+};
 
 describe("9.2・D-375：承認を自動にするの道", () => {
   it.each<["GET" | "POST", string]>([

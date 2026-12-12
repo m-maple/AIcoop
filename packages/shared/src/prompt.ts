@@ -9,7 +9,7 @@
  * 外から来た文章の囲みは、中の文章に終わりの印やそれに似た文字列があっても抜けられないように、
  * 中の文章を無害化してから囲む（`sanitizeExternalText`）。
  */
-import type { AutoApproveSettings } from "./api-auto-approve.ts";
+import { type AutoApproveSettings, exceptsExternalSends } from "./api-auto-approve.ts";
 import type { CeoOrgChangesMode } from "./api-org.ts";
 import { BACKGROUNDS } from "./backgrounds.ts";
 import {
@@ -875,9 +875,15 @@ export interface CeoToolsAndRulesInput {
  */
 function ceoAutoApproveRules(settings: AutoApproveSettings | undefined, chat: boolean): string[] {
   if (settings === undefined) return [];
+  // D-390 の5：外へ送るものを外していて、それが効く種類（保留・申請・組織の提案）がオンのとき
+  const except = exceptsExternalSends(settings);
   const kinds = [
     ...(settings.holds
-      ? ["保留（PR のマージ・コメント・メールの送信など、mode: hold の操作）"]
+      ? [
+          except
+            ? "保留（PR のマージ・コメントなど、mode: hold の操作。GitHub 以外の外へ送るものを除く）"
+            : "保留（PR のマージ・コメント・メールの送信など、mode: hold の操作）",
+        ]
       : []),
     ...(settings.grants ? ["社員の一時権限の申請（部署の上限の中のもの）"] : []),
     ...(settings.tool_pins ? ["説明文が変わった上流 MCP の道具"] : []),
@@ -895,6 +901,12 @@ function ceoAutoApproveRules(settings: AutoApproveSettings | undefined, chat: bo
     ...(settings.org_proposals
       ? [
           "- 承認が要る組織の提案も、出したその場で承認されて効きます（`propose_org_change` の答えの status が `applied`）。続きの前に `get_org` で今の形を確かめてください。",
+        ]
+      : []),
+    ...(except
+      ? [
+          "- ただし、GitHub 以外の外へ送るもの（メールの送信・SNS への投稿・web.send など）は自動にならず、オーナーが決めます：その操作の保留、保留なし（mode: allow）で使う一時権限の申請、社員が保留なしで外へ送れるようになる組織の提案（リモートの上流 MCP の道具を使えるようにする案も）。オーナーが決めるまで待ち、急ぐときは理由を短く伝えてください。",
+          "- GitHub への操作（PR のマージ・コメント・push）と、読むだけの操作（Web 検索・データを読むなど）は自動のままです。",
         ]
       : []),
     "- 自動でも、ルールで禁止（deny）の操作・部署の上限の外の申請は断られ、部長のレビューと却下も今までどおりです。",

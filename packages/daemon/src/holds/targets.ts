@@ -11,9 +11,13 @@
  *   - grant：approve → `active`（`starts_at` = 承認の時刻、`expires_at` = それ + `duration_hours`）、reject → `rejected`
  *   - `pending_owner` でない・期限を過ぎた・無いなら `NotAwaitingOwnerError`（何も変えない）
  * - `afterApply`：hold の approve なら、再送する（`replay.ts`。1回だけ）
+ * - `externalSend`（D-389 の1・2）：承認を自動にする設定の `except_external_sends` が見る。保留は、その操作が
+ *   GitHub 以外の外へ送るもの（D-388 の2）なら理由。一時権限は、それに加えて `mode: allow`（保留なしで送れる）の
+ *   ときだけ理由（`mode: hold` の申請は、送るたびに保留になるので当たらない）
  *
  * daemon への渡し方：`createHoldTargets(deps)` の戻り値を、approvals/ の対象の一覧に入れる。
  */
+import { sendsOutsideGitHub } from "@aicoop/shared";
 import type { ApprovalDecision } from "@aicoop/shared/api";
 import type { ApprovalSubject, ApprovalTarget, ApprovalTargets } from "../approvals/types.ts";
 import { getGrant, transitionGrant } from "../db/grants.ts";
@@ -80,6 +84,12 @@ function holdTarget(deps: HoldDeps): ApprovalTarget {
         deps.onTaskCreated?.();
       }
     },
+    externalSend(id) {
+      const hold = getHold(deps.db, id);
+      if (hold === undefined) return null;
+      if (!sendsOutsideGitHub(deps.config().catalog, hold.service, hold.operation)) return null;
+      return `GitHub 以外の外へ送る操作（${hold.service}.${hold.operation}）の保留です`;
+    },
   };
 }
 
@@ -132,6 +142,14 @@ function grantTarget(deps: HoldDeps): ApprovalTarget {
         });
         return { status: after.status };
       });
+    },
+    externalSend(id) {
+      const grant = getGrant(deps.db, id);
+      if (grant === undefined) return null;
+      // 読めない mode は、保留なしとして扱う（拒否側。P-3）
+      if (grant.mode === "hold") return null;
+      if (!sendsOutsideGitHub(deps.config().catalog, grant.service, grant.operation)) return null;
+      return `GitHub 以外の外へ送る操作（${grant.service}.${grant.operation}）を、保留なしで（mode: allow）使う申請です`;
     },
   };
 }

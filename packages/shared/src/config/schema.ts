@@ -328,7 +328,9 @@ export const aicoopFileSchema = z.strictObject({
   /**
    * 5.8 の16・D-372：承認を自動にする。true の種類は、オーナーの承認を待つもの（`pending_owner`）を
    * 制御サーバーがすぐ承認する。既定はすべて false。設定の変更・資格の変更・人への仕事・オーナーの手当ては
-   * ここに書けない（知らないキーは E-013。黙ってオンにしない。P-3）
+   * ここに書けない（知らないキーは E-013。黙ってオンにしない。P-3）。
+   * `except_external_sends`（D-388）が true（既定）なら、保留・一時権限の申請・組織の提案のうち、GitHub 以外の
+   * 外へ送るもの（と、保留なしで送れるようにするもの）は自動にせず、オーナーを待つ
    */
   auto_approve: z
     .strictObject({
@@ -336,6 +338,7 @@ export const aicoopFileSchema = z.strictObject({
       grants: z.boolean().default(false),
       tool_pins: z.boolean().default(false),
       org_proposals: z.boolean().default(false),
+      except_external_sends: z.boolean().default(true),
     })
     .prefault({}),
 });

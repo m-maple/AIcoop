@@ -549,14 +549,19 @@ const CEO_ORG_CHANGES_AUTO_TEXT: Record<CeoOrgChangesMode, string> = {
     "すべての案が、承認を自動にする設定で、すぐ承認されて効きます（あなたを待ちません。止めるときは決めることの帯から）。",
 };
 
+/** 組織の提案を自動にしていて、外へ送るものを外しているとき（D-391 の5） */
+const EXCEPT_SENDS_TEXT =
+  "社員が GitHub 以外の外へ保留なしで送れるようになる案は、自動にせず、あなたが承認します。";
+
 function ProposalMode({ mode }: { mode: CeoOrgChangesMode | undefined }) {
   const auto = useAutoApprove();
-  const autoOrg = auto.data !== undefined && effectiveAutoApprove(auto.data).org_proposals;
+  const effective = auto.data === undefined ? undefined : effectiveAutoApprove(auto.data);
+  const autoOrg = effective?.org_proposals === true;
   const text =
     mode === undefined
       ? undefined
       : autoOrg
-        ? CEO_ORG_CHANGES_AUTO_TEXT[mode]
+        ? `${CEO_ORG_CHANGES_AUTO_TEXT[mode]}${effective?.except_external_sends === true ? EXCEPT_SENDS_TEXT : ""}`
         : CEO_ORG_CHANGES_TEXT[mode];
   if (text === undefined) return null;
   return (

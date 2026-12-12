@@ -128,8 +128,13 @@ describe("5.8 の16・D-372〜D-377：承認を自動にする（本物の daemo
       grants: false,
       tool_pins: false,
       org_proposals: false,
+      except_external_sends: true,
     });
     expect(got.json.stopped_at).toBeNull();
+    expect(got.json.kept).toEqual([]);
+    // D-387：1時間の上限はない
+    expect(got.json).not.toHaveProperty("capped");
+    expect(got.json).not.toHaveProperty("max_per_hour");
     const grant = addGrant();
     await afterSweep();
     expect(grantStatus(grant)).toBe("pending_owner");
@@ -153,6 +158,7 @@ describe("5.8 の16・D-372〜D-377：承認を自動にする（本物の daemo
       grants: true,
       tool_pins: false,
       org_proposals: false,
+      except_external_sends: true,
     });
     expect(created.status, created.text).toBe(201);
     // D-375 の3：オンにする種類に W-007 を付ける
@@ -278,6 +284,7 @@ describe("5.8 の16・D-372〜D-377：承認を自動にする（本物の daemo
       grants: false,
       tool_pins: false,
       org_proposals: false,
+      except_external_sends: true,
     });
     expect(stopped.json.stopped_at).toBe(first);
     const last = auditKinds("config.change").at(-1);
@@ -292,6 +299,7 @@ describe("5.8 の16・D-372〜D-377：承認を自動にする（本物の daemo
       grants: true,
       tool_pins: false,
       org_proposals: false,
+      except_external_sends: true,
     });
     expect(created.status, created.text).toBe(201);
     const done = await signConfigChange(created.json.id as string);
@@ -320,5 +328,106 @@ describe("5.8 の16・D-372〜D-377：承認を自動にする（本物の daemo
     } finally {
       writeFileSync(groups, original);
     }
+  }, 15_000);
+});
+
+describe("5.8 の16・D-388〜D-390：GitHub 以外の外へ送るものは自動にしない（本物の daemon）", () => {
+  function addMailHold(): string {
+    const paths = aicoopPaths(t.company.home);
+    return withDb((db) => {
+      const id = newId("hold");
+      createHold(db, {
+        id,
+        runId: newId("run"),
+        taskId: newId("task"),
+        memberId: "sales-researcher",
+        groupId: "sales",
+        thread: "t",
+        service: "gmail",
+        operation: "message.send",
+        params: {},
+        requestPath: paths.holdFile(id),
+        requestBytes: 5,
+        summary: { kind: "default", purpose: "見積もりを送る" },
+        status: "pending_owner",
+        expiresAt: new Date(Date.now() + 24 * 3600_000).toISOString(),
+      });
+      return id;
+    });
+  }
+
+  it("D-389 の1：既定（except_external_sends: true）では、Gmail の送信の保留はオーナーを待ち、kept に理由が出る。GitHub の PR のマージの保留はすぐ承認する", async () => {
+    const created = await owner.post("/auto-approve/changes", {
+      holds: true,
+      grants: true,
+      tool_pins: false,
+      org_proposals: false,
+      except_external_sends: true,
+    });
+    expect(created.status, created.text).toBe(201);
+    expect(
+      (created.json.warnings as Array<{ path?: string }>).some(
+        (w) => w.path === "auto_approve.except_external_sends",
+      ),
+    ).toBe(false);
+    const done = await signConfigChange(created.json.id as string);
+    expect(done.status, done.text).toBe(200);
+    expect((await owner.get("/auto-approve")).json.stopped_at).toBeNull();
+
+    const mail = addMailHold();
+    const merge = addHold();
+    await waitFor(() => holdStatus(merge) === "replay_failed");
+    await afterSweep();
+    // 拒否される側：外へ送る保留は、見回りのあとも待ったまま
+    expect(holdStatus(mail)).toBe("pending_owner");
+    const view = await owner.get("/auto-approve");
+    expect(view.json.kept).toEqual([
+      {
+        subject_type: "hold",
+        subject_id: mail,
+        reason: "GitHub 以外の外へ送る操作（gmail.message.send）の保留です",
+      },
+    ]);
+    // 判断待ちに残っている
+    const pending = await owner.get("/holds?status=pending_owner");
+    expect(pending.status, pending.text).toBe(200);
+    expect(JSON.stringify(pending.json)).toContain(mail);
+  }, 20_000);
+
+  it("D-390 の2：外へ送るものを外すのをやめる変更は W-007 を付けて署名を待ち、署名したら Gmail の送信の保留も自動で承認する", async () => {
+    const mail = addMailHold();
+    const created = await owner.post("/auto-approve/changes", {
+      holds: true,
+      grants: true,
+      tool_pins: false,
+      org_proposals: false,
+      except_external_sends: false,
+    });
+    expect(created.status, created.text).toBe(201);
+    expect(created.json.warnings).toEqual([
+      expect.objectContaining({ code: "W-007", path: "auto_approve.except_external_sends" }),
+    ]);
+    await afterSweep();
+    // 署名の前は、まだ待ったまま
+    expect(holdStatus(mail)).toBe("pending_owner");
+    const done = await signConfigChange(created.json.id as string);
+    expect(done.status, done.text).toBe(200);
+    await waitFor(() => holdStatus(mail) === "replay_failed");
+    expect((await owner.get("/auto-approve")).json.kept).toEqual([]);
+  }, 20_000);
+
+  it("D-390 の4：止めても except_external_sends は変えない（false のまま）。種類は4つとも false になる", async () => {
+    const stopped = await owner.post("/auto-approve/stop", {});
+    expect(stopped.status, stopped.text).toBe(200);
+    expect(stopped.json.settings).toEqual({
+      holds: false,
+      grants: false,
+      tool_pins: false,
+      org_proposals: false,
+      except_external_sends: false,
+    });
+    const yaml = readFileSync(aicoopPath(), "utf8");
+    expect(yaml).toContain("  except_external_sends: false\n");
+    expect(yaml).toContain("  holds: false\n");
   }, 15_000);
 });

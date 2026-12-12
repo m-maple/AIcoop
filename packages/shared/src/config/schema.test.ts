@@ -52,8 +52,14 @@ describe("6.2 aicoop.yaml", () => {
       // D-346 の5：vm の箱のイメージは、既定で制御サーバーが自動で作る
       images: { auto_build: true },
       wishes: { collect: true, auto_review: true, review_count: 20, review_days: 7 },
-      // D-372：承認を自動にする設定は、既定ですべてオフ
-      auto_approve: { holds: false, grants: false, tool_pins: false, org_proposals: false },
+      // D-372：承認を自動にする設定は、既定ですべてオフ。D-388：外へ送るものを外すのは既定でオン
+      auto_approve: {
+        holds: false,
+        grants: false,
+        tool_pins: false,
+        org_proposals: false,
+        except_external_sends: true,
+      },
     });
   });
 
@@ -183,6 +189,7 @@ describe("6.2 aicoop.yaml", () => {
       grants: false,
       tool_pins: false,
       org_proposals: false,
+      except_external_sends: true,
     });
     const c = ok("aicoop.yaml", { company: COMPANY, auto_approve: { holds: true } });
     expect(c.auto_approve).toEqual({
@@ -190,13 +197,26 @@ describe("6.2 aicoop.yaml", () => {
       grants: false,
       tool_pins: false,
       org_proposals: false,
+      except_external_sends: true,
     });
+  });
+
+  it("6.2・D-388 の1：auto_approve.except_external_sends は、書かなければ true（安全な側）。false と書いたときだけ外す", () => {
+    const on = ok("aicoop.yaml", { company: COMPANY, auto_approve: { holds: true, grants: true } });
+    expect(on.auto_approve.except_external_sends).toBe(true);
+    const off = ok("aicoop.yaml", {
+      company: COMPANY,
+      auto_approve: { holds: true, except_external_sends: false },
+    });
+    expect(off.auto_approve.except_external_sends).toBe(false);
   });
 
   it.each([
     ["auto_approve.holds", { auto_approve: { holds: "true" } }],
     ["auto_approve.grants", { auto_approve: { grants: 1 } }],
     ["auto_approve.org_proposals", { auto_approve: { org_proposals: "yes" } }],
+    ["auto_approve.except_external_sends", { auto_approve: { except_external_sends: "no" } }],
+    ["auto_approve.except_external_sends", { auto_approve: { except_external_sends: 0 } }],
     // D-372 の3：自動にしない種類・知らないキーは書けない（黙ってオンにしない）
     ["auto_approve", { auto_approve: { config_changes: true } }],
     ["auto_approve", { auto_approve: { secret_changes: true } }],

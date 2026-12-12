@@ -9,24 +9,28 @@
  *   対象の `apply` を行い、そのあと `afterApply`（保留の再送・CEO への知らせなど）を呼ぶ
  * - 説明文が変わった道具は、承認したときの要約（前と後の定義）も payload に残す（D-374 の5）
  * - 自動にしない対象（`config_change`・`secret_change`・`human_*`）は、種類の対応にないので選ばない（D-372 の3）
- * - 手すり（D-377）：直近1時間に `AUTO_APPROVE_MAX_PER_HOUR` 件まで。例外が起きたものは1分試さない。
- *   止めた印（D-380）と設定は、承認の記録と同じトランザクションの中で読む（止めたあとは承認しない）。
- *   印があれば、設定の値によらず何もしない。設定が読めなければ何もしない
+ * - `except_external_sends`（D-388・D-389）がオンなら、保留・一時権限の申請・組織の提案のうち、対象の
+ *   `externalSend` が当たると答えたもの（GitHub 以外の外へ送るもの・保留なしで送れるようにするもの）は承認せず、
+ *   オーナーに残す（知らせも出す。`view` の `kept` に理由つきで出す）。答えられない対象は残す（P-3）
+ * - 手すり（D-377）：例外が起きたものは1分試さない。止めた印（D-380）と設定は、承認の記録と同じトランザクションの
+ *   中で読む（止めたあとは承認しない）。印があれば、設定の値によらず何もしない。設定が読めなければ何もしない。
+ *   1時間の数の上限は置かない（D-387）
  */
 import { type AuditActor, canonicalJson, newId } from "@aicoop/shared";
 import {
   type ApprovalTargetType,
   AUTO_APPROVE_DEVICE_ID,
   AUTO_APPROVE_KINDS,
-  AUTO_APPROVE_MAX_PER_HOUR,
   AUTO_APPROVE_RECENT_LIMIT,
   AUTO_APPROVE_TARGETS,
   type AutoApprovedDetail,
   type AutoApprovedItem,
+  type AutoApproveKeptItem,
   type AutoApproveKind,
   type AutoApproveSettings,
   type AutoApproveTargetType,
   type AutoApproveView,
+  EXCEPT_EXTERNAL_SENDS_KINDS,
   type ToolPinSummary,
 } from "@aicoop/shared/api";
 import { and, desc, eq, gt, ne, sql } from "drizzle-orm";
@@ -40,24 +44,30 @@ import { listOrgProposals } from "../db/org-proposals.ts";
 import { approvals } from "../db/schema.ts";
 import { listToolPinsAwaitingOwner } from "../db/tool-pins.ts";
 import { summarySha256 } from "./sign.ts";
-import type { ApprovalTargets } from "./types.ts";
+import type { ApprovalTarget, ApprovalTargets } from "./types.ts";
 
-const HOUR_MS = 60 * 60 * 1000;
-const DAY_MS = 24 * HOUR_MS;
+const DAY_MS = 24 * 60 * 60 * 1000;
 /** 例外が起きたものを、また試すまでの時間（D-377 の2） */
 const RETRY_AFTER_MS = 60 * 1000;
 /** 1回の見回りで見る、種類ごとの数（多すぎる待ちは、次の見回りで続ける） */
 const SWEEP_LIMIT = 200;
-/** 失敗を覚えておく数（多すぎれば古いものから忘れる） */
+/** 失敗・残したことのログを覚えておく数（多すぎれば古いものから忘れる） */
 const MAX_FAILURES = 1000;
 
-/** すべてオフ（設定が読めないとき） */
+/** すべてオフ（設定が読めないとき。外へ送るものを外すのは既定のオン） */
 const ALL_OFF: AutoApproveSettings = {
   holds: false,
   grants: false,
   tool_pins: false,
   org_proposals: false,
+  except_external_sends: true,
 };
+
+/** D-389 の6：確かめる道のない対象を残すときの理由（P-3） */
+const UNCHECKABLE = "外へ送るかを確かめられないので、自動にしていません";
+
+/** D-390 の3：読み直しで前の値のままにしたもの（オンになる種類と、外へ送るものを外すのをやめること） */
+export type AutoApproveWidening = AutoApproveKind | "except_external_sends";
 
 export interface AutoApproverDeps {
   readonly db: StateDb;
@@ -84,13 +94,14 @@ export interface AutoApproveReadOptions {
 
 export interface AutoApprover {
   /**
-   * その対象を、いま自動で承認するか（止めた印がなく、設定がオンで、上限に達していない）。知らせを出さないかの
-   * 判定に使う。`id` を渡すと、例外で待っているもの・一度失敗したもの（承認されるまで）は false（D-376 の1）
+   * その対象を、いま自動で承認するか（止めた印がなく、設定がオン）。知らせを出さないかの判定に使う。
+   * `id` を渡すと、例外で待っているもの・一度失敗したもの（承認されるまで。D-376 の1）と、外へ送るので
+   * オーナーに残すもの（D-389 の5）は false
    */
   handles(type: ApprovalTargetType, id?: string): boolean;
   /**
-   * 1件を自動で承認する。自動にしない種類・止めた印・設定がオフ・オーナーを待っていない・上限・失敗したら null。
-   * 承認したら、対象の変わったあとの状態。`afterApply: false` なら afterApply を呼ばない（D-378 の3）
+   * 1件を自動で承認する。自動にしない種類・止めた印・設定がオフ・オーナーを待っていない・外へ送るので残す・
+   * 失敗したら null。承認したら、対象の変わったあとの状態。`afterApply: false` なら afterApply を呼ばない（D-378 の3）
    */
   approve(
     type: ApprovalTargetType,
@@ -113,17 +124,22 @@ function kindOf(type: ApprovalTargetType): AutoApproveKind | undefined {
 
 /**
  * D-377 の7：者が `owner:*` でない読み直しで、`false` から `true` になる種類は前の値のままにする（オンにするのは
- * オーナーだけ。拒否側に倒す）。前の設定がない（修理モードから動き始める）ときと、オーナーの読み直しはそのまま
+ * オーナーだけ。拒否側に倒す）。`except_external_sends` が `true` から `false` になるときも、前の値（`true`）の
+ * ままにする（外へ送るものまで自動にするのはオーナーだけ。D-390 の3）。前の設定がない（修理モードから動き始める）
+ * ときと、オーナーの読み直しはそのまま
  */
 export function keepAutoApproveRaise(
   actor: AuditActor,
   prev: AutoApproveSettings | undefined,
   next: AutoApproveSettings,
-): { readonly value: AutoApproveSettings; readonly kept: AutoApproveKind[] } {
+): { readonly value: AutoApproveSettings; readonly kept: AutoApproveWidening[] } {
   if (prev === undefined || actor.startsWith("owner:")) return { value: next, kept: [] };
-  const kept = AUTO_APPROVE_KINDS.filter((k) => next[k] && !prev[k]);
+  const kept: AutoApproveWidening[] = AUTO_APPROVE_KINDS.filter((k) => next[k] && !prev[k]);
+  if (prev.except_external_sends && !next.except_external_sends) {
+    kept.push("except_external_sends");
+  }
   if (kept.length === 0) return { value: next, kept };
-  const value: Record<AutoApproveKind, boolean> = { ...next };
+  const value: Record<AutoApproveWidening, boolean> = { ...next };
   for (const k of kept) value[k] = prev[k];
   return { value, kept };
 }
@@ -170,8 +186,9 @@ export function createAutoApprover(deps: AutoApproverDeps): AutoApprover {
   const { db, logger, now } = deps;
   /** 例外が起きたもの（承認されるまで覚える）と、また試せる時刻（D-377 の2・D-376 の1） */
   const failures = new Map<string, number>();
+  /** 外へ送るので残したことをログに書いたもの（1件ごとに1回。D-389 の5） */
+  const keptLogged = new Set<string>();
   const inflight = new Set<Promise<void>>();
-  let cappedLoggedAt = -Infinity;
 
   /** 中継から来たものには、組織の提案を出さない（D-336・D-376 の4） */
   const visible = (relay: boolean) =>
@@ -186,19 +203,8 @@ export function createAutoApprover(deps: AutoApproverDeps): AutoApprover {
       .where(and(visible(relay), gt(approvals.verifiedAt, new Date(since).toISOString())))
       .get()?.n ?? 0;
 
-  const capped = (t: number): boolean => countSince(t - HOUR_MS) >= AUTO_APPROVE_MAX_PER_HOUR;
-
   /** D-380 の2：止めた印があるか（設定の値より先に見る） */
   const stopped = (): boolean => getAutoApproveStop(db) !== undefined;
-
-  const noteCapped = (t: number) => {
-    if (t - cappedLoggedAt < HOUR_MS) return;
-    cappedLoggedAt = t;
-    logger.warn(
-      { max_per_hour: AUTO_APPROVE_MAX_PER_HOUR },
-      "直近1時間に自動で承認した数が上限に達したので、しばらく自動で承認せず、オーナーを待ちます（D-377 の1）",
-    );
-  };
 
   const enabled = (type: ApprovalTargetType): AutoApproveKind | undefined => {
     const kind = kindOf(type);
@@ -215,6 +221,31 @@ export function createAutoApprover(deps: AutoApproverDeps): AutoApprover {
       if (oldest === undefined) break;
       failures.delete(oldest);
     }
+  };
+
+  /**
+   * D-389：外へ送るので、自動にせずオーナーに残すか。残すなら理由、残さなければ null。`except_external_sends` が
+   * オンで、効く種類（保留・申請・組織の提案）だけを見る。対象に確かめる道がなければ残す（P-3）。例外はそのまま投げる
+   */
+  const keptReason = (kind: AutoApproveKind, target: ApprovalTarget, id: string): string | null => {
+    if (deps.settings()?.except_external_sends !== true) return null;
+    if (!EXCEPT_EXTERNAL_SENDS_KINDS.includes(kind)) return null;
+    if (target.externalSend === undefined) return UNCHECKABLE;
+    return target.externalSend(id);
+  };
+
+  const noteKept = (key: string, type: ApprovalTargetType, id: string, reason: string) => {
+    if (keptLogged.has(key)) return;
+    keptLogged.add(key);
+    while (keptLogged.size > MAX_FAILURES) {
+      const oldest = keptLogged.values().next().value;
+      if (oldest === undefined) break;
+      keptLogged.delete(oldest);
+    }
+    logger.info(
+      { type, id, reason },
+      "外へ送るので自動にせず、オーナーを待ちます（auto_approve.except_external_sends。D-389）",
+    );
   };
 
   /** 一覧の状態（D-376 の3）。道具は、承認したときの新しい定義が、いま記録している定義か */
@@ -253,6 +284,33 @@ export function createAutoApprover(deps: AutoApproverDeps): AutoApprover {
     };
   };
 
+  /**
+   * D-389 の5：自動にしている種類で、外へ送るのでオーナーに残しているもの（古い順）。止めた印があるとき・設定が
+   * 読めないとき・`except_external_sends` がオフのときは空。中継から来たものには、組織の提案を入れない（D-336）
+   */
+  const keptItems = (relay: boolean): AutoApproveKeptItem[] => {
+    const settings = deps.settings();
+    if (settings === undefined || !settings.except_external_sends || stopped()) return [];
+    const out: AutoApproveKeptItem[] = [];
+    for (const kind of EXCEPT_EXTERNAL_SENDS_KINDS) {
+      if (!settings[kind]) continue;
+      const type = AUTO_APPROVE_TARGETS[kind];
+      if (type === "tool_pin" || (relay && type === "org_change")) continue;
+      const target = deps.targets()[type];
+      if (target === undefined) continue;
+      for (const id of deps.pending?.(type) ?? pendingIds(db, type)) {
+        try {
+          if (target.describe(id)?.awaitingOwner !== true) continue;
+          const reason = keptReason(kind, target, id);
+          if (reason !== null) out.push({ subject_type: type, subject_id: id, reason });
+        } catch {
+          // 確かめられないものは、自動の承認の側で失敗として知らせる（ここでは出さない）
+        }
+      }
+    }
+    return out;
+  };
+
   const approve: AutoApprover["approve"] = (type, id, opts = {}) => {
     if (enabled(type) === undefined) return null;
     const target = deps.targets()[type];
@@ -264,21 +322,21 @@ export function createAutoApprover(deps: AutoApproverDeps): AutoApprover {
     let approvalId: string | undefined;
     let status: string | null;
     let notAwaiting = false;
+    let kept: string | null = null;
     try {
       status = writeTransaction(db, () => {
         // D-377 の4・D-380 の2：止めた印と設定は、記録と同じトランザクションの中で読み直す（止めたあとは承認しない）
         const kind = enabled(type);
         if (kind === undefined) return null;
         const t = now().getTime();
-        if (capped(t)) {
-          noteCapped(t);
-          return null;
-        }
         const subject = target.describe(id);
         if (subject === undefined || !subject.awaitingOwner) {
           notAwaiting = true;
           return null;
         }
+        // D-389：外へ送るものはオーナーに残す（設定と同じく、記録と同じトランザクションの中で確かめる）
+        kept = keptReason(kind, target, id);
+        if (kept !== null) return null;
         const verifiedAt = new Date(t).toISOString();
         approvalId = newId("approval", t);
         db.orm
@@ -328,7 +386,14 @@ export function createAutoApprover(deps: AutoApproverDeps): AutoApprover {
       return null;
     }
     // もう待っていないものは、失敗を覚えておかない
-    if (notAwaiting) failures.delete(key);
+    if (notAwaiting) {
+      failures.delete(key);
+      keptLogged.delete(key);
+    }
+    if (kept !== null) {
+      noteKept(key, type, id, kept);
+      return null;
+    }
     if (status === null) return null;
     failures.delete(key);
     logger.info(
@@ -350,9 +415,18 @@ export function createAutoApprover(deps: AutoApproverDeps): AutoApprover {
 
   return {
     handles(type, id) {
-      if (enabled(type) === undefined) return false;
-      if (id !== undefined && failures.has(`${type}:${id}`)) return false;
-      return !capped(now().getTime());
+      const kind = enabled(type);
+      if (kind === undefined) return false;
+      if (id === undefined) return true;
+      if (failures.has(`${type}:${id}`)) return false;
+      const target = deps.targets()[type];
+      if (target === undefined) return false;
+      // D-389 の5：外へ送るのでオーナーに残すものは、今までどおり知らせる（確かめられなければ知らせる）
+      try {
+        return keptReason(kind, target, id) === null;
+      } catch {
+        return false;
+      }
     },
 
     approve,
@@ -368,7 +442,6 @@ export function createAutoApprover(deps: AutoApproverDeps): AutoApprover {
         const ids = deps.pending?.(type) ?? pendingIds(db, type);
         for (const id of ids) {
           if (approve(type, id) !== null) count += 1;
-          else if (capped(now().getTime())) return count;
         }
       }
       return count;
@@ -388,9 +461,8 @@ export function createAutoApprover(deps: AutoApproverDeps): AutoApprover {
         settings: { ...(deps.settings() ?? ALL_OFF) },
         stopped_at: getAutoApproveStop(db)?.stoppedAt ?? null,
         last_24h: countSince(t - DAY_MS, relay),
-        capped: capped(t),
-        max_per_hour: AUTO_APPROVE_MAX_PER_HOUR,
         recent: rows.flatMap((r) => (kindOf(r.subjectType) === undefined ? [] : [itemOf(r).item])),
+        kept: keptItems(relay),
       };
     },
 

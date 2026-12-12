@@ -90,8 +90,11 @@ const FREE_MEMBER_KEYS: ReadonlySet<string> = new Set(["kind", "name", "group", 
 const FREE_FILES: ReadonlySet<string> = new Set(["members.yaml", "groups.yaml", "roles.yaml"]);
 const FREE_PROMPT = /^prompts\/(?:members|roles)\/[A-Za-z0-9][A-Za-z0-9_-]*\.md$/;
 
-/** 承認なしで足してよい道具（D-236 の1の(g)：手元の MCP サーバー・browser・generate_image） */
-function freeTool(config: CompanyConfig, tool: string): boolean {
+/**
+ * 承認なしで足してよい道具（D-236 の1の(g)：手元の MCP サーバー・browser・generate_image）。
+ * どれも通信は資格プロキシで判定される。ほか（リモートの上流 MCP）は部署の上限で絞れない（D-389 の3でも使う）
+ */
+export function freeTool(config: CompanyConfig, tool: string): boolean {
   if (tool === "browser" || tool === "generate_image") return true;
   const dot = tool.indexOf(".");
   if (dot <= 0) return false;

@@ -9,6 +9,8 @@
  * 2. 承認（`org_change`）：いまの設定で要約を作り直し、同じなら書いて読み直し（失敗したら元に戻す）、解雇・異動の
  *    後始末（5.15 の4）をして `applied`。違う・書けない・読み直せないなら、何も書かずに `stale`
  * 3. 決まったら（afterApply）、会話に結果を残し、CEO のターン（会話がなければ CEO のタスク）を作る
+ * 4. 承認を自動にする設定の `except_external_sends`（D-389 の3）が見る `externalSend`：承認と同じく、いまの設定で
+ *    重ねる前と後を作り、社員が GitHub 以外の外へ保留なしで送れるようになるか（`orgExternalSends`）を答える
  *
  * 部署の上限の中の案（D-236。`ceoOrgApproval` が決める）は、1 のあと同じ道（確かめて書き、読み直し、失敗なら
  * 元に戻し、後始末）で、その場で `applied` にする（`approval: none`。D-237）。CEO のターンは作らない。
@@ -36,6 +38,7 @@ import {
   nextCronRuns,
   type OrgActor,
   OrgYamlError,
+  orgExternalSends,
   parseOrgChanges,
   renderOrgChanges,
   resolveMember,
@@ -90,6 +93,9 @@ import type { AicoopPaths } from "../paths.ts";
 import { ConfigFileError, readConfigFile, writeConfigFiles } from "../settings/files.ts";
 import type { ReloadOutcome, Settings } from "../settings/service.ts";
 import { type RerouteTarget, rerouteReviews, rerouteTargets } from "./reroute.ts";
+
+/** 外へ送るので自動にしない理由に出す数（D-389 の3。残りは「ほか N 件」） */
+const EXTERNAL_SENDS_SHOWN = 3;
 
 /** 決まった案の、CEO への決まった文（5.11 の7） */
 /** 承認を自動にする設定で承認された案の文（5.8 の16、D-378 の3） */
@@ -679,6 +685,20 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
       } catch (error) {
         logger.warn({ err: error, proposal: id }, "組織の提案の結果を知らせられませんでした");
       }
+    },
+    externalSend(id) {
+      const row = getOrgProposal(db, id);
+      if (row === undefined || row.status !== "pending_owner") return null;
+      // 承認（apply）と同じく、いまの設定に重ねて作り直す。作れない・要約が変わった案は、承認しても stale に
+      // なるだけで何も書かないので、ここでは当たらないとする
+      const prepared = prepare(JSON.parse(row.changes) as OrgChange[], "ceo");
+      if (!prepared.ok) return null;
+      if (canonicalJson(prepared.summary) !== canonicalJson(JSON.parse(row.summary))) return null;
+      const sends = orgExternalSends(prepared.before, prepared.after);
+      if (sends.length === 0) return null;
+      const shown = sends.slice(0, EXTERNAL_SENDS_SHOWN);
+      const rest = sends.length - shown.length;
+      return `${shown.join("。")}${rest > 0 ? `（ほか ${rest} 件）` : ""}`;
     },
   };
 

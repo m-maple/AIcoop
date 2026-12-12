@@ -21,7 +21,7 @@ import {
 } from "@aicoop/shared/api";
 import { useEffect, useState } from "react";
 import { ApprovalPanel, type Decidable } from "../components/ApprovalPanel.tsx";
-import { AutoApproveBanner } from "../components/AutoApprove.tsx";
+import { AutoApproveBanner, KEPT_NOTE, useKeptReasons } from "../components/AutoApprove.tsx";
 import { Icon } from "../components/icons.tsx";
 import { Row } from "../components/Row.tsx";
 import { SummarySection } from "../components/Summary.tsx";
@@ -109,6 +109,16 @@ function grantTitle(grant: GrantView) {
   );
 }
 
+/** D-391 の4：外へ送るので自動にせず、あなたを待っている理由（承認を自動にしているときだけ） */
+function KeptNote({ reason }: { readonly reason: string | undefined }) {
+  if (reason === undefined) return null;
+  return (
+    <span className="row-sub row-attention">
+      {KEPT_NOTE}（<SafeText text={reason} />）
+    </span>
+  );
+}
+
 /** 一覧の上に出す、行から決めた結果（D-333 の3） */
 type Decided = Pick<ApprovalView, "id" | "subject_type" | "decision">;
 
@@ -124,11 +134,13 @@ function OpenLink({ href }: { readonly href: string }) {
 function HoldDecision({
   hold,
   gone,
+  kept,
   onStart,
   onDecided,
 }: {
   readonly hold: HoldView;
   readonly gone: boolean;
+  readonly kept: string | undefined;
   readonly onStart: () => void;
   readonly onDecided: (d: Decided) => void;
 }) {
@@ -162,6 +174,7 @@ function HoldDecision({
       sub={holdSub(hold)}
       end={<DeadlineShort iso={hold.expires_at} />}
     >
+      <KeptNote reason={kept} />
       {panel && (
         <ApprovalPanel
           compact
@@ -226,11 +239,13 @@ function HoldDecision({
 function GrantDecision({
   grant,
   gone,
+  kept,
   onStart,
   onDecided,
 }: {
   readonly grant: GrantView;
   readonly gone: boolean;
+  readonly kept: string | undefined;
   readonly onStart: () => void;
   readonly onDecided: (d: Decided) => void;
 }) {
@@ -262,6 +277,7 @@ function GrantDecision({
           <SafeText text={reason} />
         </span>
       )}
+      <KeptNote reason={kept} />
       {panel ? (
         <ApprovalPanel
           compact
@@ -329,7 +345,13 @@ function ToolPinRow({ pin }: { readonly pin: ToolPinView }) {
 }
 
 /** 5.11 の7・D-332：CEO の組織の提案（中身と決定は詳細で） */
-function OrgProposalRow({ proposal: p }: { readonly proposal: OrgProposalView }) {
+function OrgProposalRow({
+  proposal: p,
+  kept,
+}: {
+  readonly proposal: OrgProposalView;
+  readonly kept: string | undefined;
+}) {
   const types = [...new Set(p.changes.map((c) => CHANGE_TYPE_LABELS[c.type] ?? c.type))];
   const first = p.summary.alerts[0];
   const more = p.summary.alerts.length - 1;
@@ -362,6 +384,7 @@ function OrgProposalRow({ proposal: p }: { readonly proposal: OrgProposalView })
           {warnings > 0 && <span className="row-attention">・新しく出る警告 {warnings}件</span>}
         </span>
       )}
+      <KeptNote reason={kept} />
     </Row>
   );
 }
@@ -489,27 +512,49 @@ function ImageRow({ target }: { readonly target: ImageAutoTargetView }) {
 function DecisionRow({
   item,
   gone,
+  kept,
   onStart,
   onDecided,
 }: {
   readonly item: DecisionItem;
   /** 決め始めたあとに一覧から外れた（決まるまで残している）行 */
   readonly gone: boolean;
+  /** 外へ送るので自動にしていない理由（`種類:ID` → 理由。D-391 の4） */
+  readonly kept: ReadonlyMap<string, string>;
   readonly onStart: () => void;
   readonly onDecided: (d: Decided) => void;
 }) {
   const board = useBoard();
   switch (item.kind) {
     case "hold":
-      return <HoldDecision hold={item.hold} gone={gone} onStart={onStart} onDecided={onDecided} />;
+      return (
+        <HoldDecision
+          hold={item.hold}
+          gone={gone}
+          kept={kept.get(`hold:${item.hold.id}`)}
+          onStart={onStart}
+          onDecided={onDecided}
+        />
+      );
     case "grant":
       return (
-        <GrantDecision grant={item.grant} gone={gone} onStart={onStart} onDecided={onDecided} />
+        <GrantDecision
+          grant={item.grant}
+          gone={gone}
+          kept={kept.get(`grant:${item.grant.id}`)}
+          onStart={onStart}
+          onDecided={onDecided}
+        />
       );
     case "tool_pin":
       return <ToolPinRow pin={item.pin} />;
     case "org_proposal":
-      return <OrgProposalRow proposal={item.proposal} />;
+      return (
+        <OrgProposalRow
+          proposal={item.proposal}
+          kept={kept.get(`org_change:${item.proposal.id}`)}
+        />
+      );
     case "claude_login":
       return <SetupRow item={item.item} kind="login" />;
     case "secret":
@@ -604,6 +649,7 @@ export function PendingScreen() {
   // D-333 の5：行で決め始めたもの。決まる（結果を出す）まで、一覧から外れても行を残す
   const [started, setStarted] = useState<ReadonlyMap<string, DecisionItem>>(new Map());
   const [recentOpen, setRecentOpen] = useState(false);
+  const kept = useKeptReasons();
   const { reload } = board.setup;
   // D-337 の4：準備の確認（ログイン・資格）は数秒ごとには読まないので、開くたびに読み直す
   useEffect(() => {
@@ -667,6 +713,7 @@ export function PendingScreen() {
                 <DecisionRow
                   item={item}
                   gone={!live.has(item.key)}
+                  kept={kept}
                   onStart={() => start(item)}
                   onDecided={(d) => settle(item.key, d)}
                 />
