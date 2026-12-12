@@ -4,7 +4,7 @@
  * この文章は、AI社員が書いた中身（メールの本文・申請の理由など）を含むので、タスクでは
  * 外から来た文章として囲む（`context_untrusted`）。
  */
-import type { HoldSummary } from "./prepare.ts";
+import type { GithubPrUpdateSummary, HoldSummary } from "./prepare.ts";
 
 export interface GrantSummary {
   readonly kind: "grant";
@@ -19,6 +19,13 @@ export interface GrantSummary {
 }
 
 const list = (values: readonly string[]) => (values.length === 0 ? "（なし）" : values.join(" / "));
+
+/** D-406 の5：PR に何をするか */
+const PR_CHANGES: Readonly<Record<GithubPrUpdateSummary["change"], string>> = {
+  close: "PR を閉じる",
+  reopen: "PR を開き直す",
+  base: "取り込み先（マージ先のブランチ）を変える",
+};
 
 export function renderHoldSummary(summary: HoldSummary): string {
   const lines: string[] = [];
@@ -47,6 +54,19 @@ export function renderHoldSummary(summary: HoldSummary): string {
         `変更ファイル数：${summary.changed_files}`,
         `マージする head：${summary.head_sha}（${summary.head_ref ?? "?"} → ${summary.base_ref ?? "?"}）`,
         `マージの方法：${summary.merge_method ?? "（指定なし）"}`,
+      );
+      break;
+    case "github_pr_update":
+      lines.push(
+        "要約の種類：Pull Request を閉じる・取り込み先を変える（github_pr_update）",
+        `すること：${PR_CHANGES[summary.change]}`,
+        `リポジトリ：${summary.repo}`,
+        `PR：#${summary.number}「${summary.title}」`,
+        `いまの状態：${summary.state ?? "?"}`,
+        `ブランチ：${summary.head_ref ?? "?"}`,
+        summary.change === "base"
+          ? `取り込み先：${summary.base_ref ?? "?"} → ${summary.new_base_ref ?? "?"}`
+          : `取り込み先：${summary.base_ref ?? "?"}`,
       );
       break;
     case "default":

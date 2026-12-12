@@ -4,7 +4,13 @@ import type { CompanyConfig } from "@aicoop/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setSecret } from "../secrets/store.ts";
 import { loadTestCompany, P2_FILES } from "../testing/company-config.ts";
-import { base64url, type FakeServices, fakeServices, rfc2822 } from "../testing/fake-services.ts";
+import {
+  base64url,
+  type FakePull,
+  type FakeServices,
+  fakeServices,
+  rfc2822,
+} from "../testing/fake-services.ts";
 import { type TempDir, tempDir } from "../testing/state-db.ts";
 import type { SavedHoldRequest } from "./hold-file.ts";
 import { prepareHold } from "./prepare.ts";
@@ -346,6 +352,152 @@ describe("5.7.1 の2：保留の要約（github_pr_merge）", () => {
     services.offline = true;
     expect(
       (await prepare("github.pr.merge", merge({}), { repo: "myorg/app" }, "dev-implementer")).ok,
+    ).toBe(false);
+  });
+});
+
+describe("5.7.1 の2・D-406 の5：保留の要約（github_pr_update）", () => {
+  const update = (body: string, path = "/repos/myorg/app/pulls/7") =>
+    saved({
+      method: "PATCH",
+      url: `https://api.github.com${path}`,
+      headers: { "content-type": "application/json; charset=utf-8" },
+      body: enc(body),
+    });
+  const run = (operationId: string, request: SavedHoldRequest) =>
+    prepare(operationId, request, { repo: "myorg/app" }, "dev-implementer");
+
+  beforeEach(() => {
+    services.pulls.set("myorg/app#7", {
+      title: "古い調査の PR",
+      changed_files: 2,
+      state: "open",
+      head: { sha: "a".repeat(40), ref: "research-old" },
+      base: { ref: "develop" },
+    });
+  });
+
+  it("閉じる：リポジトリ・PR 番号・何をするかと、本物の資格で取ったタイトル・いまの状態・取り込み先。本文は変えない", async () => {
+    const request = update('{"state":"closed"}');
+    const result = await run("github.pr.close", request);
+    if (!result.ok) throw new Error(result.message);
+    expect(result.summary).toEqual({
+      kind: "github_pr_update",
+      operation: "github.pr.close",
+      member_id: "dev-implementer",
+      change: "close",
+      repo: "myorg/app",
+      number: 7,
+      title: "古い調査の PR",
+      state: "open",
+      head_ref: "research-old",
+      base_ref: "develop",
+      new_base_ref: null,
+      warnings: [],
+    });
+    expect(result.request).toEqual(request);
+    const get = services.calls.find((c) => c.method === "GET" && c.url.endsWith("/pulls/7"));
+    expect(get?.headers.authorization).toBe("Bearer github_pat_REALTOKEN0123");
+  });
+
+  it("開き直す（state: open）は change: reopen。いまと同じ状態にするものには注意を添える", async () => {
+    const reopen = await run("github.pr.close", update('{"state":"open"}'));
+    if (!reopen.ok) throw new Error(reopen.message);
+    expect(reopen.summary).toMatchObject({ change: "reopen", state: "open" });
+    expect(reopen.summary.warnings).toEqual(["この PR はもう開いています（変わりません）"]);
+
+    services.pulls.set("myorg/app#7", {
+      ...(services.pulls.get("myorg/app#7") as FakePull),
+      state: "closed",
+    });
+    const close = await run("github.pr.close", update('{"state":"closed"}'));
+    if (!close.ok) throw new Error(close.message);
+    expect(close.summary.warnings).toEqual(["この PR はもう閉じています（変わりません）"]);
+  });
+
+  it("取り込み先を変える：change: base と新しい取り込み先。いまと同じなら注意を添える", async () => {
+    const result = await run("github.pr.update-base", update('{"base":"main"}'));
+    if (!result.ok) throw new Error(result.message);
+    expect(result.summary).toMatchObject({
+      kind: "github_pr_update",
+      operation: "github.pr.update-base",
+      change: "base",
+      base_ref: "develop",
+      new_base_ref: "main",
+      warnings: [],
+    });
+    const same = await run("github.pr.update-base", update('{"base":"develop"}'));
+    if (!same.ok) throw new Error(same.message);
+    expect(same.summary.warnings).toEqual(["取り込み先は、もう develop です（変わりません）"]);
+  });
+
+  it("D-406 の5：見えない文字・空白のあるブランチの名前には注意を添える（見た目で取り違えないように）", async () => {
+    const result = await run("github.pr.update-base", update('{"base":"main\\u200b"}'));
+    if (!result.ok) throw new Error(result.message);
+    expect(result.summary.warnings).toEqual([
+      "新しい取り込み先のブランチの名前に、空白か見えない文字があります。名前を確かめてください",
+    ]);
+  });
+
+  it("GitHub App なら、PR を読むトークンは、そのリポジトリだけ・読む権限だけにする", async () => {
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    setSecret(secretsPath, "github", "github_app", {
+      app_id: 1,
+      installation_id: 2,
+      private_key: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+    });
+    expect((await run("github.pr.close", update('{"state":"closed"}'))).ok).toBe(true);
+    const issue = services.calls.find((c) => c.url.endsWith("/access_tokens"));
+    expect(JSON.parse(issue?.body ?? "null")).toEqual({
+      permissions: { pull_requests: "read", metadata: "read" },
+      repositories: ["app"],
+    });
+  });
+
+  it("拒否側：PR を取れない（無い・通信できない）なら、保留にしない", async () => {
+    expect(
+      (await run("github.pr.close", update('{"state":"closed"}', "/repos/myorg/app/pulls/8"))).ok,
+    ).toBe(false);
+    services.offline = true;
+    expect((await run("github.pr.close", update('{"state":"closed"}'))).ok).toBe(false);
+  });
+
+  it("拒否側：本文・道が操作の形と違う（判定を通らないはずのもの）なら、保留にしない", async () => {
+    for (const body of [
+      '{"title":"x"}',
+      '{"state":"closed","title":"x"}',
+      '{"state":"merged"}',
+      "{",
+    ]) {
+      expect((await run("github.pr.close", update(body))).ok, body).toBe(false);
+    }
+    expect((await run("github.pr.update-base", update('{"state":"closed"}'))).ok).toBe(false);
+    expect(
+      (await run("github.pr.close", update('{"state":"closed"}', "/repos/myorg/app/pulls/7?x=1")))
+        .ok,
+    ).toBe(false);
+    expect(
+      (
+        await prepare(
+          "github.pr.close",
+          update('{"state":"closed"}'),
+          { repo: "other/app" },
+          "dev-implementer",
+        )
+      ).ok,
+    ).toBe(false);
+    expect(
+      (
+        await run(
+          "github.pr.close",
+          saved({
+            method: "PATCH",
+            url: "https://api.github.com/repos/myorg/app/pulls/7",
+            headers: { "content-type": "text/plain" },
+            body: enc('{"state":"closed"}'),
+          }),
+        )
+      ).ok,
     ).toBe(false);
   });
 });

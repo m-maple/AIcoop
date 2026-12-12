@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { identifyOperations, judgedMethod } from "./operation.ts";
+import { identifyOperations, judgedMethod, needsBodyToJudge } from "./operation.ts";
 import { createServiceCatalog, parseServiceDefinition, type ServiceDefinition } from "./service.ts";
 
 function service(input: unknown): ServiceDefinition {
@@ -336,5 +336,126 @@ describe("judgedMethod：メソッドを上書きするヘッダー（5.2.4 の8
         headers: { "x-http-method-override": "GET", "content-length": "4" },
       }),
     ).toBe("POST");
+  });
+});
+
+// 5.2.3 の10・5.2.4 の1：本文の項目で照らす照合（D-405 の2・3）
+describe("本文の項目で照らす照合（D-405）", () => {
+  const tracker = createServiceCatalog([
+    service({
+      id: "tracker",
+      hosts: ["api.tracker.example"],
+      params: { repo: 2 },
+      operations: {
+        "ticket.close": {
+          access: "write",
+          match: [
+            { method: "PATCH", path: "/repos/{repo}/tickets/*", body: { state: ["closed"] } },
+          ],
+        },
+        "ticket.move": {
+          access: "write",
+          match: [{ method: "PATCH", path: "/repos/{repo}/tickets/*", body: { column: ["*"] } }],
+        },
+        "ticket.comment": {
+          access: "write",
+          match: [{ method: "POST", path: "/repos/{repo}/tickets/*/comments" }],
+        },
+      },
+    }),
+  ]);
+  const at = (path: string, body?: Record<string, string> | null, method = "PATCH") => ({
+    method,
+    host: "api.tracker.example",
+    path,
+    ...(body !== undefined && { body }),
+  });
+  const found = (req: ReturnType<typeof at>) =>
+    identifyOperations(tracker, req).map((m) => m.operation.id);
+
+  it("本文の項目の組と値が合う照合にだけ当たり、パラメーターを取り出す", () => {
+    const [m] = identifyOperations(tracker, at("/repos/me/app/tickets/7", { state: "closed" }));
+    expect(m?.operation.id).toBe("tracker.ticket.close");
+    expect(m?.params).toEqual({ repo: "me/app" });
+    expect(found(at("/repos/me/app/tickets/7", { column: "done" }))).toEqual([
+      "tracker.ticket.move",
+    ]);
+    // glob の * は何でも
+    expect(found(at("/repos/me/app/tickets/7", { column: "" }))).toEqual(["tracker.ticket.move"]);
+  });
+
+  it("拒否側（D-405 の2(d)(e)）：ほかの項目がある・足りない・値が glob に合わない本文には当たらない", () => {
+    const bodies: Record<string, string>[] = [
+      { state: "closed", title: "x" },
+      { title: "x" },
+      {},
+      { state: "open" },
+      { state: "Closed" },
+      { state: "closed", column: "done" },
+    ];
+    for (const body of bodies) {
+      expect(found(at("/repos/me/app/tickets/7", body)), JSON.stringify(body)).toEqual([]);
+    }
+  });
+
+  it("拒否側（D-405 の2・3）：本文を読んでいない（undefined）・形が違った（null）なら、body のある照合には当たらない", () => {
+    expect(found(at("/repos/me/app/tickets/7"))).toEqual([]);
+    expect(found(at("/repos/me/app/tickets/7", null))).toEqual([]);
+  });
+
+  it("拒否側（D-405 の2(a)）：クエリ（? と #）のついたものには当たらない。空のクエリも", () => {
+    for (const path of [
+      "/repos/me/app/tickets/7?title=x",
+      "/repos/me/app/tickets/7?",
+      "/repos/me/app/tickets/7#x",
+    ]) {
+      expect(found(at(path, { state: "closed" })), path).toEqual([]);
+    }
+  });
+
+  it("拒否側：メソッド・パスの違うものには、本文が合っても当たらない", () => {
+    expect(found(at("/repos/me/app/tickets/7", { state: "closed" }, "PUT"))).toEqual([]);
+    expect(found(at("/repos/me/app/tickets/7/merge", { state: "closed" }))).toEqual([]);
+    expect(found(at("/repos/me/app/tickets", { state: "closed" }))).toEqual([]);
+  });
+
+  it("body のない照合は、本文を渡しても渡さなくても今までどおり", () => {
+    const path = "/repos/me/app/tickets/7/comments?x=1";
+    expect(found(at(path, undefined, "POST"))).toEqual(["tracker.ticket.comment"]);
+    expect(found(at(path, { anything: "x" }, "POST"))).toEqual(["tracker.ticket.comment"]);
+  });
+
+  it("D-405 の3：needsBodyToJudge は、body のある照合にメソッド・ホスト・パスが合うときだけ真", () => {
+    expect(needsBodyToJudge(tracker, at("/repos/me/app/tickets/7"))).toBe(true);
+    expect(needsBodyToJudge(tracker, at("/repos/me/app/tickets/7", undefined, "POST"))).toBe(false);
+    expect(
+      needsBodyToJudge(tracker, at("/repos/me/app/tickets/7/comments", undefined, "POST")),
+    ).toBe(false);
+    // クエリのついたものは、読んでも当たらないので読まない
+    expect(needsBodyToJudge(tracker, at("/repos/me/app/tickets/7?x=1"))).toBe(false);
+    expect(
+      needsBodyToJudge(tracker, { ...at("/repos/me/app/tickets/7"), host: "other.example" }),
+    ).toBe(false);
+    // ほかのサービス（body のない照合だけ）は読まない
+    expect(
+      needsBodyToJudge(catalog, {
+        method: "POST",
+        host: "github.com",
+        path: "/myorg/app.git/git-receive-pack",
+      }),
+    ).toBe(false);
+  });
+
+  it("D-405 の3：scheme・ポートが合わないサービスの照合のためには読まない", () => {
+    expect(
+      needsBodyToJudge(tracker, {
+        ...at("/repos/me/app/tickets/7"),
+        scheme: "https",
+        port: 8443,
+      }),
+    ).toBe(false);
+    expect(
+      needsBodyToJudge(tracker, { ...at("/repos/me/app/tickets/7"), scheme: "https", port: 443 }),
+    ).toBe(true);
   });
 });

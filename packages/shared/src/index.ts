@@ -126,6 +126,7 @@ export {
   identifyOperations,
   judgedMethod,
   METHOD_OVERRIDE_HEADERS,
+  needsBodyToJudge,
   normalizeHost,
   type OperationMatch,
   type RequestTarget,
@@ -198,6 +199,13 @@ export {
   queueReviewThread,
   queueStats,
 } from "./queue.ts";
+// 本文の項目で照らす照合（5.2.3 の10、D-405）
+export {
+  type JsonFields,
+  MAX_MATCH_BODY_BYTES,
+  readJsonFields,
+  readJsonFieldsOf,
+} from "./request-body.ts";
 export {
   type ActiveBox,
   compareTasks,

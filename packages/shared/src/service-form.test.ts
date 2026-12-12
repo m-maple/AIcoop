@@ -250,6 +250,20 @@ describe("D-268 の3：フォームで変えられない定義", () => {
     expect(serviceFormUnsupported(idOnly)).toContain("secret.id");
   });
 
+  it("拒否側（D-405 の6）：match に body のある定義は、フォームで変えない（書き直すと body が消え、照合が広がる）", () => {
+    const def = definition({
+      id: "tracker",
+      hosts: ["api.tracker.example"],
+      operations: {
+        "ticket.close": {
+          access: "write",
+          match: [{ method: "PATCH", path: "/tickets/*", body: { state: ["closed"] } }],
+        },
+      },
+    });
+    expect(serviceFormUnsupported(def)).toContain("match の body");
+  });
+
   it("フォームで書いたものは、フォームで変えられる", () => {
     const parsed = parseServiceEntry("comfyui", COMFY);
     if (!parsed.ok) throw new Error(parsed.message);

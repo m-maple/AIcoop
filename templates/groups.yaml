@@ -24,6 +24,8 @@
 #   github.pr.create       PR を作る
 #   github.issue.comment   Issue・PR にコメントする（外へ文章を出す）
 #   github.pr.merge        PR をマージする
+#   github.pr.close        PR を閉じる・開き直す
+#   github.pr.update-base  PR の取り込み先（マージ先のブランチ）を変える
 #   gmail.message.read     メールを読む
 #   gmail.draft.create     メールの下書きを作る
 #   gmail.draft.update     メールの下書きを直す
@@ -69,6 +71,9 @@ groups:
       # - { op: "github.issue.comment", params: { repo: ["your-org/*"] }, mode: hold }
       # # main への取り込みは、オーナーが承認してから
       # - { op: "github.pr.merge", params: { repo: ["your-org/*"] }, mode: hold }
+      # # PR を閉じる・取り込み先を変えるのも、オーナーが承認してから
+      # - { op: "github.pr.close", params: { repo: ["your-org/*"] }, mode: hold }
+      # - { op: "github.pr.update-base", params: { repo: ["your-org/*"] }, mode: hold }
       # ▲
 
       # web.read（Webページを読む）は、あえて入れていません。

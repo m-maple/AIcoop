@@ -342,6 +342,10 @@ const OPERATION_TEXT: Readonly<Record<string, string>> = {
   "github.issue.comment":
     "GitHub の Issue・Pull Request にコメントを書く（公開のリポジトリなら誰でも読める）",
   "github.pr.merge": "GitHub の Pull Request をマージする",
+  "github.pr.close":
+    "GitHub の Pull Request を閉じる（`state` を `closed`）・開き直す（`open`）。タイトルや本文は変えられない。`gh pr close` は GraphQL なので使えない。`gh api -X PATCH repos/<owner>/<repo>/pulls/<番号> -f state=closed` を使う",
+  "github.pr.update-base":
+    "GitHub の Pull Request の取り込み先（`base` のブランチ）を変える。タイトルや本文は変えられない。`gh pr edit --base` は GraphQL なので使えない。`gh api -X PATCH repos/<owner>/<repo>/pulls/<番号> -f base=<ブランチ>` を使う",
   "gmail.message.read": "Gmail のメールとスレッドを読む",
   "gmail.draft.create": "Gmail の下書きを作る",
   "gmail.draft.update": "Gmail の下書きを書き換える",
@@ -1184,14 +1188,27 @@ function shapesOf(service: CompiledService, op: CompiledOperation, loopbackIsBox
     // D-269 の6：scheme・port を書いたサービスは、宛先の形にも書く
     const scheme = service.scheme !== undefined ? `${service.scheme}://` : "";
     const port = service.port !== undefined ? `:${service.port}` : "";
+    // D-405 の5：本文の項目で照らす照合は、本文の形も書く
+    const body = m.body === undefined ? "" : `（${bodyShapeOf(m.body)}）`;
     for (const host of hosts) {
-      shapes.push(code(`${methods} ${scheme}${host}${port}${m.pattern.source}`));
+      shapes.push(`${code(`${methods} ${scheme}${host}${port}${m.pattern.source}`)}${body}`);
     }
   }
   if (shapes.length === 0) {
     return "（この箱からは届きません。箱の中の `127.0.0.1`・`localhost` は箱そのもので、この PC の API には届きません）";
   }
   return [...new Set(shapes)].join("、");
+}
+
+/** D-405 の5：本文の形（5.2.3 の10）を言葉にする */
+function bodyShapeOf(body: Readonly<Record<string, readonly string[]>>): string {
+  const fields = Object.entries(body).map(([name, globs]) => {
+    const values = globs.includes("*")
+      ? "文字列なら何でも"
+      : `${globs.map(code).join("・")}${globs.length > 1 ? " のどれか" : ""}`;
+    return `${code(name)}（${values}）`;
+  });
+  return `本文は \`Content-Type: application/json\` の JSON のオブジェクトで、項目は ${fields.join("・")}だけ。値は文字列。クエリは付けない`;
 }
 
 function toolList(tools: readonly string[]): string[] {

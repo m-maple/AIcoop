@@ -43,12 +43,38 @@ export function holdSummaryLine(hold: HoldView): string {
       return cleanLine(
         `${text(s.repo) ?? "?"} #${typeof s.number === "number" ? s.number : "?"}「${text(s.title) ?? ""}」`,
       );
+    case "github_pr_update":
+      // 何をするかを先に（端末の幅で切れても、することは見える）
+      return cleanLine(
+        `${prChangeText(s)}：${text(s.repo) ?? "?"} #${typeof s.number === "number" ? s.number : "?"}「${text(s.title) ?? ""}」`,
+      );
     case "default":
       return cleanLine(`${text(s.method) ?? ""} ${text(s.url) ?? ""}`.trim());
     default:
       return cleanLine(hold.operation);
   }
 }
+
+/** D-406 の5：PR に何をするか（一覧の1行の先頭に付ける） */
+function prChangeText(s: Rec): string {
+  switch (s.change) {
+    case "close":
+      return "閉じる";
+    case "reopen":
+      return "開き直す";
+    case "base":
+      return `取り込み先を ${text(s.base_ref) ?? "?"} → ${text(s.new_base_ref) ?? "?"} に`;
+    default:
+      return "?";
+  }
+}
+
+const PR_CHANGES: Readonly<Record<string, string>> = {
+  close: "閉じる",
+  reopen: "開き直す",
+  base: "取り込み先を変える",
+};
+const PR_STATES: Readonly<Record<string, string>> = { open: "開いている", closed: "閉じている" };
 
 /**
  * 複数行の文章を、無害化して字下げする。`full` でなければ先頭の `BODY_HEAD_LINES` 行・`BODY_HEAD_CHARS` 文字だけ。
@@ -121,6 +147,28 @@ export function renderHoldSummary(hold: HoldView, style: Style, full: boolean): 
       if (text(s.head_sha) !== null) lines.push(row("head", cleanLine(text(s.head_sha) ?? "")));
       if (text(s.merge_method) !== null) {
         lines.push(row("マージの方法", cleanLine(text(s.merge_method) ?? "")));
+      }
+      break;
+    }
+    case "github_pr_update": {
+      lines.push(style.bold("要約（Pull Request を閉じる・取り込み先を変える）"));
+      const change = text(s.change);
+      lines.push(row("すること", cleanLine(PR_CHANGES[change ?? ""] ?? change ?? "?")));
+      lines.push(row("リポジトリ", cleanLine(text(s.repo) ?? "?")));
+      lines.push(row("PR", `#${typeof s.number === "number" ? s.number : "?"}`));
+      lines.push(row("タイトル", cleanLine(text(s.title) ?? "")));
+      const state = text(s.state);
+      if (state !== null) lines.push(row("いまの状態", cleanLine(PR_STATES[state] ?? state)));
+      if (text(s.head_ref) !== null) lines.push(row("ブランチ", cleanLine(text(s.head_ref) ?? "")));
+      if (s.change === "base") {
+        lines.push(
+          row(
+            "取り込み先",
+            cleanLine(`${text(s.base_ref) ?? "?"} → ${text(s.new_base_ref) ?? "?"}`),
+          ),
+        );
+      } else if (text(s.base_ref) !== null) {
+        lines.push(row("取り込み先", cleanLine(text(s.base_ref) ?? "")));
       }
       break;
     }

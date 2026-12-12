@@ -236,6 +236,63 @@ describe("5.4.3 の1：CLAUDE.md の組み立て", () => {
   });
 });
 
+describe("5.4.3 の2・D-405 の5・D-406 の3：PR を閉じる・取り込み先を変える操作", () => {
+  const closer = effectivePermissions({
+    allow: [{ op: "github.pr.close" }, { op: "github.pr.update-base" }],
+    ceiling: [
+      { op: "github.pr.close", params: { repo: ["myorg/*"] }, mode: "hold" },
+      { op: "github.pr.update-base", params: { repo: ["myorg/*"] }, mode: "hold" },
+    ],
+    now: NOW,
+  });
+  const blockOf = (text: string, op: string) => {
+    const lines = text.split("\n");
+    const start = lines.findIndex((l) => l.startsWith(`- \`${op}\``));
+    const end = lines.findIndex((l, i) => i > start && !l.startsWith("  "));
+    return lines.slice(start, end).join("\n");
+  };
+
+  it("何をする操作かと、gh pr close・gh pr edit --base（GraphQL）でなく gh api の PATCH を使うことを書く", () => {
+    const text = buildToolsAndRules({ catalog, effective: closer, tools: [] });
+    const hold = sectionOf(text, "### 承認が要る操作");
+    const close = blockOf(hold, "github.pr.close");
+    expect(close).toContain("`github.pr.close`：GitHub の Pull Request を閉じる");
+    expect(close).toContain("開き直す");
+    expect(close).toContain("`gh pr close`");
+    expect(close).toContain("`gh api -X PATCH repos/<owner>/<repo>/pulls/<番号> -f state=closed`");
+    const base = blockOf(hold, "github.pr.update-base");
+    expect(base).toContain("`github.pr.update-base`：GitHub の Pull Request の取り込み先");
+    expect(base).toContain("`gh pr edit --base`");
+    expect(base).toContain(
+      "`gh api -X PATCH repos/<owner>/<repo>/pulls/<番号> -f base=<ブランチ>`",
+    );
+  });
+
+  it("形に、本文の項目と値・Content-Type・クエリを付けないことを書く", () => {
+    const text = buildToolsAndRules({ catalog, effective: closer, tools: [] });
+    const close = blockOf(text, "github.pr.close");
+    expect(close).toContain("`PATCH api.github.com/repos/{repo}/pulls/*`");
+    expect(close).toContain("本文は `Content-Type: application/json` の JSON");
+    expect(close).toContain("`state`（`closed`・`open` のどれか）だけ");
+    expect(close).toContain("クエリは付けない");
+    const base = blockOf(text, "github.pr.update-base");
+    expect(base).toContain("`base`（文字列なら何でも）だけ");
+  });
+
+  it("本文の形のない操作の形は、今までどおり（本文の説明を付けない）", () => {
+    const merger = effectivePermissions({
+      allow: [{ op: "github.pr.merge" }],
+      ceiling: [{ op: "github.pr.merge", mode: "hold" }],
+      now: NOW,
+    });
+    const text = buildToolsAndRules({ catalog, effective: merger, tools: [] });
+    expect(blockOf(text, "github.pr.merge")).toContain(
+      "  - 形：`PUT api.github.com/repos/{repo}/pulls/*/merge`\n",
+    );
+    expect(text).not.toContain("本文は `Content-Type");
+  });
+});
+
 describe("5.4.3 の2・D-357：Kaggle の使い方", () => {
   const trainer = effectivePermissions({
     allow: [

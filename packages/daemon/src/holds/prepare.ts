@@ -6,6 +6,8 @@
  *   `messages/send` は本文 `{"raw": base64url の RFC 2822}` を読む。
  *   `drafts/send` は下書きの ID しかないので、本物の資格で下書きを取ってきて要約する
  * - `github_pr_merge`：リポジトリ、PR番号。本物の資格で PR のタイトルと変更ファイル数を取って添える
+ * - `github_pr_update`：リポジトリ、PR番号、何をするか（閉じる・開き直す・取り込み先を変える）と新しい取り込み先。
+ *   本物の資格で PR のタイトル・いまの状態・いまの取り込み先を取って添える（D-406 の5）。本文は変えない
  * - 指定なし（と、まだ作っていない `social_post`）：メソッド、URL、本文の先頭2KB
  *
  * 承認のあとで中身を差し替えられないように（部長とオーナーが見たものと、送るものを同じにする）：
@@ -16,7 +18,12 @@
  *   それと違えばマージしない（承認のあとに push で中身を変えられない）
  * 下書き・PR を取れないときは、中身を確かめられないので、保留にしない（ok: false。資格プロキシは拒否する）。
  */
-import type { CompanyConfig, CompiledOperation } from "@aicoop/shared";
+import {
+  type CompanyConfig,
+  type CompiledOperation,
+  identifyOperations,
+  readJsonFields,
+} from "@aicoop/shared";
 import type { GhCli } from "../secrets/gh-cli.ts";
 import { issueForOperation } from "./credentials.ts";
 import type { SavedHoldRequest } from "./hold-file.ts";
@@ -76,7 +83,28 @@ export interface GithubPrMergeSummary extends SummaryCommon {
   readonly merge_method: string | null;
 }
 
-export type HoldSummary = DefaultSummary | GmailSummary | GithubPrMergeSummary;
+/** D-406 の5：PR を閉じる・開き直す・取り込み先を変える */
+export interface GithubPrUpdateSummary extends SummaryCommon {
+  readonly kind: "github_pr_update";
+  /** close：閉じる、reopen：開き直す、base：取り込み先を変える */
+  readonly change: "close" | "reopen" | "base";
+  readonly repo: string;
+  readonly number: number;
+  readonly title: string;
+  /** いまの状態（`open`・`closed`）。取れなければ null */
+  readonly state: string | null;
+  readonly head_ref: string | null;
+  /** いまの取り込み先 */
+  readonly base_ref: string | null;
+  /** 新しい取り込み先（change が base のときだけ） */
+  readonly new_base_ref: string | null;
+}
+
+export type HoldSummary =
+  | DefaultSummary
+  | GmailSummary
+  | GithubPrMergeSummary
+  | GithubPrUpdateSummary;
 
 export type PreparedHold =
   | { readonly ok: true; readonly summary: HoldSummary; readonly request: SavedHoldRequest }
@@ -105,6 +133,8 @@ export async function prepareHold(input: PrepareHoldInput): Promise<PreparedHold
       return prepareGmail(input);
     case "github_pr_merge":
       return prepareGithubMerge(input);
+    case "github_pr_update":
+      return prepareGithubUpdate(input);
     case "social_post":
       return {
         ok: true,
@@ -355,6 +385,94 @@ async function prepareGithubMerge(input: PrepareHoldInput): Promise<PreparedHold
       head_ref: typeof head?.ref === "string" ? head.ref : null,
       base_ref: typeof base?.ref === "string" ? base.ref : null,
       merge_method: typeof body.merge_method === "string" ? body.merge_method : null,
+      warnings,
+    },
+  };
+}
+
+// ---- github_pr_update（D-406 の5） ----
+
+/** 見えない文字・空白（ブランチの名前の見た目で取り違えないように） */
+const INVISIBLE_OR_SPACE = /[\p{Cc}\p{Cf}\p{Z}\s]/u;
+
+async function prepareGithubUpdate(input: PrepareHoldInput): Promise<PreparedHold> {
+  const url = new URL(input.request.url);
+  const repo = input.params.repo;
+  const m = /^\/repos\/([^/]+\/[^/]+)\/pulls\/(\d{1,10})$/.exec(url.pathname);
+  if (repo === undefined || m === null || m[1] !== repo || url.search !== "" || url.hash !== "") {
+    return { ok: false, message: "変える PR の番号が分かりません" };
+  }
+  const number = Number(m[2]);
+  // 判定（5.2.3 の10）と同じ読み方で、本文がこの操作の形に合うかをもう一度確かめる
+  const fields = readJsonFields(input.request.headers, input.request.body);
+  const scheme = url.protocol === "http:" ? "http" : "https";
+  const same = identifyOperations(input.config.catalog, {
+    method: input.request.method,
+    host: url.hostname,
+    path: url.pathname,
+    scheme,
+    port: url.port === "" ? (scheme === "https" ? 443 : 80) : Number(url.port),
+    body: fields,
+  }).some((x) => x.operation.id === input.operation.id && x.params.repo === repo);
+  const names = Object.keys(fields ?? {});
+  const change =
+    names.length !== 1
+      ? null
+      : fields?.state === "closed"
+        ? "close"
+        : fields?.state === "open"
+          ? "reopen"
+          : typeof fields?.base === "string"
+            ? "base"
+            : null;
+  if (!same || change === null) {
+    return { ok: false, message: "本文が、PR を閉じる・取り込み先を変える形ではありません" };
+  }
+
+  const name = repo.split("/")[1] as string;
+  const got = await getJson(input, `${url.origin}/repos/${repo}/pulls/${number}`, {
+    permissions: { pull_requests: "read", metadata: "read" },
+    repositories: [name],
+  });
+  if (!got.ok) return { ok: false, message: `PR を取れませんでした（${got.message}）` };
+  const pr = got.value;
+  if (typeof pr.title !== "string") return { ok: false, message: "PR の応答の形が違います" };
+  const head = pr.head as Record<string, unknown> | undefined;
+  const base = pr.base as Record<string, unknown> | undefined;
+  const state = typeof pr.state === "string" ? pr.state : null;
+  const baseRef = typeof base?.ref === "string" ? base.ref : null;
+  const newBase = change === "base" ? (fields?.base ?? null) : null;
+
+  const warnings: string[] = [];
+  if (change === "close" && state === "closed") {
+    warnings.push("この PR はもう閉じています（変わりません）");
+  }
+  if (change === "reopen" && state === "open") {
+    warnings.push("この PR はもう開いています（変わりません）");
+  }
+  if (newBase !== null && newBase === baseRef) {
+    warnings.push(`取り込み先は、もう ${newBase} です（変わりません）`);
+  }
+  if (newBase !== null && (newBase === "" || INVISIBLE_OR_SPACE.test(newBase))) {
+    warnings.push(
+      "新しい取り込み先のブランチの名前に、空白か見えない文字があります。名前を確かめてください",
+    );
+  }
+  return {
+    ok: true,
+    request: input.request,
+    summary: {
+      kind: "github_pr_update",
+      operation: input.operation.id,
+      member_id: input.memberId,
+      change,
+      repo,
+      number,
+      title: pr.title,
+      state,
+      head_ref: typeof head?.ref === "string" ? head.ref : null,
+      base_ref: baseRef,
+      new_base_ref: newBase,
       warnings,
     },
   };

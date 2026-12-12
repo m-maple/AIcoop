@@ -20,12 +20,16 @@ templates:
       - { op: "github.repo.read" }
       - { op: "github.git.push" }
       - { op: "github.pr.create" }
+      - { op: "github.pr.close", mode: hold }
+      - { op: "github.pr.update-base", mode: hold }
     group_ceiling:
       - { op: "github.repo.read", params: { repo: ["your-org/*"] } }
       - { op: "github.git.push", params: { repo: ["your-org/*"] } }
       - { op: "github.pr.create", params: { repo: ["your-org/*"] } }
       - { op: "github.pr.merge", params: { repo: ["your-org/*"] }, mode: hold }
-    notes: "リポジトリ（社内のデータ）を読むので、web.read は入れない（W-002）。main への取り込みは hold"
+      - { op: "github.pr.close", params: { repo: ["your-org/*"] }, mode: hold }
+      - { op: "github.pr.update-base", params: { repo: ["your-org/*"] }, mode: hold }
+    notes: "リポジトリ（社内のデータ）を読むので、web.read は入れない（W-002）。main への取り込み・PR を閉じる・取り込み先を変えるのは hold"
     instructions: |
       # 実装担当のやり方
 

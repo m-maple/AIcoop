@@ -37,13 +37,21 @@ export interface DescribedSummary {
 const KIND_LABELS: Readonly<Record<string, string>> = {
   gmail_message: "メール",
   github_pr_merge: "PR のマージ",
+  github_pr_update: "PR を閉じる・取り込み先を変える",
   social_post: "SNS への投稿",
   default: "リクエスト",
   grant: "一時権限",
 };
 
-/** 元のリクエストを開かなくても承認できる種類（中身が要約で決まるもの） */
-const NO_FULL_REQUEST: ReadonlySet<string> = new Set(["github_pr_merge", "grant"]);
+/**
+ * 元のリクエストを開かなくても承認できる種類（中身が要約で決まるもの）。PR を閉じる・取り込み先を変えるのは、
+ * 本文が1つの項目だけで、すべて要約に出る（D-406 の5）
+ */
+const NO_FULL_REQUEST: ReadonlySet<string> = new Set([
+  "github_pr_merge",
+  "github_pr_update",
+  "grant",
+]);
 
 interface KeyInfo {
   readonly label: string;
@@ -108,6 +116,18 @@ const KEYS: ReadonlyArray<readonly [string, KeyInfo]> = [
   ["cc", { label: "Cc" }],
   ["bcc", { label: "Bcc" }],
   ["subject", { label: "件名", prose: true }],
+  // PR を閉じる・取り込み先を変える（D-406 の5）。何をするかを先に出す
+  [
+    "change",
+    {
+      label: "すること",
+      format: enumValue({
+        close: "PR を閉じる",
+        reopen: "PR を開き直す",
+        base: "取り込み先（マージ先のブランチ）を変える",
+      }),
+    },
+  ],
   // PR のマージ
   ["repo", { label: "リポジトリ" }],
   ["repository", { label: "リポジトリ" }],
@@ -115,7 +135,12 @@ const KEYS: ReadonlyArray<readonly [string, KeyInfo]> = [
   ["pr_number", { label: "PR 番号", format: prNumber }],
   ["title", { label: "タイトル", prose: true }],
   ["changed_files", { label: "変更ファイル数" }],
+  [
+    "state",
+    { label: "いまの状態", format: enumValue({ open: "開いている", closed: "閉じている" }) },
+  ],
   ["base_ref", { label: "マージ先のブランチ" }],
+  ["new_base_ref", { label: "変えたあとのマージ先のブランチ" }],
   ["head_ref", { label: "マージするブランチ" }],
   ["head_sha", { label: "マージするコミット（この sha のときだけ）" }],
   ["merge_method", { label: "マージのしかた" }],
@@ -256,6 +281,21 @@ export function shortSummary(summary: unknown): string {
       const pr = typeof n === "number" ? ` #${n}` : "";
       const title = str(r.title);
       return clip(`${repo}${pr}${title !== null ? `「${title}」` : ""}`);
+    }
+    case "github_pr_update": {
+      const repo = str(r.repo) ?? "";
+      const pr = typeof r.number === "number" ? ` #${r.number}` : "";
+      const title = str(r.title);
+      // 何をするかを先に（長いタイトルで切れないように）
+      const change =
+        r.change === "close"
+          ? "閉じる"
+          : r.change === "reopen"
+            ? "開き直す"
+            : r.change === "base"
+              ? `取り込み先を ${str(r.base_ref) ?? "?"} → ${str(r.new_base_ref) ?? "?"} に`
+              : "?";
+      return clip(`${change}：${repo}${pr}${title !== null ? `「${title}」` : ""}`);
     }
     case "social_post": {
       const dest = str(r.destination) ?? str(r.channel) ?? str(r.platform) ?? "";
