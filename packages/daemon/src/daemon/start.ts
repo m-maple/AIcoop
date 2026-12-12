@@ -88,6 +88,7 @@ import { type DesktopNotifier, NO_DESKTOP_NOTIFIER } from "../notify/desktop.ts"
 import { startDesktopNotifications } from "../notify/watch.ts";
 import { createOrgService, type OrgService } from "../org/service.ts";
 import { aicoopPaths, memberSlotHomes } from "../paths.ts";
+import { KEEPALIVE_CHECK_MS, type WslKeepAlive } from "../power/wsl-keepalive.ts";
 import { type DistroTerminator, NO_DISTRO_TERMINATOR } from "../power/wsl-terminate.ts";
 import type { HostLookup } from "../proxy/address.ts";
 import { createQueueUsageWatch, reviewQueues } from "../queue/queue.ts";
@@ -256,6 +257,12 @@ export interface StartDaemonOptions {
    */
   readonly distroTerminator?: DistroTerminator;
   /**
+   * WSL2 のディストリを、制御サーバーが動いているあいだ開いたままにする（D-398）。待ち受けたあとすぐと2秒ごとに
+   * 確かめ、止め始めたらやめる。既定は何もしない（テストで本物の wsl.exe を起こさない）。`aicoop daemon` が、
+   * この PC の本物（`defaultWslKeepAlive`）を差し込む
+   */
+  readonly wslKeepAlive?: WslKeepAlive;
+  /**
    * 準備の画面の「ログインの窓を開く」（D-105・D-106）。既定は開かない（テストで本物の窓を開かない）。
    * `aicoop daemon` が、この PC の本物（`defaultLoginTerminal`）を差し込む
    */
@@ -360,7 +367,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
   const now = options.now ?? (() => new Date());
   const timers = options.timers ?? systemTimers;
   const paths = aicoopPaths(home);
-  const lockPath = resolve(paths.runtimeDir, LOCK_FILE);
+  const lockPath = paths.daemonLock;
 
   // 1. 設定（エラーがあれば修理モード。5.16 の3、D-68・D-135）
   const loaded = loadConfig(home, { now: now() });
@@ -416,6 +423,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
   let holdTimer: TimerHandle | undefined;
   let assignmentTimer: TimerHandle | undefined;
   let autoApproveTimer: TimerHandle | undefined;
+  /** WSL のディストリを開いたままにするものを確かめる（D-398 の5） */
+  let keepAliveTimer: TimerHandle | undefined;
   /** 承認を自動にする（5.8 の16、D-372〜D-377）。ふつうに動き始めたら作る（修理モードでは無い） */
   let autoApprover: AutoApprover | undefined;
   /** D-376 の1：承認を自動にしていて、知らせないものか（自動の承認に失敗したものは知らせる） */
@@ -603,6 +612,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
           if (holdTimer !== undefined) timers.clearTimeout(holdTimer);
           if (assignmentTimer !== undefined) timers.clearTimeout(assignmentTimer);
           if (autoApproveTimer !== undefined) timers.clearTimeout(autoApproveTimer);
+          // D-400 の5：開いたままにするものは止めない（制御サーバーがいなくなれば自分で終わる。D-75 なら一緒に止まる）
+          if (keepAliveTimer !== undefined) timers.clearTimeout(keepAliveTimer);
           stopNotifications();
           relay.stop();
           triggers.stop();
@@ -1529,6 +1540,22 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
     };
     writePrivateFile(paths.daemonInfo, daemonInfoFileContent(info, readIdentity(process.pid)));
     undo.push(() => rmSync(paths.daemonInfo, { force: true }));
+
+    // D-398 の5：WSL2 なら、ディストリを開いたままにするものを確かめ、なければ起こす（このあと2秒ごと。修理モードも）
+    const keepAlive = options.wslKeepAlive;
+    if (keepAlive !== undefined) {
+      const checkKeepAlive = (): void => {
+        keepAliveTimer = undefined;
+        if (stopRequested) return;
+        keepAlive.check(logger);
+        keepAliveTimer = timers.setTimeout(checkKeepAlive, KEEPALIVE_CHECK_MS);
+      };
+      undo.push(() => {
+        if (keepAliveTimer !== undefined) timers.clearTimeout(keepAliveTimer);
+        keepAliveTimer = undefined;
+      });
+      checkKeepAlive();
+    }
 
     // 6. トリガー・順番待ち・中継・通知（修理モードでは動かさない。D-135 の4）
     runActive?.();

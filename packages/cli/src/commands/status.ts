@@ -3,7 +3,13 @@
  * 加えて、決まっていない保留・一時権限の申請（GET /holds・GET /grants）を数え、オーナーの承認待ちがあれば
  * 承認アプリで決めるよう案内する（承認・却下のコマンドはない。9.1・P-4）。
  */
-import type { ListGrantsResponse, ListHoldsResponse, StatusResponse } from "@aicoop/daemon";
+import {
+  aicoopPaths,
+  type ListGrantsResponse,
+  type ListHoldsResponse,
+  liveLockOwner,
+  type StatusResponse,
+} from "@aicoop/daemon";
 import { TASK_STATUSES, USAGE_RETRY_DELAY_MS } from "@aicoop/shared";
 import { ApiRequestError, apiFailure, DaemonClient } from "../api/client.ts";
 import type { CommandInput } from "../command.ts";
@@ -73,6 +79,19 @@ export async function run(input: CommandInput): Promise<number> {
   lines.push(
     `${label("制御サーバー")}  動いています（ポート ${status.daemon.port}、pid ${status.daemon.pid}、${t(status.daemon.started_at)} から。設定は ${t(status.daemon.config_loaded_at)} に読みました）`,
   );
+  // D-401 の1：WSL2 なら、ディストリを開いたままにするもの（D-398・D-399）が動いているか。鍵を直接読む
+  if (ctx.platform === "linux" && ctx.deps.isWsl()) {
+    const keeper = liveLockOwner(aicoopPaths(home).wslKeepAliveLock);
+    lines.push(
+      `${label("WSL")}  ${
+        keeper === null
+          ? style.yellow(
+              "WSL を開いたままにするものが動いていません（制御サーバーが2秒ごとに起こし直します。続くなら制御サーバーのログを見てください）",
+            )
+          : `WSL を開いたままにしています（pid ${keeper}）`
+      }`,
+    );
+  }
 
   // 5.16 の3・D-139：修理モードなら、エラーと直し方を先に出す（ほかの道は 503 なので、ここで終わる）
   if (status.mode === "repair") {

@@ -84,6 +84,8 @@ export async function run(input: CommandInput): Promise<number> {
       }),
       // 準備の画面の「ログインの窓を開く」：WSL2 なら Windows の側に窓を開く（D-105・D-106）
       ...(entry.loginTerminal !== undefined && { loginTerminal: entry.loginTerminal(home) }),
+      // WSL2 なら、制御サーバーが動いているあいだディストリを開いたままにする（D-398）
+      ...(entry.wslKeepAlive !== undefined && { wslKeepAlive: entry.wslKeepAlive(home) }),
       // 承認アプリの「起動し直す」で止まったあと、aicoop start と同じ形で新しい制御サーバーを裏で起こす（D-112）
       relauncher: {
         relaunch: () => {

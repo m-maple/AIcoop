@@ -6,6 +6,7 @@ import { tempDir } from "../testing/state-db.ts";
 import {
   acquireDaemonLock,
   isRecordedProcessAlive,
+  liveLockOwner,
   type ProcessIdentityReader,
   processIdentityFrom,
   readProcessIdentity,
@@ -177,5 +178,41 @@ describe("daemon.lock（acquireDaemonLock、D-207）", () => {
     writeFileSync(path, `${process.pid}\nlinux:${OTHER_BOOT}:200`);
     acquired.lock.release();
     expect(readFileSync(path, "utf8")).toBe(`${process.pid}\nlinux:${OTHER_BOOT}:200`);
+  });
+});
+
+describe("鍵の持ち主が動いているか（liveLockOwner。D-399 の2・3）", () => {
+  it("持ち主が動いていて、印が同じなら、その pid を返す", () => {
+    const path = lockPath();
+    const reader = constantIdentity(`linux:${BOOT}:200`);
+    acquireDaemonLock(path, reader);
+    expect(liveLockOwner(path, reader)).toBe(process.pid);
+  });
+
+  it("前の版の鍵（pid だけ）で、その pid が動いていれば、その pid を返す", () => {
+    const path = lockPath();
+    acquireDaemonLock(path, constantIdentity(null));
+    expect(liveLockOwner(path, constantIdentity(`linux:${BOOT}:200`))).toBe(process.pid);
+  });
+
+  it("拒否：鍵がない・読めない形・持ち主が動いていない・印が違う（使い回された pid）なら null", () => {
+    const missing = lockPath();
+    expect(liveLockOwner(missing, constantIdentity(null))).toBeNull();
+
+    const garbage = lockPath();
+    acquireDaemonLock(garbage, constantIdentity(null));
+    for (const text of ["", "abc", "-1", "0", "1.5", "12abc", "\n"]) {
+      writeFileSync(garbage, text);
+      expect(liveLockOwner(garbage, constantIdentity(null)), JSON.stringify(text)).toBeNull();
+    }
+
+    const dead = lockPath();
+    acquireDaemonLock(dead, constantIdentity(null));
+    writeFileSync(dead, String(spawnSync(process.execPath, ["-e", ""]).pid));
+    expect(liveLockOwner(dead, constantIdentity(null))).toBeNull();
+
+    const reused = lockPath();
+    acquireDaemonLock(reused, constantIdentity(`linux:${OTHER_BOOT}:200`));
+    expect(liveLockOwner(reused, constantIdentity(`linux:${BOOT}:200`))).toBeNull();
   });
 });

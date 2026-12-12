@@ -205,6 +205,22 @@ export const COMMANDS: readonly CommandDef[] = [
     load: () => import("./commands/stop.ts"),
   },
   {
+    name: "keepalive",
+    section: "daemon",
+    summary: "WSL のディストリを、制御サーバーが動いているあいだ開いたままにする（自動で動く）",
+    usage: ["keepalive"],
+    description: [
+      "WSL2 の中で、この home の制御サーバーが動いているあいだ待ち、いなくなって30秒たったら終わります。",
+      "制御サーバーと、Windows のランチャー・ログオン時の自動起動が、隠した wsl.exe の中で動かすもので、",
+      "ふだん打つことはありません。すでに動いていれば、すぐに終わります。WSL2 の外では何もしません。",
+    ],
+    options: [],
+    positionals: [],
+    examples: [{ command: "keepalive", note: "制御サーバーが止まるまで待つ" }],
+    related: ["start", "status"],
+    load: () => import("./commands/keepalive.ts"),
+  },
+  {
     name: "reload",
     section: "daemon",
     summary: "設定を読み直す",

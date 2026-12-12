@@ -25,7 +25,12 @@ export {
   findClaudeCommand,
   readClaudeAuthStatus,
 } from "./claude/login.ts";
-export { isProcessAlive, readDaemonInfo } from "./daemon/runtime-files.ts";
+export {
+  acquireDaemonLock,
+  isProcessAlive,
+  liveLockOwner,
+  readDaemonInfo,
+} from "./daemon/runtime-files.ts";
 // 制御サーバー本体（aicoop daemon）
 export {
   type DaemonHandle,
@@ -116,6 +121,12 @@ export {
 } from "./notify/desktop.ts";
 // ~/.aicoop の中の置き場所（6.1）
 export { type AicoopPaths, aicoopPaths, resolveAicoopHome } from "./paths.ts";
+// WSL2 のディストリを、制御サーバーが動いているあいだ開いたままにする（D-398〜D-400）
+export {
+  defaultWslKeepAlive,
+  type KeepAliveLog,
+  type WslKeepAlive,
+} from "./power/wsl-keepalive.ts";
 // 承認アプリの「止める」のあとで WSL のディストリを止める（D-75）
 export {
   type DistroTerminator,

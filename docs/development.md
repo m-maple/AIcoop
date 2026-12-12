@@ -68,6 +68,9 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
   - [ ] オーナーの PC（WSL2 と Windows の既定のブラウザ）で、ランチャーから開いて承認・設定の保存まで確かめる
 - [x] 承認アプリの「止める」（設計書 5.16 の2 の一部、D-67・D-74〜D-76）：設定の画面の「制御サーバー」の「止める」、`GET /shutdown`・PC のブラウザのセッションからの `POST /shutdown`、監査ログ `daemon.stop`、WSL2 ならそのディストリだけを `wsl.exe --terminate` で止める（`power/wsl-terminate.ts`）、最後の画面。「起動し直す」「読み直す」は下の P5 の項目（D-111〜D-114）
   - [ ] オーナーの PC で、設定の画面の「止める」で Ubuntu が止まり（`wsl -l -v` で Stopped）、スタートメニューの「AIcoop」から開き直せることを確かめる（QT-5）
+- [x] WSL のディストリを、制御サーバーが動いているあいだ開いたままにする（設計書 D-398〜D-401。2026-12-12 にオーナーの PC で、WSL のシェルが閉じて Ubuntu ごと制御サーバーが止まったことの直し）：制御サーバーが窓なしの `wsl.exe` の中で `aicoop keepalive` を起こす（`power/wsl-keepalive.ts`）、`aicoop keepalive`、自動起動のタスクとランチャーも起こす、`aicoop status` の「WSL」の行。下の「WSL のディストリを開いたままにする」の KA-1〜KA-11
+  - [ ] オーナーの PC で、KA-10 の手順（ターミナルを閉じる・更新のスクリプト・起動し直す・自動起動・ランチャー・止める）を確かめる。確かめたら、しのぎの `sleep infinity` は要らない
+  - [ ] 承認アプリの「制御サーバー」の節に「WSL を開いたままにしています」を出す（`GET /status` に足す。D-402 のあとの別の PR。D-401 の1）
 - [ ] 役割を中心にした設計原則（設計書 第2章、D-85。2026-12-01 にオーナーが決定）で作るもの
   - [x] 社員の記憶（RP-3、D-86〜D-88）：社員ごとの記憶のフォルダ（`data/members/<member>/memory/`、vm は `/memory`、srt はホストのパス）、`# あなたの記憶`（`MEMORY.md` の先頭の200行・16KB）、CEO の `save_memory`、実行の前と後の git の記録（`state/memory/<member>.git`）、`aicoop memory show|reset|restore`、`/memory` の API、承認アプリの「記憶」の画面（読むだけ）
     - [x] 承認アプリの記憶の画面に「記憶を消す」「この時点に戻す」のボタン（軽い確かめの窓。PC のブラウザだけ。D-110）
@@ -1551,3 +1554,53 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 | WD-8 | 画面・CLI | 承認アプリ：呼び名「取り下げ」（灰）、保留・申請の詳細の「取り下げ」の節（取り下げた者・時刻・囲んだ理由）、最近決めたものの行に取り下げた者、組織の提案のカード。CLI：`aicoop holds`・`aicoop grants` の `withdrawn`（取り下げ） | D-397 |
 | WD-9 | 確かめたこと・まだ確かめていないこと | 確かめた：テスト（道具・者の確かめ・競り合い・移行・プロンプト・本物の daemon で CEO が組織の提案を取り下げ、オーナーの承認が 409 になる・画面・CLI）。まだ：オーナーの PC の本物の daemon、本物の Claude Code がいつ取り下げるか（プロンプトに従うか） | 本物の会社では動かしていない |
 | WD-10 | オーナーに確かめること | (1) 部長に部下のものの取り下げを許さないでよいか（いまは自分のものだけ）。(2) CEO がほかの社員のものを取り下げたら、オーナーにも知らせるか（いまは最近決めたもの・監査ログで見るだけ）。(3) 取り下げたあと、同じものを出し直すのを止めないでよいか（出しすぎの上限は今までどおり）。(4) 取り下げの理由の上限200文字でよいか | 設計書にない好みの判断・残る心配（D-397 の4） |
+
+### WSL のディストリを開いたままにする（D-398〜D-401）
+
+2026-12-12 20:12 に、オーナーの PC で、ほかのアプリのターミナルの欄に開いていた WSL のシェルがそのアプリの更新で閉じ、Ubuntu が止まって制御サーバーも止まった（WSL は、ディストリにつないだ Windows の `wsl.exe` がなくなると、中でプロセスが動いていても数秒で止める）。決まりは設計書の D-398〜D-401 と 5.14 の1・5.16 の2・8.6 の7・9.1 に書いた。細部（下の表）は実装で決めたので、オーナーに確かめる。
+
+| # | 内容 | いまの実装 | 理由 |
+|---|---|---|---|
+| KA-1 | 決定の番号 | D-398 しくみ（制御サーバーが起こすもの）、D-399 `aicoop keepalive`、D-400 Windows の側と止める・起動し直すとの関係、D-401 表示・ログ・残る心配。表の頭文字は `KA-` | — |
+| KA-2 | 起こすもの | `daemon/src/power/wsl-keepalive.ts`。`selectWslKeepAlive` が `conhost.exe --headless wsl.exe -d <WSL_DISTRO_NAME> -u <ユーザー> --cd ~ --exec <node> <aicoop.ts> keepalive --home <home>` を組み立てる（D-75・D-105 と同じ形の確かめ。どれかが欠けたら起こさず、理由を警告に1回）。`spawnKeepAlive` はシェルなし・切り離し・入出力なし・`conhost.exe` のフォルダで起こす。`WSL_INTEROP` は `/run/WSL/1_interop` があればいつもそれ（`keepAliveSpawnEnv`） | D-398 の3・4 |
+| KA-3 | 確かめの間隔 | `startDaemon` は、`daemon.json` を書いたらすぐに `wslKeepAlive.check(logger)` を呼び、そのあと2秒ごと（`KEEPALIVE_CHECK_MS`）。`stop()` の始めにタイマーを外し、止め始めたら次を置かない。`createWslKeepAlive` は、生きた持ち主がいれば何もしない・起こしてから15秒は（現れなければ）起こし直さない・現れたものが終わったらすぐに起こし直す・続けて3回現れなければ警告して5分ごと。`startDaemon` の既定は何もしない（`aicoop daemon` が `DaemonEntry.wslKeepAlive` から差し込む） | D-398 の5・6 |
+| KA-4 | `aicoop keepalive` | `cli/src/commands/keepalive.ts`。WSL2 でない・`aicoop.yaml` がないなら 0。鍵は `acquireDaemonLock`（`daemon.lock` と同じ処理）で取り、生きた持ち主がいれば 0。1秒ごとに `liveLockOwner(runtime/daemon.lock)` を見て、いないことが30回続いたら鍵を外して 0。Ctrl+C・SIGTERM は 130。出力は標準エラーが端末のときだけ | D-399 |
+| KA-5 | 鍵と道 | `aicoopPaths` に `daemonLock`（`runtime/daemon.lock`。`startDaemon` もこれを使う）と `wslKeepAliveLock`（`runtime/wsl-keepalive.lock`）を足した。`runtime-files.ts` に `liveLockOwner`（鍵の持ち主が動いていれば pid。鍵には触らない）を足した。`run/runtime-files.ts` の古いフォルダの片付けは、この鍵に触らない | D-399 の2・3 |
+| KA-6 | Windows の側 | `install.ps1`：自動起動のタスクの操作を2つ（`… -e aicoop start --autostart`、続けて `… -e aicoop keepalive`）にし、時間の上限をなくした（`[TimeSpan]::Zero`。PT0S）。`aicoop-launcher.ps1`：`aicoop open --launcher` が 0 で終わったら、`conhost.exe --headless wsl.exe --cd ~ [-d] [-u] -e <aicoop> keepalive` を `Start-Process -WindowStyle Hidden` で起こし、待たない。どちらも BOM つき UTF-8・LF のまま。Windows の側の2つは `--home` を付けないので `~/.aicoop` を見る（自動起動・ランチャーが起こす制御サーバーと同じ）。タスクが動いているときに `install.ps1` をもう一度実行して、置き換えでタスクの `aicoop keepalive` が止まっても、制御サーバーが2秒以内に起こし直す | D-400 の2・3 |
+| KA-7 | 表示 | `aicoop status`（人向け）：WSL2 の中なら「WSL」の行（修理モードでも）。鍵を CLI が直接読む。`--json`・`GET /status`・承認アプリは変えない（承認アプリに出すには `shared/src/api.ts` の `StatusResponse` を変える。同じ時期の D-402 の変更とぶつかるので、別の PR） | D-401 の1 |
+| KA-8 | 起こし方ごとの受け持ち | 自動起動：タスクの2つめの操作と、制御サーバーが起こすもの（鍵で1つ）。ランチャー：ランチャーが起こすものと、制御サーバーが起こすもの。ターミナルの `aicoop start`（あとで閉じる）・`wsl -u kaede -e bash -l <スクリプト>`：制御サーバーが起こすものだけ（interop。KA-10 の手順で確かめる）。起動し直す：前の制御サーバーのときの `aicoop keepalive` が30秒待つあいだに、新しい制御サーバーが鍵を取る（新しいものは起こさない） | D-400 の1・4 |
+| KA-9 | 確かめたこと・まだ確かめていないこと | 確かめた：テスト（`power/wsl-keepalive.test.ts`：選び方と拒否側・`WSL_INTEROP`・起こし直しの間隔と警告。`daemon/wsl-keepalive-acceptance.test.ts`：本物の `startDaemon` で、待ち受けたあとすぐと2秒ごと・修理モード・止めたあとは確かめない。`runtime-files.test.ts`：`liveLockOwner`。`cli/commands/keepalive.test.ts`：WSL2 でない・設定がない・鍵の持ち主がいる・古い鍵・30回で終わる・起動し直す・Ctrl+C。`daemon.test.ts`：差し込み。`tasks.test.ts`：status の WSL の行。`windows-distro.test.ts`：スクリプトの形）。PowerShell の構文（Windows PowerShell 5.1 の Parser）と、`New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero)` が PT0S になること（登録はしていない）。まだ：本物の WSL では一度も動かしていない（この PR の作業機は WSL を動かさない）。KA-10 の手順で、オーナーの PC で確かめる | 本物の WSL・Windows のタスクでは動かしていない |
+| KA-10 | オーナーの PC での確かめ | 下の「オーナーの PC での確かめ（KA-10）」の手順 | D-401 の3 |
+| KA-11 | オーナーに確かめること | (1) 制御サーバーがいなくなってから30秒待って終わる（起動し直すあいだを待つため）でよいか。(2) 自動起動のタスクが、制御サーバーが動いているあいだ「実行中」のままになってよいか。(3) 承認アプリの「制御サーバー」の節への表示は、D-402 のあとの別の PR でよいか。(4) 制御サーバーが動いているあいだは、ほかに何も開いていなくても WSL2 の仮想マシンのメモリが空かないが、それでよいか（空けるのは「止める」。D-75） | 設計書にない好みの判断・残る心配（D-401 の4） |
+
+#### オーナーの PC での確かめ（KA-10）
+
+マージしたあと、オーナーの PC（Windows 11、WSL 3.0.5、ディストリ `Ubuntu`、ユーザー `kaede`）で、次の順に確かめる。Windows の側は PowerShell（管理者でなくてよい）。
+
+見るための道具（どれもディストリにつながず、ディストリを起こさない）：
+
+```powershell
+# ディストリの状態（Running / Stopped）
+wsl -l -v
+# 開いたままにするもの（conhost.exe と wsl.exe。コマンドラインに keepalive が入る）
+Get-CimInstance Win32_Process -Filter "Name='conhost.exe' OR Name='wsl.exe'" | Where-Object { $_.CommandLine -match 'keepalive' } | Select-Object ProcessId, Name, CommandLine | Format-List
+# 自動起動のタスクの状態（Running は「実行中」）
+(Get-ScheduledTask -TaskName "AIcoop 自動起動").State
+```
+
+0. 準備
+   1. Ubuntu の中で、いつもの手順で更新する（`cd ~/AIcoop && git pull && pnpm install`。承認アプリを変えていないので、`pnpm --filter @aicoop/approver build` は要らない）。
+   2. PowerShell で `install.ps1` をもう一度実行する：`powershell -ExecutionPolicy Bypass -File \\wsl.localhost\Ubuntu\home\kaede\AIcoop\scripts\windows\install.ps1 -Distro Ubuntu -User kaede`。終わったら `(Get-ScheduledTask -TaskName "AIcoop 自動起動").Actions.Count` が `2`、`(Get-ScheduledTask -TaskName "AIcoop 自動起動").Settings.ExecutionTimeLimit` が `PT0S` であることを確かめる。
+   3. しのぎの `sleep infinity` を止める：`Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" | Where-Object { $_.CommandLine -match 'sleep infinity' } | ForEach-Object { Stop-Process -Id $_.ProcessId }`。
+   4. 動いている制御サーバーを、新しい版で起動し直す（承認アプリの設定の画面の「起動し直す」）。
+1. 起動し直したあと（5.16 の2・D-400 の4）：1分ほどたったら、上の `Get-CimInstance` で、`conhost.exe --headless wsl.exe -d Ubuntu -u kaede --cd ~ --exec … keepalive --home /home/kaede/.aicoop` が1つ（とその `wsl.exe` が1つ）あること。Ubuntu のターミナルで `aicoop status` の「WSL」の行が「WSL を開いたままにしています（pid …）」であること。制御サーバーのログ（`grep D-398 ~/.aicoop/logs/daemon-$(date +%F).log`）に「起こしました」か「開いたままにしています」があり、warn がないこと。窓が一度も出なかったこと。
+2. ターミナルを閉じる（2026-12-12 の場面。D-401 の3 のまだ確かめていないこと）：ほかのアプリのターミナルの欄・Windows Terminal の Ubuntu のタブ・VS Code の WSL など、WSL につながるものをすべて閉じる。2分待ってから、`wsl -l -v` で Ubuntu が `Running` のままであること、`Get-CimInstance` の開いたままにするものが残っていること、ブラウザで承認アプリを読み直して動いていること。
+3. ターミナルの `aicoop start`：Ubuntu のターミナルで `aicoop stop` → `aicoop start --no-open` → `aicoop status`（「WSL を開いたままにしています」）→ そのターミナルを閉じる（ほかの WSL も開いていない）。2分待って、2 と同じく `Running`・開いたままにするものがある・承認アプリが動くこと。
+4. 更新のスクリプト：PowerShell から、ふだんの更新と同じ形で `wsl -u kaede -e bash -l <更新のスクリプト>`（中で `aicoop start` するもの）を動かす。終わったら、ほかの WSL を開かずに2分待ち、2 と同じことを確かめる。
+5. 1つだけ：上の 1〜4 のどこでも、少し待ったあとの `Get-CimInstance` で、開いたままにするものの `conhost.exe` が1つだけであること（起こした直後の数秒だけ2つのことがある）。
+6. CLI で止める（D-400 の5）：Ubuntu のターミナルで `aicoop stop` をしてから、そのターミナルを閉じる。1分待って、`Get-CimInstance` の開いたままにするものがなくなり、`wsl -l -v` で Ubuntu が `Stopped` になること（制御サーバーが止まってから30秒＋WSL の数秒）。
+7. ランチャー（D-400 の3）：Ubuntu が止まった状態で、スタートメニューの「AIcoop」から開く。承認アプリが開いたら、ほかの WSL を開かずに2分待ち、2 と同じことを確かめる。
+8. 承認アプリの「止める」（D-75。変えていない）：設定の画面の「止める」を押す。数秒で `wsl -l -v` が `Stopped` になり、開いたままにするものもなくなること。
+9. ログオン時の自動起動（D-400 の2）：Windows からサインアウトしてサインインし直す（か再起動する）。WSL を何も開かずに2分待ち、`wsl -l -v` が `Running`、`(Get-ScheduledTask -TaskName "AIcoop 自動起動").State` が `Running`（または、制御サーバーが起こしたものが先に鍵を取っていれば `Ready`）、開いたままにするものが1つあること、ブラウザの承認アプリが動くこと。`~/.aicoop/logs/autostart.log` に起動したことが書いてあること。
+
+2・3・4 で Ubuntu が止まったら、interop で起こしたものが、起こしたセッションと一緒に終わっている（D-401 の3 の前提が成り立たない）。そのときは、止まる前の制御サーバーのログの D-398 の行と、止まった時刻を控えて知らせてほしい（自動起動とランチャーから起こしたときは、Windows の側が受け持つので止まらないはず）。

@@ -13,6 +13,41 @@ describe("5.14 の1：Windows のスクリプト（scripts/windows/*.ps1）", ()
       expect([...head]).toEqual([0xef, 0xbb, 0xbf]);
     },
   );
+
+  const script = (file: string) => readFileSync(join(WINDOWS_SCRIPTS, file), "utf8");
+
+  it("D-400 の2：自動起動のタスクは、aicoop start --autostart のあとに aicoop keepalive を窓なしで動かし、時間の上限を付けない", () => {
+    const install = script("install.ps1");
+    expect(install).toMatch(/\$startArgs = @\("--headless", \$Wsl, .*"start", "--autostart"\)/);
+    expect(install).toMatch(/\$keepArgs = @\("--headless", \$Wsl, .*"-e", "aicoop", "keepalive"\)/);
+    // 2つの操作を、起動 → 開いたままにする の順に登録する
+    expect(install.indexOf("$startArgs | ForEach-Object")).toBeLessThan(
+      install.indexOf("$keepArgs | ForEach-Object"),
+    );
+    expect(install).toContain("-ExecutionTimeLimit ([TimeSpan]::Zero)");
+    expect(install).not.toContain("New-TimeSpan -Minutes 5");
+    expect(install).toContain("-MultipleInstances IgnoreNew");
+  });
+
+  it("D-400 の3：ランチャーは、開き終わったら aicoop keepalive を conhost.exe --headless で隠して起こし、待たない", () => {
+    const launcher = script("aicoop-launcher.ps1");
+    expect(launcher).toContain('$keepArgs = @("--headless", $wsl, "--cd", "~")');
+    expect(launcher).toContain('$keepArgs += @("-e", $Command, "keepalive")');
+    expect(launcher).toMatch(
+      /Start-Process -FilePath \$conhost .*\n\s+-WorkingDirectory \$env:SystemRoot -WindowStyle Hidden\n/,
+    );
+    // 待たない（-Wait を付けない）
+    expect(launcher).not.toMatch(/Start-Process -FilePath \$conhost[^\n]*-Wait/);
+  });
+
+  it.each(readdirSync(WINDOWS_SCRIPTS).filter((f) => f.endsWith(".ps1")))(
+    "拒否：D-400 の6：%s は wsl --shutdown を使わず、.wslconfig に触らない",
+    (file) => {
+      const text = script(file);
+      expect(text).not.toMatch(/--shutdown/);
+      expect(text).not.toMatch(/\.wslconfig/);
+    },
+  );
 });
 
 /**

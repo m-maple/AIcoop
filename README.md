@@ -76,6 +76,7 @@ powershell -ExecutionPolicy Bypass -File \\wsl.localhost\Ubuntu\home\<ユーザ�
 
 - 入れるもの：ランチャー（`%LOCALAPPDATA%\AIcoop\aicoop-launcher.ps1`）、スタートメニューの「AIcoop」、ログオン時の自動起動のタスク「AIcoop 自動起動」（あれば置き換えます）。
 - 自動起動は、WSL の中で `aicoop start --autostart` を動かします。設定（`~/.aicoop/aicoop.yaml`）がなければ何もせず、動いていれば何もせず、そうでなければ起動して `~/.aicoop/logs/autostart.log` に書きます。起動したら、承認アプリを Windows の既定のブラウザで開きます（開かないようにするには、承認アプリの設定の画面の「起動したときに開く」か、`aicoop.yaml` の `approver.open_on_start: false`）。
+- WSL は、ディストリにつないだ `wsl.exe` がなくなると数秒でそのディストリを止めます（中で制御サーバーが動いていても）。そこで、制御サーバーは WSL2 の中で動いているあいだ、Windows の `wsl.exe` を1つ窓なしでつないだままにします（中で `aicoop keepalive` が動きます。設計書 D-398〜D-400）。自動起動のタスクとランチャーも、Windows の側から同じものを起こします（どちらも1つにまとまります）。自動起動のタスクが起こしたものが動いているあいだは、タスクが「実行中」になります。制御サーバーがいなくなって30秒たつと終わり、ほかに開いている WSL がなければ、ディストリは WSL の決まりどおり止まります（承認アプリの「止める」は、すぐにディストリごと止めます。D-75）。`aicoop status` の「WSL」の行で、動いているかを確かめられます。前の版の `install.ps1` で入れたときは、もう一度実行すると自動起動のタスクに入ります。
 - WSL の中に `aicoop` がなければ、入れ方を出して止まります。何度実行しても同じ状態になります。消すときは `scripts/windows/uninstall.ps1`（WSL の中の `~/.aicoop` は消しません）。
 
 ```sh

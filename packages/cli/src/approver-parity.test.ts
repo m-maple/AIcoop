@@ -14,8 +14,11 @@ import { COMMANDS } from "./registry.ts";
 const root = new URL("../../../", import.meta.url);
 const read = (relative: string) => readFileSync(new URL(relative, root), "utf8");
 
-/** 承認アプリに同じ操作がない（制御サーバーを起動するもの）。5.16 の受け入れ条件 */
-const LAUNCHERS: ReadonlySet<string> = new Set(["daemon", "start", "open"]);
+/**
+ * 承認アプリに同じ操作がない（制御サーバーを起動するもの。5.16 の受け入れ条件）。keepalive は、制御サーバー・
+ * ランチャー・自動起動が起こすもので、オーナーは打たない（D-399 の6）
+ */
+const LAUNCHERS: ReadonlySet<string> = new Set(["daemon", "start", "open", "keepalive"]);
 
 interface Equivalent {
   /** 承認アプリの画面の道（router.ts の Route の name） */
@@ -110,7 +113,7 @@ describe("5.16 の受け入れ条件・D-155：9.1 の表と承認アプリの�
     expect(missing).toEqual([]);
   });
 
-  it("承認アプリの列が「—」で始まるのは、制御サーバーを起動するもの（daemon・open）だけ", () => {
+  it("承認アプリの列が「—」で始まるのは、制御サーバーを起動するもの（daemon・open）と、それが起こすもの（keepalive。D-399 の6）だけ", () => {
     for (const name of names) {
       const row = rowOf(name);
       if (row === undefined) continue;
@@ -119,6 +122,7 @@ describe("5.16 の受け入れ条件・D-155：9.1 の表と承認アプリの�
     }
     expect(rowOf("daemon")?.approver.startsWith("—")).toBe(true);
     expect(rowOf("open")?.approver.startsWith("—")).toBe(true);
+    expect(rowOf("keepalive")?.approver.startsWith("—")).toBe(true);
     // start は「起動は —」。同じ行の stop は承認アプリにある
     expect(rowOf("start")?.approver).toMatch(/^起動は —/);
   });

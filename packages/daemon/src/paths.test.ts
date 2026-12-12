@@ -108,6 +108,8 @@ describe("5.1.7・6.1：ホスト側のパス", () => {
     expect(p.secrets).toBe(join("/h", "secrets.json"));
     expect(p.apiToken).toBe(join("/h", "runtime", "api_token"));
     expect(p.daemonInfo).toBe(join("/h", "runtime", "daemon.json"));
+    expect(p.daemonLock).toBe(join("/h", "runtime", "daemon.lock"));
+    expect(p.wslKeepAliveLock).toBe(join("/h", "runtime", "wsl-keepalive.lock"));
   });
 
   it("ID でないものからパスを作らない（../ でホームの外に出ない）", () => {
