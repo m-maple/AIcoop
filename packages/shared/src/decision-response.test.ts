@@ -106,6 +106,10 @@ describe("5.2.5：拒否の応答", () => {
     it("知らない理由", () => {
       expect(() => denyResponse(null, "because" as never)).toThrow(TypeError);
     });
+
+    it("D-404：hold_limit（なくした保留の数の上限）は、もう応答に使わない（前の版の監査ログに残るだけ）", () => {
+      expect(() => denyResponse("gmail.message.send", "hold_limit" as never)).toThrow(TypeError);
+    });
   });
 });
 

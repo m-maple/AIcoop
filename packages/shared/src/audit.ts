@@ -57,6 +57,10 @@ export interface AuditDataMap {
     /** クエリ文字列を除いたパス */
     readonly path: string;
     readonly decision: "allow" | "hold" | "deny";
+    /**
+     * 拒否の理由（`DenyReason` のほか `run_not_active` など）。決まった一覧で読まない。
+     * 前の版の行には、もう作らない理由（`hold_limit`。D-404）もある
+     */
     readonly reason: string | null;
     readonly body_bytes: number | null;
     /** 通信の出どころ（手元の MCP サーバーの箱なら `mcp:<ID>`。D-217）。社員の箱ではない */
