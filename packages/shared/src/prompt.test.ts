@@ -1516,7 +1516,13 @@ describe("5.11・5.4.3 の2：CEO の使える道具とルール（D-33）", () 
     const text = buildCeoToolsAndRules({
       tools,
       workDir: "/w",
-      autoApprove: { holds: true, grants: true, tool_pins: false, org_proposals: true },
+      autoApprove: {
+        holds: true,
+        grants: true,
+        tool_pins: false,
+        org_proposals: true,
+        except_external_sends: false,
+      },
     });
     const section = sectionOf(text, "## オーナーの承認（自動）");
     expect(section).toContain("保留");
@@ -1530,6 +1536,48 @@ describe("5.11・5.4.3 の2：CEO の使える道具とルール（D-33）", () 
     expect(section).toContain("部長");
     // 組織の提案が自動なら、承認が要る案もすぐ効くと書く
     expect(section).toContain("`applied`");
+    // 外へ送るものを外していなければ、外すことは書かない
+    expect(section).not.toContain("GitHub 以外の外へ送るもの");
+  });
+
+  it("5.11 の3・D-390 の5：外へ送るものを外しているあいだは、それはオーナーが決めること・GitHub と読む操作は自動のままを書く", () => {
+    const tools = ["assign_task", "get_status", "propose_org_change"];
+    const text = buildCeoToolsAndRules({
+      tools,
+      workDir: "/w",
+      autoApprove: {
+        holds: true,
+        grants: true,
+        tool_pins: false,
+        org_proposals: true,
+        except_external_sends: true,
+      },
+    });
+    const section = sectionOf(text, "## オーナーの承認（自動）");
+    expect(section).toContain("GitHub 以外の外へ送るもの");
+    expect(section).toContain("メールの送信");
+    expect(section).toContain("オーナーが決めます");
+    expect(section).toContain("GitHub");
+    expect(section).toContain("読むだけ");
+    // 組織の提案でも、保留なしで外へ送れるようにする案は、その場では効かない
+    expect(section).toContain("保留なしで");
+  });
+
+  it("D-390 の5：外へ送るものを外していても、効く種類（保留・申請・組織の提案）がオフなら、外すことは書かない", () => {
+    const text = buildCeoToolsAndRules({
+      tools: ["assign_task", "get_status"],
+      workDir: "/w",
+      autoApprove: {
+        holds: false,
+        grants: false,
+        tool_pins: true,
+        org_proposals: false,
+        except_external_sends: true,
+      },
+    });
+    const section = sectionOf(text, "## オーナーの承認（自動）");
+    expect(section).toContain("説明文が変わった上流 MCP の道具");
+    expect(section).not.toContain("GitHub 以外の外へ送るもの");
   });
 
   it("5.11 の3・D-378 の1：承認を自動にしていない（既定）なら、その節を書かない（拒否側）", () => {
@@ -1539,7 +1587,13 @@ describe("5.11・5.4.3 の2：CEO の使える道具とルール（D-33）", () 
       buildCeoToolsAndRules({
         tools,
         workDir: "/w",
-        autoApprove: { holds: false, grants: false, tool_pins: false, org_proposals: false },
+        autoApprove: {
+          holds: false,
+          grants: false,
+          tool_pins: false,
+          org_proposals: false,
+          except_external_sends: true,
+        },
       }),
     ).not.toContain("オーナーの承認（自動）");
   });

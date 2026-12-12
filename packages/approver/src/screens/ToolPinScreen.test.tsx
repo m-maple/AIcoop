@@ -141,11 +141,16 @@ describe("5.3.5・D-42：説明文が変わった上流MCPの道具（承認ア�
       ...BASE,
       "GET /tool-pins": ok({ tool_pins: [] }),
       "GET /auto-approve": ok({
-        settings: { holds: false, grants: false, tool_pins: true, org_proposals: false },
+        settings: {
+          holds: false,
+          grants: false,
+          tool_pins: true,
+          org_proposals: false,
+          except_external_sends: true,
+        },
         stopped_at: null,
         last_24h: 1,
-        capped: false,
-        max_per_hour: 120,
+        kept: [],
         recent: [
           {
             approval_id: A,

@@ -198,12 +198,17 @@ describe("5.15 の6・D-239 の2・D-240 の2と3：CEO の提案の欄（承認
     api.on(
       "GET /auto-approve",
       ok({
-        settings: { holds: false, grants: false, tool_pins: false, org_proposals: true },
+        settings: {
+          holds: false,
+          grants: false,
+          tool_pins: false,
+          org_proposals: true,
+          except_external_sends: true,
+        },
         stopped_at: null,
         last_24h: 0,
-        capped: false,
-        max_per_hour: 120,
         recent: [],
+        kept: [],
       }),
     );
     renderApp({ api, hash: "#/org" });
@@ -212,6 +217,36 @@ describe("5.15 の6・D-239 の2・D-240 の2と3：CEO の提案の欄（承認
       await within(section).findByText(/承認を自動にする設定で、すぐ承認されて効きます/),
     ).toBeTruthy();
     expect(section.textContent).not.toContain("すべての案をあなたが承認します");
+    // D-391 の5：外へ送るものを外していれば（既定）、そういう案はあなたが承認すると書く
+    expect(section.textContent).toContain(
+      "社員が GitHub 以外の外へ保留なしで送れるようになる案は、自動にせず、あなたが承認します",
+    );
+  });
+
+  test("D-391 の5（拒否側）：外へ送るものも自動にしていれば、外す案のことは書かない", async () => {
+    const api = withAuto({ ...ORG, ceo_org_changes: "approve" });
+    api.on(
+      "GET /auto-approve",
+      ok({
+        settings: {
+          holds: false,
+          grants: false,
+          tool_pins: false,
+          org_proposals: true,
+          except_external_sends: false,
+        },
+        stopped_at: null,
+        last_24h: 0,
+        recent: [],
+        kept: [],
+      }),
+    );
+    renderApp({ api, hash: "#/org" });
+    const section = await proposalsSection();
+    expect(
+      await within(section).findByText(/承認を自動にする設定で、すぐ承認されて効きます/),
+    ).toBeTruthy();
+    expect(section.textContent).not.toContain("GitHub 以外の外へ");
   });
 
   test("拒否側：止めた印があれば、組織の提案がオンでも「あなたが承認します」のまま", async () => {
@@ -219,12 +254,17 @@ describe("5.15 の6・D-239 の2・D-240 の2と3：CEO の提案の欄（承認
     api.on(
       "GET /auto-approve",
       ok({
-        settings: { holds: false, grants: false, tool_pins: false, org_proposals: true },
+        settings: {
+          holds: false,
+          grants: false,
+          tool_pins: false,
+          org_proposals: true,
+          except_external_sends: true,
+        },
         stopped_at: iso(NOW),
         last_24h: 0,
-        capped: false,
-        max_per_hour: 120,
         recent: [],
+        kept: [],
       }),
     );
     renderApp({ api, hash: "#/org" });

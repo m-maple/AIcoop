@@ -37,6 +37,12 @@ export interface ApprovalTarget {
   apply(id: string, decision: ApprovalDecision, by: ApprovalBy): { readonly status: string };
   /** トランザクションのあとに呼ぶ（保留の再送など）。失敗しても承認の記録は残る */
   afterApply?(id: string, decision: ApprovalDecision): Promise<void>;
+  /**
+   * 承認すると、社員が GitHub 以外の外へ送る（保留なしで送れるようになる）か（5.8 の16、D-389）。当たれば理由の文、
+   * 当たらなければ null。`auto_approve.except_external_sends` がオンのとき、自動の承認が見て、当たるものはオーナーに
+   * 残す。保留・一時権限・組織の提案の対象は書く（書いていなければ、自動の承認は確かめられないものとして残す。P-3）
+   */
+  externalSend?(id: string): string | null;
 }
 
 export type ApprovalTargets = Partial<Record<ApprovalTargetType, ApprovalTarget>>;

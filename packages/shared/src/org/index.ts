@@ -11,6 +11,7 @@ export {
   type LocalBrainUsage,
   NO_LOCAL_BRAIN_USAGE,
 } from "./brain-exposure.ts";
+export { orgExternalSends } from "./external-send.ts";
 export { checkOrgReason, type ParseOrgChangesResult, parseOrgChanges } from "./parse.ts";
 export {
   memberPromptPath,

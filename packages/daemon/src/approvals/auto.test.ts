@@ -2,7 +2,6 @@ import { canonicalJson, verifyAuditChain } from "@aicoop/shared";
 import {
   type ApprovalSubjectType,
   AUTO_APPROVE_DEVICE_ID,
-  AUTO_APPROVE_MAX_PER_HOUR,
   type AutoApproveSettings,
 } from "@aicoop/shared/api";
 import { pino } from "pino";
@@ -16,6 +15,7 @@ import { approvals } from "../db/schema.ts";
 import { checkToolPin, getToolPin } from "../db/tool-pins.ts";
 import { createToolPinTarget } from "../gateway/tool-pin-approvals.ts";
 import { createHoldTargets } from "../holds/targets.ts";
+import { withdrawRequest } from "../holds/withdraw.ts";
 import { type FakeTarget, fakeTarget } from "../testing/approvals.ts";
 import { createHoldTestEnv, type HoldTestEnv } from "../testing/holds.ts";
 import { type FakeClock, memoryDb } from "../testing/state-db.ts";
@@ -24,11 +24,13 @@ import type { ApprovalTargets } from "./types.ts";
 
 const COMPANY_ID = "c_01JD6V8X3S0Q5W7KQ9M2T4R6YB";
 const CONFIG_SHA = "a".repeat(64);
+/** 既定（種類はすべてオフ。外へ送るものを外すのはオン。D-388 の1） */
 const OFF: AutoApproveSettings = {
   holds: false,
   grants: false,
   tool_pins: false,
   org_proposals: false,
+  except_external_sends: true,
 };
 
 describe("5.8 の16：承認を自動にする（偽の対象で）", () => {
@@ -136,7 +138,7 @@ describe("5.8 の16：承認を自動にする（偽の対象で）", () => {
   });
 
   it("D-372 の3・D-377 の5：設定の変更・資格の変更は、どの設定でも自動で承認しない（拒否側）", () => {
-    settings = { holds: true, grants: true, tool_pins: true, org_proposals: true };
+    settings = { ...OFF, holds: true, grants: true, tool_pins: true, org_proposals: true };
     const c = config.add();
     const s = secret.add();
     expect(auto.approve("config_change", c)).toBeNull();
@@ -171,19 +173,18 @@ describe("5.8 の16：承認を自動にする（偽の対象で）", () => {
     expect(hold.items.get(b)?.status).toBe("pending_owner");
   });
 
-  it("D-377 の1：直近1時間の数が上限に達したら承認せず、1時間たてば、また承認する", () => {
+  it("D-387：1時間の上限はない（直近1時間に200件を承認したあとも、すぐ承認し、知らせない）", () => {
     settings = { ...OFF, holds: true };
-    for (let i = 0; i < AUTO_APPROVE_MAX_PER_HOUR; i++) {
+    for (let i = 0; i < 200; i++) {
       expect(auto.approve("hold", hold.add())).toBe("approved");
     }
-    expect(auto.handles("hold")).toBe(false);
-    expect(auto.view().capped).toBe(true);
-    const waiting = hold.add();
-    expect(auto.approve("hold", waiting)).toBeNull();
-    expect(hold.items.get(waiting)?.status).toBe("pending_owner");
-    clock.advance(60 * 60 * 1000 + 1);
-    expect(auto.handles("hold")).toBe(true);
-    expect(auto.approve("hold", waiting)).toBe("approved");
+    const next = hold.add();
+    expect(auto.handles("hold", next)).toBe(true);
+    expect(auto.approve("hold", next)).toBe("approved");
+    const view = auto.view();
+    expect(view.last_24h).toBe(201);
+    expect(view).not.toHaveProperty("capped");
+    expect(view).not.toHaveProperty("max_per_hour");
   });
 
   it("D-377 の2：承認で例外が起きたものは、記録を残さず、1分は試さない", () => {
@@ -220,8 +221,7 @@ describe("5.8 の16：承認を自動にする（偽の対象で）", () => {
     const view = auto.view();
     expect(view.settings).toEqual({ ...OFF, holds: true, grants: true });
     expect(view.last_24h).toBe(2);
-    expect(view.capped).toBe(false);
-    expect(view.max_per_hour).toBe(AUTO_APPROVE_MAX_PER_HOUR);
+    expect(view.kept).toEqual([]);
     expect(view.recent.map((r) => [r.subject_type, r.subject_id, r.status])).toEqual([
       ["grant", g, "active"],
       ["hold", h, "approved"],
@@ -237,7 +237,13 @@ describe("5.8 の16：承認を自動にする（偽の対象で）", () => {
   });
 
   it("D-380 の2（拒否側）：止めた印があれば、設定がオンでも承認しない。view は読み込んでいる値と印の時刻を返す", () => {
-    settings = { holds: true, grants: true, tool_pins: true, org_proposals: true };
+    settings = {
+      holds: true,
+      grants: true,
+      tool_pins: true,
+      org_proposals: true,
+      except_external_sends: false,
+    };
     const h = hold.add();
     markAutoApproveStopped(db, "owner:d_phone", settings);
     expect(auto.handles("hold", h)).toBe(false);
@@ -340,6 +346,166 @@ describe("5.8 の16：承認を自動にする（偽の対象で）", () => {
   });
 });
 
+describe("D-388・D-389：GitHub 以外の外へ送るものは自動にしない（偽の対象で）", () => {
+  let db: StateDb;
+  let settings: AutoApproveSettings | undefined;
+  let hold: FakeTarget;
+  let grant: FakeTarget;
+  let org: FakeTarget;
+  let pin: FakeTarget;
+  let auto: AutoApprover;
+  let logs: string[];
+  const fixedNow = () => new Date("2026-12-12T00:00:00.000Z");
+
+  beforeEach(() => {
+    ({ db } = memoryDb());
+    settings = { ...OFF };
+    hold = fakeTarget(db, "hold", "hold");
+    grant = fakeTarget(db, "grant", "grant");
+    org = fakeTarget(db, "org_change", "hold");
+    pin = fakeTarget(db, "tool_pin", "hold");
+    logs = [];
+    const targets: ApprovalTargets = { hold, grant, org_change: org, tool_pin: pin };
+    const byType = { hold, grant, org_change: org, tool_pin: pin } as const;
+    auto = createAutoApprover({
+      db,
+      logger: pino({ level: "debug", base: null }, { write: (l: string) => void logs.push(l) }),
+      now: fixedNow,
+      companyId: () => COMPANY_ID,
+      settings: () => settings,
+      configSha256: () => CONFIG_SHA,
+      targets: () => targets,
+      pending: (type) => [...byType[type].items.keys()],
+    });
+  });
+
+  afterEach(() => db.close());
+
+  const ALL_ON: AutoApproveSettings = {
+    holds: true,
+    grants: true,
+    tool_pins: true,
+    org_proposals: true,
+    except_external_sends: true,
+  };
+
+  it("拒否される側：外へ送るもの（保留・申請・組織の提案）は、オンでも承認せず、オーナーに残す。知らせにも数える", () => {
+    settings = { ...ALL_ON };
+    const h = hold.add();
+    hold.sends.set(h, "外へ送る操作（gmail.message.send）の保留です");
+    const g = grant.add();
+    grant.sends.set(g, "外へ送る操作（web.send）を保留なしで使う申請です");
+    const o = org.add({ kind: "org" });
+    org.sends.set(
+      o,
+      "社員 sales-a が gmail.message.send を、保留なしで（mode: allow）使えるようになります",
+    );
+    expect(auto.approve("hold", h)).toBeNull();
+    expect(auto.approve("grant", g)).toBeNull();
+    expect(auto.approve("org_change", o)).toBeNull();
+    expect(auto.sweep()).toBe(0);
+    expect(hold.items.get(h)?.status).toBe("pending_owner");
+    expect(grant.items.get(g)?.status).toBe("pending_owner");
+    expect(org.items.get(o)?.status).toBe("pending_owner");
+    expect(hold.applied).toEqual([]);
+    expect(listAuditLog(db).filter((r) => r.kind === "approval")).toEqual([]);
+    // D-389 の5：オーナーに残すものは、スマホのプッシュ・PC の通知で知らせる
+    expect(auto.handles("hold", h)).toBe(false);
+    expect(auto.handles("grant", g)).toBe(false);
+    expect(auto.handles("org_change", o)).toBe(false);
+    // ログは1件ごとに1回だけ（2秒ごとの見回りであふれさせない）
+    auto.sweep();
+    expect(logs.filter((l) => l.includes("外へ送るので")).length).toBe(3);
+  });
+
+  it("外へ送らないもの（GitHub・読む操作）は、今までどおりすぐ承認する", () => {
+    settings = { ...ALL_ON };
+    const h = hold.add();
+    const g = grant.add();
+    const o = org.add({ kind: "org" });
+    expect(auto.handles("hold", h)).toBe(true);
+    expect(auto.sweep()).toBe(3);
+    expect(hold.items.get(h)?.status).toBe("approved");
+    expect(grant.items.get(g)?.status).toBe("active");
+    expect(org.items.get(o)?.status).toBe("approved");
+  });
+
+  it("D-389 の4：説明文が変わった道具は、外へ送るものとして見ない（設定がオンでも承認する）", () => {
+    settings = { ...ALL_ON };
+    const p = pin.add({ kind: "tool_pin" });
+    pin.sends.set(p, "（見ない）");
+    expect(auto.handles("tool_pin", p)).toBe(true);
+    expect(auto.approve("tool_pin", p)).toBe("approved");
+  });
+
+  it("D-388 の1：except_external_sends を false にしたときだけ、外へ送るものも自動で承認する", () => {
+    settings = { ...ALL_ON, except_external_sends: false };
+    const h = hold.add();
+    hold.sends.set(h, "外へ送る操作（gmail.message.send）の保留です");
+    expect(auto.handles("hold", h)).toBe(true);
+    expect(auto.view().kept).toEqual([]);
+    expect(auto.approve("hold", h)).toBe("approved");
+  });
+
+  it("D-389 の5：view の kept に、オーナーに残しているもの（種類・ID・理由）を出す。中継には組織の提案を出さない", () => {
+    settings = { ...ALL_ON };
+    const h = hold.add();
+    hold.sends.set(h, "外へ送る操作（gmail.message.send）の保留です");
+    const o = org.add({ kind: "org" });
+    org.sends.set(o, "社員 sales-a が web.send を、保留なしで（mode: allow）使えるようになります");
+    // もう決まったものは出さない
+    const done = hold.add(undefined, "approved");
+    hold.sends.set(done, "（出さない）");
+    expect(auto.view().kept).toEqual([
+      {
+        subject_type: "hold",
+        subject_id: h,
+        reason: "外へ送る操作（gmail.message.send）の保留です",
+      },
+      {
+        subject_type: "org_change",
+        subject_id: o,
+        reason: "社員 sales-a が web.send を、保留なしで（mode: allow）使えるようになります",
+      },
+    ]);
+    expect(auto.view({ relay: true }).kept.map((k) => k.subject_type)).toEqual(["hold"]);
+  });
+
+  it("D-389 の5：種類がオフ・止めた印があるときは、kept に出さない（自動にしていないので、外す理由もない）", () => {
+    settings = { ...ALL_ON, holds: false };
+    const h = hold.add();
+    hold.sends.set(h, "外へ送る操作（gmail.message.send）の保留です");
+    expect(auto.view().kept).toEqual([]);
+    settings = { ...ALL_ON };
+    markAutoApproveStopped(db, "owner:d_phone", settings);
+    expect(auto.view().kept).toEqual([]);
+  });
+
+  it("拒否される側（P-3）：外へ送るかを確かめられない対象（externalSend のないもの・確かめで例外）は、承認しない", () => {
+    settings = { ...ALL_ON };
+    const { externalSend: _drop, ...noCheck } = grant;
+    const a = createAutoApprover({
+      db,
+      logger: pino({ level: "silent" }),
+      now: fixedNow,
+      companyId: () => COMPANY_ID,
+      settings: () => settings,
+      configSha256: () => CONFIG_SHA,
+      targets: () => ({ grant: noCheck, hold }),
+      pending: () => [],
+    });
+    const g = grant.add();
+    expect(a.approve("grant", g)).toBeNull();
+    expect(a.handles("grant", g)).toBe(false);
+    expect(grant.items.get(g)?.status).toBe("pending_owner");
+    const h = hold.add();
+    hold.sendCheckFails = true;
+    expect(a.approve("hold", h)).toBeNull();
+    expect(a.handles("hold", h)).toBe(false);
+    expect(hold.items.get(h)?.status).toBe("pending_owner");
+  });
+});
+
 describe("D-377 の7：者が owner:* でない読み直しでは、auto_approve を増やさない", () => {
   const prev: AutoApproveSettings = { ...OFF, grants: true };
   const raised: AutoApproveSettings = {
@@ -347,6 +513,7 @@ describe("D-377 の7：者が owner:* でない読み直しでは、auto_approve
     grants: true,
     tool_pins: false,
     org_proposals: true,
+    except_external_sends: true,
   };
 
   it("拒否側：CEO（member:*）・自動の承認・system の読み直しでは、false から true になる種類を前の値のままにする", () => {
@@ -356,6 +523,19 @@ describe("D-377 の7：者が owner:* でない読み直しでは、auto_approve
         kept: ["holds", "org_proposals"],
       });
     }
+  });
+
+  it("D-390 の3（拒否側）：外へ送るものを外す設定（except_external_sends）を true から false にする読み直しも、前の値のままにする", () => {
+    const lowered: AutoApproveSettings = { ...prev, except_external_sends: false };
+    for (const actor of ["member:ceo", "auto_approve", "system"] as const) {
+      expect(keepAutoApproveRaise(actor, prev, lowered)).toEqual({
+        value: prev,
+        kept: ["except_external_sends"],
+      });
+    }
+    expect(keepAutoApproveRaise("owner:cli", prev, lowered)).toEqual({ value: lowered, kept: [] });
+    // false から true（安全な側）にするのは、そのまま
+    expect(keepAutoApproveRaise("member:ceo", lowered, prev)).toEqual({ value: prev, kept: [] });
   });
 
   it("減らすほうと、変わらないものは、そのまま新しい値にする", () => {
@@ -447,7 +627,8 @@ describe("5.8 の16：本物の保留・一時権限で", () => {
   afterEach(() => env.cleanup());
 
   it("D-374 の2：保留は approved になり、decided_by は auto_approve。部長の待ちは承認しない（拒否側）", async () => {
-    settings = { ...OFF, holds: true };
+    // メールの送信の保留なので、外へ送るものを外す設定はオフにして確かめる（D-388 の1）
+    settings = { ...OFF, holds: true, except_external_sends: false };
     const waiting = env.hold({ status: "pending_owner" });
     const manager = env.hold({ status: "pending_manager" });
     expect(auto.sweep()).toBe(1);
@@ -472,7 +653,7 @@ describe("5.8 の16：本物の保留・一時権限で", () => {
   });
 
   it("D-372 の1：一時権限の申請は active になり、効く時間が決まる", () => {
-    settings = { ...OFF, grants: true };
+    settings = { ...OFF, grants: true, except_external_sends: false };
     const g = createGrant(env.db, {
       memberId: "sales-mailer",
       service: "gmail",
@@ -485,5 +666,112 @@ describe("5.8 の16：本物の保留・一時権限で", () => {
     });
     expect(auto.approve("grant", g.id)).toBe("active");
     expect(getGrant(env.db, g.id)).toMatchObject({ status: "active", decidedBy: "auto_approve" });
+  });
+
+  const grantOf = (service: string, operation: string, mode: "allow" | "hold") =>
+    createGrant(env.db, {
+      memberId: "sales-mailer",
+      service,
+      operation,
+      params: {},
+      mode,
+      reason: "仕事のため",
+      durationHours: 2,
+      status: "pending_owner",
+    });
+
+  it("D-389 の1（拒否される側）：Gmail の送信の保留は、自動にせずオーナーを待つ（理由つき）", () => {
+    settings = { ...OFF, holds: true };
+    const mail = env.hold({ status: "pending_owner" });
+    expect(auto.sweep()).toBe(0);
+    expect(getHold(env.db, mail.id)?.status).toBe("pending_owner");
+    expect(auto.handles("hold", mail.id)).toBe(false);
+    expect(auto.view().kept).toEqual([
+      {
+        subject_type: "hold",
+        subject_id: mail.id,
+        reason: "GitHub 以外の外へ送る操作（gmail.message.send）の保留です",
+      },
+    ]);
+  });
+
+  it("D-389 の5・D-394 の1：残していた Gmail の送信の保留を社員が取り下げたら、kept から消え、自動でも承認しない", () => {
+    settings = { ...OFF, holds: true };
+    const mail = env.hold({ status: "pending_owner" });
+    expect(auto.sweep()).toBe(0);
+    expect(auto.view().kept.map((k) => k.subject_id)).toEqual([mail.id]);
+    expect(
+      withdrawRequest(env.deps, {
+        memberId: "sales-mailer",
+        id: mail.id,
+        reason: "宛先を間違えた",
+      }),
+    ).toMatchObject({ ok: true });
+    expect(auto.view().kept).toEqual([]);
+    expect(auto.approve("hold", mail.id)).toBeNull();
+    expect(getHold(env.db, mail.id)?.status).toBe("withdrawn");
+  });
+
+  it("D-389 の1：GitHub の PR のマージ・コメントの保留と、読む操作（web.read）の保留は、すぐ承認する", () => {
+    settings = { ...OFF, holds: true };
+    const merge = env.hold({ status: "pending_owner", service: "github", operation: "pr.merge" });
+    const comment = env.hold({
+      status: "pending_owner",
+      service: "github",
+      operation: "issue.comment",
+    });
+    const read = env.hold({ status: "pending_owner", service: "web", operation: "read" });
+    expect(auto.handles("hold", merge.id)).toBe(true);
+    expect(auto.approve("hold", merge.id)).toBe("approved");
+    expect(auto.approve("hold", comment.id)).toBe("approved");
+    expect(auto.approve("hold", read.id)).toBe("approved");
+    expect(auto.view().kept).toEqual([]);
+  });
+
+  it("D-389 の1（拒否される側）：サービスの定義にない操作の保留は、送るものとして扱い、オーナーを待つ（P-3）", () => {
+    settings = { ...OFF, holds: true };
+    const odd = env.hold({ status: "pending_owner", service: "social", operation: "post.create" });
+    expect(auto.approve("hold", odd.id)).toBeNull();
+    expect(getHold(env.db, odd.id)?.status).toBe("pending_owner");
+  });
+
+  it("D-389 の2（拒否される側）：外へ送る操作を保留なし（allow）で使う一時権限の申請は、オーナーを待つ", () => {
+    settings = { ...OFF, grants: true };
+    const mail = grantOf("gmail", "message.send", "allow");
+    const post = grantOf("web", "send", "allow");
+    expect(auto.approve("grant", mail.id)).toBeNull();
+    expect(auto.approve("grant", post.id)).toBeNull();
+    expect(getGrant(env.db, mail.id)?.status).toBe("pending_owner");
+    expect(auto.handles("grant", post.id)).toBe(false);
+    expect(auto.view().kept.map((k) => [k.subject_type, k.subject_id, k.reason])).toEqual([
+      [
+        "grant",
+        mail.id,
+        "GitHub 以外の外へ送る操作（gmail.message.send）を、保留なしで（mode: allow）使う申請です",
+      ],
+      [
+        "grant",
+        post.id,
+        "GitHub 以外の外へ送る操作（web.send）を、保留なしで（mode: allow）使う申請です",
+      ],
+    ]);
+  });
+
+  it("D-389 の2：hold の一時権限（送るたびに保留）・GitHub・読む操作の申請は、すぐ承認する", () => {
+    settings = { ...OFF, grants: true };
+    const held = grantOf("gmail", "message.send", "hold");
+    const merge = grantOf("github", "pr.merge", "allow");
+    const read = grantOf("web", "read", "allow");
+    expect(auto.approve("grant", held.id)).toBe("active");
+    expect(auto.approve("grant", merge.id)).toBe("active");
+    expect(auto.approve("grant", read.id)).toBe("active");
+  });
+
+  it("D-388 の1：設定をオフ（except_external_sends: false）にすれば、Gmail の送信の保留も申請もすぐ承認する", () => {
+    settings = { ...OFF, holds: true, grants: true, except_external_sends: false };
+    const mail = env.hold({ status: "pending_owner" });
+    const g = grantOf("gmail", "message.send", "allow");
+    expect(auto.approve("hold", mail.id)).toBe("approved");
+    expect(auto.approve("grant", g.id)).toBe("active");
   });
 });

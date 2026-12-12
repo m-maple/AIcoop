@@ -1,22 +1,25 @@
 /**
- * 開発用（`?mock`）：承認を自動にする（5.8 の16、5.14 の4の12、D-372〜D-379）の偽物。本番のビルドには入らない
- * （mock.ts から読む）。
+ * 開発用（`?mock`）：承認を自動にする（5.8 の16、5.14 の4の12、D-372〜D-379・D-387〜D-391）の偽物。本番の
+ * ビルドには入らない（mock.ts から読む）。
  *
- * - いまの値は「保留と一時権限の申請を自動」。自動で承認したものを数件持つ（決めることの帯と一覧を見るため）
+ * - いまの値は「保留と一時権限の申請を自動」で、GitHub 以外の外へ送るものは外す（既定）。自動で承認したものを
+ *   数件持ち、外へ送るので残しているもの（kept）を1件持つ（決めることの帯と一覧を見るため）
  * - 変える変更は設定の変更（差分は偽物）として作り、署名すると（`settle`）いまの値に効かせる。
  *   オンにする変更なら、止めた印を消す（D-380 の4）
- * - 止める（`POST /auto-approve/stop`）は、止めた印を立て、署名なしで4つとも false にする
+ * - 止める（`POST /auto-approve/stop`）は、止めた印を立て、署名なしで4つの種類を false にする（外へ送るものを
+ *   外すかは変えない）
  * - 自動の承認の1件（`GET /auto-approve/approvals/{id}`）。道具は承認したときの前と後の定義（D-374 の5）
  */
 import {
   AUTO_APPROVE_KINDS,
-  AUTO_APPROVE_MAX_PER_HOUR,
   type AutoApprovedDetail,
   type AutoApprovedItem,
-  type AutoApproveKind,
+  type AutoApproveKeptItem,
   type AutoApproveSettings,
   type AutoApproveView,
+  exceptsExternalSends,
 } from "@aicoop/shared/api";
+import { MAIL_HOLD } from "../testing/fixtures.ts";
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -56,6 +59,15 @@ const RECENT: readonly AutoApprovedItem[] = [
     subject_id: "h_01JQ0000000000000000000A13",
     verified_at: ago(65),
     status: "replay_failed",
+  },
+];
+
+/** 外へ送るので残しているもの（mock.ts の判断待ちのメールの送信の保留） */
+const KEPT: readonly AutoApproveKeptItem[] = [
+  {
+    subject_type: "hold",
+    subject_id: MAIL_HOLD.id,
+    reason: "GitHub 以外の外へ送る操作（gmail.message.send）の保留です",
   },
 ];
 
@@ -102,11 +114,12 @@ function detailOf(item: AutoApprovedItem): AutoApprovedDetail {
 }
 
 export function createMockAutoApprove(changes: Map<string, unknown>) {
-  const settings: Record<AutoApproveKind, boolean> = {
+  const settings: { -readonly [K in keyof AutoApproveSettings]: boolean } = {
     holds: true,
     grants: true,
     tool_pins: false,
     org_proposals: false,
+    except_external_sends: true,
   };
   const pending = new Map<string, () => void>();
   let seq = 0;
@@ -116,9 +129,8 @@ export function createMockAutoApprove(changes: Map<string, unknown>) {
     settings: { ...settings },
     stopped_at: stoppedAt,
     last_24h: RECENT.length,
-    capped: false,
-    max_per_hour: AUTO_APPROVE_MAX_PER_HOUR,
     recent: RECENT,
+    kept: stoppedAt === null && settings.holds && exceptsExternalSends(settings) ? KEPT : [],
   });
 
   const handle = (method: string, path: string, body: unknown): Response | null => {
@@ -136,10 +148,10 @@ export function createMockAutoApprove(changes: Map<string, unknown>) {
     }
     if (method === "POST" && path === "/auto-approve/changes") {
       const b = (body ?? {}) as Record<string, unknown>;
-      const next = Object.fromEntries(
-        AUTO_APPROVE_KINDS.map((k) => [k, b[k] === true]),
-      ) as AutoApproveSettings;
-      const lines = AUTO_APPROVE_KINDS.filter((k) => next[k] !== settings[k])
+      const keys = [...AUTO_APPROVE_KINDS, "except_external_sends"] as const;
+      const next = Object.fromEntries(keys.map((k) => [k, b[k] === true])) as AutoApproveSettings;
+      const lines = keys
+        .filter((k) => next[k] !== settings[k])
         .map((k) => `-  ${k}: ${settings[k]}\n+  ${k}: ${next[k]}`)
         .join("\n");
       seq += 1;

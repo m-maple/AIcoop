@@ -119,7 +119,7 @@ export interface AuditDataMap {
   };
   /**
    * 承認を自動にする設定の止めた印を立てた（5.8 の16、D-380 の1。対象は `auto_approve`）。
-   * settings は止めたときに読み込んでいた値（なければ null）
+   * settings は止めたときに読み込んでいた値（なければ null。`except_external_sends` は D-388 から）
    */
   "auto_approve.stop": {
     readonly settings: {
@@ -127,6 +127,7 @@ export interface AuditDataMap {
       readonly grants: boolean;
       readonly tool_pins: boolean;
       readonly org_proposals: boolean;
+      readonly except_external_sends?: boolean;
     } | null;
   };
   /** 止めた印を消した（オンにする設定の変更を署名で保存した。D-380 の4）。change は設定の変更の ID */

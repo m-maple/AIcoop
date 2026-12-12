@@ -1,12 +1,12 @@
 /**
- * ローカルAPI の道：承認を自動にする（9.2、5.8 の16、5.14 の4の12、D-374〜D-376・D-380）。形は `@aicoop/shared/api` のとおり。
+ * ローカルAPI の道：承認を自動にする（9.2、5.8 の16、5.14 の4の12、D-374〜D-376・D-380・D-387〜D-390）。形は `@aicoop/shared/api` のとおり。
  *
  * | 道 | 中身 | 受ける者 |
  * |---|---|---|
- * | `GET /auto-approve` | 設定・止めた印・直近24時間の数・上限で止めているか・自動で承認したもの | PC のブラウザ・スマホのセッション |
+ * | `GET /auto-approve` | 設定・止めた印・直近24時間の数・自動で承認したもの・外へ送るので自動にせず残しているもの（kept） | PC のブラウザ・スマホのセッション |
  * | `GET /auto-approve/approvals/{approval_id}` | 自動の承認の1件（道具は承認したときの前と後の定義） | PC のブラウザ・スマホのセッション |
- * | `POST /auto-approve/changes` | `{ holds, grants, tool_pins, org_proposals }` で `auto_approve` を書き換える設定の変更を作り、署名を待つ | PC のブラウザのセッションだけ |
- * | `POST /auto-approve/stop` | 止めた印を立て、書けたら署名なしで4つとも false にして書く（権限を狭めるだけ。D-375 の4・D-380） | PC のブラウザ・スマホのセッション |
+ * | `POST /auto-approve/changes` | `{ holds, grants, tool_pins, org_proposals, except_external_sends }` で `auto_approve` を書き換える設定の変更を作り、署名を待つ | PC のブラウザのセッションだけ |
+ * | `POST /auto-approve/stop` | 止めた印を立て、書けたら署名なしで4つの種類を false にして書く（権限を狭めるだけ。`except_external_sends` は変えない。D-375 の4・D-380・D-390 の4） | PC のブラウザ・スマホのセッション |
  *
  * CLI の Bearer はどれも 401（オンにする道も止める道も持たない）。中継から来たオンにする道は 404。
  * 中継から来た読み出しには、組織の提案を出さない（D-336・D-376 の4）。

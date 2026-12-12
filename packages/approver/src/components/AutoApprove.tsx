@@ -1,11 +1,13 @@
 /**
- * 承認を自動にする（5.8 の16、5.14 の4の12、5.8 の14の7、D-372〜D-379）。
+ * 承認を自動にする（5.8 の16、5.14 の4の12、5.8 の14の7、D-372〜D-379・D-387〜D-391）。
  *
- * - `AutoApproveSettings`：設定の画面の欄（PC のブラウザだけ）。種類ごとの欄と「すべて自動にする」。
- *   自動を増やす変更は、確かめの窓で危ないことを読んでから作り、設定の画面と同じ差分の欄（署名）で決める。
- *   減らすだけの変更・「すぐ止める」は確かめの窓を出さない（権限を狭めるだけ）
+ * - `AutoApproveSettings`：設定の画面の欄（PC のブラウザだけ）。種類ごとの欄と「すべて自動にする」と、
+ *   「GitHub 以外の外へ送るものは自動にしない」（D-391 の1。「すべて」では変わらない）。
+ *   自動を増やす変更（種類をオンにする・外へ送るものを外すのをやめる）は、確かめの窓で危ないことを読んでから
+ *   作り、設定の画面と同じ差分の欄（署名）で決める。減らすだけの変更・「すぐ止める」は確かめの窓を出さない
  * - `AutoApproveBanner`：決めることの帯（オンのとき）と「自動で承認したもの」（たたんで出す）。
  *   スマホ（中継）でも出し、止めるボタンを押せる（D-375 の4）。オンにするのは PC だけ
+ * - `useKeptReasons`：外へ送るので自動にせず、あなたを待っているもの（D-389 の5）。決めることの行に理由を出す
  *
  * 止めた印（`stopped_at`。D-380）があれば、設定の値にかかわらず止めている（すべて手動）として出す。
  * そのときファイルにオンの値が残っていれば、もう一度止めるとファイルも書き換えると書く。
@@ -16,12 +18,16 @@ import {
   AUTO_APPROVE_KIND_LABELS,
   AUTO_APPROVE_KINDS,
   type AutoApprovedItem,
+  type AutoApproveKeptItem,
   type AutoApproveKind,
   type AutoApproveSettings as AutoApproveSettingsValue,
   type AutoApproveView,
   anyAutoApprove,
   type CreateConfigChangeResponse,
+  EXCEPT_EXTERNAL_SENDS_KINDS,
+  EXCEPT_EXTERNAL_SENDS_LABEL,
   effectiveAutoApprove,
+  exceptsExternalSends,
 } from "@aicoop/shared/api";
 import { useId, useState } from "react";
 import type { ApiFailure } from "../api/client.ts";
@@ -63,6 +69,30 @@ const TAKES_EFFECT: Readonly<Record<AutoApproveKind, string>> = {
   org_proposals:
     "CEO の組織の提案（部署を作る・上限を広げる・箱の packages を変えるものも）が、すぐ効きます",
 };
+
+/** 外へ送るものを外しているときの保留の文（D-391 の3） */
+const HOLDS_EXCEPT_SENDS =
+  "保留していた GitHub への操作（PR のマージ・コメントなど）と、外へ送らない操作が、そのまま進みます";
+
+/** 外へ送るものを外す欄の下の説明（D-391 の1） */
+const EXCEPT_NOTE =
+  "GitHub への操作（PR のマージ・コメント・push）と、読むだけの操作（Web を読む・データを読む）は、自動のままです。外したものは、決めることに理由を付けて残します。";
+
+/** 決めることの行の文（D-391 の4） */
+export const KEPT_NOTE = "外へ送るので自動にしていません";
+
+/** 外へ送るものに効く種類（保留・一時権限の申請・組織の提案）のどれかがオンか（説明だけの道具は入らない） */
+function sendsKindsOn(s: AutoApproveSettingsValue): boolean {
+  return EXCEPT_EXTERNAL_SENDS_KINDS.some((k) => s[k]);
+}
+
+/** 設定の画面の、いまの値の文（D-391 の1）。外へ送るものに効く種類がオンのときだけ */
+function sendsNote(s: AutoApproveSettingsValue): string {
+  if (!sendsKindsOn(s)) return "";
+  return s.except_external_sends
+    ? "GitHub 以外の外へ送るものは、あなたが決めます。"
+    : "GitHub 以外の外へ送るものも自動です。";
+}
 
 export const SUBJECT_LABEL: Readonly<Record<AutoApprovedItem["subject_type"], string>> = {
   hold: "保留",
@@ -116,6 +146,15 @@ export function useAutoApprove(): Resource<AutoApproveView> {
   return useResource(() => app.api.autoApprove(), { key: "auto-approve", poll: true });
 }
 
+/**
+ * 外へ送るので自動にせず、あなたを待っているもの（`種類:ID` → 理由。D-389 の5）。読めない・道がないときは空
+ */
+export function useKeptReasons(): ReadonlyMap<string, string> {
+  const res = useAutoApprove();
+  const kept: readonly AutoApproveKeptItem[] = res.data?.kept ?? [];
+  return new Map(kept.map((k) => [`${k.subject_type}:${k.subject_id}`, k.reason]));
+}
+
 /** 「すぐ止める」（署名なし。止めたあとの姿で読み直す） */
 function useStop(res: Resource<AutoApproveView>) {
   const app = useApp();
@@ -167,17 +206,24 @@ export function AutoApproveSettings() {
   const current = effectiveAutoApprove(view);
   const fileOn = onKinds(view.settings);
   const value = draft ?? current;
-  const changed = AUTO_APPROVE_KINDS.some((k) => value[k] !== current[k]);
-  // 自動を増やす（いまは手動の種類をオンにする）変更か
-  const widens = AUTO_APPROVE_KINDS.some((k) => value[k] && !current[k]);
+  const changed =
+    AUTO_APPROVE_KINDS.some((k) => value[k] !== current[k]) ||
+    value.except_external_sends !== current.except_external_sends;
+  // 外へ送るものを外すのをやめる（外へ送るものも自動にする）変更か（D-391 の3）
+  const lowersExcept = current.except_external_sends && !value.except_external_sends;
+  // 自動を増やす（いまは手動の種類をオンにする・外へ送るものを外すのをやめる）変更か
+  const widens = AUTO_APPROVE_KINDS.some((k) => value[k] && !current[k]) || lowersExcept;
   const all = AUTO_APPROVE_KINDS.every((k) => value[k]);
   const on = onKinds(current);
 
-  const set = (kind: AutoApproveKind, checked: boolean) => setDraft({ ...value, [kind]: checked });
+  const set = (key: keyof AutoApproveSettingsValue, checked: boolean) =>
+    setDraft({ ...value, [key]: checked });
+  // D-391 の2：「すべて」は4つの種類だけを変える（外へ送るものを外す欄はそのまま）
   const setAll = (checked: boolean) =>
-    setDraft(
-      Object.fromEntries(AUTO_APPROVE_KINDS.map((k) => [k, checked])) as AutoApproveSettingsValue,
-    );
+    setDraft({
+      ...value,
+      ...Object.fromEntries(AUTO_APPROVE_KINDS.map((k) => [k, checked])),
+    } as AutoApproveSettingsValue);
 
   const submit = async () => {
     setConfirming(false);
@@ -207,8 +253,9 @@ export function AutoApproveSettings() {
       <p className="notice notice-warn">
         <Icon name="alert" className="notice-icon" />
         危ない設定です。あなたが見ないまま、PR
-        がマージされ、コメントやメールが外に送られ、一時権限や組織（部署を作る・上限を広げるものも）が変わります。
-        ルールの deny・部署の上限・部長の却下は、自動にしても変わりません。設定・資格の変更・Claude
+        がマージされ、コメントが外に送られ、一時権限や組織（部署を作る・上限を広げるものも）が変わります（GitHub
+        以外の外へ送るものも自動にすると、メールなども送られます）。 ルールの
+        deny・部署の上限・部長の却下は、自動にしても変わりません。設定・資格の変更・Claude
         へのログイン・あなたにしか手当てできないものは、自動になりません。
       </p>
 
@@ -246,7 +293,7 @@ export function AutoApproveSettings() {
         <p className="section-note">
           {on.length === 0
             ? "すべて手動です（あなたが決めます）。"
-            : `自動：${on.map((k) => SHORT_KIND[k]).join("・")}。直近24時間に ${view.last_24h} 件を自動で承認しました。`}
+            : `自動：${on.map((k) => SHORT_KIND[k]).join("・")}。${sendsNote(current)}直近24時間に ${view.last_24h} 件を自動で承認しました。`}
         </p>
       )}
 
@@ -272,6 +319,18 @@ export function AutoApproveSettings() {
             </label>
           ))}
         </fieldset>
+        <fieldset disabled={busy || change !== null}>
+          <legend>自動にしないもの</legend>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={value.except_external_sends}
+              onChange={(e) => set("except_external_sends", e.currentTarget.checked)}
+            />
+            {EXCEPT_EXTERNAL_SENDS_LABEL}
+          </label>
+          <p className="muted small">{EXCEPT_NOTE}</p>
+        </fieldset>
       </div>
       <div className="actions">
         <button
@@ -295,9 +354,25 @@ export function AutoApproveSettings() {
           <p>⚠ オンにすると、次のものがあなたを待たずに効きます。</p>
           <ul>
             {onKinds(value).map((k) => (
-              <li key={k}>{TAKES_EFFECT[k]}</li>
+              <li key={k}>
+                {k === "holds" && value.except_external_sends
+                  ? HOLDS_EXCEPT_SENDS
+                  : TAKES_EFFECT[k]}
+              </li>
             ))}
           </ul>
+          {exceptsExternalSends(value) && (
+            <p>
+              GitHub 以外の外へ送るもの（メールの送信・SNS
+              への投稿など。保留・保留なしで使う一時権限の申請・保留なしで送れるようになる組織の提案）は、自動にしません。今までどおりあなたが決めます。
+            </p>
+          )}
+          {lowersExcept && (
+            <p>
+              ⚠ GitHub 以外の外へ送るもの（メールの送信・SNS
+              への投稿など）も、あなたを待たずに送られます。
+            </p>
+          )}
           <p>
             オンにすると、いま待っているものも含めて、あなたが見ないまま承認します。社員の間違いや、外から入った文章に操られた依頼も、そのまま外に送られ・効きます。
           </p>
@@ -341,6 +416,12 @@ export function AutoApproveBanner() {
   const on = anyAutoApprove(effective);
   const stoppedFileOn = data.stopped_at !== null && anyAutoApprove(data.settings);
   const recent = data.recent;
+  // D-391 の5：外へ送るものを外しているか（効く種類がオンのときだけ）と、いま待っている数
+  const sendsText = !sendsKindsOn(effective)
+    ? ""
+    : effective.except_external_sends
+      ? `GitHub 以外の外へ送るもの（メールの送信・SNS への投稿など）は、自動にせず、あなたを待ちます（いま ${data.kept.length} 件）。`
+      : "GitHub 以外の外へ送るもの（メールの送信など）も自動です。";
   if (!on && !stoppedFileOn && recent.length === 0) return null;
 
   return (
@@ -379,13 +460,8 @@ export function AutoApproveBanner() {
                 .map((k) => SHORT_KIND[k])
                 .join(
                   "・",
-                )}は、あなたを待たずにすぐ承認します。直近24時間に ${data.last_24h} 件を自動で承認しました。`}
+                )}は、あなたを待たずにすぐ承認します。${sendsText}直近24時間に ${data.last_24h} 件を自動で承認しました。`}
             </p>
-            {data.capped && (
-              <p>
-                {`直近1時間に上限（1時間に ${data.max_per_hour} 件）まで自動で承認したので、いまは自動で承認せず、あなたを待っています。`}
-              </p>
-            )}
             {error !== null && <ErrorBox error={error} title="止められませんでした" />}
             <div className="actions">
               <button

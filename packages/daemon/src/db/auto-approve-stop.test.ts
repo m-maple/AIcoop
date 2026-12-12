@@ -9,7 +9,13 @@ import {
 } from "./auto-approve-stop.ts";
 import { openStateDb } from "./open.ts";
 
-const ON = { holds: true, grants: false, tool_pins: false, org_proposals: true };
+const ON = {
+  holds: true,
+  grants: false,
+  tool_pins: false,
+  org_proposals: true,
+  except_external_sends: true,
+};
 
 describe("D-380 の1・4：承認を自動にする設定の止めた印（state.db の auto_approve_stop）", () => {
   it("はじめは印がない。止めると印（時刻・者）と監査ログ auto_approve.stop を残す", () => {

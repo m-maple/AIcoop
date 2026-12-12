@@ -1,15 +1,17 @@
 /**
  * 設定の画面の「承認を自動にする」（5.14 の4の12、5.8 の16、D-375）の中身。道は `api/routes/auto-approve.ts`。
  *
- * - `get`：いまの設定・止めた印・直近24時間の数・上限で止めているか・自動で承認したもの（自動の承認の `view`）。
- *   中継から来たものには、組織の提案を出さない（D-376 の4）
+ * - `get`：いまの設定・止めた印・直近24時間の数・自動で承認したもの・外へ送るので残しているもの（自動の承認の
+ *   `view`）。中継から来たものには、組織の提案を出さない（D-376 の4）
  * - `detail`：自動の承認の1件（道具は承認したときの前と後の定義。D-374 の5）。なければ 404
- * - `createChange`：`aicoop.yaml` の `auto_approve` の4つの値だけを書き換える設定の変更（`config_change`。
- *   署名を待つ）を作る。ブロックの表なら値の文字だけを置き換え、ないキーは表の最後に、表がなければファイルの
- *   最後に足す（コメント・ほかの行は変えない）。書いたあとで読み直し、意図した値になったことを確かめる
+ * - `createChange`：`aicoop.yaml` の `auto_approve` の5つの値（4つの種類と `except_external_sends`。D-388）だけを
+ *   書き換える設定の変更（`config_change`。署名を待つ）を作る。ブロックの表なら値の文字だけを置き換え、ないキーは
+ *   表の最後に、表がなければファイルの最後に足す（コメント・ほかの行は変えない）。書いたあとで読み直し、意図した
+ *   値になったことを確かめる
  * - `stop`：まず state.db に止めた印を立て（D-380 の1）、読み込んでいる設定にオンの種類があれば、署名なしで
- *   4つとも false にして、その場で書いて読み直す（権限を狭めるだけ。D-375 の4）。書けなくても（ほかのファイルの
- *   誤り・まだ読み直していない書き換え・署名を待つ変更の上限など。D-380 の3）、印で止まる
+ *   4つの種類を false にして、その場で書いて読み直す（権限を狭めるだけ。D-375 の4）。`except_external_sends` は
+ *   書き換えない（D-390 の4）。書けなくても（ほかのファイルの誤り・まだ読み直していない書き換え・署名を待つ変更の
+ *   上限など。D-380 の3）、印で止まる
  */
 import { type ConfigIssue, OrgYamlError, upsertYamlTopMap } from "@aicoop/shared";
 import {
@@ -23,7 +25,7 @@ import {
 } from "@aicoop/shared/api";
 import type { Logger } from "pino";
 import { parse as parseYaml } from "yaml";
-import type { AutoApproveReadOptions } from "../approvals/auto.ts";
+import type { AutoApproveReadOptions, AutoApproveWidening } from "../approvals/auto.ts";
 import { ApprovalFailure, invalidInput } from "../approvals/errors.ts";
 import { getAutoApproveStop, markAutoApproveStopped } from "../db/auto-approve-stop.ts";
 import type { StateDb } from "../db/open.ts";
@@ -32,15 +34,33 @@ import type { Settings } from "./service.ts";
 
 const FILE = "aicoop.yaml";
 
+/** すべてオフ（外へ送るものを外すのは既定の true。D-388 の1） */
 const ALL_OFF: AutoApproveSettings = {
+  holds: false,
+  grants: false,
+  tool_pins: false,
+  org_proposals: false,
+  except_external_sends: true,
+};
+
+/** 止めるときに書く値（4つの種類だけ。`except_external_sends` は書き換えない。D-390 の4） */
+const KINDS_OFF: Readonly<Record<AutoApproveKind, false>> = {
   holds: false,
   grants: false,
   tool_pins: false,
   org_proposals: false,
 };
 
-/** W-007 の文：オンにすると、あなたを待たずに効くもの（D-375 の3） */
-const TAKES_EFFECT: Readonly<Record<AutoApproveKind, string>> = {
+/** 本文のキー（4つの種類と、外へ送るものを外すか） */
+const BODY_KEYS: readonly (keyof AutoApproveSettings)[] = [
+  ...AUTO_APPROVE_KINDS,
+  "except_external_sends",
+];
+
+/** W-007 の文：オンにすると（外へ送るものを外すのをやめると）、あなたを待たずに効くもの（D-375 の3・D-390 の2） */
+const TAKES_EFFECT: Readonly<Record<AutoApproveWidening, string>> = {
+  except_external_sends:
+    "GitHub 以外の外へ送るもの（メールの送信・SNS への投稿など）も、自動にしている種類なら、あなたを待たずに送られます",
   holds:
     "保留していた外への操作（PR のマージ・コメント・メールの送信・公開など）が、あなたを待たずに送られます",
   grants: "社員の一時権限の申請が、部署の上限の中で、あなたを待たずに使えるようになります",
@@ -51,8 +71,9 @@ const TAKES_EFFECT: Readonly<Record<AutoApproveKind, string>> = {
 };
 
 /**
- * `aicoop.yaml` の中身の `auto_approve`（D-375 の3・D-380 の4）。読めない・ないキー・真偽値でない値は false
- * （オンになるかを数える側なので、前の中身が読めなければ、すべてオフだったとみなして警告を多く出す）
+ * `aicoop.yaml` の中身の `auto_approve`（D-375 の3・D-380 の4）。読めない・ないキー・真偽値でない値は、種類は
+ * false、`except_external_sends` は true（広がるかを数える側なので、前の中身が読めなければ、いちばん狭かったと
+ * みなして警告を多く出す。書いていない `except_external_sends` は既定の true。D-390 の2）
  */
 export function autoApproveOfYaml(text: string | null): AutoApproveSettings {
   if (text === null) return ALL_OFF;
@@ -64,21 +85,29 @@ export function autoApproveOfYaml(text: string | null): AutoApproveSettings {
   }
   const block = isRecord(parsed) ? parsed.auto_approve : undefined;
   if (!isRecord(block)) return ALL_OFF;
-  const out: Record<AutoApproveKind, boolean> = { ...ALL_OFF };
+  const out: Record<keyof AutoApproveSettings, boolean> = { ...ALL_OFF };
   for (const kind of AUTO_APPROVE_KINDS) out[kind] = block[kind] === true;
+  out.except_external_sends = block.except_external_sends !== false;
   return out;
 }
 
-/** `before` で false、`after` で true の種類（D-375 の3） */
+/**
+ * 自動の承認が広がるもの（D-375 の3・D-390 の2）：`before` で false、`after` で true の種類と、`before` で true、
+ * `after` で false の `except_external_sends`
+ */
 export function raisedAutoApprove(
   before: AutoApproveSettings,
   after: AutoApproveSettings,
-): AutoApproveKind[] {
-  return AUTO_APPROVE_KINDS.filter((k) => after[k] && !before[k]);
+): AutoApproveWidening[] {
+  const out: AutoApproveWidening[] = AUTO_APPROVE_KINDS.filter((k) => after[k] && !before[k]);
+  if (before.except_external_sends && !after.except_external_sends) {
+    out.push("except_external_sends");
+  }
+  return out;
 }
 
-/** W-007（6.10）：設定の変更で、`auto_approve` の種類がオンになる（種類ごとに1つ） */
-export function autoApproveRaiseWarnings(kinds: readonly AutoApproveKind[]): ConfigIssue[] {
+/** W-007（6.10）：設定の変更で、自動の承認が広がる（種類ごとと、外へ送るものを外すのをやめることに1つ） */
+export function autoApproveRaiseWarnings(kinds: readonly AutoApproveWidening[]): ConfigIssue[] {
   return kinds.map((kind) => ({
     code: "W-007",
     source: FILE,
@@ -111,7 +140,10 @@ export interface AutoApproveSettingsService {
   detail(approvalId: string, opts?: AutoApproveReadOptions): AutoApprovedDetail;
   /** 本文（`POST /auto-approve/changes`）を確かめてから、設定の変更を作る（署名を待つ） */
   createChange(body: unknown): CreateConfigChangeResponse;
-  /** 止めた印を立て、書けたら4つとも false にして署名なしで書く（`POST /auto-approve/stop`。by は止めた端末） */
+  /**
+   * 止めた印を立て、書けたら4つの種類を false にして署名なしで書く（`POST /auto-approve/stop`。by は止めた端末。
+   * `except_external_sends` は変えない）
+   */
   stop(by: `owner:${string}`): AutoApproveView;
 }
 
@@ -120,31 +152,37 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 }
 
 /**
- * 本文を確かめる：4つの種類の真偽値だけで、4つとも必須。知らないキー（設定の変更・資格の変更などを足す
- * つもりのもの）・真偽値でない値は断る（P-3）
+ * 本文を確かめる：4つの種類と `except_external_sends`（D-388）の真偽値だけで、5つとも必須。知らないキー（設定の
+ * 変更・資格の変更などを足すつもりのもの）・真偽値でない値・書いていないキーは断る（P-3）
  */
 export function parseAutoApproveSettings(body: unknown): AutoApproveSettings {
   if (!isRecord(body)) throw invalidInput("本文は JSON のオブジェクトにしてください");
-  const known: readonly string[] = AUTO_APPROVE_KINDS;
+  const known: readonly string[] = BODY_KEYS;
   const unknown = Object.keys(body).filter((k) => !known.includes(k));
   if (unknown.length > 0) {
     throw invalidInput(
-      `知らないキーがあります：${unknown.join("・")}（自動にできるのは ${AUTO_APPROVE_KINDS.join("・")} だけです）`,
+      `知らないキーがあります：${unknown.join("・")}（書けるのは ${BODY_KEYS.join("・")} だけです）`,
     );
   }
   const out: Record<string, boolean> = {};
-  for (const kind of AUTO_APPROVE_KINDS) {
-    const value = body[kind];
+  for (const key of BODY_KEYS) {
+    const value = body[key];
     if (typeof value !== "boolean") {
-      throw invalidInput(`${kind} は true か false にしてください（4つとも書きます）`);
+      throw invalidInput(`${key} は true か false にしてください（5つとも書きます）`);
     }
-    out[kind] = value;
+    out[key] = value;
   }
   return out as AutoApproveSettings;
 }
 
-/** `aicoop.yaml` の `auto_approve` の4つの値だけを書き換えた中身（5.14 の4の12） */
-export function setAutoApprove(text: string, value: AutoApproveSettings): string {
+/**
+ * `aicoop.yaml` の `auto_approve` の値だけを書き換えた中身（5.14 の4の12）。`value` に書いたキーだけを書き換える
+ * （止めるときは4つの種類だけ。D-390 の4）
+ */
+export function setAutoApprove(
+  text: string,
+  value: AutoApproveSettings | Readonly<Record<AutoApproveKind, boolean>>,
+): string {
   try {
     return upsertYamlTopMap(text, FILE, "auto_approve", { ...value });
   } catch (error) {
@@ -191,7 +229,7 @@ export function createAutoApproveSettingsService(
       if (loaded !== undefined && anyAutoApprove(loaded)) {
         try {
           const got = readConfigFile(deps.home, FILE);
-          const content = setAutoApprove(got.content, ALL_OFF);
+          const content = setAutoApprove(got.content, KINDS_OFF);
           if (content !== got.content) {
             deps.settings.applyUnsigned(
               [{ path: FILE, content, base_sha256: got.sha256 }],

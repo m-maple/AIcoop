@@ -1259,3 +1259,96 @@ describe("5.8 の16・D-378 の3：承認を自動にする設定（auto_approve
     await rejectIfPending(result.proposal_id);
   }, 60_000);
 });
+
+describe("5.8 の16・D-389 の3：外へ送るものを外す設定（auto_approve.except_external_sends）と組織の提案", () => {
+  /** 組織の提案を自動にして（外へ送るものを外すかは except）、fn のあとで設定と組織のファイルを戻す */
+  async function withAutoOrg(except: boolean, fn: () => Promise<void>) {
+    const aicoop = read("aicoop.yaml");
+    const before = snapshot();
+    expect(aicoop).toContain("  org_proposals: false\n");
+    expect(aicoop).toContain("  except_external_sends: true\n");
+    writeFileSync(
+      join(t.company.home, "aicoop.yaml"),
+      aicoop
+        .replace("  org_proposals: false\n", "  org_proposals: true\n")
+        .replace("  except_external_sends: true\n", `  except_external_sends: ${except}\n`),
+    );
+    expect((await t.api({ method: "POST", path: "/reload" })).status).toBe(200);
+    try {
+      await fn();
+    } finally {
+      for (const [i, path] of ORG_FILES.entries()) {
+        writeFileSync(join(t.company.home, path), before[i] as string);
+      }
+      writeFileSync(join(t.company.home, "aicoop.yaml"), aicoop);
+      await t.api({ method: "POST", path: "/reload" });
+    }
+  }
+
+  /** 営業部の調査担当が web.send を保留なしで（mode: allow）使えるようになる案 */
+  const OPEN_SEND = [
+    {
+      type: "group_update",
+      group: "sales",
+      ceiling: [{ op: "web.read" }, { op: "web.send", params: { host: ["api.example.com"] } }],
+    },
+    {
+      type: "role_update",
+      role: "researcher",
+      allow: [{ op: "web.read" }, { op: "web.send", params: { host: ["api.example.com"] } }],
+    },
+  ];
+
+  it("拒否される側：社員が保留なしで外へ送れるようになる案は、自動にせずオーナーを待ち、理由が GET /auto-approve の kept に出る", async () => {
+    await withAutoOrg(true, async () => {
+      const before = snapshot();
+      const { result } = await propose("調査担当に API へ送らせたい", OPEN_SEND);
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      expect(result).toMatchObject({ status: "pending_owner", approval: "owner" });
+      expect(result.message).not.toContain("承認が自動");
+      expect(snapshot()).toEqual(before);
+      // 見回り（2秒ごと）のあとも待ったまま
+      await new Promise((r) => setTimeout(r, 2500));
+      const shown = await owner.get(`/org/proposals/${result.proposal_id}`);
+      expect(shown.json.status).toBe("pending_owner");
+      const view = await owner.get("/auto-approve");
+      expect(view.status, view.text).toBe(200);
+      const kept = (
+        view.json.kept as Array<{ subject_type: string; subject_id: string; reason: string }>
+      ).find((k) => k.subject_id === result.proposal_id);
+      expect(kept?.subject_type).toBe("org_change");
+      expect(kept?.reason).toContain("sales-researcher");
+      expect(kept?.reason).toContain("web.send");
+      await rejectIfPending(result.proposal_id);
+    });
+  }, 60_000);
+
+  it("外へ送る操作を足しても、保留（mode: hold）でしか使えない案は、今までどおりすぐ承認されて効く", async () => {
+    await withAutoOrg(true, async () => {
+      const { result } = await propose("調査担当にメールの送信を、保留つきで", [
+        {
+          type: "group_update",
+          group: "sales",
+          ceiling: [{ op: "web.read" }, { op: "gmail.message.send", mode: "hold" }],
+        },
+        {
+          type: "role_update",
+          role: "researcher",
+          allow: [{ op: "web.read" }, { op: "gmail.message.send" }],
+        },
+      ]);
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      expect(result).toMatchObject({ status: "applied", approval: "owner" });
+      expect(read("groups.yaml")).toContain("gmail.message.send");
+    });
+  }, 60_000);
+
+  it("D-388 の1：except_external_sends を false にしていれば、保留なしで外へ送れるようになる案もすぐ承認されて効く", async () => {
+    await withAutoOrg(false, async () => {
+      const { result } = await propose("調査担当に API へ送らせたい", OPEN_SEND);
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      expect(result).toMatchObject({ status: "applied", approval: "owner" });
+      expect(read("roles.yaml")).toContain("web.send");
+    });
+  }, 60_000);
+});

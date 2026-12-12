@@ -171,6 +171,7 @@ describe("5.14 の4の12・D-375 の4・D-380 の3：署名なしで、承認を
             grants: auto.grants === true,
             tool_pins: auto.tool_pins === true,
             org_proposals: auto.org_proposals === true,
+            except_external_sends: auto.except_external_sends !== false,
           },
         },
         fileHashes: hashes,
@@ -249,6 +250,15 @@ describe("5.14 の4の12・D-375 の4・D-380 の3：署名なしで、承認を
     );
     expect(failure.status).toBe(409);
     expect(readFileSync(join(dir.path, "aicoop.yaml"), "utf8")).toBe(before);
+  });
+
+  it("D-390 の4（拒否側）：外へ送るものを外すのをやめる（except_external_sends を false にする）変更は、種類を false にしても書かない（409）", () => {
+    const failure = failureOf(() =>
+      stop(after.replace("  grants: false\n", "  grants: false\n  except_external_sends: false\n")),
+    );
+    expect(failure.status).toBe(409);
+    expect(readFileSync(join(dir.path, "aicoop.yaml"), "utf8")).toBe(before);
+    expect(reloadedBy).toBeUndefined();
   });
 
   it("D-380 の3（拒否側）：まだ読み直していない手の書き換えがあれば（ディスクと読み込みが違えば）書かない（409）", () => {
@@ -364,6 +374,34 @@ describe("D-375 の3・D-380 の4：auto_approve をオンにする設定の変�
     );
     expect(resume?.actor).toBe("owner:local");
     expect(JSON.parse(resume?.data ?? "{}")).toEqual({ change: created.id });
+  });
+
+  it("D-390 の2：外へ送るものを外すのをやめる（except_external_sends を true から false にする）変更にも W-007 を付ける。false から true には付けない（拒否側）", () => {
+    const lowered = `${offYaml}  except_external_sends: false\n`;
+    expect(w007(propose(offYaml, lowered).warnings)).toEqual([
+      expect.objectContaining({
+        code: "W-007",
+        source: "aicoop.yaml",
+        path: "auto_approve.except_external_sends",
+      }),
+    ]);
+    expect(w007(propose(lowered, offYaml).warnings)).toEqual([]);
+  });
+
+  it("D-390 の2（拒否側）：外へ送るものを外すのをやめるだけの変更を署名で保存しても、止めた印は消えない（オンにする種類がない）", () => {
+    markAutoApproveStopped(mem.db, "owner:d_phone", null);
+    const created = propose(offYaml, `${offYaml}  except_external_sends: false\n`);
+    settings.targets().config_change?.apply(created.id, "approve", "owner:local");
+    expect(getAutoApproveStop(mem.db)?.stoppedBy).toBe("owner:d_phone");
+  });
+
+  it("D-390 の4：止めた印があっても、ファイルで false のままの except_external_sends は W-007 に数えない（止めるときに書き換えないため）", () => {
+    markAutoApproveStopped(mem.db, "owner:d_phone", null);
+    const lowered = `${offYaml}  except_external_sends: false\n`;
+    expect(w007(propose(lowered, `${lowered}# メモ\n`).warnings)).toEqual([]);
+    expect(
+      w007(propose(offYaml, lowered).warnings).map((w) => (w as { path?: string }).path),
+    ).toEqual(["auto_approve.except_external_sends"]);
   });
 
   it("D-380 の4（拒否側）：オンにしない変更を署名で保存しても、止めた印は消えない", () => {

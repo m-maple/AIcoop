@@ -2,7 +2,7 @@
  * テスト用：承認される対象の偽物（保留のように振る舞う）と、承認のサービスを組み立てる補助。
  */
 import { newId } from "@aicoop/shared";
-import type { ApprovalDecision, ApprovalSubjectType } from "@aicoop/shared/api";
+import type { ApprovalDecision, ApprovalTargetType } from "@aicoop/shared/api";
 import { pino } from "pino";
 import { type ApprovalService, createApprovalService } from "../approvals/service.ts";
 import type { ApprovalSubject, ApprovalTarget, ApprovalTargets } from "../approvals/types.ts";
@@ -24,6 +24,11 @@ export interface FakeTarget extends ApprovalTarget {
   readonly afterApplied: Array<{ id: string; decision: ApprovalDecision }>;
   /** apply の中で投げる（トランザクションが巻き戻ることを確かめる） */
   failApply: boolean;
+  /**
+   * GitHub 以外の外へ送るもの（ID → 理由。D-389）。`externalSend` がこれを答える。`sendCheckFails` なら投げる
+   */
+  readonly sends: Map<string, string>;
+  sendCheckFails: boolean;
 }
 
 /**
@@ -32,7 +37,7 @@ export interface FakeTarget extends ApprovalTarget {
  */
 export function fakeTarget(
   db: StateDb | null,
-  type: ApprovalSubjectType = "hold",
+  type: ApprovalTargetType = "hold",
   kind: "hold" | "grant" = "hold",
 ): FakeTarget {
   const items = new Map<string, Item>();
@@ -42,6 +47,8 @@ export function fakeTarget(
     applied: [],
     afterApplied: [],
     failApply: false,
+    sends: new Map(),
+    sendCheckFails: false,
     add(summary = { kind: "gmail_message", to: ["a@example.com"], subject: "見積もり" }, status) {
       const id = newId(kind);
       items.set(id, { status: status ?? "pending_owner", summary });
@@ -79,6 +86,10 @@ export function fakeTarget(
     },
     async afterApply(id, decision) {
       target.afterApplied.push({ id, decision });
+    },
+    externalSend(id) {
+      if (target.sendCheckFails) throw new Error("外へ送るかを確かめられませんでした");
+      return target.sends.get(id) ?? null;
     },
   };
   return target;

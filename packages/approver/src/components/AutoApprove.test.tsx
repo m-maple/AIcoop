@@ -7,25 +7,31 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import type { RelayClient } from "../lib/relay.ts";
 import { createFakeApi, type FakeApi, fail, ok } from "../testing/fake-api.ts";
-import { id, iso, MIN, NOW } from "../testing/fixtures.ts";
+import { holdView, id, iso, MAIL_HOLD, MERGE_HOLD, MIN, NOW } from "../testing/fixtures.ts";
 import { renderApp } from "../testing/render.tsx";
 
-const OFF = { holds: false, grants: false, tool_pins: false, org_proposals: false };
+/** 既定（種類はすべて手動。GitHub 以外の外へ送るものを外すのはオン。D-388 の1） */
+const OFF = {
+  holds: false,
+  grants: false,
+  tool_pins: false,
+  org_proposals: false,
+  except_external_sends: true,
+};
 
 function view(over: Partial<AutoApproveView> = {}): AutoApproveView {
   return {
     settings: OFF,
     stopped_at: null,
     last_24h: 0,
-    capped: false,
-    max_per_hour: 120,
     recent: [],
+    kept: [],
     ...over,
   };
 }
 
 const ON: AutoApproveView = view({
-  settings: { holds: true, grants: true, tool_pins: false, org_proposals: false },
+  settings: { ...OFF, holds: true, grants: true },
   last_24h: 3,
   recent: [
     {
@@ -78,6 +84,8 @@ const BASE = {
   "GET /grants": ok({ grants: [] }),
 };
 
+const EXCEPT = /GitHub 以外の外へ送るもの（メールの送信・SNS への投稿など）は自動にしない/;
+
 async function settingsSection() {
   return within(
     (await screen.findByRole("heading", { name: "承認を自動にする" })).closest(
@@ -94,8 +102,14 @@ describe("5.14 の4の12・D-375：設定の画面の「承認を自動にする
     expect(s.getByText(/危ない設定です/)).toBeTruthy();
     expect(s.getByText(/設定・資格の変更・Claude へのログイン/)).toBeTruthy();
     const boxes = s.getAllByRole("checkbox") as HTMLInputElement[];
-    expect(boxes.length).toBe(5);
-    expect(boxes.every((b) => !b.checked)).toBe(true);
+    expect(boxes.length).toBe(6);
+    // 種類（と「すべて」）は外れ、外へ送るものを外す欄は入っている（D-388 の1：既定はオン）
+    const except = s.getByRole("checkbox", { name: EXCEPT }) as HTMLInputElement;
+    expect(except.checked).toBe(true);
+    expect(boxes.filter((b) => b !== except).every((b) => !b.checked)).toBe(true);
+    expect(
+      s.getByText(/GitHub への操作（PR のマージ・コメント・push）と、読むだけの操作/),
+    ).toBeTruthy();
     expect(s.queryByRole("button", { name: "すぐ止める" })).toBeNull();
   });
 
@@ -116,6 +130,9 @@ describe("5.14 の4の12・D-375：設定の画面の「承認を自動にする
     expect(dialog.textContent).toContain("PR のマージ");
     expect(dialog.textContent).not.toContain("上流 MCP");
     expect(dialog.textContent).toContain("設定・資格の変更");
+    // D-391 の3：外へ送るものを外していれば、それは今までどおりあなたが決めると書く
+    expect(dialog.textContent).toContain("GitHub 以外の外へ送るもの");
+    expect(dialog.textContent).toContain("今までどおりあなたが決めます");
     // 確かめる前は作らない
     expect(api.count("POST /auto-approve/changes")).toBe(0);
     fireEvent.click(within(dialog).getByRole("button", { name: "承知して変更を作る" }));
@@ -125,6 +142,7 @@ describe("5.14 の4の12・D-375：設定の画面の「承認を自動にする
         grants: false,
         tool_pins: false,
         org_proposals: false,
+        except_external_sends: true,
       }),
     );
     // 設定の画面と同じ差分の欄（ここから署名する）
@@ -132,7 +150,7 @@ describe("5.14 の4の12・D-375：設定の画面の「承認を自動にする
     expect(screen.getByText(/holds: true/)).toBeTruthy();
   });
 
-  test("「すべて自動で承認する」で4つとも入れられる", async () => {
+  test("D-391 の2：「すべて自動で承認する」で4つとも入れられ、外へ送るものを外す欄は入ったまま", async () => {
     const api = createFakeApi({
       ...BASE,
       "GET /auto-approve": ok(view()),
@@ -153,8 +171,53 @@ describe("5.14 の4の12・D-375：設定の画面の「承認を自動にする
         grants: true,
         tool_pins: true,
         org_proposals: true,
+        except_external_sends: true,
       }),
     );
+  });
+
+  test("D-391 の3：外へ送るものを外す欄を外す（外へ送るものも自動にする）変更は、確かめの窓で ⚠ を読んでから作る", async () => {
+    const api = createFakeApi({
+      ...BASE,
+      "GET /auto-approve": ok(ON),
+      "POST /auto-approve/changes": { status: 201, body: CHANGE },
+    });
+    renderApp({ api, hash: "#/settings" });
+    const s = await settingsSection();
+    fireEvent.click(s.getByRole("checkbox", { name: EXCEPT }));
+    fireEvent.click(s.getByRole("button", { name: "この内容で変更を作る" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog.textContent).toContain(
+      "⚠ GitHub 以外の外へ送るもの（メールの送信・SNS への投稿など）も、あなたを待たずに送られます",
+    );
+    expect(api.count("POST /auto-approve/changes")).toBe(0);
+    fireEvent.click(within(dialog).getByRole("button", { name: "承知して変更を作る" }));
+    await waitFor(() =>
+      expect(api.calls.find((c) => c.path === "/auto-approve/changes")?.body).toEqual({
+        ...ON.settings,
+        except_external_sends: false,
+      }),
+    );
+  });
+
+  test("D-391 の3：外へ送るものを外す欄を入れ直す（狭める）だけの変更は、確かめの窓を出さずに作る", async () => {
+    const api = createFakeApi({
+      ...BASE,
+      "GET /auto-approve": ok(view({ settings: { ...ON.settings, except_external_sends: false } })),
+      "POST /auto-approve/changes": { status: 201, body: CHANGE },
+    });
+    renderApp({ api, hash: "#/settings" });
+    const s = await settingsSection();
+    expect(s.getByText(/GitHub 以外の外へ送るものも自動です/)).toBeTruthy();
+    fireEvent.click(s.getByRole("checkbox", { name: EXCEPT }));
+    fireEvent.click(s.getByRole("button", { name: "この内容で変更を作る" }));
+    await waitFor(() =>
+      expect(api.calls.find((c) => c.path === "/auto-approve/changes")?.body).toEqual({
+        ...ON.settings,
+        except_external_sends: true,
+      }),
+    );
+    expect(screen.queryByRole("alertdialog")).toBeNull();
   });
 
   test("自動を減らすだけの変更は、確かめの窓を出さずに作る", async () => {
@@ -173,6 +236,7 @@ describe("5.14 の4の12・D-375：設定の画面の「承認を自動にする
         grants: false,
         tool_pins: false,
         org_proposals: false,
+        except_external_sends: true,
       }),
     );
     expect(screen.queryByRole("alertdialog")).toBeNull();
@@ -202,7 +266,9 @@ describe("5.14 の4の12・D-375：設定の画面の「承認を自動にする
     expect(s.getByText(/止めています/)).toBeTruthy();
     expect(s.getByText(/aicoop\.yaml には、まだオンの種類が残っています/)).toBeTruthy();
     for (const box of s.getAllByRole("checkbox")) {
-      expect((box as HTMLInputElement).checked).toBe(false);
+      // 外へ送るものを外す欄は、安全な側（入っている）から始める（D-390 の4）
+      const except = EXCEPT.test(box.closest("label")?.textContent ?? "");
+      expect((box as HTMLInputElement).checked).toBe(except);
     }
     fireEvent.click(s.getByRole("button", { name: "すぐ止める" }));
     await waitFor(() => expect(api.count("POST /auto-approve/stop")).toBe(1));
@@ -293,13 +359,103 @@ describe("5.8 の14の7・D-376 の2・3：決めることの「承認を自動�
     expect(screen.getByText("自動で承認したもの（2件）")).toBeTruthy();
   });
 
-  test("D-377 の1：上限に達したら、自動で承認せずあなたを待っていると出す", async () => {
+  test("D-387（拒否側）：1時間の上限はないので、帯に上限のことは書かない", async () => {
+    renderApp({ routes: { ...BASE, "GET /auto-approve": ok(ON) }, hash: "#/pending" });
+    const banner = await screen.findByRole("region", { name: "承認を自動にしています" });
+    expect(banner.textContent).not.toContain("上限");
+  });
+
+  test("D-391 の5：外へ送るものを外しているあいだは、帯に、それはあなたを待つことと、いま待っている数を書く", async () => {
+    const mail = holdView(MAIL_HOLD);
     renderApp({
-      routes: { ...BASE, "GET /auto-approve": ok({ ...ON, capped: true }) },
+      routes: {
+        ...BASE,
+        "GET /auto-approve": ok({
+          ...ON,
+          kept: [
+            {
+              subject_type: "hold",
+              subject_id: mail.id,
+              reason: "GitHub 以外の外へ送る操作（gmail.message.send）の保留です",
+            },
+          ],
+        }),
+      },
       hash: "#/pending",
     });
     const banner = await screen.findByRole("region", { name: "承認を自動にしています" });
-    expect(banner.textContent).toContain("上限（1時間に 120 件）");
+    expect(banner.textContent).toContain(
+      "GitHub 以外の外へ送るもの（メールの送信・SNS への投稿など）は、自動にせず、あなたを待ちます（いま 1 件）",
+    );
+  });
+
+  test("D-391 の5（拒否側）：外へ送るものも自動にしていれば、帯にそう書く", async () => {
+    renderApp({
+      routes: {
+        ...BASE,
+        "GET /auto-approve": ok(
+          view({ ...ON, settings: { ...ON.settings, except_external_sends: false } }),
+        ),
+      },
+      hash: "#/pending",
+    });
+    const banner = await screen.findByRole("region", { name: "承認を自動にしています" });
+    expect(banner.textContent).toContain("GitHub 以外の外へ送るもの（メールの送信など）も自動です");
+    expect(banner.textContent).not.toContain("あなたを待ちます");
+  });
+
+  test("D-391 の5（拒否側）：自動にしているのが説明文の変わった道具だけなら、外へ送るものについては書かない", async () => {
+    renderApp({
+      routes: {
+        ...BASE,
+        "GET /auto-approve": ok(
+          view({
+            settings: {
+              holds: false,
+              grants: false,
+              tool_pins: true,
+              org_proposals: false,
+              except_external_sends: false,
+            },
+          }),
+        ),
+      },
+      hash: "#/pending",
+    });
+    const banner = await screen.findByRole("region", { name: "承認を自動にしています" });
+    expect(banner.textContent).not.toContain("GitHub 以外の外へ送るもの");
+  });
+
+  test("D-391 の4：決めることの行に、外へ送るので自動にしていないことと理由を出す。ほかの行には出さない（拒否側）", async () => {
+    const mail = holdView(MAIL_HOLD);
+    const merge = holdView(MERGE_HOLD);
+    renderApp({
+      routes: {
+        ...BASE,
+        "GET /holds": ok({ holds: [mail, merge] }),
+        "GET /auto-approve": ok({
+          ...ON,
+          kept: [
+            {
+              subject_type: "hold",
+              subject_id: mail.id,
+              reason: "GitHub 以外の外へ送る操作（gmail.message.send）の保留です",
+            },
+          ],
+        }),
+      },
+      hash: "#/pending",
+    });
+    const note = await screen.findByText(/外へ送るので自動にしていません/);
+    expect(note.textContent).toContain("gmail.message.send");
+    const rows = screen.getAllByRole("listitem");
+    const own = rows.find((r) => r.contains(note)) as HTMLElement;
+    expect(
+      within(own)
+        .getByRole("link", { name: /メール/ })
+        .getAttribute("href"),
+    ).toBe(`#/pending/hold/${mail.id}`);
+    expect(screen.getAllByText(/外へ送るので自動にしていません/)).toHaveLength(1);
   });
 
   test("D-375 の4：スマホ（中継）でも、帯と止めるボタンを出す（オンにするのは PC だけ）", async () => {
