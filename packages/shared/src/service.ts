@@ -13,6 +13,8 @@ import { hasPublicSuffixBelow, isPublicSuffix, isWildcardDnsName } from "./publi
 const ID = /^[a-z0-9-]+$/;
 const OPERATION_NAME = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/;
 const PARAM_NAME = /^[a-z][a-z0-9_]*$/;
+/** 5.2.3 の10（D-405 の1）：本文の項目の名前 */
+const BODY_FIELD = /^[a-z][a-z0-9_]*$/;
 const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
 const HEADER_NAME = /^[A-Za-z0-9-]+$/;
 /** 5.2.1 の6（D-366）：仮の札を入れるクエリの項目の名前（サーバーが読み方を変えない形だけ） */
@@ -51,7 +53,12 @@ const ACCESS_HOW =
 const WRITE_METHODS: ReadonlySet<HttpMethod> = new Set(["PUT", "PATCH", "DELETE"]);
 
 /** 保留したときの要約の作り方（5.7.1 の2） */
-export const summaryKindSchema = z.enum(["gmail_message", "github_pr_merge", "social_post"]);
+export const summaryKindSchema = z.enum([
+  "gmail_message",
+  "github_pr_merge",
+  "github_pr_update",
+  "social_post",
+]);
 export type SummaryKind = z.infer<typeof summaryKindSchema>;
 
 /** 本物の資格の種類（5.2.8 の4） */
@@ -75,13 +82,46 @@ const hostSchema = z
   .regex(HOST, "ホスト名として読めません")
   .transform((h) => h.toLowerCase());
 
-const matchSchema = z.strictObject({
-  method: z
-    .union([httpMethodSchema, z.array(httpMethodSchema).min(1)])
-    .transform((m) => (Array.isArray(m) ? m : [m])),
-  host: hostSchema.optional(),
-  path: z.string(),
-});
+/** 本文を運ばないメソッド（5.2.4 の8）。body のある照合には書けない（D-405 の1） */
+const BODYLESS_METHODS: ReadonlySet<HttpMethod> = new Set(["GET", "HEAD", "OPTIONS"]);
+
+/**
+ * 5.2.3 の10（D-405 の1）：本文の項目で照らす照合の形。項目の名前 → 値の glob（5.2.4 の3 と同じ。1つ以上）。
+ * 項目の組はちょうどこれだけ（足りない・ほかの項目がある本文には当たらない）
+ */
+const bodySchema = z
+  .record(
+    z
+      .string()
+      .regex(BODY_FIELD, "body の項目の名前は英小文字で始め、英小文字・数字・_ で書いてください"),
+    z
+      .array(z.string().min(1, "body の値の glob を空の文字列にはできません"))
+      .min(1, 'body の項目ごとに、値の glob を1つ以上書いてください（何でもよいなら ["*"]）'),
+  )
+  .refine((body) => Object.keys(body).length > 0, {
+    message: "body には項目を1つ以上書いてください（本文を見ないなら body の行を消してください）",
+  });
+
+const matchSchema = z
+  .strictObject({
+    method: z
+      .union([httpMethodSchema, z.array(httpMethodSchema).min(1)])
+      .transform((m) => (Array.isArray(m) ? m : [m])),
+    host: hostSchema.optional(),
+    path: z.string(),
+    /** 5.2.3 の10（D-405）：本文の項目で照らす */
+    body: bodySchema.optional(),
+  })
+  .superRefine((m, ctx) => {
+    const bodyless = m.body === undefined ? [] : m.method.filter((x) => BODYLESS_METHODS.has(x));
+    if (bodyless.length > 0) {
+      ctx.addIssue({
+        code: "custom",
+        message: `body のある照合に ${bodyless.join("・")} は書けません（本文を運ばないメソッドです。本文があれば POST として判定します）。POST・PUT・PATCH・DELETE だけにしてください（D-405）`,
+        path: ["method"],
+      });
+    }
+  });
 
 const operationSchema = z.strictObject({
   /** 5.2.3 の8（D-252）：読むか書くか。必須 */
@@ -472,6 +512,8 @@ export interface CompiledMatcher {
   /** なければ、サービスの hosts のどれでもよい */
   readonly host: string | undefined;
   readonly pattern: PathPattern;
+  /** 5.2.3 の10（D-405）：本文の項目の名前 → 値の glob。なければ本文を見ない */
+  readonly body: Readonly<Record<string, readonly string[]>> | undefined;
 }
 
 export interface CompiledOperation {
@@ -537,6 +579,7 @@ export function createServiceCatalog(definitions: readonly ServiceDefinition[]):
         methods: new Set(m.method),
         host: m.host,
         pattern: compilePathPattern(m.path, def.params),
+        body: m.body,
       })),
     })),
   }));

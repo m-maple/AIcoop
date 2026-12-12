@@ -39,3 +39,26 @@ operations:
     tags: []
     summary: github_pr_merge
     github_permissions: { contents: write, pull_requests: write }
+  # PR を閉じる（state: closed）・開き直す（state: open）。同じ道でタイトル・本文も変えられるので、
+  # 本文は state の1つの項目だけに当てる（D-405・D-406）。gh pr close は GraphQL なので当たらない
+  pr.close:
+    access: write
+    match:
+      - method: PATCH
+        host: api.github.com
+        path: "/repos/{repo}/pulls/*"
+        body: { state: [closed, open] }
+    tags: []
+    summary: github_pr_update
+    github_permissions: { pull_requests: write }
+  # PR の取り込み先（base のブランチ）を変える。本文は base の1つの項目だけ（D-405・D-406）
+  pr.update-base:
+    access: write
+    match:
+      - method: PATCH
+        host: api.github.com
+        path: "/repos/{repo}/pulls/*"
+        body: { base: ["*"] }
+    tags: []
+    summary: github_pr_update
+    github_permissions: { pull_requests: write }

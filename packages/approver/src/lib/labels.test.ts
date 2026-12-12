@@ -11,6 +11,12 @@ describe("操作の呼び名（承認アプリ）", () => {
     expect(operationLabel("kernel.push")).toBe("Kaggle へノートブックを送る");
   });
 
+  test("D-406：PR を閉じる・取り込み先を変える操作に呼び名がある（service が別の列でも引ける）", () => {
+    expect(operationLabel("github.pr.close")).toBe("PR を閉じる・開き直す");
+    expect(operationLabel("pr.update-base", "github")).toBe("PR の取り込み先を変える");
+    expect(operationLabel("pr.merge", "github")).toBe("PR のマージ");
+  });
+
   test("拒否側：Kaggle を足しても、ほかのサービスの操作の呼び名は変わらず、決まらないものは出さない", () => {
     expect(operationLabel("git.push")).toBe("git push");
     expect(operationLabel("push", "github")).toBeNull();

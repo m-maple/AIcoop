@@ -190,6 +190,8 @@ export function serviceFormUnsupported(def: ServiceDefinition): string | null {
   if (def.secret?.id !== undefined) found.add("資格の ID（secret.id）");
   for (const op of Object.values(def.operations)) {
     if (op.match.some((m) => m.host !== undefined)) found.add("match の host");
+    // D-405 の6：フォームは body を書けないので、書き直すと body が消え、照合が広がる
+    if (op.match.some((m) => m.body !== undefined)) found.add("match の body");
     if (op.github_permissions !== undefined) found.add("github_permissions");
     if (op.summary !== undefined) found.add("summary");
     if (op.host_limited) found.add("host_limited");

@@ -244,6 +244,59 @@ describe("aicoop holds <hold_id>：保留の詳細（GET /holds/{id}）", () => 
     expect(r.stdout).not.toContain("承認アプリ");
   });
 
+  it("D-406 の5：PR を閉じる・取り込み先を変える保留（github_pr_update）は、一覧にリポジトリ・PR・何をするかを、詳細に状態と取り込み先を出す", async () => {
+    const UPDATE_ID = "h_01JD6V8X3S0Q5W7KQ9M2T4R6YD";
+    const update = holdView({
+      id: UPDATE_ID,
+      member_id: "dev-implementer",
+      group_id: "dev",
+      operation: "github.pr.update-base",
+      status: "pending_owner",
+      summary: {
+        kind: "github_pr_update",
+        operation: "github.pr.update-base",
+        member_id: "dev-implementer",
+        change: "base",
+        repo: "myorg/app",
+        number: 10,
+        title: "古い調査の PR",
+        state: "open",
+        head_ref: "research-old",
+        base_ref: "develop",
+        new_base_ref: "main",
+        warnings: [],
+      },
+    });
+    const close = holdView({
+      ...update,
+      id: MERGE_ID,
+      operation: "github.pr.close",
+      summary: { ...(update.summary as object), change: "close", new_base_ref: null },
+    });
+    daemon.on("GET /holds", { body: { holds: [update, close] } });
+    const list = await cli.run(["holds"]);
+    expect(list.code, list.stderr).toBe(0);
+    expect(list.stdout).toContain("取り込み先を develop → main に：myorg/app #10「古い調査の PR」");
+    expect(list.stdout).toContain("閉じる：myorg/app #10「古い調査の PR」");
+
+    daemon.on(`GET /holds/${UPDATE_ID}`, {
+      body: { hold: holdDetail({ ...update, service: "github", params: { repo: "myorg/app" } }) },
+    });
+    const r = await cli.run(["holds", UPDATE_ID]);
+    expect(r.code, r.stderr).toBe(0);
+    for (const text of [
+      "要約（Pull Request を閉じる・取り込み先を変える）",
+      "取り込み先を変える",
+      "#10",
+      "古い調査の PR",
+      "開いている",
+      "develop → main",
+      "research-old",
+    ]) {
+      expect(r.stdout, text).toContain(text);
+    }
+  });
+
   it("5.7.4・D-397：取り下げたものは「取り下げ」と、取り下げた者・時刻・理由（制御符号は出さない）を出す。承認アプリの案内は出さない", async () => {
     daemon.on(`GET /holds/${MERGE_ID}`, {
       body: {

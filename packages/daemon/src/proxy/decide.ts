@@ -32,6 +32,8 @@
  *   （箱の網に宛先がないので、名前がインターネットのアドレスに引けると、そちらへ出てしまうため。D-271）
  * - 監査ログのパスと保留の URL の中の仮の札は伏せ字にし、仮の札の入ったヘッダーは保留に保存しない（11.5）
  * - 本文やメソッドの上書きのある GET・HEAD・OPTIONS は POST として判定する（5.2.4 の8、D-227 の5）
+ * - 本文の項目で照らす照合（`body`。PR を閉じるなど）に当たりうるリクエストだけ、判定の前に本文を読む
+ *   （5.2.3 の10、D-405 の3）。読めない・形の違う本文は、その照合に当てない
  */
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import {
@@ -47,9 +49,12 @@ import {
   judgedMethod,
   type LocalDestination,
   localOnlyDestinationsOf,
+  needsBodyToJudge,
   newId,
   type ProxiedRequest,
   type ProxyDecision,
+  type RequestTarget,
+  readJsonFieldsOf,
   resolveMember,
 } from "@aicoop/shared";
 import type { Logger } from "pino";
@@ -208,6 +213,23 @@ export function createProxyHandler(
       return denyResponse(null, "no_operation");
     }
 
+    const target: RequestTarget = {
+      method,
+      host: req.host,
+      path: req.path,
+      scheme: req.protocol,
+      port: req.port,
+    };
+    // D-405 の3：本文の項目で照らす照合に当たりうるときだけ、本文を読む
+    const fields = needsBodyToJudge(ctx.config.catalog, target)
+      ? await readJsonFieldsOf(req)
+      : undefined;
+    // 本文を読んでいるあいだに、実行が終わった
+    if (fields !== undefined && !ctx.active()) {
+      audit("deny", null, "run_not_active", req.bodyBytes);
+      return denyResponse(null, "not_allowed");
+    }
+    // 一時権限は、本文を読み終えたあとのもので判定する
     const effective = effectivePermissionsFor(ctx.config, ctx.memberId, {
       grants: activeGrantsFor(ctx.db, ctx.memberId),
       now: at,
@@ -215,7 +237,7 @@ export function createProxyHandler(
     const result = evaluateRequest(
       ctx.config.catalog,
       effective,
-      { method, host: req.host, path: req.path, scheme: req.protocol, port: req.port },
+      fields === undefined ? target : { ...target, body: fields },
       ctx.repoBoundServices === undefined ? {} : { repoBoundServices: ctx.repoBoundServices },
     );
 

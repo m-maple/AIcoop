@@ -500,7 +500,7 @@ P1 の完了条件は設計書の第14章にある。OSに依存しない部品�
 |---|---|---|---|
 | UI-1 | 署名の前の、承認アプリ側の確かめ | payload の type・id・decision が選んだものと同じ、チャレンジ = base64url(SHA-256(正規化JSON(payload)))、summary_sha256 = SHA-256(正規化JSON(表示した要約。保留は `HoldDetailView.summary`、一時権限は `GrantView.summary`))、allowCredentials が空でない。1つでも合わなければ署名しない。要約のない一時権限は承認・却下させない | 中継（P3）を通っても、表示したもの以外に署名しない（P-4、T-4）。拒否側 |
 | UI-2 | userVerification | daemon の options に何が書いてあっても `required` にして呼ぶ（ログイン・登録・署名） | 5.8 の2・3。弱める側に倒さない |
-| UI-3 | 元のリクエスト全体を開くまで承認を押せない | 要約の種類が gmail_message・social_post・知らない種類・種類なしの保留は、開くまで「承認する」を押せない（却下は押せる）。github_pr_merge は促すだけ | 10.2 の「推奨」を、送信系では強めた |
+| UI-3 | 元のリクエスト全体を開くまで承認を押せない | 要約の種類が gmail_message・social_post・知らない種類・種類なしの保留は、開くまで「承認する」を押せない（却下は押せる）。github_pr_merge・github_pr_update（PR を閉じる・取り込み先を変える。D-406 の5）は促すだけ | 10.2 の「推奨」を、送信系では強めた |
 | UI-4 | Gmail の raw | 本文が `{"raw": base64url}` なら、読める形（RFC 2822 のまま。MIME はほどかない）も見せる | Bcc・添付・HTML を承認の前に見られるように |
 | UI-5 | 承認・却下できない条件 | 届いていない、期限が過ぎた（読めない期限も過ぎたとみなす）、最新を確かめられていない（控え・前に読めたものを見ている）、pending_owner でない | 5.8 の6 を広げた。拒否側 |
 | UI-6 | 署名を送ったあとに届かない・5xx | 「決定が効いたか分からない」と言い、やり直しのボタンを出さずに読み直す | 効いていないのに効いたと思わせない。二重に決めない |
@@ -1605,3 +1605,21 @@ Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" | Where-Object { $_.Comma
 9. ログオン時の自動起動（D-400 の2）：Windows からサインアウトしてサインインし直す（か再起動する）。WSL を何も開かずに2分待ち、`wsl -l -v` が `Running`、`(Get-ScheduledTask -TaskName "AIcoop 自動起動").State` が `Running`（または、制御サーバーが起こしたものが先に鍵を取っていれば `Ready`）、開いたままにするものが1つあること、ブラウザの承認アプリが動くこと。`~/.aicoop/logs/autostart.log` に起動したことが書いてあること。
 
 1 で「…起こしても、現れません」の警告が出たら、制御サーバーが D-403 の前の版のまま（0 の4 で起動し直したかを確かめる）か、WSL の interop が切られている（D-401 の4）。2・3・4 で Ubuntu が止まったら、interop で起こしたものが、起こしたセッションと一緒に終わっている（D-401 の3 の前提が成り立たない。D-403 の前に手で起こして確かめたときは残った）。そのときは、止まる前の制御サーバーのログの D-398 の行と、止まった時刻を控えて知らせてほしい（自動起動とランチャーから起こしたときは、Windows の側が受け持つので止まらないはず）。
+
+### PR を閉じる・取り込み先を変える（D-405・D-406）
+
+CEO の要望（2026-12-13）：「PR を閉じる・取り込み先を変える操作がほしい」。オーナーは古い調査の PR を手で閉じていた。決まりは設計書の D-405・D-406 と 5.2.3 の10・5.2.4 の1・5.7.1 の2・6.7 に書いた。細部（下の表）は実装で決めたので、オーナーに確かめる。
+
+| # | 内容 | いまの実装 | 理由 |
+|---|---|---|---|
+| PC-1 | 決定の番号 | D-405 本文の項目で照らす照合（`match` の `body`）、D-406 `github.pr.close`・`github.pr.update-base` と要約 `github_pr_update`。表の頭文字は `PC-` | — |
+| PC-2 | 本文の照合 | `shared/src/service.ts`：`match` に `body: { <項目>: [<glob>...] }`（項目の名前は英小文字・数字・`_`、GET・HEAD・OPTIONS には書けない。E-013）。`shared/src/request-body.ts`：`readJsonFields`（Content-Type は `application/json` で、引数は `charset=utf-8` だけ・Content-Encoding は無いか `identity`・64 KiB まで・UTF-8・平らな JSON のオブジェクトで値はどれも文字列・同じ項目が2つ（`\u` の書き方の違いも）は null）。`shared/src/operation.ts`：`identifyOperations` は、`body` のある照合を、本文の項目の組がちょうど同じで値がどれも glob に合うときだけ当てる。クエリ（`?`・`#`）があれば当てない。`needsBodyToJudge` は、メソッド・宛先・パスが `body` のある照合に合うときだけ true | D-405 の1・2。フォームとして読まれる本文や、クエリで項目を足す抜け道をふさぐ |
+| PC-3 | 資格プロキシ | `daemon/src/proxy/decide.ts`：判定の前に `needsBodyToJudge` なら `readJsonFieldsOf`（Content-Length で 64 KiB を超えると分かれば読まない。読めなければ null で、その照合に当てない）。読んでいるあいだに実行が終わったら `run_not_active`。ほかのリクエスト（git push・PR を作るなど）は今までどおり本文を読まない。送る本文は読んだものそのまま（ドライバーが覚えたもの） | D-405 の3。D-404 の作業（同じファイル）とぶつかりにくいよう、足したのは数行 |
+| PC-4 | 再送 | `daemon/src/holds/replay.ts` の `checkStillAllowed` が、保存した本文とヘッダーで同じく照らす。項目が足された・Content-Type が違う・別の操作（閉じる）に当たる保存したリクエストは送らない | D-405 の4 |
+| PC-5 | 要約 | `daemon/src/holds/prepare.ts` の `github_pr_update`：`change`（`close`・`reopen`・`base`）・`repo`・`number`・`title`・`state`・`head_ref`・`base_ref`・`new_base_ref`・`warnings`。PR は本物の資格（GitHub App なら、そのリポジトリだけ・`pull_requests: read`）で取る。取れない・本文が操作の形でないなら保留にしない。注意：もう閉じている・もう開いている・取り込み先がもう同じ・新しいブランチの名前に空白か見えない文字。部長のレビューの文（`render.ts`）、承認アプリ（呼び名「PR を閉じる・取り込み先を変える」・元のリクエストを開かずに承認できる）、CLI（`aicoop holds` の1行と詳細） | D-406 の5 |
+| PC-6 | プロンプト | 保留の節と操作の一覧に、`gh pr close`・`gh pr edit --base` は GraphQL なので使えず、`gh api -X PATCH repos/<owner>/<repo>/pulls/<番号> -f state=closed`（`-f base=<ブランチ>`）を使うと書く。形には「本文は `Content-Type: application/json` の JSON のオブジェクトで、項目は `state`（`closed`・`open` のどれか）だけ…」と出す | D-405 の5・D-406 の3。`gh api` は `-f` を JSON の本文にして `application/json; charset=utf-8` で送る |
+| PC-7 | 雛形 | `templates/role-templates.yaml` の実装担当の `allow` と `group_ceiling` に、2つとも `mode: hold`。`templates/groups.yaml` は使える操作の一覧と、`github.pr.merge` の例のそば（注釈）。オーナーの会社の設定（`~/.aicoop`）は変えていない | D-406 の6 |
+| PC-8 | 画面のサービスのフォーム | `body` のある定義は、フォームで開かない（`match の body` を書けないので、開いて保存すると照合が広がる）。組み込みの `github` はフォームの対象外なので、いまは影響しない | D-405 の6 |
+| PC-9 | 本物の会社で使うには | CEO の組織の提案（`propose_org_change`）で、PR を出す部署の `ceiling` に `{ op: "github.pr.close", params: { repo: ["<owner>/<リポジトリ>"] }, mode: hold }` と `{ op: "github.pr.update-base", params: { repo: [...] }, mode: hold }` を、その社員の役職の `allow` に `{ op: "github.pr.close" }`・`{ op: "github.pr.update-base" }` を足し、オーナーが承認する（上限を広げるので、D-236 の承認なしの道には乗らない）。GitHub App で使うなら、App に Pull requests の Read and write が要る（`github.pr.create`・`github.pr.merge` と同じ） | D-406 の6 |
+| PC-10 | 確かめたこと・まだ確かめていないこと | 確かめた：テスト（`request-body.test.ts`・`service.test.ts`・`operation.test.ts`・`builtin-services.test.ts`：受ける形と拒否側（ほかの項目・タイトルだけ・`merged`・大文字・同じ項目が2つ・入れ子・違う道・クエリ・`..`・ほかのメソッド・`github.com`）、`proxy/decide-body.test.ts`：箱から来る形のリクエストで allow・hold・deny・本文を読まない場合、`holds/replay.test.ts`・`holds/prepare.test.ts`・`holds/render.test.ts`、承認アプリ・CLI・プロンプト・雛形）。判定が本文を読んでから送っても同じ本文が届くことは、srt・gondolin のどちらのドライバーにも前からテストがある（`box-srt/src/proxy.test.ts`・`box-gondolin/src/proxy.test.ts`。ドライバーは変えていない）。まだ：本物の GitHub に `gh api -X PATCH` を資格プロキシ越しに送ること | 本物の会社・本物の GitHub では動かしていない |
+| PC-11 | オーナーに確かめること | (1) 雛形を `mode: hold` にした（閉じるのは開き直せるので `allow` でもよいか）。(2) 本文の上限 64 KiB でよいか。(3) `title`・`body` の変更は、別の操作（`github.pr.edit` など）にしないでよいか（いまは足していない） | 設計書にない好みの判断 |

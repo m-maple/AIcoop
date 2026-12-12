@@ -587,3 +587,47 @@ describe("5.2.3 の2：secret.query と secret.id（D-366・D-367）", () => {
     expect(validateServiceCatalog([fred, other])).toEqual([]);
   });
 });
+
+// 5.2.3 の10：本文の項目で照らす照合（D-405 の1）
+describe("5.2.3 の10：match の body（D-405 の1）", () => {
+  const withMatch = (match: Record<string, unknown>) => ({
+    id: "tracker",
+    hosts: ["api.tracker.example"],
+    operations: { "ticket.close": { access: "write", match: [match] } },
+  });
+
+  it("body: { 項目: [glob...] } を読み、判定に使う形（CompiledMatcher の body）にも入る。書かなければ undefined", () => {
+    const def = service(
+      withMatch({ method: "PATCH", path: "/tickets/*", body: { state: ["closed", "open"] } }),
+    );
+    expect(def.operations["ticket.close"]?.match[0]?.body).toEqual({ state: ["closed", "open"] });
+    const [compiled] =
+      createServiceCatalog([def]).getOperation("tracker.ticket.close")?.matchers ?? [];
+    expect(compiled?.body).toEqual({ state: ["closed", "open"] });
+
+    const plain = createServiceCatalog([
+      service(withMatch({ method: "PATCH", path: "/tickets/*" })),
+    ]);
+    expect(plain.getOperation("tracker.ticket.close")?.matchers[0]?.body).toBeUndefined();
+  });
+
+  it.each([
+    ["body が空のオブジェクト", { method: "PATCH", path: "/t/*", body: {} }],
+    ["値の一覧が空", { method: "PATCH", path: "/t/*", body: { state: [] } }],
+    ["値が一覧でない", { method: "PATCH", path: "/t/*", body: { state: "closed" } }],
+    ["値に空の文字列", { method: "PATCH", path: "/t/*", body: { state: [""] } }],
+    ["値に文字列でないもの", { method: "PATCH", path: "/t/*", body: { state: [true] } }],
+    ["項目の名前に大文字", { method: "PATCH", path: "/t/*", body: { State: ["closed"] } }],
+    ["項目の名前に記号", { method: "PATCH", path: "/t/*", body: { "a.b": ["x"] } }],
+    ["項目の名前が _ で始まる", { method: "PATCH", path: "/t/*", body: { __proto__x: ["x"] } }],
+    ["本文を運ばないメソッド（GET）", { method: "GET", path: "/t/*", body: { state: ["x"] } }],
+    [
+      "本文を運ばないメソッドが混じる",
+      { method: ["PATCH", "HEAD"], path: "/t/*", body: { state: ["x"] } },
+    ],
+  ])("拒否側：%s は E-013", (_label, match) => {
+    const result = parseServiceDefinition(withMatch(match));
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.issues.every((i) => i.code === "E-013")).toBe(true);
+  });
+});

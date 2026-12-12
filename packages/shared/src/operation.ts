@@ -1,8 +1,11 @@
 /**
  * 操作の特定（5.2.4 の1）：リクエストに一致する操作を、すべてのサービス定義から求める。
  */
+import { matchesGlob } from "./glob.ts";
+import type { JsonFields } from "./request-body.ts";
 import {
   allowsPlainHttpSecret,
+  type CompiledMatcher,
   type CompiledOperation,
   type CompiledService,
   defaultPortOf,
@@ -25,6 +28,11 @@ export interface RequestTarget {
    */
   readonly scheme?: ServiceScheme;
   readonly port?: number;
+  /**
+   * 5.2.3 の10（D-405）：照合に使う本文（`readJsonFields` の結果）。`undefined` は読んでいない、`null` は
+   * 読めない・形が違う。どちらも `body` のある照合には当たらない。`body` のない照合は見ない
+   */
+  readonly body?: JsonFields | null;
 }
 
 /** メソッドを上書きするヘッダー（小文字。5.2.4 の8、D-259） */
@@ -95,9 +103,38 @@ export function identifyOperations(
   catalog: ServiceCatalog,
   request: RequestTarget,
 ): OperationMatch[] {
-  const host = normalizeHost(request.host);
   const matches: OperationMatch[] = [];
+  for (const { operation, matcher, params } of targetMatches(catalog, request)) {
+    if (matcher.body !== undefined && !bodyMatches(matcher.body, request)) continue;
+    // 1つの操作は1回だけ（先に当たった照合のパラメーター）
+    if (matches.at(-1)?.operation === operation) continue;
+    matches.push({ operation, params });
+  }
+  return matches;
+}
 
+/**
+ * 5.2.3 の10（D-405 の3）：判定の前に本文を読む要があるか。`body` のある照合に、メソッド・ホスト・パス・
+ * scheme・ポートが合うときだけ真（クエリのついたものは、読んでも当たらないので偽）
+ */
+export function needsBodyToJudge(catalog: ServiceCatalog, request: RequestTarget): boolean {
+  if (hasQuery(request.path)) return false;
+  for (const { matcher } of targetMatches(catalog, request)) {
+    if (matcher.body !== undefined) return true;
+  }
+  return false;
+}
+
+/** メソッド・ホスト・パス・scheme・ポートが合う照合（本文は見ない）。サービス・操作・照合の順 */
+function* targetMatches(
+  catalog: ServiceCatalog,
+  request: RequestTarget,
+): Generator<{
+  readonly operation: CompiledOperation;
+  readonly matcher: CompiledMatcher;
+  readonly params: Readonly<Record<string, string>>;
+}> {
+  const host = normalizeHost(request.host);
   for (const service of catalog.services) {
     if (!servesHost(catalog, service, host)) continue;
     if (!servesOrigin(service, request)) continue;
@@ -108,13 +145,35 @@ export function identifyOperations(
         if (!matcher.methods.has(request.method)) continue;
         const params = matcher.pattern.match(request.path);
         if (params === null) continue;
-        matches.push({ operation, params });
-        break;
+        yield { operation, matcher, params };
       }
     }
   }
+}
 
-  return matches;
+/** パスにクエリ（フラグメント）があるか。空の `?` もあるとみなす */
+function hasQuery(path: string): boolean {
+  return path.includes("?") || path.includes("#");
+}
+
+/**
+ * 5.2.3 の10（D-405 の2）：本文が照合の形に合うか。クエリがなく、読んだ本文の項目の組が `body` と同じで、
+ * どの値もその項目の glob のどれかに一致する
+ */
+function bodyMatches(
+  body: Readonly<Record<string, readonly string[]>>,
+  request: RequestTarget,
+): boolean {
+  if (hasQuery(request.path)) return false;
+  const fields = request.body;
+  if (fields === undefined || fields === null) return false;
+  const names = Object.keys(fields);
+  if (names.length !== Object.keys(body).length) return false;
+  return names.every((name) => {
+    const globs = Object.hasOwn(body, name) ? body[name] : undefined;
+    const value = fields[name];
+    return globs !== undefined && value !== undefined && globs.some((g) => matchesGlob(g, value));
+  });
 }
 
 /**

@@ -37,11 +37,75 @@ const MERGE = {
   manager_comment: null,
 };
 
+const PR_UPDATE = {
+  kind: "github_pr_update",
+  operation: "github.pr.update-base",
+  member_id: "dev-implementer",
+  warnings: [],
+  change: "base",
+  repo: "myorg/app",
+  number: 10,
+  title: "古い調査の PR",
+  state: "open",
+  head_ref: "research-old",
+  base_ref: "develop",
+  new_base_ref: "main",
+  manager_comment: null,
+};
+
 function field(d: ReturnType<typeof describeSummary>, key: string) {
   return d.fields.find((f) => f.key === key);
 }
 
 describe("要約の見せ方（5.7.1 の2 の表、5.7.3 の2）", () => {
+  test("D-406 の5：PR を閉じる・取り込み先を変える：すること・リポジトリ・PR 番号・タイトル・いまの状態・取り込み先の前と後。元のリクエストは促すだけ", () => {
+    const d = describeSummary(PR_UPDATE);
+    expect(d.kindLabel).toBe("PR を閉じる・取り込み先を変える");
+    expect(d.requireFullRequest).toBe(false);
+    expect(field(d, "change")).toMatchObject({
+      label: "すること",
+      value: { type: "text", text: "取り込み先（マージ先のブランチ）を変える（base）" },
+    });
+    expect(field(d, "state")).toMatchObject({
+      label: "いまの状態",
+      value: { type: "text", text: "開いている（open）" },
+    });
+    expect(field(d, "base_ref")?.label).toBe("マージ先のブランチ");
+    expect(field(d, "new_base_ref")).toMatchObject({
+      label: "変えたあとのマージ先のブランチ",
+      value: { type: "text", text: "main" },
+    });
+    expect(field(d, "title")).toMatchObject({ prose: true });
+    // することは、リポジトリより前・タイトルより前に出す
+    const keys = d.fields.map((f) => f.key);
+    expect(keys.indexOf("change")).toBeLessThan(keys.indexOf("repo"));
+    expect(keys.indexOf("base_ref")).toBeLessThan(keys.indexOf("new_base_ref"));
+    for (const [change, text] of [
+      ["close", "PR を閉じる（close）"],
+      ["reopen", "PR を開き直す（reopen）"],
+    ]) {
+      expect(field(describeSummary({ ...PR_UPDATE, change }), "change")?.value).toEqual({
+        type: "text",
+        text,
+      });
+    }
+    // 何をするかを先に出す（長いタイトルで切れても、することは見える）
+    expect(shortSummary(PR_UPDATE)).toBe(
+      "取り込み先を develop → main に：myorg/app #10「古い調査の PR」",
+    );
+    expect(shortSummary({ ...PR_UPDATE, change: "close", new_base_ref: null })).toBe(
+      "閉じる：myorg/app #10「古い調査の PR」",
+    );
+    expect(shortSummary({ ...PR_UPDATE, change: "reopen", new_base_ref: null })).toBe(
+      "開き直す：myorg/app #10「古い調査の PR」",
+    );
+    expect(
+      shortSummary({ ...PR_UPDATE, change: "close", title: "あ".repeat(200) }).startsWith(
+        "閉じる：",
+      ),
+    ).toBe(true);
+  });
+
   test("メール：宛先（To・Cc・Bcc）・件名・本文・部長のコメント。件名・本文・コメントは外から来た文章として囲む", () => {
     const d = describeSummary(GMAIL);
     expect(d.kindLabel).toBe("メール");

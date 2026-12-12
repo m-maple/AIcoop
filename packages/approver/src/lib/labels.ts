@@ -145,6 +145,8 @@ const OPERATION_LABELS: Readonly<Record<string, string>> = {
   "gmail.draft.update": "下書きを直す",
   "github.pr.merge": "PR のマージ",
   "github.pr.create": "PR を出す",
+  "github.pr.close": "PR を閉じる・開き直す",
+  "github.pr.update-base": "PR の取り込み先を変える",
   "github.git.push": "git push",
   "github.issue.comment": "Issue へのコメント",
   "github.repo.read": "リポジトリを読む",

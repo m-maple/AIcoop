@@ -1,4 +1,8 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
+import { templatesDir } from "./config/paths.ts";
 import { identifyOperations, type RequestTarget } from "./operation.ts";
 import { createServiceCatalog, isNamedHostGlob, validateServiceCatalog } from "./service.ts";
 import { loadBuiltinServices } from "./testing/builtin-services.ts";
@@ -25,6 +29,8 @@ describe("組み込みのサービス定義", () => {
       "github.pr.create": "write",
       "github.issue.comment": "write",
       "github.pr.merge": "write",
+      "github.pr.close": "write",
+      "github.pr.update-base": "write",
       "gmail.message.read": "read",
       "gmail.draft.create": "write",
       "gmail.draft.update": "write",
@@ -75,6 +81,106 @@ describe("組み込みのサービス定義", () => {
       });
       expect(m?.operation.id).toBe("github.pr.merge");
       expect(m?.operation.summary).toBe("github_pr_merge");
+    });
+
+    describe("PR を閉じる・取り込み先を変える（D-405・D-406）", () => {
+      const PR = "/repos/myorg/app/pulls/7";
+      const patch = (
+        body: Record<string, string> | null | undefined,
+        path = PR,
+        method = "PATCH",
+      ) =>
+        identifyOperations(catalog, {
+          method,
+          host: "api.github.com",
+          path,
+          scheme: "https",
+          port: 443,
+          ...(body !== undefined && { body }),
+        });
+      const patchIds = (...args: Parameters<typeof patch>) =>
+        patch(...args).map((m) => m.operation.id);
+
+      it("D-406 の1：本文が state: closed なら github.pr.close で、repo が取れ、保留の要約は github_pr_update", () => {
+        const [m, ...rest] = patch({ state: "closed" });
+        expect(rest).toEqual([]);
+        expect(m?.operation.id).toBe("github.pr.close");
+        expect(m?.params).toEqual({ repo: "myorg/app" });
+        expect(m?.operation.summary).toBe("github_pr_update");
+      });
+
+      it("D-406 の1：state: open（開き直す）も github.pr.close", () => {
+        expect(patchIds({ state: "open" })).toEqual(["github.pr.close"]);
+      });
+
+      it("D-406 の2：本文が base だけなら github.pr.update-base（ブランチの名前は何でもよい）", () => {
+        expect(patchIds({ base: "main" })).toEqual(["github.pr.update-base"]);
+        expect(patchIds({ base: "release/2026-12" })).toEqual(["github.pr.update-base"]);
+        expect(catalog.getOperation("github.pr.update-base")?.summary).toBe("github_pr_update");
+      });
+
+      it("拒否側（D-406 の3）：タイトル・本文を変える本文は、どの操作にも当たらない", () => {
+        expect(patchIds({ title: "乗っ取った" })).toEqual([]);
+        expect(patchIds({ body: "説明を書き換える" })).toEqual([]);
+        expect(patchIds({ maintainer_can_modify: "true" })).toEqual([]);
+      });
+
+      it("拒否側（D-406 の3）：決めた項目のほかに項目がある本文は当たらない（閉じるついでにタイトルを変える・2つを一緒に変える）", () => {
+        expect(patchIds({ state: "closed", title: "x" })).toEqual([]);
+        expect(patchIds({ base: "main", body: "x" })).toEqual([]);
+        expect(patchIds({ state: "closed", base: "main" })).toEqual([]);
+        expect(patchIds({ state: "closed", unknown_field: "x" })).toEqual([]);
+      });
+
+      it("拒否側：state が closed・open でない、本文がない・読めないものは当たらない", () => {
+        expect(patchIds({ state: "merged" })).toEqual([]);
+        expect(patchIds({ state: "CLOSED" })).toEqual([]);
+        expect(patchIds({})).toEqual([]);
+        expect(patchIds(null)).toEqual([]);
+        expect(patchIds(undefined)).toEqual([]);
+      });
+
+      it("拒否側：違う道（マージ・Issue・PR の一覧・リポジトリ・github.com）とクエリつき・PATCH でないものは当たらない", () => {
+        for (const path of [
+          "/repos/myorg/app/pulls/7/merge",
+          "/repos/myorg/app/issues/7",
+          "/repos/myorg/app/pulls",
+          "/repos/myorg/app",
+          "/repos/myorg/app/pulls/7/reviews/1",
+          "/repos/myorg/app/pulls/7?title=x",
+          "/repos/myorg/app/pulls/7/../8",
+        ]) {
+          expect(patchIds({ state: "closed" }, path), path).toEqual([]);
+        }
+        for (const method of ["POST", "PUT", "DELETE"]) {
+          expect(patchIds({ state: "closed" }, PR, method), method).not.toContain(
+            "github.pr.close",
+          );
+        }
+        expect(
+          identifyOperations(catalog, {
+            method: "PATCH",
+            host: "github.com",
+            path: "/repos/myorg/app/pulls/7",
+            body: { state: "closed" },
+          }),
+        ).toEqual([]);
+      });
+
+      it("D-406 の4：書く操作で、札はなく（sends_external でない）、GitHub の権限は pull_requests: write だけ", () => {
+        for (const id of ["github.pr.close", "github.pr.update-base"]) {
+          expect(catalog.getOperation(id)?.access, id).toBe("write");
+          expect(catalog.getOperation(id)?.tags, id).toEqual([]);
+          expect(catalog.getOperation(id)?.hostLimited, id).toBe(false);
+        }
+        const github = definitions.find((d) => d.id === "github");
+        expect(github?.operations["pr.close"]?.github_permissions).toEqual({
+          pull_requests: "write",
+        });
+        expect(github?.operations["pr.update-base"]?.github_permissions).toEqual({
+          pull_requests: "write",
+        });
+      });
     });
   });
 
@@ -413,5 +519,50 @@ describe("組み込みのサービス定義", () => {
     ])("資格を使うサービスのホスト %s は含まない（資格の制限を回り道させない。6.7）", (host) => {
       expect(ids({ method: "GET", host, path: "/zen" })).not.toContain("web.read");
     });
+  });
+});
+
+describe("D-406 の6：役職の雛形（templates/role-templates.yaml）", () => {
+  interface Item {
+    readonly op: string;
+    readonly mode?: string;
+  }
+  interface Template {
+    readonly id: string;
+    readonly allow?: readonly Item[];
+    readonly group_ceiling?: readonly Item[];
+  }
+  const templates = (
+    parseYaml(readFileSync(join(templatesDir(), "role-templates.yaml"), "utf8")) as {
+      templates: Template[];
+    }
+  ).templates;
+
+  it("雛形に書いた操作は、どれも組み込みのサービスにある", () => {
+    const known = new Set(catalog.services.flatMap((s) => s.operations.map((o) => o.id)));
+    for (const t of templates) {
+      for (const item of [...(t.allow ?? []), ...(t.group_ceiling ?? [])]) {
+        expect(known.has(item.op), `${t.id}: ${item.op}`).toBe(true);
+      }
+    }
+  });
+
+  it("実装担当は、PR を閉じる・取り込み先を変えるのを、github.pr.merge と同じく hold で持つ", () => {
+    const implementer = templates.find((t) => t.id === "implementer");
+    for (const op of ["github.pr.close", "github.pr.update-base"]) {
+      expect(implementer?.allow?.find((i) => i.op === op)?.mode, op).toBe("hold");
+      expect(implementer?.group_ceiling?.find((i) => i.op === op)?.mode, op).toBe("hold");
+    }
+    expect(implementer?.group_ceiling?.find((i) => i.op === "github.pr.merge")?.mode).toBe("hold");
+  });
+
+  it("拒否側：PR を閉じる・取り込み先を変えるのを allow（保留なし）で持つ雛形はない", () => {
+    for (const t of templates) {
+      for (const item of [...(t.allow ?? []), ...(t.group_ceiling ?? [])]) {
+        if (item.op === "github.pr.close" || item.op === "github.pr.update-base") {
+          expect(item.mode, `${t.id}: ${item.op}`).toBe("hold");
+        }
+      }
+    }
   });
 });

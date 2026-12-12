@@ -4,7 +4,7 @@
  * - `POST https://oauth2.googleapis.com/token` → アクセストークン `ya29.REAL-<n>`
  * - `POST https://api.github.com/app/installations/<id>/access_tokens` → `ghs_REAL<n>`
  * - Gmail：下書きの取得（`format=raw`）と `messages/send`
- * - GitHub：PR の取得と `pulls/<n>/merge`
+ * - GitHub：PR の取得と `pulls/<n>/merge`・PR を閉じる・取り込み先を変える（`PATCH pulls/<n>`。D-406）
  *
  * 呼ばれたリクエストは `calls` に残る（認証ヘッダーも。本物の資格が付いたかを確かめる）。
  */
@@ -25,6 +25,8 @@ export interface FakeDraft {
 export interface FakePull {
   readonly title: string;
   readonly changed_files: number;
+  /** `open`・`closed`（書かなければ応答に入れない） */
+  readonly state?: string;
   readonly head: { readonly sha: string; readonly ref: string };
   readonly base: { readonly ref: string };
 }
@@ -42,7 +44,7 @@ export interface FakeServices {
   sendBody: string;
   /** true なら、資格の発行も含めて通信できない */
   offline: boolean;
-  /** 送った（messages/send・merge）リクエスト */
+  /** 送った（messages/send・merge・PATCH pulls）リクエスト */
   sent(): FakeCall[];
   /** 発行したアクセストークン */
   readonly issued: string[];
@@ -101,7 +103,8 @@ export function fakeServices(): FakeServices {
       calls.filter(
         (c) =>
           (c.method === "POST" && c.url.endsWith("/messages/send")) ||
-          (c.method === "PUT" && c.url.endsWith("/merge")),
+          (c.method === "PUT" && c.url.endsWith("/merge")) ||
+          (c.method === "PATCH" && /\/pulls\/\d+$/.test(new URL(c.url).pathname)),
       ),
     fetch: (async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input instanceof Request ? input.url : input);
@@ -162,6 +165,12 @@ export function fakeServices(): FakeServices {
           const pull = pulls.get(`${pr[1]}#${pr[2]}`);
           if (pull === undefined) return json(404, { message: "Not Found" });
           if (pr[3] === undefined && method === "GET") return json(200, pull);
+          if (pr[3] === undefined && method === "PATCH") {
+            return new Response(JSON.stringify({ ...pull, ...JSON.parse(body || "{}") }), {
+              status: services.sendStatus,
+              headers: { "content-type": "application/json" },
+            });
+          }
           if (pr[3] !== undefined && method === "PUT") {
             return new Response(JSON.stringify({ merged: true, sha: "merged0sha" }), {
               status: services.sendStatus,

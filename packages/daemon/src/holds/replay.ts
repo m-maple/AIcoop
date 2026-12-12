@@ -33,6 +33,7 @@ import {
   localDestinationsFor,
   localOnlyDestinationsOf,
   placeQuerySecret,
+  readJsonFields,
   resolveMember,
 } from "@aicoop/shared";
 import { activeGrantsFor } from "../db/grants.ts";
@@ -297,12 +298,14 @@ function checkStillAllowed(deps: HoldDeps, hold: Hold, saved: SavedHoldRequest):
     return "保存したリクエストに、実際のメソッドと違うメソッドを上書きするヘッダーがあります";
   }
   // D-269 の5：保存した URL の scheme とポートでも照らす（サービスの宛先に合わなければ、どの操作にも当たらない）
+  // D-405 の4：本文の項目で照らす照合も、保存した本文とヘッダーで同じに照らす
   const result = evaluateRequest(config.catalog, effective, {
     method,
     host: url.hostname.replace(/^\[|\]$/g, ""),
     path: `${url.pathname}${url.search}`,
     scheme,
     port,
+    body: readJsonFields(saved.headers, saved.body),
   });
   if (result.decision === "deny") {
     return `いまの設定では、社員 ${hold.memberId} はこの操作を使えません（${result.reason}）`;

@@ -646,3 +646,93 @@ describe("5.2.6 の2：daemon が途中で落ちても二度送らない（起�
     expect(t.services.sent()).toHaveLength(1);
   });
 });
+
+describe("5.2.6 の2・D-405 の4：本文の項目で照らす操作（PR の取り込み先を変える）の再送", () => {
+  const FILES = {
+    ...P2_FILES,
+    groups: {
+      ...P2_FILES.groups,
+      dev: {
+        ...P2_FILES.groups?.dev,
+        ceiling: [
+          ...((P2_FILES.groups?.dev?.ceiling as unknown[]) ?? []),
+          { op: "github.pr.close", params: { repo: ["myorg/*"] }, mode: "hold" },
+          { op: "github.pr.update-base", params: { repo: ["myorg/*"] }, mode: "hold" },
+        ],
+      },
+    },
+    roles: {
+      ...P2_FILES.roles,
+      implementer: {
+        ...P2_FILES.roles?.implementer,
+        allow: [
+          ...((P2_FILES.roles?.implementer?.allow as unknown[]) ?? []),
+          { op: "github.pr.close" },
+          { op: "github.pr.update-base" },
+        ],
+      },
+    },
+  };
+  const rebase = (body: string, headers: Record<string, string> = {}) =>
+    approved({
+      memberId: "dev-implementer",
+      groupId: "dev",
+      thread: "pr-thread",
+      service: "github",
+      operation: "pr.update-base",
+      params: { repo: "myorg/app" },
+      request: {
+        method: "PATCH",
+        url: "https://api.github.com/repos/myorg/app/pulls/7",
+        headers: { "content-type": "application/json; charset=utf-8", ...headers },
+        body: new TextEncoder().encode(body),
+      },
+    });
+
+  beforeEach(() => {
+    t.reload(FILES);
+    t.services.pulls.set("myorg/app#7", {
+      title: "古い調査の PR",
+      changed_files: 2,
+      state: "open",
+      head: { sha: "a".repeat(40), ref: "research-old" },
+      base: { ref: "develop" },
+    });
+  });
+
+  it("保存した本文（base だけ）が、いまの設定でも同じ操作に当たれば、本物の資格を付けて1回だけ送る", async () => {
+    const after = await replayHold(t.deps, rebase('{"base":"main"}').id);
+    expect(after).toMatchObject({ status: "replayed", responseStatus: 200 });
+    const sent = t.services.sent();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      method: "PATCH",
+      url: "https://api.github.com/repos/myorg/app/pulls/7",
+      body: '{"base":"main"}',
+    });
+    expect(sent[0]?.headers.authorization).toBe("Bearer github_pat_REALTOKEN0123");
+  });
+
+  it("拒否側：保存した本文にほかの項目がある・Content-Type が JSON でない・圧縮なら、送らずに replay_failed", async () => {
+    const cases: [string, Record<string, string>][] = [
+      ['{"base":"main","title":"x"}', {}],
+      ['{"title":"x"}', {}],
+      ['{"base":"main"}', { "content-type": "text/plain" }],
+      ['{"base":"main"}', { "content-encoding": "gzip" }],
+    ];
+    for (const [body, headers] of cases) {
+      const after = await replayHold(t.deps, rebase(body, headers).id);
+      expect(after, `${body} ${JSON.stringify(headers)}`).toMatchObject({
+        status: "replay_failed",
+        responseStatus: null,
+      });
+    }
+    expect(t.services.sent()).toEqual([]);
+  });
+
+  it("拒否側：保存した本文が別の操作（閉じる）に当たるなら、保留の操作と食い違うので送らない", async () => {
+    const after = await replayHold(t.deps, rebase('{"state":"closed"}').id);
+    expect(after).toMatchObject({ status: "replay_failed", responseStatus: null });
+    expect(t.services.sent()).toEqual([]);
+  });
+});
