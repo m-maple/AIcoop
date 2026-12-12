@@ -14,8 +14,17 @@ beforeEach(() => {
 afterEach(() => t.cleanup());
 
 /** 保留を、再送の結果のファイルつきで、結果の状態まで進める */
-function resolved(to: "replayed" | "replay_failed" | "rejected" | "expired"): Hold {
+function resolved(to: "replayed" | "replay_failed" | "rejected" | "expired" | "withdrawn"): Hold {
   const hold = t.hold({ status: "pending_owner" });
+  if (to === "withdrawn") {
+    return transitionHold(t.db, hold.id, {
+      from: ["pending_owner"],
+      to,
+      by: `member:${hold.memberId}`,
+      actor: `member:${hold.memberId}`,
+      withdrawReason: "間違えた",
+    });
+  }
   if (to === "rejected" || to === "expired") {
     return transitionHold(t.db, hold.id, {
       from: ["pending_owner"],
@@ -53,12 +62,13 @@ describe("片付け：決まった保留の state/holds/<id>.bin と再送の結
     expect(HOLD_FILE_RETENTION_DAYS).toBe(30);
   });
 
-  it("replayed・replay_failed・rejected・expired の保留は、決まってから30日を過ぎたらファイルを消す。行（状態・要約・応答のステータス）は残る", () => {
+  it("replayed・replay_failed・rejected・expired・withdrawn（D-392）の保留は、決まってから30日を過ぎたらファイルを消す。行（状態・要約・応答のステータス）は残る", () => {
     const holds = [
       resolved("replayed"),
       resolved("replay_failed"),
       resolved("rejected"),
       resolved("expired"),
+      resolved("withdrawn"),
     ];
     t.clock.advance(30 * DAY - 1);
     expect(pruneResolvedHoldFiles(t.deps).holds).toEqual([]);

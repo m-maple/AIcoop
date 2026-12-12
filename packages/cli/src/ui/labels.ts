@@ -58,6 +58,7 @@ export const HOLD_STATUSES = [
   "expired",
   "replayed",
   "replay_failed",
+  "withdrawn",
 ] as const;
 
 export const HOLD_STATUS_LABELS: Readonly<Record<(typeof HOLD_STATUSES)[number], string>> = {
@@ -68,6 +69,8 @@ export const HOLD_STATUS_LABELS: Readonly<Record<(typeof HOLD_STATUSES)[number],
   expired: "期限切れ",
   replayed: "送信済み",
   replay_failed: "送信に失敗",
+  // 5.7.4・D-392：出した AI（か CEO）が取り下げた。実行していない
+  withdrawn: "取り下げ",
 };
 
 /** 一時権限の状態（7.2 の grants.status、5.7.3） */
@@ -77,6 +80,7 @@ export const GRANT_STATUSES = [
   "active",
   "rejected",
   "expired",
+  "withdrawn",
 ] as const;
 
 export const GRANT_STATUS_LABELS: Readonly<Record<(typeof GRANT_STATUSES)[number], string>> = {
@@ -85,6 +89,7 @@ export const GRANT_STATUS_LABELS: Readonly<Record<(typeof GRANT_STATUSES)[number
   active: "有効",
   rejected: "却下",
   expired: "期限切れ",
+  withdrawn: "取り下げ",
 };
 
 /** 一覧の表に出す短い呼び名（80桁の端末に収める） */
@@ -97,6 +102,7 @@ export const DECISION_SHORT_LABELS: Readonly<Record<string, string>> = {
   replayed: "送信済み",
   replay_failed: "送信失敗",
   active: "有効",
+  withdrawn: "取り下げ",
 };
 
 /** 保留・一時権限の状態の呼び名と色（`short` なら一覧の表の短い呼び名） */

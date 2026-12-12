@@ -17,6 +17,7 @@ import {
   StaleNote,
   TimeText,
 } from "../components/ui.tsx";
+import { WithdrawnSection } from "../components/Withdrawn.tsx";
 import { useApp } from "../lib/context.tsx";
 import { GRANT_MODE_TEXT, grantParamsText } from "../lib/grant.ts";
 import { deciderLabel, GRANT_STATUS_LABELS, statusLabel } from "../lib/labels.ts";
@@ -124,6 +125,10 @@ export function GrantScreen({ id }: { readonly id: string }) {
           )}
         </dl>
       </section>
+
+      {grant.status === "withdrawn" && (
+        <WithdrawnSection info={grant} requester={grant.member_id} effect="権限は増えません。" />
+      )}
 
       {grant.status === "pending_manager" && (
         <p className="notice notice-info">

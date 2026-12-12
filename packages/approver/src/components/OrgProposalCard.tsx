@@ -324,6 +324,8 @@ const RESULT_TEXT: Readonly<Record<string, string>> = {
   expired: "期限が切れました。設定は変えていません",
   pending_owner: "まだ承認を待っています",
   reverted: "あなたが元に戻しました（この案で書いたファイルを、書く前の中身に戻しました）",
+  // 5.7.4・D-397
+  withdrawn: "CEO が取り下げました。設定は変えていません",
 };
 /** 承認を自動にする設定で承認した案（D-376 の5）。オーナーは見ていない */
 const AUTO_APPROVED_TEXT =
@@ -485,6 +487,11 @@ export function OrgProposalCard({
             {autoApproved && "（自動の承認（設定））"}
           </>
         )}
+        {p.withdrawn_at !== null && (
+          <>
+            ・取り下げた <TimeText iso={p.withdrawn_at} />
+          </>
+        )}
         {linkToDetail === true && (
           <>
             {" "}
@@ -551,12 +558,17 @@ export function OrgProposalCard({
           afterDone={afterDone}
         />
       ) : (
-        <p className="notice notice-info">
-          <Icon name="info" className="notice-icon" />
-          {autoApproved && status === "applied"
-            ? AUTO_APPROVED_TEXT
-            : (RESULT_TEXT[status] ?? status)}
-        </p>
+        <>
+          <p className="notice notice-info">
+            <Icon name="info" className="notice-icon" />
+            {autoApproved && status === "applied"
+              ? AUTO_APPROVED_TEXT
+              : (RESULT_TEXT[status] ?? status)}
+          </p>
+          {status === "withdrawn" && p.withdrawn_reason !== null && (
+            <Untrusted label="取り下げの理由" source="CEO（AI）" text={p.withdrawn_reason} />
+          )}
+        </>
       )}
     </article>
   );

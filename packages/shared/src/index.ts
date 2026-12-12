@@ -171,6 +171,7 @@ export {
   type TaskPromptInput,
   type ToolsAndRulesInput,
   type WishPromptMode,
+  type WithdrawnGrantInput,
 } from "./prompt.ts";
 // クエリに入れる資格（5.2.1 の6、D-366）
 export {

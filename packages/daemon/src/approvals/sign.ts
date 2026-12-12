@@ -77,9 +77,19 @@ const MSG = {
   expired: "署名の期限（2分）を過ぎました。もう一度、承認の操作からやり直してください",
   used: "この署名は、すでに使われています（送り直しは受け付けません）",
   notPending: "この対象は、もうオーナーの承認を待っていません",
+  /** 5.7.4・D-394 の1：出した AI（か CEO）が取り下げた */
+  withdrawn: "出した AI が取り下げたので、もうオーナーの承認を待っていません",
   changed:
     "承認アプリに表示したあとで、対象の内容が変わりました。表示し直してから、もう一度決めてください",
 } as const;
+
+/** もう待っていない対象の答え。取り下げたもの（withdrawn）は、そう書く（5.7.4・D-394 の1） */
+function notPending(subject: { readonly status: string } | undefined): ApprovalFailure {
+  return approvalError(
+    "not_pending",
+    subject?.status === "withdrawn" ? MSG.withdrawn : MSG.notPending,
+  );
+}
 
 interface Intent {
   readonly payload: ApprovalPayload;
@@ -198,9 +208,7 @@ export function createSigner(ctx: ApprovalContext, targets: () => ApprovalTarget
         if (nonceUsed(nonce)) throw approvalError("nonce_used", MSG.used);
         // 6. 対象
         const subject = target.describe(payload.id);
-        if (subject === undefined || !subject.awaitingOwner) {
-          throw approvalError("not_pending", MSG.notPending);
-        }
+        if (subject === undefined || !subject.awaitingOwner) throw notPending(subject);
         if (summarySha256(subject.summary) !== payload.summary_sha256) {
           throw approvalError("payload_mismatch", MSG.changed);
         }
@@ -236,9 +244,7 @@ export function createSigner(ctx: ApprovalContext, targets: () => ApprovalTarget
       if (error instanceof ApprovalFailure) throw error;
       // apply が「もう待っていない」で投げたもの
       const subject = target.describe(payload.id);
-      if (subject === undefined || !subject.awaitingOwner) {
-        throw approvalError("not_pending", MSG.notPending);
-      }
+      if (subject === undefined || !subject.awaitingOwner) throw notPending(subject);
       throw error;
     }
     logger.info(
@@ -296,7 +302,7 @@ export function createSigner(ctx: ApprovalContext, targets: () => ApprovalTarget
       const subject = target.describe(req.id);
       if (subject === undefined)
         throw new ApprovalFailure(404, "not_found", "その対象はありません");
-      if (!subject.awaitingOwner) throw approvalError("not_pending", MSG.notPending);
+      if (!subject.awaitingOwner) throw notPending(subject);
 
       prune();
       while (intents.size >= MAX_PENDING_INTENTS) {

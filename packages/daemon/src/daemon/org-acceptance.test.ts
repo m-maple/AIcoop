@@ -373,6 +373,49 @@ describe("5.11 の7：stale・却下・期限切れは、どれも設定を変�
     expect(read("members.yaml")).toBe(members);
   }, 60_000);
 
+  it("5.7.4・D-392〜D-394：CEO が withdraw_request で取り下げると withdrawn になり、会話に知らせ、オーナーは承認できず、設定は変わらない。2回目は断る", async () => {
+    const p = await propose("名前を変える案（取り下げる）", [
+      { type: "update", member: "sales-researcher", name: "取り下げAI" },
+    ]);
+    const members = read("members.yaml");
+    toolResults.length = 0;
+    ceoBehavior = ceoCalls(
+      [
+        ["withdraw_request", { id: p.id, reason: "名前はそのままでよいと分かった" }],
+        ["withdraw_request", { id: p.id, reason: "もう一度" }],
+      ],
+      "取り下げました",
+    );
+    await say("さっきの案は取り下げて");
+    const first = parse(toolResults[0]?.result as CallToolResult);
+    expect(first).toMatchObject({ ok: true, id: p.id, kind: "org_change", status: "withdrawn" });
+    const second = toolResults[1]?.result as CallToolResult;
+    expect(second.isError).toBe(true);
+    expect(parse(second).message).toContain("取り下げ");
+
+    const got = await owner.get(`/org/proposals/${p.id}`);
+    expect(got.json).toMatchObject({
+      status: "withdrawn",
+      withdrawn_by: "member:ceo",
+      withdrawn_reason: "名前はそのままでよいと分かった",
+    });
+    const intent = await owner.post("/approvals/intent", {
+      type: "org_change",
+      id: p.id,
+      decision: "approve",
+    });
+    expect(intent.status).toBe(409);
+    expect(intent.text).toContain("取り下げた");
+    expect(read("members.yaml")).toBe(members);
+    const listed = await messagesOf(p.conversation);
+    expect(
+      listed.messages.some(
+        (m: { proposal_id: string | null; body: string }) =>
+          m.proposal_id === p.id && m.body.includes("CEO が取り下げました"),
+      ),
+    ).toBe(true);
+  }, 60_000);
+
   it("72時間を過ぎたら expired になり、会話に知らせ、承認できない", async () => {
     const p = await propose("期限を試す", [
       { type: "update", member: "sales-researcher", name: "期限AI" },

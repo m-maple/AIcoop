@@ -86,6 +86,10 @@ const DESIGN_TABLES: Record<string, string[]> = {
     "response_path",
     // P2 で足した列（版2）：結果が出た時刻（5.2.6 の4「前回の実行以降に結果が出たもの」）。設計書への記録待ち
     "resolved_at",
+    // 版20（D-395：取り下げ）
+    "withdrawn_at",
+    "withdrawn_by",
+    "withdrawn_reason",
   ],
   grants: [
     "id",
@@ -103,6 +107,10 @@ const DESIGN_TABLES: Record<string, string[]> = {
     "decided_by",
     // P2 で足した列（版2）：部長のコメント（5.7.3 の2・5.7.1 の4）。設計書への記録待ち
     "manager_comment",
+    // 版20（D-395：取り下げ）
+    "withdrawn_at",
+    "withdrawn_by",
+    "withdrawn_reason",
   ],
   tickets: [
     "id",
@@ -245,6 +253,10 @@ const DESIGN_TABLES: Record<string, string[]> = {
     "applied_files",
     "reverted_at",
     "reverted_by",
+    // 版20（D-395：取り下げ）
+    "withdrawn_at",
+    "withdrawn_by",
+    "withdrawn_reason",
   ],
   // 版12（5.18・D-196）
   group_backgrounds: [
@@ -592,6 +604,86 @@ describe("7.1・11.4：openStateDb", () => {
         )
         .run(),
     ).toThrow();
+    db.close();
+  });
+
+  it("7.2・D-395 の版20：版19 の state.db を開くと、保留・一時権限の申請・組織の提案に取り下げの列ができ、前の行は残る（NULL）", () => {
+    const path = join(dir.path, "state.db");
+    const raw = new Database(path);
+    // 取り下げの移行の位置で切る（あとに移行が足されても、その前の版から上げる）
+    const before = MIGRATIONS.findIndex((sql) => sql.includes("ADD COLUMN withdrawn_at"));
+    expect(before).toBe(19);
+    for (const sql of MIGRATIONS.slice(0, before)) raw.exec(sql);
+    raw.pragma(`user_version = ${before}`);
+    raw
+      .prepare(
+        `INSERT INTO holds (id, run_id, task_id, member_id, group_id, thread, service, operation, params, request_path, request_bytes, summary, status, created_at, expires_at)
+         VALUES ('h_1', 'r_1', 't_1', 'dev-a', 'dev', 'issue-1', 'github', 'pr.merge', '{}', '/x', 1, '{}', 'pending_owner', '2026-12-01T00:00:00.000Z', '2026-12-04T00:00:00.000Z')`,
+      )
+      .run();
+    raw
+      .prepare(
+        `INSERT INTO grants (id, member_id, service, operation, params, mode, reason, duration_hours, status, created_at)
+         VALUES ('g_1', 'dev-a', 'github', 'issue.comment', '{}', 'allow', '返事をする', 24, 'rejected', '2026-12-01T00:00:00.000Z')`,
+      )
+      .run();
+    raw
+      .prepare(
+        `INSERT INTO org_proposals (id, task_id, run_id, thread, conversation_id, reason, changes, summary, status, created_at, expires_at)
+         VALUES ('o_1', 't_1', NULL, 'org-t_1', NULL, '理由', '[]', '{}', 'pending_owner', '2026-12-01T00:00:00.000Z', '2026-12-02T00:00:00.000Z')`,
+      )
+      .run();
+    raw.close();
+
+    const db = openStateDb(path);
+    expect(db.sqlite.pragma("user_version", { simple: true })).toBe(STATE_DB_VERSION);
+    for (const [table, id, status] of [
+      ["holds", "h_1", "pending_owner"],
+      ["grants", "g_1", "rejected"],
+      ["org_proposals", "o_1", "pending_owner"],
+    ] as const) {
+      expect(
+        db.sqlite
+          .prepare(`SELECT id, status, withdrawn_at, withdrawn_by, withdrawn_reason FROM ${table}`)
+          .all(),
+      ).toEqual([{ id, status, withdrawn_at: null, withdrawn_by: null, withdrawn_reason: null }]);
+    }
+
+    // 取り下げの3つは、status が withdrawn のときだけ、そろって入る
+    const withdraw = (table: string, id: string, by: string | null, reason: string | null) =>
+      db.sqlite
+        .prepare(
+          `UPDATE ${table} SET status = 'withdrawn', withdrawn_at = '2026-12-01T02:00:00.000Z', withdrawn_by = ?, withdrawn_reason = ? WHERE id = ?`,
+        )
+        .run(by, reason, id);
+    // 拒否：者のない取り下げ・member: でない者・空の理由・201文字の理由
+    expect(() => withdraw("holds", "h_1", null, "SHA の誤り")).toThrow();
+    expect(() => withdraw("holds", "h_1", "owner:local", "SHA の誤り")).toThrow();
+    expect(() => withdraw("holds", "h_1", "member:", "SHA の誤り")).toThrow();
+    expect(() => withdraw("holds", "h_1", "member:dev-a", "")).toThrow();
+    expect(() => withdraw("holds", "h_1", "member:dev-a", null)).toThrow();
+    expect(() => withdraw("holds", "h_1", "member:dev-a", "あ".repeat(201))).toThrow();
+    // 拒否：待っている行に取り下げの者だけを書く
+    expect(() =>
+      db.sqlite.prepare("UPDATE grants SET withdrawn_by = 'member:dev-a' WHERE id = 'g_1'").run(),
+    ).toThrow();
+    expect(() =>
+      db.sqlite
+        .prepare(
+          "UPDATE org_proposals SET withdrawn_at = '2026-12-01T02:00:00.000Z' WHERE id = 'o_1'",
+        )
+        .run(),
+    ).toThrow();
+    // 拒否：取り下げの3つがないまま withdrawn にする
+    expect(() =>
+      db.sqlite.prepare("UPDATE org_proposals SET status = 'withdrawn' WHERE id = 'o_1'").run(),
+    ).toThrow();
+    // 通る：3つをそろえて取り下げる（200文字まで）
+    withdraw("holds", "h_1", "member:dev-a", "あ".repeat(200));
+    withdraw("org_proposals", "o_1", "member:ceo", "古い案");
+    expect(
+      db.sqlite.prepare("SELECT status, withdrawn_by FROM holds WHERE id = 'h_1'").get(),
+    ).toEqual({ status: "withdrawn", withdrawn_by: "member:dev-a" });
     db.close();
   });
 

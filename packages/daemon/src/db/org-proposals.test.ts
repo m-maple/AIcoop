@@ -1,7 +1,16 @@
 import { newId } from "@aicoop/shared";
 import { describe, expect, it } from "vitest";
 import { memoryDb } from "../testing/state-db.ts";
-import { createOrgProposal, listOrgProposals, type NewOrgProposal } from "./org-proposals.ts";
+import {
+  createOrgProposal,
+  decideOrgProposal,
+  getOrgProposal,
+  listOrgProposals,
+  type NewOrgProposal,
+  type OrgProposalRow,
+  toOrgProposalView,
+  withdrawOrgProposal,
+} from "./org-proposals.ts";
 import { createTask } from "./tasks.ts";
 
 function setup() {
@@ -52,4 +61,32 @@ describe("D-240 の10：承認なしの案は、先に決めた ID で案の行�
       expect(listOrgProposals(db, { limit: 10 })).toEqual([]);
     },
   );
+});
+
+describe("5.7.4・D-392：組織の提案の取り下げ", () => {
+  it("pending_owner の案だけを withdrawn にし、取り下げた時刻・者・理由を書く（決めた者は書かない）。もう決まった案は false", () => {
+    const { db, input } = setup();
+    const row = createOrgProposal(db, input);
+    expect(withdrawOrgProposal(db, row.id, "member:ceo", "古い案")).toBe(true);
+    expect(getOrgProposal(db, row.id)).toMatchObject({
+      status: "withdrawn",
+      withdrawnBy: "member:ceo",
+      withdrawnReason: "古い案",
+      decidedAt: null,
+      decidedBy: null,
+    });
+    expect(toOrgProposalView(getOrgProposal(db, row.id) as OrgProposalRow)).toMatchObject({
+      status: "withdrawn",
+      withdrawn_by: "member:ceo",
+      withdrawn_reason: "古い案",
+    });
+    // 拒否：もう取り下げた案・決まった案
+    expect(withdrawOrgProposal(db, row.id, "member:ceo", "もう一度")).toBe(false);
+    const applied = createOrgProposal(db, input);
+    expect(decideOrgProposal(db, applied.id, "applied", "owner:local")).toBe(true);
+    expect(withdrawOrgProposal(db, applied.id, "member:ceo", "古い案")).toBe(false);
+    expect(getOrgProposal(db, applied.id)?.status).toBe("applied");
+    // 拒否：取り下げた案は決められない
+    expect(decideOrgProposal(db, row.id, "applied", "owner:local")).toBe(false);
+  });
 });

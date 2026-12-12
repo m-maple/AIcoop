@@ -474,3 +474,56 @@ describe("D-203：決めたあとは、一覧へ戻らずに次の判断待ち�
     expect(screen.queryByRole("link", { name: /次の判断待ち/ })).toBeNull();
   });
 });
+
+describe("5.7.4・D-397：取り下げた保留", () => {
+  const withdrawn: HoldDetailView = {
+    ...MERGE_HOLD,
+    status: "withdrawn",
+    withdrawn_at: iso(NOW - MIN),
+    withdrawn_by: `member:${MERGE_HOLD.member_id}`,
+    withdrawn_reason: "SHA を間違えたので、出し直します",
+  };
+
+  test("出した AI が取り下げたと、時刻と理由（外から来た文章として囲む）を見せ、承認・却下は出さない", async () => {
+    setup(withdrawn);
+    expect((await screen.findAllByText("取り下げ")).length).toBeGreaterThan(0);
+    const notice = await screen.findByText(/出した AI が取り下げました/);
+    expect(notice.textContent).toContain("もう承認・却下はできません");
+    const section = notice.closest("section") as HTMLElement;
+    expect(within(section).getByText(`出した社員（${MERGE_HOLD.member_id}）`)).toBeTruthy();
+    const reason = within(section).getByRole("region", {
+      name: "外から来た文章：取り下げの理由",
+    });
+    expect(reason.textContent).toContain("SHA を間違えたので、出し直します");
+    expect(screen.queryByRole("button", { name: /承認する…/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /却下する…/ })).toBeNull();
+    // 結果（決めた時刻・送信の結果）の節は出さない
+    expect(screen.queryByRole("heading", { name: "結果" })).toBeNull();
+  });
+
+  test("CEO が取り下げたものは、CEO が取り下げたと言う", async () => {
+    setup({ ...withdrawn, withdrawn_by: "member:ceo", withdrawn_reason: "仕事が取り消された" });
+    const notice = await screen.findByText(/CEO が取り下げました/);
+    expect(notice.textContent).toContain("もう承認・却下はできません");
+  });
+
+  test("開いているあいだに取り下げられた：署名の前に断られ、取り下げたことを言い、やり直しは出さない", async () => {
+    const { api } = setup(MERGE_HOLD);
+    api.on("POST /approvals/intent", () => {
+      api.on(`GET /holds/${MERGE_HOLD.id}`, ok({ hold: withdrawn }));
+      return fail(
+        409,
+        "not_pending",
+        "出した AI が取り下げたので、もうオーナーの承認を待っていません",
+      );
+    });
+    fireEvent.click(await approveButton());
+    await confirm(/パスキーで署名して承認する/);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("出した AI が取り下げたので");
+    expect(alert.textContent).toContain("取り下げた");
+    expect(within(alert).queryByRole("button", { name: "もう一度やり直す…" })).toBeNull();
+    // 読み直した状態（取り下げの節）を出す
+    expect(await screen.findByRole("heading", { name: "取り下げ" })).toBeTruthy();
+  });
+});

@@ -1056,6 +1056,13 @@ export interface HoldView {
   readonly summary: unknown;
   readonly created_at: string;
   readonly expires_at: string;
+  /**
+   * 取り下げた時刻・者（`member:<id>`）・理由（5.7.4・D-395。取り下げたものだけ。ほかは null）。理由は AI が書いた文
+   * なので、そう分かるように出す。要約（`summary`）には入れない（承認の `summary_sha256` を変えない）
+   */
+  readonly withdrawn_at: string | null;
+  readonly withdrawn_by: string | null;
+  readonly withdrawn_reason: string | null;
 }
 
 /** `GET /holds?status=<状態,状態>&limit=<1〜500、既定100>`（Bearer・クッキー）。新しい順。status がなければすべての状態 */
@@ -1449,7 +1456,9 @@ export type HoldStatus =
   | "rejected"
   | "expired"
   | "replayed"
-  | "replay_failed";
+  | "replay_failed"
+  /** 出した社員か CEO が取り下げた（5.7.4・D-392） */
+  | "withdrawn";
 
 /** `GET /holds/{id}`（Bearer・クッキー） */
 export interface HoldDetailView extends HoldView {
@@ -1486,7 +1495,9 @@ export type GrantStatusView =
   | "pending_owner"
   | "active"
   | "rejected"
-  | "expired";
+  | "expired"
+  /** 申請した社員か CEO が取り下げた（5.7.4・D-392） */
+  | "withdrawn";
 
 export interface GrantView {
   readonly id: string;
@@ -1509,6 +1520,13 @@ export interface GrantView {
    * 承認の payload の `summary_sha256` は、この値の正規化JSON の SHA-256
    */
   readonly summary: unknown;
+  /**
+   * 取り下げた時刻・者（`member:<id>`）・理由（5.7.4・D-395。取り下げたものだけ。ほかは null）。理由は AI が書いた文
+   * なので、そう分かるように出す。要約（`summary`）には入れない（承認の `summary_sha256` を変えない）
+   */
+  readonly withdrawn_at: string | null;
+  readonly withdrawn_by: string | null;
+  readonly withdrawn_reason: string | null;
 }
 
 /** `GET /grants?status=<状態,状態>&limit=<1〜500、既定100>`（Bearer・クッキー）。新しい順 */

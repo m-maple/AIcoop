@@ -24,6 +24,12 @@ import type {
 
 /** テストの「今」：2026-11-28 12:00（日本時間） */
 export const NOW = Date.parse("2026-11-28T03:00:00.000Z");
+/** 取り下げていない保留・申請・案の取り下げの欄（5.7.4・D-395） */
+export const NOT_WITHDRAWN = {
+  withdrawn_at: null,
+  withdrawn_by: null,
+  withdrawn_reason: null,
+} as const;
 export const MIN = 60_000;
 export const HOUR = 60 * MIN;
 
@@ -110,6 +116,7 @@ export const MAIL_HOLD: HoldDetailView = {
   summary: GMAIL_SUMMARY,
   created_at: iso(NOW - 2 * HOUR),
   expires_at: iso(NOW + 70 * HOUR),
+  ...NOT_WITHDRAWN,
   thread: "lead-acme",
   service: "gmail",
   params: {},
@@ -155,6 +162,7 @@ export const MERGE_HOLD: HoldDetailView = {
   },
   created_at: iso(NOW - 30 * MIN),
   expires_at: iso(NOW + 30 * MIN),
+  ...NOT_WITHDRAWN,
   manager_comment: null,
   request: {
     method: "PUT",
@@ -177,6 +185,7 @@ export const MANAGER_HOLD: HoldView = {
   summary: { ...GMAIL_SUMMARY, subject: ["ご挨拶"], manager_comment: null },
   created_at: iso(NOW - 5 * MIN),
   expires_at: iso(NOW + 71 * HOUR),
+  ...NOT_WITHDRAWN,
 };
 
 export function holdView(h: HoldDetailView): HoldView {
@@ -190,6 +199,9 @@ export function holdView(h: HoldDetailView): HoldView {
     summary: h.summary,
     created_at: h.created_at,
     expires_at: h.expires_at,
+    withdrawn_at: h.withdrawn_at,
+    withdrawn_by: h.withdrawn_by,
+    withdrawn_reason: h.withdrawn_reason,
   };
 }
 
@@ -221,6 +233,7 @@ const PUSH_GRANT_BASE: Omit<GrantView, "summary"> = {
   expires_at: null,
   decided_by: "manager:dev-manager",
   manager_comment: "必要な権限です。",
+  ...NOT_WITHDRAWN,
 };
 
 /** GrantView（要約は中身に合わせて作り直す） */
@@ -667,6 +680,7 @@ export function orgProposal(overrides: Partial<OrgProposalView> = {}): OrgPropos
     applied_paths: [],
     reverted_at: null,
     reverted_by: null,
+    ...NOT_WITHDRAWN,
     ...overrides,
   };
 }

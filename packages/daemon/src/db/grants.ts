@@ -8,6 +8,7 @@
  *        │                     │
  *        └─reject→ rejected ←──┘reject
  * pending_manager・pending_owner ─申請から holds.ttl_hours→ expired
+ * pending_manager・pending_owner ─申請した社員か CEO の withdraw_request→ withdrawn（5.7.4）
  * ```
  *
  * - 判定（5.2.4 の2）は、リクエストのたびに active のものを読む（`activeGrantsFor`）。期限の確かめは
@@ -17,7 +18,7 @@
 import { type AuditActor, type GrantInput, isId, newId } from "@aicoop/shared";
 import { and, desc, eq, inArray, type SQL } from "drizzle-orm";
 import { appendAudit } from "./audit.ts";
-import type { Decider } from "./holds.ts";
+import { assertWithdrawal, type Decider } from "./holds.ts";
 import { type StateDb, writeTransaction } from "./open.ts";
 import { grants } from "./schema.ts";
 import { assertMemberId, isIsoTime } from "./validate.ts";
@@ -31,6 +32,7 @@ export const GRANT_STATUSES: readonly GrantStatus[] = [
   "active",
   "rejected",
   "expired",
+  "withdrawn",
 ];
 export const GRANT_PENDING_STATUSES: readonly GrantStatus[] = ["pending_manager", "pending_owner"];
 
@@ -130,6 +132,9 @@ export function createGrant(db: StateDb, input: NewGrantInput): Grant {
       expiresAt: null,
       decidedBy: null,
       managerComment: null,
+      withdrawnAt: null,
+      withdrawnBy: null,
+      withdrawnReason: null,
     };
     db.orm.insert(grants).values(row).run();
     appendAudit(db, {
@@ -158,6 +163,8 @@ export interface TransitionGrantOptions {
   /** active にするとき（5.7.3 の3） */
   readonly startsAt?: string;
   readonly expiresAt?: string;
+  /** 取り下げの理由（to が withdrawn のときだけ。必須。5.7.4・D-394 の3） */
+  readonly withdrawReason?: string;
 }
 
 /** 5.7.3：一時権限の状態を変える。いまの状態が `from` になければ GrantStateError（何も変えない） */
@@ -167,6 +174,7 @@ export function transitionGrant(db: StateDb, id: string, opts: TransitionGrantOp
       "active にするときは startsAt・expiresAt（ISO 8601 の UTC）を渡してください",
     );
   }
+  const withdrawing = assertWithdrawal(opts.to, opts.by, opts.withdrawReason);
   return writeTransaction(db, () => {
     const grant = getGrant(db, id);
     if (grant === undefined) throw new GrantStateError(`一時権限 ${id} はありません`, null);
@@ -181,6 +189,11 @@ export function transitionGrant(db: StateDb, id: string, opts: TransitionGrantOp
     if (opts.managerComment !== undefined) patch.managerComment = opts.managerComment;
     if (opts.startsAt !== undefined) patch.startsAt = opts.startsAt;
     if (opts.expiresAt !== undefined) patch.expiresAt = opts.expiresAt;
+    if (withdrawing) {
+      patch.withdrawnAt = db.now().toISOString();
+      patch.withdrawnBy = opts.by;
+      patch.withdrawnReason = opts.withdrawReason;
+    }
     const changed = db.orm
       .update(grants)
       .set(patch)

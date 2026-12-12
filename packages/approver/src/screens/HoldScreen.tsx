@@ -18,6 +18,7 @@ import {
   StaleNote,
   TimeText,
 } from "../components/ui.tsx";
+import { WithdrawnSection } from "../components/Withdrawn.tsx";
 import { useApp } from "../lib/context.tsx";
 import { decodeGmailRaw } from "../lib/gmail.ts";
 import {
@@ -259,6 +260,14 @@ export function HoldScreen({ id }: { readonly id: string }) {
             />
           )}
         </section>
+      )}
+
+      {hold.status === "withdrawn" && (
+        <WithdrawnSection
+          info={hold}
+          requester={hold.member_id}
+          effect="このリクエストは送られません。"
+        />
       )}
 
       {hold.status === "pending_manager" && (

@@ -36,6 +36,8 @@ import type { ImageAutoState, ImageAutoView } from "@aicoop/shared/api";
 import { desc } from "drizzle-orm";
 import type { Logger } from "pino";
 import type { BackgroundService } from "../backgrounds/service.ts";
+import { GRANT_PENDING_STATUSES, listGrants } from "../db/grants.ts";
+import { HOLD_PENDING_STATUSES, listHolds } from "../db/holds.ts";
 import type { StateDb } from "../db/open.ts";
 import { countPendingOrgProposals, listOrgProposals } from "../db/org-proposals.ts";
 import { tasks } from "../db/schema.ts";
@@ -446,11 +448,14 @@ function errorOf(value: string | undefined | { readonly error: string }): string
 
 // ---- get_status ----
 
+/** get_status に出す、待っている保留・申請の数（新しい順。D-396 の3） */
+const PENDING_LIMIT = 50;
+
 function getStatusTool(ctx: CeoToolsContext): GatewayTool {
   return {
     name: "get_status",
     description:
-      "部署と社員・動いている箱・タスク（状態ごとの数と新しいもの30件）・保留・組織の提案（承認を待つ数と新しいもの10件の状態）・利用枠・ホストの道具・順番待ち（queue：部署と社員ごとの待ちの数・いちばん古い待ち・動いている数・同時に動かす数の上限・終わった実行の時間と、見直しのしきい値）・vm の箱のイメージ（images：部署ごとの packages・使うイメージ・状態（ready・building・queued・failed など）・Claude Code の版）の状態を見ます。vm の部署の箱に道具を足すには、propose_org_change で部署の packages（Alpine のパッケージ名）を変えます。承認されると、制御サーバーがイメージを自動で作り直します。タスクの中身は read_task_result で、会社の形は get_org で読みます。",
+      "部署と社員・動いている箱・タスク（状態ごとの数と新しいもの30件）・保留と一時権限の申請（承認を待つ数と、待っているもの50件の ID・社員・操作・状態。withdraw_request で取り下げる ID）・組織の提案（承認を待つ数と新しいもの10件の状態）・利用枠・ホストの道具・順番待ち（queue：部署と社員ごとの待ちの数・いちばん古い待ち・動いている数・同時に動かす数の上限・終わった実行の時間と、見直しのしきい値）・vm の箱のイメージ（images：部署ごとの packages・使うイメージ・状態（ready・building・queued・failed など）・Claude Code の版）の状態を見ます。vm の部署の箱に道具を足すには、propose_org_change で部署の packages（Alpine のパッケージ名）を変えます。承認されると、制御サーバーがイメージを自動で作り直します。タスクの中身は read_task_result で、会社の形は get_org で読みます。",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     call: guarded(ctx, (args) => {
       const a = objectArgs(args, []);
@@ -528,6 +533,32 @@ function getStatusTool(ctx: CeoToolsContext): GatewayTool {
           holds: {
             pending_manager: holds.find((h) => h.status === "pending_manager")?.n ?? 0,
             pending_owner: holds.find((h) => h.status === "pending_owner")?.n ?? 0,
+            // D-396 の3：取り下げる ID を見つけられるように（要約は外から来た文章なので返さない）
+            pending: listHolds(db, { statuses: HOLD_PENDING_STATUSES, limit: PENDING_LIMIT }).map(
+              (h) => ({
+                hold_id: h.id,
+                member: h.memberId,
+                group: h.groupId,
+                operation: `${h.service}.${h.operation}`,
+                status: h.status,
+                task_id: h.taskId,
+                created_at: h.createdAt,
+                expires_at: h.expiresAt,
+              }),
+            ),
+          },
+          // D-396 の3：待っている一時権限の申請（理由は社員が書いた文なので返さない）
+          grants: {
+            pending: listGrants(db, { statuses: GRANT_PENDING_STATUSES, limit: PENDING_LIMIT }).map(
+              (g) => ({
+                grant_id: g.id,
+                member: g.memberId,
+                operation: `${g.service}.${g.operation}`,
+                status: g.status,
+                duration_hours: g.durationHours,
+                created_at: g.createdAt,
+              }),
+            ),
           },
           org_proposals: { pending_owner: countPendingOrgProposals(db), recent: proposals },
           // D-378 の2：承認を自動にする設定（実行の始めの設定）。true の種類は、オーナーに承認を頼まない

@@ -4,6 +4,7 @@
  * - 案は `pending_owner` で作り、72時間で `expired` にする
  * - 決まった案（`applied`・`rejected`・`expired`・`stale`）は変えない（状態は1回だけ変わる）。
  *   ただし、承認なしで効いた案（`approval: none`・`applied`）だけは、オーナーが `reverted` にできる（D-238）
+ * - `pending_owner` の案は、CEO が `withdrawn` にできる（5.7.4・D-392）
  */
 import { isId, newId } from "@aicoop/shared";
 import {
@@ -27,6 +28,7 @@ export const ORG_PROPOSAL_STATUSES: readonly OrgProposalStatus[] = [
   "expired",
   "stale",
   "reverted",
+  "withdrawn",
 ];
 
 /** 承認なしで効かせたときに書いたファイル（D-237 の6）。戻すときに使う */
@@ -86,6 +88,9 @@ export function createOrgProposal(db: StateDb, input: NewOrgProposal): OrgPropos
     appliedFiles: null,
     revertedAt: null,
     revertedBy: null,
+    withdrawnAt: null,
+    withdrawnBy: null,
+    withdrawnReason: null,
   };
   db.orm.insert(orgProposals).values(row).run();
   return row;
@@ -138,7 +143,7 @@ export function countOrgProposalsOfTask(db: StateDb, taskId: string, runId: stri
 export function decideOrgProposal(
   db: StateDb,
   id: string,
-  status: Exclude<OrgProposalStatus, "pending_owner" | "reverted">,
+  status: Exclude<OrgProposalStatus, "pending_owner" | "reverted" | "withdrawn">,
   by: string,
   opts: { readonly appliedFiles?: readonly AppliedOrgFile[] } = {},
 ): boolean {
@@ -149,6 +154,29 @@ export function decideOrgProposal(
       decidedAt: db.now().toISOString(),
       decidedBy: by,
       ...(opts.appliedFiles !== undefined && { appliedFiles: JSON.stringify(opts.appliedFiles) }),
+    })
+    .where(and(eq(orgProposals.id, id), eq(orgProposals.status, "pending_owner")))
+    .run();
+  return result.changes > 0;
+}
+
+/**
+ * `pending_owner` の案を `withdrawn` にする（CEO の取り下げ。5.7.4・D-392）。決定ではないので `decided_*` は書かず、
+ * 取り下げた時刻・者（`member:<id>`）・理由を書く。もう決まった案なら false（何も変えない）
+ */
+export function withdrawOrgProposal(
+  db: StateDb,
+  id: string,
+  by: `member:${string}`,
+  reason: string,
+): boolean {
+  const result = db.orm
+    .update(orgProposals)
+    .set({
+      status: "withdrawn",
+      withdrawnAt: db.now().toISOString(),
+      withdrawnBy: by,
+      withdrawnReason: reason,
     })
     .where(and(eq(orgProposals.id, id), eq(orgProposals.status, "pending_owner")))
     .run();
@@ -218,5 +246,8 @@ export function toOrgProposalView(row: OrgProposalRow): OrgProposalView {
     applied_paths: appliedFilesOf(row).map((f) => f.path),
     reverted_at: row.revertedAt,
     reverted_by: row.revertedBy,
+    withdrawn_at: row.withdrawnAt,
+    withdrawn_by: row.withdrawnBy,
+    withdrawn_reason: row.withdrawnReason,
   };
 }

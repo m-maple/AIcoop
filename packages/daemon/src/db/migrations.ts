@@ -417,4 +417,32 @@ CREATE TABLE auto_approve_stop (
   stopped_by TEXT NOT NULL
 );
 `,
+  // 版20：取り下げ（5.7.4、7.2・D-395）。AI が出した承認待ち（保留・一時権限の申請・組織の提案）を、出した社員か CEO が
+  // 取り下げた時刻・者（`member:<id>`）・理由。status が withdrawn のときだけ、3つがそろって入る。前からある行は NULL
+  `
+ALTER TABLE holds ADD COLUMN withdrawn_at TEXT
+  CHECK ((withdrawn_at IS NULL) = (status <> 'withdrawn'));
+ALTER TABLE holds ADD COLUMN withdrawn_by TEXT
+  CHECK ((withdrawn_by IS NULL) = (status <> 'withdrawn')
+    AND (withdrawn_by IS NULL OR (substr(withdrawn_by, 1, 7) = 'member:' AND length(withdrawn_by) > 7)));
+ALTER TABLE holds ADD COLUMN withdrawn_reason TEXT
+  CHECK ((withdrawn_reason IS NULL) = (status <> 'withdrawn')
+    AND (withdrawn_reason IS NULL OR length(withdrawn_reason) BETWEEN 1 AND 200));
+ALTER TABLE grants ADD COLUMN withdrawn_at TEXT
+  CHECK ((withdrawn_at IS NULL) = (status <> 'withdrawn'));
+ALTER TABLE grants ADD COLUMN withdrawn_by TEXT
+  CHECK ((withdrawn_by IS NULL) = (status <> 'withdrawn')
+    AND (withdrawn_by IS NULL OR (substr(withdrawn_by, 1, 7) = 'member:' AND length(withdrawn_by) > 7)));
+ALTER TABLE grants ADD COLUMN withdrawn_reason TEXT
+  CHECK ((withdrawn_reason IS NULL) = (status <> 'withdrawn')
+    AND (withdrawn_reason IS NULL OR length(withdrawn_reason) BETWEEN 1 AND 200));
+ALTER TABLE org_proposals ADD COLUMN withdrawn_at TEXT
+  CHECK ((withdrawn_at IS NULL) = (status <> 'withdrawn'));
+ALTER TABLE org_proposals ADD COLUMN withdrawn_by TEXT
+  CHECK ((withdrawn_by IS NULL) = (status <> 'withdrawn')
+    AND (withdrawn_by IS NULL OR (substr(withdrawn_by, 1, 7) = 'member:' AND length(withdrawn_by) > 7)));
+ALTER TABLE org_proposals ADD COLUMN withdrawn_reason TEXT
+  CHECK ((withdrawn_reason IS NULL) = (status <> 'withdrawn')
+    AND (withdrawn_reason IS NULL OR length(withdrawn_reason) BETWEEN 1 AND 200));
+`,
 ];
