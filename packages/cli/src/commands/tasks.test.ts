@@ -1,3 +1,5 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type FakeDaemon, startFakeDaemon } from "../testing/fake-daemon.ts";
 import { statusResponse, TASK_ID, taskView } from "../testing/fixtures.ts";
@@ -189,6 +191,40 @@ describe("9.1 aicoop status：GET /status", () => {
     expect(r.code).toBe(1);
     expect(r.stderr).toContain("修理モードで動いています");
     expect(r.stderr).toContain("aicoop open");
+  });
+
+  it("D-401 の1：WSL2 の中なら、WSL の行に、ディストリを開いたままにするもの（鍵の持ち主）が動いているかを出す（修理モードでも）", async () => {
+    const wsl = createTestCli({ env: { AICOOP_HOME: cli.home }, deps: { isWsl: () => true } });
+    try {
+      const lock = join(cli.home, "runtime", "wsl-keepalive.lock");
+      daemon.on("GET /status", { body: statusResponse() });
+      const missing = await wsl.run(["status"]);
+      expect(missing.code, missing.stderr).toBe(0);
+      expect(missing.stdout).toMatch(/WSL\s+WSL を開いたままにするものが動いていません/);
+
+      writeFileSync(lock, String(process.pid));
+      const held = await wsl.run(["status"]);
+      expect(held.stdout).toMatch(
+        new RegExp(`WSL\\s+WSL を開いたままにしています（pid ${process.pid}）`),
+      );
+
+      daemon.on("GET /status", { body: statusResponse({ mode: "repair", config_errors: [] }) });
+      expect((await wsl.run(["status"])).stdout).toContain("WSL を開いたままにしています");
+
+      // --json は GET /status のまま（変えない）
+      daemon.on("GET /status", { body: statusResponse() });
+      expect((await wsl.run(["status", "--json"])).stdout).not.toContain("開いたまま");
+    } finally {
+      wsl.cleanup();
+    }
+  });
+
+  it("拒否：D-401 の1：WSL2 でなければ、WSL の行は出さない（鍵があっても）", async () => {
+    writeFileSync(join(cli.home, "runtime", "wsl-keepalive.lock"), String(process.pid));
+    daemon.on("GET /status", { body: statusResponse() });
+    const r = await cli.run(["status"]);
+    expect(r.stdout).not.toContain("開いたまま");
+    expect(r.stdout).not.toMatch(/^WSL/m);
   });
 
   it("--json は応答をそのまま出す", async () => {

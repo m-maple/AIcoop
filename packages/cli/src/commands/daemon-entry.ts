@@ -12,8 +12,10 @@ import type {
   LoginTerminal,
   StartDaemonOptions,
   StartRun,
+  WslKeepAlive,
 } from "@aicoop/daemon";
 import type { ConfigIssue } from "@aicoop/shared";
+import { BIN_PATH } from "../self.ts";
 
 export type { DaemonHandle, StartDaemonOptions };
 
@@ -31,6 +33,11 @@ export interface DaemonEntry {
   readonly distroTerminator?: () => DistroTerminator;
   /** 準備の画面の「ログインの窓を開く」（D-105）。なければ開かない（テストの偽の本体） */
   readonly loginTerminal?: (home: string) => LoginTerminal;
+  /**
+   * WSL2 のディストリを、制御サーバーが動いているあいだ開いたままにするもの（D-398）。なければ起こさない
+   * （テストの偽の本体）
+   */
+  readonly wslKeepAlive?: (home: string) => WslKeepAlive;
 }
 
 /** 本体を読み込めなかったときの知らせ（aicoop daemon・aicoop start） */
@@ -47,6 +54,7 @@ export async function loadDaemonEntry(): Promise<DaemonEntry | null> {
       defaultDesktopNotifier,
       defaultDistroTerminator,
       defaultLoginTerminal,
+      defaultWslKeepAlive,
       createGhCli,
     } = await import("@aicoop/daemon");
     return {
@@ -56,6 +64,8 @@ export async function loadDaemonEntry(): Promise<DaemonEntry | null> {
       ghCli: () => createGhCli(),
       distroTerminator: defaultDistroTerminator,
       loginTerminal: defaultLoginTerminal,
+      // aicoop start が裏で aicoop daemon を起こすときと同じ Node.js と aicoop.ts で、aicoop keepalive を起こす
+      wslKeepAlive: (home) => defaultWslKeepAlive(home, [process.execPath, BIN_PATH]),
     };
   } catch {
     return null;

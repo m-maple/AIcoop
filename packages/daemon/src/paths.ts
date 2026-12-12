@@ -46,6 +46,10 @@ export interface AicoopPaths {
   readonly daemonInfo: string;
   /** 起動し直したあとのログインのトークンの SHA-256 と期限（0600。新しい daemon が読んで消す。D-113） */
   readonly restartLogin: string;
+  /** 同じ home で2つの daemon が動かないための鍵（1行目は pid、2行目はプロセスの印。8.6 の6、D-207） */
+  readonly daemonLock: string;
+  /** WSL のディストリを開いたままにする `aicoop keepalive` を1つにする鍵（daemon.lock と同じ形。D-399 の2） */
+  readonly wslKeepAliveLock: string;
   /** daemon のログ（11.5。日ごとのファイルはこのフォルダに置く） */
   readonly daemonLogDir: string;
   groupWork(groupId: string): string;
@@ -143,6 +147,8 @@ export function aicoopPaths(home: string): AicoopPaths {
     apiToken: join(runtimeDir, "api_token"),
     daemonInfo: join(runtimeDir, "daemon.json"),
     restartLogin: join(runtimeDir, "restart-login.json"),
+    daemonLock: join(runtimeDir, "daemon.lock"),
+    wslKeepAliveLock: join(runtimeDir, "wsl-keepalive.lock"),
     daemonLogDir: logsDir,
     groupWork: (g) => join(home, "data", "groups", requireName(g, "部署ID"), "work"),
     inboxStage: (g) => join(inboxStageDir, requireName(g, "部署ID")),

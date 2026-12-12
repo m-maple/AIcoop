@@ -12,6 +12,10 @@
   形は packages/cli/src/commands/open.ts の先頭に書いてある。
   二重に開かないよう、Mutex（Local\AIcoop-Launcher）を取る。
 
+  開き終わったら、WSL のディストリを開いたままにする `aicoop keepalive` を、窓なし（conhost.exe --headless）で
+  起こし、待たずに終わる（設計書 D-400 の3）。制御サーバーがいなくなって30秒たつと終わる。すでに動いていれば
+  すぐに終わる（1つだけ）。
+
 .PARAMETER Distro
   WSL のディストリの名前（既定：既定のディストリ）
 
@@ -164,6 +168,23 @@ try {
     }
   }
   $proc.WaitForExit()
+
+  # D-400 の3：WSL のディストリを開いたままにする（制御サーバーも自分で起こすが、Windows の側からも起こす）
+  if ($proc.ExitCode -eq 0) {
+    $conhost = Join-Path $env:SystemRoot "System32\conhost.exe"
+    if (Test-Path $conhost) {
+      $keepArgs = @("--headless", $wsl, "--cd", "~")
+      if ($Distro -ne "") { $keepArgs += @("-d", $Distro) }
+      if ($User -ne "") { $keepArgs += @("-u", $User) }
+      $keepArgs += @("-e", $Command, "keepalive")
+      try {
+        Start-Process -FilePath $conhost -ArgumentList (($keepArgs | ForEach-Object { ConvertTo-Argument $_ }) -join " ") `
+          -WorkingDirectory $env:SystemRoot -WindowStyle Hidden
+      } catch {
+        # 起こせなくても、承認アプリは開けている（制御サーバーが起こし直す）
+      }
+    }
+  }
 
   if (-not $shown) {
     # aicoop が JSON を出す前に終わった（WSL がない・aicoop が PATH にない など）

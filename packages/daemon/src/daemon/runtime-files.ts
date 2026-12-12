@@ -155,6 +155,27 @@ export function isRecordedProcessAlive(
   return current === null || current === recordedIdentity;
 }
 
+/**
+ * 鍵（`daemon.lock`・`wsl-keepalive.lock`）の持ち主が動いていれば、その pid。鍵がない・読めない形・持ち主が
+ * 動いていない・印が違う（使い回された pid。D-207 の2）なら null。鍵には触らない（D-399 の2・3）
+ */
+export function liveLockOwner(
+  path: string,
+  readIdentity: ProcessIdentityReader = readProcessIdentity,
+): number | null {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+  const [pidLine, identityLine] = text.trim().split("\n");
+  const pidText = pidLine?.trim() ?? "";
+  if (!/^[1-9][0-9]{0,9}$/.test(pidText)) return null;
+  const pid = Number(pidText);
+  return isRecordedProcessAlive(pid, identityLine?.trim() || null, readIdentity) ? pid : null;
+}
+
 export interface DaemonLock {
   /** 鍵を外す（中身が自分の書いたもののときだけ消す） */
   release(): void;

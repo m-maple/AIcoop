@@ -16,13 +16,10 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { run } from "./cli.ts";
 import { loadDaemonEntry } from "./commands/daemon-entry.ts";
 import type { CliContext, CliDeps, InputStream, OutputStream } from "./context.ts";
-
-/** bin/aicoop.ts（aicoop start が、裏で aicoop daemon を起こすのに使う） */
-export const BIN_PATH = fileURLToPath(new URL("../bin/aicoop.ts", import.meta.url));
+import { BIN_PATH } from "./self.ts";
 
 function outputOf(stream: NodeJS.WriteStream): OutputStream {
   return {

@@ -11,11 +11,12 @@ import {
 import type { DaemonInfo, StartRun } from "@aicoop/daemon";
 import type { ConfigIssue } from "@aicoop/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { BIN_PATH } from "../self.ts";
 import { type FakeDaemon, startFakeDaemon } from "../testing/fake-daemon.ts";
 import { statusResponse } from "../testing/fixtures.ts";
 import { createTestCli, type TestCli } from "../testing/harness.ts";
 import { useVm } from "../testing/template.ts";
-import type { DaemonEntry, StartDaemonOptions } from "./daemon-entry.ts";
+import { type DaemonEntry, loadDaemonEntry, type StartDaemonOptions } from "./daemon-entry.ts";
 
 const fakeStartRun = (() => {
   throw new Error("呼ばれない");
@@ -183,6 +184,42 @@ describe("9.1 aicoop daemon：前面で動かし、Ctrl+C で止める", () => {
     expect(fake.calls[1]?.desktopNotifier).toBeUndefined();
     cli.interrupts.fire();
     await plain.done;
+  });
+
+  it("D-398 の3・6：本体が持つ、WSL のディストリを開いたままにするものを、この home で作って daemon に差し込む（なければ渡さない）", async () => {
+    const keepAlive = { check: () => undefined };
+    const homes: string[] = [];
+    const withKeepAlive: DaemonEntry = {
+      ...fake.entry,
+      wslKeepAlive: (home) => {
+        homes.push(home);
+        return keepAlive;
+      },
+    };
+    const other = createTestCli({ deps: { loadDaemonEntry: async () => withKeepAlive } });
+    try {
+      await other.run(["init"]);
+      const running = other.start(["daemon"]);
+      await waitFor(() => fake.calls.length > 0);
+      expect(fake.calls[0]?.wslKeepAlive).toBe(keepAlive);
+      expect(homes).toEqual([other.home]);
+      other.interrupts.fire();
+      await running.done;
+    } finally {
+      other.cleanup();
+    }
+    const plain = cli.start(["daemon"]);
+    await waitFor(() => fake.calls.length > 1);
+    expect(fake.calls[1]?.wslKeepAlive).toBeUndefined();
+    cli.interrupts.fire();
+    await plain.done;
+  });
+
+  it("D-398 の3：本物の本体の開いたままにするものは、aicoop start と同じ Node.js と aicoop.ts で aicoop keepalive を起こす", async () => {
+    const entry = await loadDaemonEntry();
+    expect(entry?.wslKeepAlive).toBeTypeOf("function");
+    expect(existsSync(BIN_PATH)).toBe(true);
+    expect(BIN_PATH.replaceAll("\\", "/")).toMatch(/\/packages\/cli\/bin\/aicoop\.ts$/);
   });
 
   it("5.16 の2・D-112：起動し直すときに、aicoop start と同じ形（daemon --background、出力は logs/daemon-console.log）で新しい制御サーバーを起こすものを差し込む", async () => {

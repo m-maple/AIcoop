@@ -8,7 +8,10 @@
   3. スタートメニューに「AIcoop」のショートカットを作る（窓なしでランチャーを動かす）
   4. ログオン時の自動起動のタスク「AIcoop 自動起動」を登録し直す（すでにあれば置き換える）。
      タスクは WSL の中で `aicoop start --autostart` を動かす。設定（~/.aicoop/aicoop.yaml）がなければ
-     何もせず、動いていれば何もせず、そうでなければ起動して ~/.aicoop/logs/autostart.log に書く
+     何もせず、動いていれば何もせず、そうでなければ起動して ~/.aicoop/logs/autostart.log に書く。
+     続けて `aicoop keepalive` を動かし、制御サーバーが動いているあいだ WSL のディストリを開いたままにする
+     （設計書 D-400 の2。すでに動いていればすぐ終わる。制御サーバーがいなくなって30秒たつと終わる）。
+     そのあいだタスクは「実行中」になるので、タスクの時間の上限は付けない
 
   何度実行してもよい（置き換える）。消すときは uninstall.ps1。
 
@@ -110,19 +113,24 @@ $lnk.Description = "AIcoop の承認アプリを開く"
 $lnk.Save()
 Write-Step "スタートメニューに「AIcoop」を作りました：$ShortcutPath"
 
-# 4. ログオン時の自動起動（置き換える）
-$taskArgs = @("--headless", $Wsl, "--cd", "~") + $target + @("-e", "aicoop", "start", "--autostart")
-$action = New-ScheduledTaskAction -Execute $Conhost -Argument (($taskArgs | ForEach-Object { ConvertTo-Argument $_ }) -join " ")
+# 4. ログオン時の自動起動（置き換える）。起動してから、ディストリを開いたままにする（D-400 の2。順に動く）
+$startArgs = @("--headless", $Wsl, "--cd", "~") + $target + @("-e", "aicoop", "start", "--autostart")
+$keepArgs = @("--headless", $Wsl, "--cd", "~") + $target + @("-e", "aicoop", "keepalive")
+$action = @(
+  (New-ScheduledTaskAction -Execute $Conhost -Argument (($startArgs | ForEach-Object { ConvertTo-Argument $_ }) -join " ")),
+  (New-ScheduledTaskAction -Execute $Conhost -Argument (($keepArgs | ForEach-Object { ConvertTo-Argument $_ }) -join " "))
+)
 $me = "$env:USERDOMAIN\$env:USERNAME"
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $me
 $principal = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited
+# aicoop keepalive は制御サーバーが動いているあいだ続くので、時間の上限は付けない（[TimeSpan]::Zero。PT0S）
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-  -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances IgnoreNew
+  -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
 if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
   Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
 }
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal `
-  -Settings $settings -Description "Windows にログインしたら、WSL の中で AIcoop の制御サーバーを起動する（aicoop start --autostart）" | Out-Null
+  -Settings $settings -Description "Windows にログインしたら、WSL の中で AIcoop の制御サーバーを起動し（aicoop start --autostart）、動いているあいだ WSL を開いたままにする（aicoop keepalive）" | Out-Null
 Write-Step "ログオン時の自動起動のタスク「$TaskName」を登録しました"
 
 Write-Host ""
