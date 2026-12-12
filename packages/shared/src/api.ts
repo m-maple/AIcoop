@@ -427,8 +427,8 @@ export const CONVERSATION_LIMITS = {
   assignmentSummaryChars: 600,
   /** 振った仕事の失敗の理由（1行。文字。D-122） */
   assignmentErrorChars: 300,
-  /** 自動で CEO を起こすのは、オーナーの最後の発言のあと何回までか（D-123） */
-  wakesPerOwnerMessage: 3,
+  /** 自動で CEO を起こすのは、オーナーの最後の発言のあと何回までか（D-123。D-402 で3回から5回に。設定にはしない） */
+  wakesPerOwnerMessage: 5,
   /** 1回の `POST /conversations/delete` で消せる会話の数（D-167） */
   deleteIds: 100,
   /** 取りに行き（`updates`）で待つ長さの上限と既定（秒。D-158） */
