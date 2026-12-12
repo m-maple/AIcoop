@@ -92,7 +92,8 @@ function describeCurl(label: string, r: CurlResult): string {
  * （本物の名前解決とアドレスの判定は、example.com と「5.1.4・未決 #2」のテストで確かめる）
  */
 const FAKE_UPSTREAM_HOST = "api.github.com";
-const FAKE_UPSTREAM_ADDRESS = "127.0.0.2";
+/** GitHub の公開アドレス（api.github.com は 140.82.112.0/20 に引ける）。fetch は偽物なので、実際にはつながない */
+const FAKE_UPSTREAM_ADDRESS = "140.82.112.5";
 
 type LookupCallback = (error: null, address: unknown, family?: number) => void;
 
@@ -121,7 +122,7 @@ function pinFakeUpstreamLookup(): { readonly hits: () => number; readonly restor
   return { hits: () => hits, restore: () => spy.mockRestore() };
 }
 
-/** ホストでの名前解決（Gondolin が判定の forward のあとに引き、届いてはならないアドレスなら 403 で止める） */
+/** ランナー（ホスト）の DNS での本当の名前解決。ログに出すため（`dns/promises` は上の固定を通らない） */
 async function hostResolution(host: string): Promise<string> {
   try {
     const found = await lookup(host, { all: true, verbatim: true });
