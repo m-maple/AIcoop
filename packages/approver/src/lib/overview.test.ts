@@ -61,6 +61,9 @@ function hold(over: Partial<HoldView> = {}): HoldView {
     summary: {},
     created_at: iso(NOW - 10 * MIN),
     expires_at: iso(NOW + HOUR),
+    withdrawn_at: null,
+    withdrawn_by: null,
+    withdrawn_reason: null,
     ...over,
   };
 }
@@ -81,6 +84,9 @@ function grant(over: Partial<GrantView> = {}): GrantView {
     decided_by: null,
     manager_comment: null,
     summary: {},
+    withdrawn_at: null,
+    withdrawn_by: null,
+    withdrawn_reason: null,
     ...over,
   };
 }

@@ -372,6 +372,27 @@ describe("5.8 の3の6：署名を確かめて、決定を効力を持たせる"
     expect(again.status).toBeGreaterThanOrEqual(400);
   });
 
+  it("5.7.4・D-394 の1 拒否：出した AI が取り下げたもの（withdrawn）は、意思も署名も not_pending で、取り下げたと答える。記録を残さない", async () => {
+    const withdrawn = h.hold.add(undefined, "withdrawn");
+    const before = await failure(intent(withdrawn));
+    expect(before.code).toBe("not_pending");
+    expect(before.message).toBe("出した AI が取り下げたので、もうオーナーの承認を待っていません");
+
+    // 署名のあいだに取り下げられた
+    const id = h.hold.add();
+    const res = await intent(id);
+    const response = sign(res);
+    const audits = listAuditLog(h.db).length;
+    (h.hold.items.get(id) as { status: string }).status = "withdrawn";
+    const e = await failure(h.service.signer.assert(deviceId, { payload: res.payload, response }));
+    expect(e.code).toBe("not_pending");
+    expect(e.message).toContain("取り下げた");
+    expect(h.hold.applied).toEqual([]);
+    expect(approvalRows()).toHaveLength(0);
+    expect(nonceRows()).toHaveLength(0);
+    expect(listAuditLog(h.db)).toHaveLength(audits);
+  });
+
   it("拒否：署名のあいだに対象が決まった（not_pending）・要約が変わった（payload_mismatch）", async () => {
     const id = h.hold.add();
     const res = await intent(id);

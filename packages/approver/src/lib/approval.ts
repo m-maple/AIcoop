@@ -215,7 +215,7 @@ export function describeSignFailure(failure: SignFailure, passkeyless = false): 
         case "not_pending":
           return {
             ...base,
-            hint: "この件は、もうあなたの承認を待っていません（決まったか、期限が切れました）。いまの状態を読み直しました",
+            hint: "この件は、もうあなたの承認を待っていません（決まったか、期限が切れたか、出した AI が取り下げました）。いまの状態を読み直しました",
             retry: false,
           };
         case "offline":

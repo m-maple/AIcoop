@@ -36,6 +36,7 @@ import {
   TimeText,
   withoutMark,
 } from "../components/ui.tsx";
+import { withdrawnLead } from "../components/Withdrawn.tsx";
 import { WorktreeRow } from "../components/WorktreeRow.tsx";
 import { useBoard } from "../lib/board-data.tsx";
 import { useApp } from "../lib/context.tsx";
@@ -63,8 +64,10 @@ const DECIDED_HOLDS: readonly HoldStatus[] = [
   "expired",
   "replayed",
   "replay_failed",
+  // 5.7.4・D-397：出した AI か CEO が取り下げたもの
+  "withdrawn",
 ];
-const DECIDED_GRANTS: readonly GrantStatusView[] = ["active", "rejected", "expired"];
+const DECIDED_GRANTS: readonly GrantStatusView[] = ["active", "rejected", "expired", "withdrawn"];
 /** 最近決めたものとして出す数 */
 const RECENT_LIMIT = 30;
 /** D-332 の2：社員・CEO の書いた理由を一覧に出す長さ */
@@ -566,6 +569,16 @@ function DecisionRow({
   }
 }
 
+/** 5.7.4・D-397：取り下げたものに、誰が取り下げたかを添える（理由は詳細で囲んで見せる） */
+function withdrawnNote(item: {
+  readonly status: string;
+  readonly member_id: string;
+  readonly withdrawn_by: string | null;
+}): string {
+  if (item.status !== "withdrawn") return "";
+  return `・${withdrawnLead(item.withdrawn_by, item.member_id).replace(/。$/, "")}`;
+}
+
 /** D-202：最近決めた保留・一時権限の申請（新しい順）。押すと詳細（結果・送信の結果） */
 function RecentDecided() {
   const app = useApp();
@@ -597,7 +610,8 @@ function RecentDecided() {
         最近決めたもの
       </h2>
       <p className="section-note">
-        承認・却下・期限切れになった保留と一時権限の申請です（新しい順に{RECENT_LIMIT}件まで）。
+        承認・却下・期限切れ・取り下げになった保留と一時権限の申請です（新しい順に{RECENT_LIMIT}
+        件まで）。
       </p>
       {/* 読めなくても決めることの邪魔をしない（目立つ知らせは、上の一覧の読み込みだけ） */}
       {(holds.error ?? grants.error) !== undefined && (
@@ -616,7 +630,12 @@ function RecentDecided() {
                   href={hrefOf({ name: "hold", id: d.hold.id })}
                   kind={<StatusText status={statusLabel(HOLD_STATUS_LABELS, d.hold.status)} />}
                   title={holdTitle(d.hold)}
-                  sub={holdSub(d.hold)}
+                  sub={
+                    <>
+                      {holdSub(d.hold)}
+                      {withdrawnNote(d.hold)}
+                    </>
+                  }
                   end={<TimeText iso={d.hold.created_at} relative={false} />}
                 />
               </li>
@@ -626,7 +645,12 @@ function RecentDecided() {
                   href={hrefOf({ name: "grant", id: d.grant.id })}
                   kind={<StatusText status={statusLabel(GRANT_STATUS_LABELS, d.grant.status)} />}
                   title={grantTitle(d.grant)}
-                  sub={<>一時権限の申請・社員 {d.grant.member_id}</>}
+                  sub={
+                    <>
+                      一時権限の申請・社員 {d.grant.member_id}
+                      {withdrawnNote(d.grant)}
+                    </>
+                  }
                   end={<TimeText iso={d.grant.created_at} relative={false} />}
                 />
               </li>

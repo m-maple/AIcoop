@@ -15,6 +15,7 @@ import { approvals } from "../db/schema.ts";
 import { checkToolPin, getToolPin } from "../db/tool-pins.ts";
 import { createToolPinTarget } from "../gateway/tool-pin-approvals.ts";
 import { createHoldTargets } from "../holds/targets.ts";
+import { withdrawRequest } from "../holds/withdraw.ts";
 import { type FakeTarget, fakeTarget } from "../testing/approvals.ts";
 import { createHoldTestEnv, type HoldTestEnv } from "../testing/holds.ts";
 import { type FakeClock, memoryDb } from "../testing/state-db.ts";
@@ -692,6 +693,23 @@ describe("5.8 の16：本物の保留・一時権限で", () => {
         reason: "GitHub 以外の外へ送る操作（gmail.message.send）の保留です",
       },
     ]);
+  });
+
+  it("D-389 の5・D-394 の1：残していた Gmail の送信の保留を社員が取り下げたら、kept から消え、自動でも承認しない", () => {
+    settings = { ...OFF, holds: true };
+    const mail = env.hold({ status: "pending_owner" });
+    expect(auto.sweep()).toBe(0);
+    expect(auto.view().kept.map((k) => k.subject_id)).toEqual([mail.id]);
+    expect(
+      withdrawRequest(env.deps, {
+        memberId: "sales-mailer",
+        id: mail.id,
+        reason: "宛先を間違えた",
+      }),
+    ).toMatchObject({ ok: true });
+    expect(auto.view().kept).toEqual([]);
+    expect(auto.approve("hold", mail.id)).toBeNull();
+    expect(getHold(env.db, mail.id)?.status).toBe("withdrawn");
   });
 
   it("D-389 の1：GitHub の PR のマージ・コメントの保留と、読む操作（web.read）の保留は、すぐ承認する", () => {

@@ -338,3 +338,141 @@ describe("5.7.3：一時権限の申請と状態の変化", () => {
     expect(listGrants(db, { memberId: "dev-reviewer" }).map((g) => g.id)).toEqual([b.id]);
   });
 });
+
+describe("5.7.4・D-392・D-395：取り下げ（状態の変化）", () => {
+  it("待っている保留を withdrawn にし、取り下げた時刻・者・理由と resolved_at を書く。決めた者（decided_*）は書かない。監査ログは者 member で、理由は書かない", () => {
+    const hold = newHold({ status: "pending_owner" });
+    clock.advance(1000);
+    const withdrawn = transitionHold(db, hold.id, {
+      from: ["pending_manager", "pending_owner"],
+      to: "withdrawn",
+      by: "member:sales-mailer",
+      actor: "member:sales-mailer",
+      withdrawReason: "宛先を間違えた",
+    });
+    expect(withdrawn).toMatchObject({
+      status: "withdrawn",
+      withdrawnAt: "2026-11-28T00:00:01.000Z",
+      withdrawnBy: "member:sales-mailer",
+      withdrawnReason: "宛先を間違えた",
+      resolvedAt: "2026-11-28T00:00:01.000Z",
+      decidedAt: null,
+      decidedBy: null,
+    });
+    const row = listAuditLog(db)
+      .filter((r) => r.kind === "hold.state")
+      .at(-1);
+    expect(row?.actor).toBe("member:sales-mailer");
+    expect(JSON.parse(row?.data ?? "null")).toEqual({
+      from: "pending_owner",
+      to: "withdrawn",
+      by: "member:sales-mailer",
+    });
+    expect(verifyAuditLog(db).ok).toBe(true);
+  });
+
+  it("拒否：もう決まった保留は取り下げず（HoldStateError）、状態も監査ログも変えない", () => {
+    const hold = newHold({ status: "pending_owner" });
+    transitionHold(db, hold.id, {
+      from: ["pending_owner"],
+      to: "approved",
+      by: "auto_approve",
+      actor: "auto_approve",
+      decide: true,
+    });
+    const before = listAuditLog(db).length;
+    expect(() =>
+      transitionHold(db, hold.id, {
+        from: ["pending_manager", "pending_owner"],
+        to: "withdrawn",
+        by: "member:sales-mailer",
+        actor: "member:sales-mailer",
+        withdrawReason: "要らなくなった",
+      }),
+    ).toThrow(HoldStateError);
+    expect(getHold(db, hold.id)).toMatchObject({ status: "approved", withdrawnBy: null });
+    expect(listAuditLog(db)).toHaveLength(before);
+  });
+
+  it("拒否：取り下げには理由と社員の者が要る。ほかの状態に取り下げの理由は付けられない", () => {
+    const hold = newHold();
+    expect(() =>
+      transitionHold(db, hold.id, {
+        from: ["pending_manager"],
+        to: "withdrawn",
+        by: "member:sales-mailer",
+        actor: "member:sales-mailer",
+      }),
+    ).toThrow(TypeError);
+    expect(() =>
+      transitionHold(db, hold.id, {
+        from: ["pending_manager"],
+        to: "withdrawn",
+        by: "system",
+        actor: "system",
+        withdrawReason: "x",
+      }),
+    ).toThrow(TypeError);
+    expect(() =>
+      transitionHold(db, hold.id, {
+        from: ["pending_manager"],
+        to: "rejected",
+        by: "manager:mgr-sales",
+        actor: "member:mgr-sales",
+        withdrawReason: "x",
+      }),
+    ).toThrow(TypeError);
+    expect(getHold(db, hold.id)?.status).toBe("pending_manager");
+  });
+
+  it("待っている一時権限の申請を withdrawn にし、取り下げた時刻・者・理由を書く。もう決まった申請は取り下げない", () => {
+    const grant = createGrant(db, {
+      memberId: "dev-implementer",
+      service: "github",
+      operation: "git.push",
+      params: { repo: ["myorg/new"] },
+      mode: "allow",
+      reason: "新しいリポジトリに push する",
+      durationHours: 24,
+      status: "pending_manager",
+    });
+    const withdrawn = transitionGrant(db, grant.id, {
+      from: ["pending_manager", "pending_owner"],
+      to: "withdrawn",
+      by: "member:ceo",
+      actor: "member:ceo",
+      withdrawReason: "仕事が取り消された",
+    });
+    expect(withdrawn).toMatchObject({
+      status: "withdrawn",
+      withdrawnAt: "2026-11-28T00:00:00.000Z",
+      withdrawnBy: "member:ceo",
+      withdrawnReason: "仕事が取り消された",
+      decidedBy: null,
+    });
+    expect(
+      JSON.parse(
+        listAuditLog(db)
+          .filter((r) => r.kind === "grant.state")
+          .at(-1)?.data ?? "null",
+      ),
+    ).toEqual({ from: "pending_manager", to: "withdrawn", by: "member:ceo" });
+    expect(() =>
+      transitionGrant(db, grant.id, {
+        from: ["pending_manager", "pending_owner"],
+        to: "withdrawn",
+        by: "member:ceo",
+        actor: "member:ceo",
+        withdrawReason: "もう一度",
+      }),
+    ).toThrow(GrantStateError);
+    expect(() =>
+      transitionGrant(db, grant.id, {
+        from: ["withdrawn"],
+        to: "withdrawn",
+        by: "member:ceo",
+        actor: "member:ceo",
+      }),
+    ).toThrow(TypeError);
+  });
+});

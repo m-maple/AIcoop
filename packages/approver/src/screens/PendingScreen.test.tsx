@@ -721,11 +721,54 @@ describe("D-202・D-330 の4：決めることの画面の「最近決めたも�
     expect(recent.textContent).toContain("送信済み");
     expect(recent.textContent).toContain("却下");
     expect(decidedCalls()[0]?.query.get("status")?.split(",").sort()).toEqual(
-      ["approved", "expired", "rejected", "replay_failed", "replayed"].sort(),
+      ["approved", "expired", "rejected", "replay_failed", "replayed", "withdrawn"].sort(),
     );
     // 決めることの一覧には決まったものが混ざらない
     const owner = screen.getByRole("region", { name: /いま決めること/ });
     expect(owner.textContent).not.toContain("送信済み");
+  });
+
+  test("5.7.4・D-397：取り下げた保留・申請も「取り下げ」として並べ、誰が取り下げたかを書く", async () => {
+    const withdrawnHold = holdView({
+      ...MERGE_HOLD,
+      id: id("h", 9),
+      status: "withdrawn",
+      withdrawn_at: iso(NOW - MIN),
+      withdrawn_by: `member:${MERGE_HOLD.member_id}`,
+      withdrawn_reason: "間違えた",
+    });
+    const withdrawnGrant = grantView({
+      id: id("g", 9),
+      status: "withdrawn",
+      decided_by: null,
+      withdrawn_at: iso(NOW - MIN),
+      withdrawn_by: "member:ceo",
+      withdrawn_reason: "要らなくなった",
+    });
+    renderApp({
+      routes: {
+        "GET /holds": (req: FakeRequest) =>
+          ok({
+            holds: (req.query.get("status") ?? "").includes("withdrawn")
+              ? [withdrawnHold]
+              : [holdView(MAIL_HOLD)],
+          }),
+        "GET /grants": (req: FakeRequest) =>
+          ok({
+            grants: (req.query.get("status") ?? "").includes("withdrawn") ? [withdrawnGrant] : [],
+          }),
+      },
+    });
+    const recent = await openRecent();
+    await waitFor(() => expect(within(recent).getAllByRole("link")).toHaveLength(2));
+    const [holdRow, grantRow] = [
+      within(recent).getByRole("link", { name: /取り下げ.*出した AI/ }),
+      within(recent).getByRole("link", { name: /取り下げ.*CEO/ }),
+    ];
+    expect(holdRow.getAttribute("href")).toBe(`#/pending/hold/${id("h", 9)}`);
+    expect(grantRow.getAttribute("href")).toBe(`#/pending/grant/${id("g", 9)}`);
+    // 理由（AI が書いた文）は一覧には出さない（詳細で囲んで見せる）
+    expect(recent.textContent).not.toContain("要らなくなった");
   });
 
   test("スマホ（中継）でも見られる（読むだけ。承認・却下のボタンは出さない）", async () => {

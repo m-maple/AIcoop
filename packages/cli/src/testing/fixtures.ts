@@ -164,6 +164,9 @@ export function holdView(overrides: Partial<HoldView> = {}): HoldView {
     },
     created_at: "2026-11-27T23:30:00.000Z",
     expires_at: "2026-11-30T23:30:00.000Z",
+    withdrawn_at: null,
+    withdrawn_by: null,
+    withdrawn_reason: null,
     ...overrides,
   };
 }
@@ -209,6 +212,9 @@ export function grantView(overrides: Partial<GrantView> = {}): GrantView {
     decided_by: null,
     manager_comment: "仕事に要る範囲です",
     summary: {},
+    withdrawn_at: null,
+    withdrawn_by: null,
+    withdrawn_reason: null,
     ...overrides,
   };
 }

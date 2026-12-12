@@ -118,6 +118,7 @@ export const holds = sqliteTable(
         | "expired"
         | "replayed"
         | "replay_failed"
+        | "withdrawn"
       >()
       .notNull(),
     createdAt: text("created_at").notNull(),
@@ -126,8 +127,12 @@ export const holds = sqliteTable(
     decidedBy: text("decided_by"),
     responseStatus: integer("response_status"),
     responsePath: text("response_path"),
-    /** 結果（replayed・replay_failed・rejected・expired）が出た時刻（版2。5.2.6 の4） */
+    /** 結果（replayed・replay_failed・rejected・expired・withdrawn）が出た時刻（版2。5.2.6 の4） */
     resolvedAt: text("resolved_at"),
+    /** 取り下げた時刻・者（`member:<id>`）・理由（版20。5.7.4・D-395。status が withdrawn のときだけ入る） */
+    withdrawnAt: text("withdrawn_at"),
+    withdrawnBy: text("withdrawn_by"),
+    withdrawnReason: text("withdrawn_reason"),
   },
   (t) => [index("holds_member_status").on(t.memberId, t.status)],
 );
@@ -145,7 +150,9 @@ export const grants = sqliteTable(
     reason: text("reason").notNull(),
     durationHours: integer("duration_hours").notNull(),
     status: text("status")
-      .$type<"pending_manager" | "pending_owner" | "active" | "rejected" | "expired">()
+      .$type<
+        "pending_manager" | "pending_owner" | "active" | "rejected" | "expired" | "withdrawn"
+      >()
       .notNull(),
     createdAt: text("created_at").notNull(),
     startsAt: text("starts_at"),
@@ -153,6 +160,10 @@ export const grants = sqliteTable(
     decidedBy: text("decided_by"),
     /** 部長のコメント（版2。5.7.3 の2） */
     managerComment: text("manager_comment"),
+    /** 取り下げた時刻・者（`member:<id>`）・理由（版20。5.7.4・D-395。status が withdrawn のときだけ入る） */
+    withdrawnAt: text("withdrawn_at"),
+    withdrawnBy: text("withdrawn_by"),
+    withdrawnReason: text("withdrawn_reason"),
   },
   (t) => [index("grants_member_status").on(t.memberId, t.status)],
 );
@@ -402,6 +413,10 @@ export const orgProposals = sqliteTable(
     appliedFiles: text("applied_files"),
     revertedAt: text("reverted_at"),
     revertedBy: text("reverted_by"),
+    /** 取り下げた時刻・者（`member:<id>`）・理由（版20。5.7.4・D-395。status が withdrawn のときだけ入る） */
+    withdrawnAt: text("withdrawn_at"),
+    withdrawnBy: text("withdrawn_by"),
+    withdrawnReason: text("withdrawn_reason"),
   },
   (t) => [
     index("org_proposals_status").on(t.status, t.createdAt),

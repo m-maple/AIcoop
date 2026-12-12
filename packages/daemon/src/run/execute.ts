@@ -130,7 +130,7 @@ import {
 } from "../gateway/upstream.ts";
 import { wishToolNamesFor, wishTools } from "../gateway/wish-tools.ts";
 import type { HoldDeps } from "../holds/deps.ts";
-import { holdResultsForRun } from "../holds/results.ts";
+import { holdResultsForRun, withdrawnGrantsForRun } from "../holds/results.ts";
 import { ensureMemoryDir, MemoryDirError, readMemoryIndex } from "../memory/store.ts";
 import { type EndpointKey, modelEndpointEnv, readEndpointKey } from "../model/endpoint.ts";
 import { createProxyHandler } from "../proxy/decide.ts";
@@ -582,6 +582,8 @@ class RunExecution {
           memberId: member.id,
           roleId: member.role.id,
           active: () => this.#acceptsCalls(),
+          // 5.7.4：CEO は組織の提案も取り下げる（D-393 の1）
+          ...(this.#env.org !== undefined && { org: this.#env.org }),
         }),
         // 5.6：依頼票（部署の can_request が空でない社員だけ）
         ...ticketTools({
@@ -1125,11 +1127,14 @@ class RunExecution {
       runId: run.id,
       taskHoldId: this.#task.holdId,
     });
+    // 5.7.4・D-394 の4：前回の実行以降に、ほかの者（CEO）が取り下げた一時権限の申請
+    const withdrawnGrants = withdrawnGrantsForRun(holdDeps, { memberId: member.id, runId: run.id });
     // 5.17 の3：会話のターンは「# オーナーからの発言」の形。D-303 の3：作業ツリーの節は最後に
     const prompt = this.#isChat()
       ? buildChatPrompt({
           message: this.#task.purpose,
           holdResults,
+          withdrawnGrants,
           ...(worktrees !== undefined && { worktrees }),
         })
       : buildTaskPrompt({
@@ -1139,6 +1144,7 @@ class RunExecution {
           context: this.#task.context,
           contextUntrusted: this.#task.contextUntrusted,
           holdResults,
+          withdrawnGrants,
           // D-275 の8：部署の中の依頼の受け手のタスクなら、目的と完了の条件は仲間が書いた文と添える
           peerRequest: isPeerRequestTask(this.#env.db, this.#task),
           ...(worktrees !== undefined && { worktrees }),

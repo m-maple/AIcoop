@@ -2,7 +2,7 @@
  * 片付け：決まった保留のファイル（`state/holds/<id>.bin` と再送の結果 `<id>.response.bin`）を消す。
  * daemon の1日1回の片付け（`daemon/start.ts`）から呼ぶ。
  *
- * - 対象は、結果の出た保留（`replayed`・`replay_failed`・`rejected`・`expired`）だけ。決まった時刻
+ * - 対象は、結果の出た保留（`replayed`・`replay_failed`・`rejected`・`expired`・`withdrawn`）だけ。決まった時刻
  *   （`resolved_at`、なければ `decided_at`）から `HOLD_FILE_RETENTION_DAYS` 日を過ぎたもの
  * - まだ決まっていない（`pending_manager`・`pending_owner`）・承認されて送る前か送っている途中（`approved`）の
  *   保留のファイルは、どれだけ古くても消さない（送るもの・見せるものが消えないように）

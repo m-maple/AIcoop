@@ -1,20 +1,23 @@
 /**
- * 組み込み道具 `review_decision`・`list_my_holds`・`request_access`（5.3.3、9.3）。
+ * 組み込み道具 `review_decision`・`list_my_holds`・`request_access`・`withdraw_request`（5.3.3、9.3）。
  *
  * 役職ごとに見せる道具を絞る（5.3.1 の受け入れ条件：見せない道具は一覧に出ない）：
  * - `review_decision`：`manager` の役職と、CEO（役職 `ceo`。部長も受け手もいない部署への依頼票
  *   `pending_ceo` の振り先だけを決める。D-186）
  * - `list_my_holds`・`request_access`：CEO（役職 `ceo`）を除くすべて
+ * - `withdraw_request`：すべて（CEO を含む。取り下げられるのは自分が出したものだけで、CEO は会社のどれも。
+ *   5.7.4・D-392・D-393）
  *
  * どの道具も、その実行の Claude Code が動いているあいだだけ受け付ける（`active`。report_result と同じ）。
  * 引数は箱の中から来る（Z3）。型・上限に合わないものは invalid_input にする。
  */
-import { ID_PATTERN } from "@aicoop/shared";
+import { fenceExternalText, ID_PATTERN } from "@aicoop/shared";
 import { listGrants } from "../db/grants.ts";
-import { listHolds } from "../db/holds.ts";
+import { listHolds, WITHDRAW_REASON_MAX_CHARS } from "../db/holds.ts";
 import { requestAccess, requestAccessInputSchema } from "../holds/access.ts";
 import type { HoldDeps } from "../holds/deps.ts";
 import { ceoTicketDecision, type ReviewDecisionInput, reviewDecision } from "../holds/review.ts";
+import { type WithdrawOrgPort, withdrawRequest } from "../holds/withdraw.ts";
 import { hasUnsafeChar } from "./report-result.ts";
 import type { GatewayTool, GatewayToolResult } from "./server.ts";
 
@@ -29,15 +32,18 @@ export interface HoldToolsContext {
   readonly roleId: string;
   /** Claude Code が動いているあいだだけ true */
   readonly active: () => boolean;
+  /** 組織の側（CEO が組織の提案を取り下げる。5.7.4）。なければ組織の提案は取り下げられない */
+  readonly org?: () => WithdrawOrgPort | undefined;
 }
 
 /** その役職に見せる組み込み道具の名前（report_result を除く） */
 export function holdToolNamesFor(roleId: string): string[] {
   // D-186：CEO は、部長も受け手もいない部署への依頼票の振り先だけを決める
-  if (roleId === "ceo") return ["review_decision"];
+  // D-392：withdraw_request はすべての役職に見せる
+  if (roleId === "ceo") return ["review_decision", "withdraw_request"];
   return roleId === "manager"
-    ? ["review_decision", "list_my_holds", "request_access"]
-    : ["list_my_holds", "request_access"];
+    ? ["review_decision", "list_my_holds", "request_access", "withdraw_request"]
+    : ["list_my_holds", "request_access", "withdraw_request"];
 }
 
 const notActive: GatewayToolResult = {
@@ -57,6 +63,7 @@ export function holdTools(ctx: HoldToolsContext): GatewayTool[] {
     reviewDecisionTool(ctx),
     listMyHoldsTool(ctx),
     requestAccessTool(ctx),
+    withdrawRequestTool(ctx),
   ];
   return all.filter((t) => names.has(t.name));
 }
@@ -181,6 +188,17 @@ const STATUS_TEXT: Readonly<Record<string, string>> = {
   active: "使える",
 };
 
+/** 取り下げたもの（5.7.4）の状態の文：自分で取り下げたか、ほかの者（CEO）に取り下げられたか */
+function statusTextOf(
+  memberId: string,
+  row: { readonly status: string; readonly withdrawnBy: string | null },
+): string {
+  if (row.status !== "withdrawn") return STATUS_TEXT[row.status] ?? row.status;
+  return row.withdrawnBy === `member:${memberId}`
+    ? "自分で取り下げた"
+    : `取り下げられた（${row.withdrawnBy?.replace(/^member:/, "") ?? "不明"}）`;
+}
+
 function listMyHoldsTool(ctx: HoldToolsContext): GatewayTool {
   return {
     name: "list_my_holds",
@@ -198,21 +216,23 @@ function listMyHoldsTool(ctx: HoldToolsContext): GatewayTool {
         hold_id: h.id,
         operation: `${h.service}.${h.operation}`,
         status: h.status,
-        status_text: STATUS_TEXT[h.status] ?? h.status,
+        status_text: statusTextOf(ctx.memberId, h),
         created_at: h.createdAt,
         expires_at: h.expiresAt,
         resolved_at: h.resolvedAt,
         response_status: h.responseStatus,
+        ...withdrawnFields(ctx.memberId, h),
       }));
       const grants = listGrants(db, { memberId: ctx.memberId, limit: LIST_LIMIT }).map((g) => ({
         grant_id: g.id,
         operation: `${g.service}.${g.operation}`,
         status: g.status,
-        status_text: STATUS_TEXT[g.status] ?? g.status,
+        status_text: statusTextOf(ctx.memberId, g),
         duration_hours: g.durationHours,
         created_at: g.createdAt,
         starts_at: g.startsAt,
         expires_at: g.expiresAt,
+        ...withdrawnFields(ctx.memberId, g),
       }));
       return { ok: true, value: { holds, grants } };
     }),
@@ -244,6 +264,105 @@ function requestAccessTool(ctx: HoldToolsContext): GatewayTool {
             outcome.grant.status === "active"
               ? "申請しました。オーナーの設定で承認が自動なので、すぐ承認されました。いまからすぐ使えます（新しいサービスの資格が要るものは、次の実行から）。"
               : "申請しました。まだ使えません。部長のレビューとオーナーの承認を待っています。状態は list_my_holds で確かめられます。",
+        },
+      };
+    }),
+  };
+}
+
+/** 取り下げたものだけに足す欄（D-394 の5） */
+function withdrawnFields(
+  memberId: string,
+  row: {
+    readonly status: string;
+    readonly withdrawnAt: string | null;
+    readonly withdrawnBy: string | null;
+    readonly withdrawnReason: string | null;
+  },
+): Record<string, string | null> {
+  if (row.status !== "withdrawn") return {};
+  // ほかの者（CEO）が書いた理由は、外から来た文章として囲む（自分で書いた理由はそのまま）
+  const reason =
+    row.withdrawnReason === null || row.withdrawnBy === `member:${memberId}`
+      ? row.withdrawnReason
+      : fenceExternalText(row.withdrawnReason);
+  return {
+    withdrawn_by: row.withdrawnBy,
+    withdrawn_at: row.withdrawnAt,
+    withdrawn_reason: reason,
+  };
+}
+
+// ---- withdraw_request（5.7.4・D-392） ----
+
+const WITHDRAW_DESCRIPTION = `自分が出した承認待ち（保留 h_...・一時権限の申請 g_...）を取り下げます。出したものが間違っていた（コミットの SHA・PR の番号・宛先・本文・範囲など）・新しいもので置き換えた・仕事が取り消された・要らなくなったと分かったら、オーナーに却下を頼まずに、これで取り下げてください。取り下げられるのは、部長のレビューかオーナーの承認を待っているものだけで、もう決まったもの（承認・却下・期限切れ）は何も変わらず、何が起きていたかを答えます。reason（理由。${WITHDRAW_REASON_MAX_CHARS}文字まで）は必須で、オーナーに見せます。取り下げたものは戻せません。正しいものが要るなら、取り下げてから出し直してください。`;
+
+/** D-393 の2：CEO に見せる説明 */
+const CEO_WITHDRAW_DESCRIPTION = `会社の承認待ち（社員の保留 h_...・一時権限の申請 g_...、自分の組織の提案 o_...）を取り下げます。間違っている・古くなった・要らないと分かったものは、オーナーに却下を頼まずに、これで取り下げてください。取り下げられるのは承認を待っているものだけで、もう決まったものは何も変わらず、何が起きていたかを答えます。reason（理由。${WITHDRAW_REASON_MAX_CHARS}文字まで）は必須で、オーナーと、出した社員に見せます。正しいかもしれないもの・迷うものは取り下げず、オーナーに判断を任せてください。`;
+
+const WITHDRAWN_MESSAGE =
+  "取り下げました。オーナーの承認待ちから外れ、実行されません。正しいものが要るなら、出し直してください。report_result で、取り下げたことと ID を報告してください。";
+
+function withdrawRequestTool(ctx: HoldToolsContext): GatewayTool {
+  const isCeo = ctx.roleId === "ceo";
+  return {
+    name: "withdraw_request",
+    description: isCeo ? CEO_WITHDRAW_DESCRIPTION : WITHDRAW_DESCRIPTION,
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: {
+          type: "string",
+          description: isCeo
+            ? "保留（h_...）・一時権限の申請（g_...）・組織の提案（o_...）の ID"
+            : "保留（h_...）・一時権限の申請（g_...）の ID",
+        },
+        reason: {
+          type: "string",
+          maxLength: WITHDRAW_REASON_MAX_CHARS,
+          description: `取り下げる理由（必須。${WITHDRAW_REASON_MAX_CHARS}文字まで。例：コミットの SHA を間違えた・PR #13 に置き換えた）`,
+        },
+      },
+      required: ["id", "reason"],
+      additionalProperties: false,
+    },
+    call: guarded(ctx, (args) => {
+      if (typeof args !== "object" || args === null || Array.isArray(args)) {
+        return invalid("引数はオブジェクトで渡してください");
+      }
+      const a = args as Record<string, unknown>;
+      if (Object.keys(a).some((k) => k !== "id" && k !== "reason")) {
+        return invalid("使える引数は id・reason だけです");
+      }
+      if (typeof a.id !== "string" || !/^[hgo]_[0-9A-Z]{26}$/.test(a.id)) {
+        return invalid(
+          "id は保留（h_...）・一時権限の申請（g_...）・組織の提案（o_...）の ID にしてください",
+        );
+      }
+      const reason = a.reason;
+      if (typeof reason !== "string" || reason.trim() === "") {
+        return invalid("reason（取り下げる理由）を書いてください");
+      }
+      if ([...reason].length > WITHDRAW_REASON_MAX_CHARS) {
+        return invalid(`reason は${WITHDRAW_REASON_MAX_CHARS}文字までです`);
+      }
+      if (hasUnsafeChar(reason)) {
+        return invalid("reason に制御文字や文字の向きを変える文字は使えません");
+      }
+      const outcome = withdrawRequest(
+        ctx.deps,
+        { memberId: ctx.memberId, id: a.id, reason },
+        ctx.org,
+      );
+      if (!outcome.ok) return outcome;
+      return {
+        ok: true,
+        value: {
+          ok: true,
+          id: outcome.id,
+          kind: outcome.kind,
+          status: outcome.status,
+          message: WITHDRAWN_MESSAGE,
         },
       };
     }),
