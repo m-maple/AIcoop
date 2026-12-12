@@ -52,6 +52,8 @@ describe("6.2 aicoop.yaml", () => {
       // D-346 の5：vm の箱のイメージは、既定で制御サーバーが自動で作る
       images: { auto_build: true },
       wishes: { collect: true, auto_review: true, review_count: 20, review_days: 7 },
+      // D-372：承認を自動にする設定は、既定ですべてオフ
+      auto_approve: { holds: false, grants: false, tool_pins: false, org_proposals: false },
     });
   });
 
@@ -172,6 +174,35 @@ describe("6.2 aicoop.yaml", () => {
     ["approver.open_on_start", { approver: { open_on_start: 0 } }],
     ["approver", { approver: { open_on_startup: false } }],
   ])("6.10 E-013：approver の誤り（%s）は黙って無視しない（拒否側）", (path, over) => {
+    expectE013("aicoop.yaml", { company: COMPANY, ...over }, path);
+  });
+
+  it("5.8 の16・6.2・D-372：auto_approve は既定ですべて false。種類ごとに true にできる", () => {
+    expect(ok("aicoop.yaml", { company: COMPANY }).auto_approve).toEqual({
+      holds: false,
+      grants: false,
+      tool_pins: false,
+      org_proposals: false,
+    });
+    const c = ok("aicoop.yaml", { company: COMPANY, auto_approve: { holds: true } });
+    expect(c.auto_approve).toEqual({
+      holds: true,
+      grants: false,
+      tool_pins: false,
+      org_proposals: false,
+    });
+  });
+
+  it.each([
+    ["auto_approve.holds", { auto_approve: { holds: "true" } }],
+    ["auto_approve.grants", { auto_approve: { grants: 1 } }],
+    ["auto_approve.org_proposals", { auto_approve: { org_proposals: "yes" } }],
+    // D-372 の3：自動にしない種類・知らないキーは書けない（黙ってオンにしない）
+    ["auto_approve", { auto_approve: { config_changes: true } }],
+    ["auto_approve", { auto_approve: { secret_changes: true } }],
+    ["auto_approve", { auto_approve: { all: true } }],
+    ["auto_approve", { auto_approve: true }],
+  ])("6.10 E-013・D-372：auto_approve の誤り（%s）は黙って無視しない（拒否側）", (path, over) => {
     expectE013("aicoop.yaml", { company: COMPANY, ...over }, path);
   });
 

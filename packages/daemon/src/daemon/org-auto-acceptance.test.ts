@@ -1200,3 +1200,62 @@ describe("6.2・D-239：ceo.org_changes: approve に変えると、すべての�
     }
   }, 60_000);
 });
+
+describe("5.8 の16・D-378 の3：承認を自動にする設定（auto_approve.org_proposals）", () => {
+  it("承認が要る案（部署を作る）も、出したその場で承認されて効き、答え・会話・記録にそう出る。CEO のターンは作らない", async () => {
+    const aicoop = read("aicoop.yaml");
+    const before = snapshot();
+    // 雛形（aicoop init）の auto_approve の表の値を書き換える（オーナーが手で書き換えるのと同じ）
+    expect(aicoop).toContain("  org_proposals: false\n");
+    writeFileSync(
+      join(t.company.home, "aicoop.yaml"),
+      aicoop.replace("  org_proposals: false\n", "  org_proposals: true\n"),
+    );
+    expect((await t.api({ method: "POST", path: "/reload" })).status).toBe(200);
+    try {
+      const { result, said } = await propose("運用部を作る", [
+        { type: "group_create", group: "ops", name: "運用部" },
+      ]);
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      expect(result).toMatchObject({ status: "applied", approval: "owner" });
+      expect(result.message).toContain("承認が自動なので、すぐ承認されて効きました");
+      expect(read("groups.yaml")).toContain("運用部");
+      const listed = await messagesOf(said.conversation_id);
+      const notice = listed.messages.find(
+        (m: { proposal_id: string | null }) => m.proposal_id === result.proposal_id,
+      );
+      expect(notice.body).toContain("承認を自動にする設定で、すぐ承認されて効きました");
+      const audit = await auditOf(result.proposal_id);
+      expect(audit.find((e) => e.kind === "approval")).toMatchObject({
+        actor: "auto_approve",
+        data: { method: "auto_approve", decision: "approve" },
+      });
+      // D-378 の3：CEO への「承認されました」のターンは作らない（答えで分かるため）
+      const tasks = await ceoTaskCount();
+      await new Promise((r) => setTimeout(r, 300));
+      expect(await ceoTaskCount()).toBe(tasks);
+      // 判断待ちには残らない
+      const pending = await owner.get("/org/proposals?status=pending_owner");
+      expect(pending.json.proposals.some((p: { id: string }) => p.id === result.proposal_id)).toBe(
+        false,
+      );
+    } finally {
+      for (const [i, path] of ORG_FILES.entries()) {
+        writeFileSync(join(t.company.home, path), before[i] as string);
+      }
+      writeFileSync(join(t.company.home, "aicoop.yaml"), aicoop);
+      await t.api({ method: "POST", path: "/reload" });
+    }
+  }, 60_000);
+
+  it("拒否側：自動にしていない（既定）なら、同じ案は今までどおり承認を待つ", async () => {
+    const before = snapshot();
+    const { result } = await propose("運用部を作る", [
+      { type: "group_create", group: "ops", name: "運用部" },
+    ]);
+    expect(result).toMatchObject({ status: "pending_owner", approval: "owner" });
+    expect(result.message).not.toContain("承認が自動");
+    expect(snapshot()).toEqual(before);
+    await rejectIfPending(result.proposal_id);
+  }, 60_000);
+});

@@ -6,7 +6,15 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import type { RelayClient } from "../lib/relay.ts";
 import { createFakeApi, type FakeApi, ok } from "../testing/fake-api.ts";
-import { autoOrgProposal, LOCAL_ME, ORG, orgProposal, status } from "../testing/fixtures.ts";
+import {
+  autoOrgProposal,
+  iso,
+  LOCAL_ME,
+  NOW,
+  ORG,
+  orgProposal,
+  status,
+} from "../testing/fixtures.ts";
 import { assertOk, fakeIntent } from "../testing/intent.ts";
 import { renderApp } from "../testing/render.tsx";
 
@@ -183,6 +191,46 @@ describe("5.15 の6・D-239 の2・D-240 の2と3：CEO の提案の欄（承認
     const section = await proposalsSection();
     expect(await within(section).findByText(/すべての案をあなたが承認します/)).toBeTruthy();
     expect(section.textContent).not.toContain("承認なしですぐ効きます");
+  });
+
+  test("D-376 の5：組織の提案を自動で承認しているあいだは、承認が要る案もすぐ承認されて効くと出す", async () => {
+    const api = withAuto({ ...ORG, ceo_org_changes: "approve" });
+    api.on(
+      "GET /auto-approve",
+      ok({
+        settings: { holds: false, grants: false, tool_pins: false, org_proposals: true },
+        stopped_at: null,
+        last_24h: 0,
+        capped: false,
+        max_per_hour: 120,
+        recent: [],
+      }),
+    );
+    renderApp({ api, hash: "#/org" });
+    const section = await proposalsSection();
+    expect(
+      await within(section).findByText(/承認を自動にする設定で、すぐ承認されて効きます/),
+    ).toBeTruthy();
+    expect(section.textContent).not.toContain("すべての案をあなたが承認します");
+  });
+
+  test("拒否側：止めた印があれば、組織の提案がオンでも「あなたが承認します」のまま", async () => {
+    const api = withAuto({ ...ORG, ceo_org_changes: "approve" });
+    api.on(
+      "GET /auto-approve",
+      ok({
+        settings: { holds: false, grants: false, tool_pins: false, org_proposals: true },
+        stopped_at: iso(NOW),
+        last_24h: 0,
+        capped: false,
+        max_per_hour: 120,
+        recent: [],
+      }),
+    );
+    renderApp({ api, hash: "#/org" });
+    const section = await proposalsSection();
+    expect(await within(section).findByText(/すべての案をあなたが承認します/)).toBeTruthy();
+    expect(section.textContent).not.toContain("すぐ承認されて効きます");
   });
 
   test("承認を待つ件数に、承認なしで効いた案を入れない。最近決めた提案に「効いた（承認なし）」と出し、カードへのリンクにする", async () => {

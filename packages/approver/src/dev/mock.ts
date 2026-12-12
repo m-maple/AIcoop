@@ -23,6 +23,7 @@ import {
   task,
   USAGE,
 } from "../testing/fixtures.ts";
+import { createMockAutoApprove } from "./mock-auto-approve.ts";
 import { createMockBackgrounds } from "./mock-backgrounds.ts";
 import {
   decideMockProposal,
@@ -72,6 +73,8 @@ export function mockFetch(): typeof fetch {
   const ticketLimits = createMockTicketLimits(changes);
   // 5.14 の4の10・D-298：同時に動かす数と順番待ち
   const queueSettings = createMockQueueSettings(changes);
+  // 5.8 の16・D-372〜D-379：承認を自動にする
+  const autoApprove = createMockAutoApprove(changes);
   // 5.20・D-288：社員の要望
   const wishes = createMockWishes(changes);
   /** 箱のイメージを作る進み具合（D-150） */
@@ -114,6 +117,8 @@ export function mockFetch(): typeof fetch {
     if (limits !== null) return limits;
     const queue = queueSettings.handle(method, path, JSON.parse(String(init?.body ?? "{}")));
     if (queue !== null) return queue;
+    const auto = autoApprove.handle(method, path, JSON.parse(String(init?.body ?? "{}")));
+    if (auto !== null) return auto;
     const wished = wishes.handle(method, path, url, JSON.parse(String(init?.body ?? "{}")));
     if (wished !== null) return wished;
     // 5.17・5.8 の10・11：会話
@@ -199,6 +204,7 @@ export function mockFetch(): typeof fetch {
           services.settle(String(body.payload.id));
           ticketLimits.settle(String(body.payload.id));
           queueSettings.settle(String(body.payload.id));
+          autoApprove.settle(String(body.payload.id));
           wishes.settle(String(body.payload.id));
         }
         const orgStatus =

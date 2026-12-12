@@ -92,6 +92,9 @@ import type { ReloadOutcome, Settings } from "../settings/service.ts";
 import { type RerouteTarget, rerouteReviews, rerouteTargets } from "./reroute.ts";
 
 /** 決まった案の、CEO への決まった文（5.11 の7） */
+/** 承認を自動にする設定で承認された案の文（5.8 の16、D-378 の3） */
+const AUTO_APPROVED_RESULT = "承認を自動にする設定で承認されて効きました";
+const AUTO_APPROVED_NOTICE = "承認を自動にする設定で承認し、効きました";
 const RESULT_TEXT: Readonly<Record<"applied" | "rejected" | "stale", string>> = {
   applied: "承認されて効きました",
   rejected: "却下されました",
@@ -137,6 +140,11 @@ export interface OrgServiceDeps {
   taskCreated(): void;
   /** 保留・申請・依頼票の仕事（部長のレビュー待ちの回し直し。D-129）。なければ回し直さない */
   readonly holdDeps?: HoldDeps;
+  /**
+   * 承認を自動にする設定（5.8 の16、D-378 の3）：承認を待つ案を、出したその場で自動で承認させる（CEO への
+   * 知らせ（afterApply）は呼ばない。答えで分かるため）。承認したら変わったあとの状態、自動にしなければ null
+   */
+  autoApprove?(proposalId: string): string | null;
 }
 
 /** 会話の側（conversations/service.ts）の、組織の提案に使う部分 */
@@ -560,12 +568,20 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
       notice = hooks.noticeProposal(
         row.conversationId,
         view,
-        `組織の提案 ${row.id} は、${NOTICE_TEXT[row.status]}`,
+        `組織の提案 ${row.id} は、${
+          row.status === "applied" && row.decidedBy === "auto_approve"
+            ? AUTO_APPROVED_NOTICE
+            : NOTICE_TEXT[row.status]
+        }`,
         ceoId ?? null,
       );
     }
     if (row.status === "expired" || ceoId === undefined) return;
-    const purpose = `組織の提案 ${row.id} が${RESULT_TEXT[row.status]}。get_org と get_status で確かめ、続きを進めてください。`;
+    const result =
+      row.status === "applied" && row.decidedBy === "auto_approve"
+        ? AUTO_APPROVED_RESULT
+        : RESULT_TEXT[row.status];
+    const purpose = `組織の提案 ${row.id} が${result}。get_org と get_status で確かめ、続きを進めてください。`;
     if (row.conversationId !== null && notice !== undefined && hooks !== undefined) {
       const turn = hooks.systemTurn(row.conversationId, ceoId, purpose, notice.id);
       if (turn !== undefined) return;
@@ -859,16 +875,21 @@ export function createOrgService(deps: OrgServiceDeps): OrgService {
           { proposal: row.id, task: input.taskId, changes: parsed.changes.length },
           "CEO が組織の提案を出しました（オーナーの承認を待っています）",
         );
+        // D-378 の3：承認を自動にしていれば、その場で承認させ、答えと会話に結果を出す
+        const auto = deps.autoApprove?.(row.id);
+        if (auto !== undefined && auto !== null) row = getOrgProposal(db, row.id) ?? row;
       }
       const view = toOrgProposalView(row);
       if (row.conversationId !== null) {
         const firstLine = (input.reason as string).split("\n")[0]?.slice(0, 200) ?? "";
         const body =
-          row.status === "applied"
-            ? `組織の提案 ${row.id} を出しました。${AUTO_APPLIED_TEXT}：${firstLine}`
-            : row.status === "stale"
-              ? `組織の提案 ${row.id} を出しましたが、書くあいだに設定が変わったので、効かせられませんでした（何も書いていません）：${firstLine}`
-              : `組織の提案 ${row.id} を出しました。オーナーの承認を待っています：${firstLine}`;
+          row.status === "applied" && row.approval === "owner"
+            ? `組織の提案 ${row.id} を出しました。承認を自動にする設定で、すぐ承認されて効きました：${firstLine}`
+            : row.status === "applied"
+              ? `組織の提案 ${row.id} を出しました。${AUTO_APPLIED_TEXT}：${firstLine}`
+              : row.status === "stale"
+                ? `組織の提案 ${row.id} を出しましたが、書くあいだに設定が変わったので、効かせられませんでした（何も書いていません）：${firstLine}`
+                : `組織の提案 ${row.id} を出しました。オーナーの承認を待っています：${firstLine}`;
         try {
           deps.conversations?.()?.noticeProposal(row.conversationId, view, body, input.memberId);
         } catch (error) {

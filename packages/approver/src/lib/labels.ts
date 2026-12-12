@@ -201,11 +201,16 @@ export const AUDIT_KIND_LABELS: Readonly<Record<string, string>> = {
   // 5.1.9・D-305
   "worktree.merge": "作業ツリーを共有のブランチに合わせた",
   checkpoint: "古い記録の削除（つながりの印）",
+  // 5.8 の16・D-380
+  "auto_approve.stop": "承認の自動を止めた",
+  "auto_approve.resume": "承認の自動をまたオンにした（署名）",
 };
 
 /** 監査ログの actor（7.2）を読める形に */
 export function actorLabel(actor: string): string {
   if (actor === "system") return "システム";
+  // 5.8 の16・D-374：承認を自動にする設定で承認したもの
+  if (actor === "auto_approve") return "自動の承認（設定）";
   if (actor === "owner:cli") return "オーナー（PC のコマンド）";
   if (actor.startsWith("owner:")) return `オーナー（端末 ${actor.slice("owner:".length)}）`;
   if (actor.startsWith("member:")) return `社員 ${actor.slice("member:".length)}`;
@@ -213,7 +218,7 @@ export function actorLabel(actor: string): string {
   return actor;
 }
 
-/** decided_by（`manager:<id>` | `owner:<device_id>` | `system`） */
+/** decided_by（`manager:<id>` | `owner:<device_id>` | `system` | `auto_approve`） */
 export function deciderLabel(by: string | null): string {
   if (by === null) return "—";
   return actorLabel(by);

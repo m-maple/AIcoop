@@ -532,6 +532,8 @@ class RunExecution {
       now: this.#now,
       logger: this.#log,
       ...(this.#env.onTaskCreated !== undefined && { onTaskCreated: this.#env.onTaskCreated }),
+      // D-378 の4：オーナーを待つ申請は、承認を自動にしていれば、その場で承認させる
+      ...(this.#env.autoApprove !== undefined && { autoApprove: this.#env.autoApprove }),
       canRun: (config, memberId) => checkRunnableMember(config, memberId, this.#env.drivers).ok,
       ...(this.#env.groupBusy !== undefined && { groupBusy: this.#env.groupBusy }),
       ...(this.#env.ghCli !== undefined && { ghCli: this.#env.ghCli }),
@@ -866,6 +868,8 @@ class RunExecution {
             queueReviewCooldownHours: this.#config.aicoop.queue.review_cooldown_hours,
             // D-351 の2：部署の箱の道具（packages）を、自動で作り直すかで書き分ける
             autoImageBuild: this.#config.aicoop.images.auto_build,
+            // D-378 の1：承認を自動にしているあいだは、オーナーに承認を頼まないと書く（実行の始めの設定）
+            autoApprove: this.#config.aicoop.auto_approve,
           })
         : buildToolsAndRules({
             catalog: this.#config.catalog,

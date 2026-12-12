@@ -1398,6 +1398,39 @@ describe("5.11・5.4.3 の2：CEO の使える道具とルール（D-33）", () 
       buildCeoToolsAndRules({ tools: ["assign_task", "get_status"], workDir: "/w" }),
     ).not.toContain("## 部署の箱の道具");
   });
+
+  it("5.11 の3・D-378 の1：承認を自動にしているあいだは「オーナーの承認（自動）」の節で、自動の種類とオーナーに承認を頼まないことを書く", () => {
+    const tools = ["assign_task", "get_status", "propose_org_change"];
+    const text = buildCeoToolsAndRules({
+      tools,
+      workDir: "/w",
+      autoApprove: { holds: true, grants: true, tool_pins: false, org_proposals: true },
+    });
+    const section = sectionOf(text, "## オーナーの承認（自動）");
+    expect(section).toContain("保留");
+    expect(section).toContain("一時権限の申請");
+    expect(section).toContain("組織の提案");
+    // オフの種類は自動と書かない
+    expect(section).not.toContain("説明文が変わった上流 MCP の道具");
+    expect(section).toContain("オーナーに承認を頼まないでください");
+    expect(section).toContain("仕様");
+    expect(section).toContain("deny");
+    expect(section).toContain("部長");
+    // 組織の提案が自動なら、承認が要る案もすぐ効くと書く
+    expect(section).toContain("`applied`");
+  });
+
+  it("5.11 の3・D-378 の1：承認を自動にしていない（既定）なら、その節を書かない（拒否側）", () => {
+    const tools = ["assign_task", "get_status", "propose_org_change"];
+    expect(buildCeoToolsAndRules({ tools, workDir: "/w" })).not.toContain("オーナーの承認（自動）");
+    expect(
+      buildCeoToolsAndRules({
+        tools,
+        workDir: "/w",
+        autoApprove: { holds: false, grants: false, tool_pins: false, org_proposals: false },
+      }),
+    ).not.toContain("オーナーの承認（自動）");
+  });
 });
 
 describe("5.17 の3・D-92：会話のターンのタスク本文と、仕事の終え方", () => {

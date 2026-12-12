@@ -230,6 +230,32 @@ describe("5.15 の6・D-117：提案の詳細", () => {
       `#/chat/${V}`,
     );
   });
+
+  test("D-376 の5：承認を自動にする設定で承認した案は「自動の承認（設定）」と出す", async () => {
+    const auto = orgProposal({
+      status: "applied",
+      decided_at: iso(NOW),
+      decided_by: "auto_approve",
+    });
+    const api = base({ [`GET /org/proposals/${P.id}`]: ok(auto) });
+    renderApp({ api, hash: `#/org/proposals/${P.id}` });
+    const c = await card();
+    expect(c.textContent).toContain("自動の承認（設定）");
+    expect(within(c).getByText(/承認を自動にする設定で承認し、効きました/)).toBeTruthy();
+    expect(within(c).queryByRole("button", { name: /承認する/ })).toBeNull();
+  });
+
+  test("拒否側：オーナーが承認した案には「自動の承認（設定）」と出さない", async () => {
+    const owner = orgProposal({
+      status: "applied",
+      decided_at: iso(NOW),
+      decided_by: "owner:d_pc",
+    });
+    const api = base({ [`GET /org/proposals/${P.id}`]: ok(owner) });
+    renderApp({ api, hash: `#/org/proposals/${P.id}` });
+    const c = await card();
+    expect(c.textContent).not.toContain("自動の承認");
+  });
 });
 
 describe("D-183・D-184：「必ず部長を通す」を変える CEO の提案のカード", () => {

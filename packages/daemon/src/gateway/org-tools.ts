@@ -10,7 +10,7 @@
  * 引数は CEO（半分だけ信頼する）から来る。
  */
 import { CLAUDE_TOOL_GROUPS, CLAUDE_TOOL_LABELS } from "@aicoop/shared";
-import { MAX_PARALLEL, type OrgProposalStatus } from "@aicoop/shared/api";
+import { MAX_PARALLEL, type OrgProposalApproval, type OrgProposalStatus } from "@aicoop/shared/api";
 import { ceoBackgroundsView } from "./background-tools.ts";
 import type { CeoToolsContext } from "./ceo-tools.ts";
 import type { GatewayTool, GatewayToolResult } from "./server.ts";
@@ -83,7 +83,11 @@ const PERMISSION_ITEM = {
 };
 
 /** 案を出したときの CEO への文（D-237 の3） */
-function proposeMessage(status: OrgProposalStatus): string {
+function proposeMessage(status: OrgProposalStatus, approval: OrgProposalApproval): string {
+  if (status === "applied" && approval === "owner") {
+    // D-378 の3：承認が要る案を、承認を自動にする設定がその場で承認した
+    return "組織の提案を出しました。オーナーの設定で承認が自動なので、すぐ承認されて効きました。オーナーに承認を頼む必要はありません。続きの前に get_org で今の形を確かめてください。";
+  }
   if (status === "applied") {
     return "組織の提案を出しました。部署の上限の中なので、承認なしで効きました。オーナーは会話と組織の画面で差分を見て、元に戻すことがあります。続きの前に get_org で今の形を確かめてください。";
   }
@@ -234,7 +238,7 @@ export function proposeOrgChangeTool(ctx: CeoToolsContext): GatewayTool {
           approval_reasons: p.approval_reasons,
           expires_at: p.expires_at,
           alerts: p.summary.alerts,
-          message: proposeMessage(p.status),
+          message: proposeMessage(p.status, p.approval),
         },
       };
     },

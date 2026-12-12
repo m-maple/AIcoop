@@ -49,6 +49,7 @@ import {
   createApiServer,
   listenApi,
 } from "../api/server.ts";
+import { type AutoApprover, createAutoApprover, keepAutoApproveRaise } from "../approvals/auto.ts";
 import { activeDevices } from "../approvals/devices.ts";
 import { createApprovalService } from "../approvals/service.ts";
 import type { ApprovalTargets } from "../approvals/types.ts";
@@ -103,6 +104,7 @@ import {
 import type { GhCli } from "../secrets/gh-cli.ts";
 import { readSecret } from "../secrets/store.ts";
 import { createServicesService } from "../services/service.ts";
+import { createAutoApproveSettingsService } from "../settings/auto-approve.ts";
 import { createLaunchSettingsService } from "../settings/launch-settings.ts";
 import { createSettings } from "../settings/service.ts";
 import { defaultReadinessHost } from "../setup/host.ts";
@@ -154,6 +156,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const LOCK_FILE = "daemon.lock";
 /** 保留・一時権限の期限を見る間隔 */
 const HOLD_EXPIRY_INTERVAL_MS = 60 * 1000;
+/** 承認を自動にする設定で、オーナーを待つものを見る間隔（5.8 の16、D-372 の2） */
+const AUTO_APPROVE_INTERVAL_MS = 2 * 1000;
 /** 箱のイメージを待っている部署がないとき */
 const NO_GROUPS: ReadonlySet<string> = new Set();
 /** 会話から振った仕事の状態を見る間隔（D-121） */
@@ -411,6 +415,18 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
   let maintenanceTimer: TimerHandle | undefined;
   let holdTimer: TimerHandle | undefined;
   let assignmentTimer: TimerHandle | undefined;
+  let autoApproveTimer: TimerHandle | undefined;
+  /** 承認を自動にする（5.8 の16、D-372〜D-377）。ふつうに動き始めたら作る（修理モードでは無い） */
+  let autoApprover: AutoApprover | undefined;
+  /** D-376 の1：承認を自動にしていて、知らせないものか（自動の承認に失敗したものは知らせる） */
+  const autoApproved = (type: "hold" | "grant" | "tool_pin" | "org_change", id: string): boolean =>
+    autoApprover?.handles(type, id) ?? false;
+  /** D-378 の3・4：オーナーを待つものを作ったその場で、自動で承認させる */
+  const approveNow = (
+    type: "hold" | "grant" | "org_change",
+    id: string,
+    opts?: { readonly afterApply?: boolean },
+  ): string | null => autoApprover?.approve(type, id, opts) ?? null;
   let stopNotifications: () => void = () => {};
   let stopSetup: () => Promise<void> = async () => {};
   /** 箱のイメージを自動で作るもの（D-346。ふつうに動き始めたら作る） */
@@ -525,6 +541,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       fetch: options.fetch ?? globalThis.fetch,
       // 未読の会話の最後の発言が新しくなったら、スマホに会話の知らせ（D-161）
       unreadConversations: () => unreadConversationHeads(db),
+      // D-376 の1：承認を自動にしている種類の承認待ちは、プッシュで知らせない
+      autoApproved,
       // 中継から来た GitHub の Webhook（5.9 の5）は、そのまま github トリガーへ（D-40。activate で作る）
       onWebhook: (request) => {
         if (handleGithubWebhook === undefined) {
@@ -584,6 +602,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
           if (maintenanceTimer !== undefined) timers.clearTimeout(maintenanceTimer);
           if (holdTimer !== undefined) timers.clearTimeout(holdTimer);
           if (assignmentTimer !== undefined) timers.clearTimeout(assignmentTimer);
+          if (autoApproveTimer !== undefined) timers.clearTimeout(autoApproveTimer);
           stopNotifications();
           relay.stop();
           triggers.stop();
@@ -599,6 +618,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
           await stopSetup();
           // 承認のあとの処理（保留の再送など）を待ってから state.db を閉じる
           await approvals.drain();
+          // 自動の承認のあとの処理（保留の再送など。D-373 の5）も待つ
+          await autoApprover?.idle();
         } catch (error) {
           failed = true;
           logger.error({ err: error }, "止める途中でエラーが起きました");
@@ -672,7 +693,20 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         );
         return { ok: false, issues: result.issues };
       }
-      const next = result.config;
+      let next = result.config;
+      // D-377 の7：者が owner:* でない読み直しでは、auto_approve の種類を増やさない（前の値のまま）
+      const guarded = keepAutoApproveRaise(
+        actor,
+        config?.aicoop.auto_approve,
+        next.aicoop.auto_approve,
+      );
+      if (guarded.kept.length > 0) {
+        logger.warn(
+          { actor, kinds: guarded.kept },
+          "オーナーでない読み直しで auto_approve がオンになるので、その種類は前の値のままにしました（D-377 の7）",
+        );
+        next = { ...next, aicoop: { ...next.aicoop, auto_approve: guarded.value } };
+      }
       const knownId = config?.aicoop.company.id ?? repairCompanyId;
       if (knownId !== null && next.aicoop.company.id !== knownId) {
         const issue: ConfigIssue = {
@@ -746,6 +780,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
       validate: (overrides, removed) =>
         loadConfig(home, { now: now(), overrides, ...(removed !== undefined && { removed }) }),
       reload: (actor) => reloadConfig(actor),
+      // D-380 の3：署名なしの書き換えは、ディスクが読み込んでいる設定と同じときだけ
+      loaded: () => config,
     });
     // 修理モードの承認の対象は config_change だけ（D-135 の3）。ふつうに動き始めたら、ほかも足す
     const settingsTargets = settings.targets();
@@ -941,6 +977,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         ...(options.ghCli !== undefined && { ghCli: options.ghCli }),
         // 実行の中で作ったタスク（部長のレビュー・on_hold_resolved）を、すぐ順番待ちに乗せる
         onTaskCreated: () => scheduler?.kick(),
+        // D-378 の4：オーナーを待つ一時権限の申請は、承認を自動にしていれば、その場で承認させる
+        autoApprove: (type, id) => approveNow(type, id),
         // 5.17：会話のターンの出来事（返事の文・道具・終わり）を、会話と SSE に渡す
         onChatEvent: (taskId, event) => conversations?.runEvent(taskId, event),
         // 5.11 の7・D-99：CEO の組織の提案と get_org
@@ -987,6 +1025,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         ...(options.ghCli !== undefined && { ghCli: options.ghCli }),
         // D-270：再送の直前に、いまの設定・一時権限でその社員の登録した内向きの宛先を求める
         localDestinations: memberLocalDestinations(db, now),
+        // D-378 の4：オーナーを待つ申請は、承認を自動にしていれば、その場で承認させる
+        autoApprove: (type, id) => approveNow(type, id),
       };
       const tasks = createTaskScheduler({
         db,
@@ -1070,6 +1110,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         canRun: (memberId) => canRun(memberId).ok,
         taskCreated: () => tasks.kick(),
         holdDeps,
+        // D-378 の3：承認を待つ案は、承認を自動にしていれば、その場で承認させる（CEO への知らせは答えで済む）
+        autoApprove: (id) => approveNow("org_change", id, { afterApply: false }),
       });
       orgService = org;
       // 社員の要望（5.20、D-282〜D-289）：見直しの条件・オーナーの画面・設定の変更
@@ -1093,6 +1135,17 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         org_change: org.target(),
         ...options.approvalTargets,
       };
+      // 5.8 の16・D-372〜D-377：承認を自動にする。設定は、そのときに読み込んでいるものを見る
+      const auto = createAutoApprover({
+        db,
+        logger,
+        now,
+        companyId: () => cfg().aicoop.company.id,
+        settings: () => config?.aicoop.auto_approve,
+        configSha256: () => config?.fileHashes["aicoop.yaml"] ?? null,
+        targets: () => approvalTargets,
+      });
+      autoApprover = auto;
 
       // 準備の画面（5.14 の3）。ログインの状態・イメージの進み具合は、このプロセスのメモリの中だけ
       const baseHost = defaultReadinessHost(now, home);
@@ -1269,6 +1322,16 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         queueSettings: createQueueSettingsService({ home, config: cfg, settings }),
         // 5.14 の4の11・D-343：起動したときに開く（aicoop.yaml の approver.open_on_start）
         launchSettings: createLaunchSettingsService({ home, config: cfg, settings }),
+        // 5.14 の4の12・D-375：承認を自動にする（aicoop.yaml の auto_approve）
+        autoApprove: createAutoApproveSettingsService({
+          home,
+          db,
+          logger,
+          view: (opts) => auto.view(opts),
+          detail: (id, opts) => auto.detail(id, opts),
+          loaded: () => config?.aicoop.auto_approve,
+          settings,
+        }),
         ...(options.conversationPingMs !== undefined && {
           conversationPingMs: options.conversationPingMs,
         }),
@@ -1346,6 +1409,20 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
           holdTimer = timers.setTimeout(checkHoldExpiry, HOLD_EXPIRY_INTERVAL_MS);
         };
         checkHoldExpiry();
+        // 5.8 の16・D-372 の2：承認を自動にした種類の、オーナーを待つものを2秒ごとに承認する
+        // （オンにしたときにもう待っていたもの・部長が通したもの・保留も、ここで拾う）
+        const sweepAutoApprove = () => {
+          try {
+            auto.sweep();
+          } catch (error) {
+            logger.error(
+              { err: error },
+              "承認を自動にする設定で、待っているものを見られませんでした",
+            );
+          }
+          autoApproveTimer = timers.setTimeout(sweepAutoApprove, AUTO_APPROVE_INTERVAL_MS);
+        };
+        sweepAutoApprove();
         // PC への通知（5.8 の8の2）：判断待ちと、うまく終わらなかったタスクが増えたら知らせる
         const notifier = options.desktopNotifier ?? NO_DESKTOP_NOTIFIER;
         if (notifier.kind !== "none") {
@@ -1358,6 +1435,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
             // パスキーは localhost でしか使えないので、127.0.0.1 ではなく localhost（OP-7）
             url: () => `http://localhost:${port}/app/#/home`,
             logger,
+            // D-376 の1：承認を自動にしている種類の承認待ちでは知らせない
+            autoApproved,
           });
           stopNotifications = () => notifications.stop();
         }

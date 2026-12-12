@@ -312,7 +312,9 @@ export function Sidebar({ route }: { route: Route }) {
             <li>
               <NavLink
                 href="#/pending"
-                current={["pending", "hold", "grant", "tool-pin"].includes(route.name)}
+                current={["pending", "hold", "grant", "tool-pin", "auto-approved"].includes(
+                  route.name,
+                )}
                 lead={lead("clock")}
                 end={<Count n={decide} attention label="件、あなたが決めることがあります" />}
               >

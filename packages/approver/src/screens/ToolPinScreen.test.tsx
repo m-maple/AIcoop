@@ -135,6 +135,41 @@ describe("5.3.5・D-42：説明文が変わった上流MCPの道具（承認ア�
     expect(await screen.findByText(/その道具は、承認を待っていません/)).toBeTruthy();
   });
 
+  test("D-376 の5：承認を自動にする設定で承認した道具は、「自動の承認（設定）」と、承認したときの定義へのリンクを出す", async () => {
+    const A = "a_01JQ0000000000000000000077";
+    const api = createFakeApi({
+      ...BASE,
+      "GET /tool-pins": ok({ tool_pins: [] }),
+      "GET /auto-approve": ok({
+        settings: { holds: false, grants: false, tool_pins: true, org_proposals: false },
+        stopped_at: null,
+        last_24h: 1,
+        capped: false,
+        max_per_hour: 120,
+        recent: [
+          {
+            approval_id: A,
+            subject_type: "tool_pin",
+            subject_id: "notion.search",
+            verified_at: iso(NOW - MIN),
+            status: "approved",
+          },
+        ],
+      }),
+    });
+    renderApp({ api, hash: "#/pending/tool/notion.search" });
+    expect(await screen.findByText(/自動の承認（設定）で承認しました/)).toBeTruthy();
+    expect(
+      screen.getByRole("link", { name: "承認したときの前と後の定義を見る" }).getAttribute("href"),
+    ).toBe(`#/pending/auto/${A}`);
+  });
+
+  test("拒否側：自動で承認していない道具には「自動の承認（設定）」と出さない", async () => {
+    setup("#/pending/tool/notion.other");
+    expect(await screen.findByText(/その道具は、承認を待っていません/)).toBeTruthy();
+    expect(screen.queryByText(/自動の承認/)).toBeNull();
+  });
+
   test("古い制御サーバー（GET /tool-pins・GET /decisions/worktrees がない）でも、決めることの一覧はエラーにならない", async () => {
     const api = createFakeApi(BASE);
     renderApp({ api, hash: "#/pending" });

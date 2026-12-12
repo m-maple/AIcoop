@@ -64,6 +64,15 @@ describe("ハッシュのルーター（サーバーのルートに依存しな�
     }
   });
 
+  test("D-374 の5：自動の承認の1件の道。承認の ID（a_）の形のものだけ", () => {
+    const A = H.replace(/^h_/, "a_");
+    expect(parseRoute(`#/pending/auto/${A}`)).toEqual({ name: "auto-approved", id: A });
+    expect(hrefOf({ name: "auto-approved", id: A })).toBe(`#/pending/auto/${A}`);
+    for (const bad of [H, A.toLowerCase(), "..", `${A}x`]) {
+      expect(parseRoute(`#/pending/auto/${bad}`), bad).toMatchObject({ name: "not-found" });
+    }
+  });
+
   test("画面ごとの道", () => {
     expect(parseRoute(`#/pending/hold/${H}`)).toEqual({ name: "hold", id: H });
     expect(parseRoute(`#/pending/grant/${G}`)).toEqual({ name: "grant", id: G });

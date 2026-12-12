@@ -79,6 +79,10 @@ export interface RelayServiceOptions {
   readonly onWebhook?: RelayWebhookSink;
   /** 未読の会話（D-161。なければ会話の知らせを送らない） */
   readonly unreadConversations?: UnreadConversations;
+  /**
+   * 承認を自動にしていて、プッシュで知らせない種類か（5.8 の16、D-376 の1）。なければ、すべて知らせる
+   */
+  readonly autoApproved?: (type: "hold" | "grant", id: string) => boolean;
 }
 
 export interface RelayStatusView {
@@ -388,19 +392,23 @@ export function createRelayService(options: RelayServiceOptions): RelayService {
     pushTimer = options.timers.setTimeout(checkPending, PUSH_CHECK_INTERVAL_MS);
     checkConversations();
     try {
+      // D-376 の1：自動で承認するものは、すぐ承認されるので数えない（失敗したものは1件ごとに数える）
+      const skip = options.autoApproved ?? (() => false);
       const ids = new Set<string>([
         ...db.orm
           .select({ id: holds.id })
           .from(holds)
           .where(eq(holds.status, "pending_owner"))
           .all()
-          .map((r) => r.id),
+          .map((r) => r.id)
+          .filter((id) => !skip("hold", id)),
         ...db.orm
           .select({ id: grants.id })
           .from(grants)
           .where(eq(grants.status, "pending_owner"))
           .all()
-          .map((r) => r.id),
+          .map((r) => r.id)
+          .filter((id) => !skip("grant", id)),
       ]);
       const prev = lastPending;
       lastPending = ids;

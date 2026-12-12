@@ -156,6 +156,30 @@ describe("5.10 の4：つながりの確認（verifyAuditChain）", () => {
     });
   });
 
+  it("5.10 の4・D-374：承認を自動にする設定の承認（者 auto_approve）の行も、そのまま通る", () => {
+    const rows = chain(2);
+    rows.push(
+      buildAuditRow(
+        rows.at(-1) ?? null,
+        entry(2, {
+          actor: "auto_approve",
+          kind: "approval",
+          subject: "h_01JD6V8X3S0Q5W7KQ9M2T4R6YB",
+          data: {
+            subject_type: "hold",
+            decision: "approve",
+            device_id: "auto_approve",
+            method: "auto_approve",
+          },
+        }),
+      ),
+    );
+    expect(verifyAuditChain(rows)).toMatchObject({ ok: true, count: 3, lastSeq: 3 });
+    // 者を owner に書き換える（オーナーが決めたように見せる）と、その行で失敗する
+    const forged = tamper(rows, 2, { actor: "owner:local_session" });
+    expect(verifyAuditChain(forged)).toMatchObject({ ok: false, seq: 3, reason: "hash_mismatch" });
+  });
+
   describe("改ざんを見つける（最初に壊れていた seq と理由を返す）", () => {
     it("5.10 の4：途中の行の data を書き換えると、その行で失敗する", () => {
       const rows = tamper(chain(5), 2, { data: '{"from":"queued","to":"cancelled"}' });

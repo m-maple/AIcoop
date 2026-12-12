@@ -325,6 +325,19 @@ export const aicoopFileSchema = z.strictObject({
       review_days: intIn(1, 90, 7),
     })
     .prefault({}),
+  /**
+   * 5.8 の16・D-372：承認を自動にする。true の種類は、オーナーの承認を待つもの（`pending_owner`）を
+   * 制御サーバーがすぐ承認する。既定はすべて false。設定の変更・資格の変更・人への仕事・オーナーの手当ては
+   * ここに書けない（知らないキーは E-013。黙ってオンにしない。P-3）
+   */
+  auto_approve: z
+    .strictObject({
+      holds: z.boolean().default(false),
+      grants: z.boolean().default(false),
+      tool_pins: z.boolean().default(false),
+      org_proposals: z.boolean().default(false),
+    })
+    .prefault({}),
 });
 export type AicoopFile = z.output<typeof aicoopFileSchema>;
 

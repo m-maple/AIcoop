@@ -239,8 +239,11 @@ function requestAccessTool(ctx: HoldToolsContext): GatewayTool {
           ok: true,
           grant_id: outcome.grant.id,
           status: outcome.grant.status,
+          // D-378 の4：承認を自動にする設定で、その場で承認されたもの
           message:
-            "申請しました。まだ使えません。部長のレビューとオーナーの承認を待っています。状態は list_my_holds で確かめられます。",
+            outcome.grant.status === "active"
+              ? "申請しました。オーナーの設定で承認が自動なので、すぐ承認されました。いまからすぐ使えます（新しいサービスの資格が要るものは、次の実行から）。"
+              : "申請しました。まだ使えません。部長のレビューとオーナーの承認を待っています。状態は list_my_holds で確かめられます。",
         },
       };
     }),
