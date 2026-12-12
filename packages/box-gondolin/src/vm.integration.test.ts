@@ -7,12 +7,20 @@
  */
 import { randomBytes } from "node:crypto";
 import { createSocket, type Socket } from "node:dgram";
+import { lookup } from "node:dns/promises";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { createServer as createTcpServer, type Server as TcpServer } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Box, BoxSpec, ExecLine, ProxiedRequest, ProxyDecision } from "@aicoop/shared";
+import {
+  type Box,
+  type BoxSpec,
+  type ExecLine,
+  isBlockedAddress,
+  type ProxiedRequest,
+  type ProxyDecision,
+} from "@aicoop/shared";
 import { type HttpFetch, VM } from "@earendil-works/gondolin";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createGondolinDriver } from "./driver.ts";
@@ -45,6 +53,47 @@ async function run(box: Box, cmd: readonly string[], cwd = "/"): Promise<RunResu
 }
 
 const sh = (box: Box, script: string, cwd = "/") => run(box, ["sh", "-c", script], cwd);
+
+/** 箱の中の curl の結果。失敗したとき、どこが断ったか（資格プロキシの理由・Gondolin の文言）を見せるため */
+interface CurlResult {
+  readonly status: string;
+  readonly head: string;
+  readonly body: string;
+  readonly stderr: string;
+}
+
+const MARK = "__aicoop_it_mark__";
+
+/** 箱の中で curl を1回動かし、状態・応答のヘッダー・本文（先頭 2000 バイト）を返す。`args` はシェルで展開する */
+async function curlInBox(box: Box, args: string): Promise<CurlResult> {
+  const r = await sh(
+    box,
+    [
+      `curl -sS -D /tmp/it.head -o /tmp/it.body -w "%{http_code}" ${args}; echo`,
+      `echo ${MARK}; cat /tmp/it.head 2>/dev/null; echo ${MARK}; head -c 2000 /tmp/it.body 2>/dev/null`,
+      "rm -f /tmp/it.head /tmp/it.body",
+    ].join("; "),
+  );
+  const [status = "", head = "", body = ""] = r.stdout.split(`${MARK}`);
+  return { status: status.trim(), head: head.trim(), body: body.trim(), stderr: r.stderr };
+}
+
+/** 失敗のときに見せる説明。本物の資格は伏せる（5.2.8、11.5） */
+function describeCurl(label: string, r: CurlResult): string {
+  return `${label}: HTTP ${r.status}\n${r.head}\n${r.body}\n${r.stderr}`.replaceAll(REAL, "<REAL>");
+}
+
+/** ホストでの名前解決（Gondolin が判定の forward のあとに引き、届いてはならないアドレスなら 403 で止める） */
+async function hostResolution(host: string): Promise<string> {
+  try {
+    const found = await lookup(host, { all: true, verbatim: true });
+    return found
+      .map((a) => `${a.address}${isBlockedAddress(a.address) ? "（届いてはならない）" : ""}`)
+      .join(", ");
+  } catch (error) {
+    return `引けない（${(error as NodeJS.ErrnoException).code ?? String(error)}）`;
+  }
+}
 
 function hostIPv4(): string {
   for (const list of Object.values(networkInterfaces())) {
@@ -246,17 +295,30 @@ describe.skipIf(!ENABLED)("Gondolin の VM（実機）", () => {
   it(
     "5.2.1：forward のとき、hosts 宛てのヘッダー（Basic 認証の中も）だけが本物に置き換わる。本文・クエリは置き換わらない",
     async () => {
-      const r = await sh(
+      const before = upstream.length;
+      const bearerReply = await curlInBox(
         boxOf(),
         [
-          'curl -sS -o /dev/null -w "%{http_code}\\n"',
           '-H "Authorization: Bearer $GITHUB_TOKEN"',
           '--data "body=$GITHUB_TOKEN"',
           '"https://api.github.com/user?q=$GITHUB_TOKEN"',
-          '&& curl -sS -o /dev/null -w "%{http_code}\\n" -u "x-access-token:$GITHUB_TOKEN" https://api.github.com/basic',
         ].join(" "),
       );
-      expect(r.stdout.split("\n")).toEqual(["200", "200"]);
+      const basicReply = await curlInBox(
+        boxOf(),
+        '-u "x-access-token:$GITHUB_TOKEN" https://api.github.com/basic',
+      );
+      const resolved = await hostResolution("api.github.com");
+      console.log(`[5.2.1] ホストでの api.github.com の名前解決: ${resolved}`);
+      expect(
+        [bearerReply.status, basicReply.status],
+        [
+          describeCurl("Bearer", bearerReply),
+          describeCurl("Basic", basicReply),
+          `外へ出した数: ${upstream.length - before}`,
+          `ホストでの api.github.com の名前解決: ${resolved}`,
+        ].join("\n"),
+      ).toEqual(["200", "200"]);
       const [bearer, basic] = upstream.slice(-2);
       expect(bearer?.headers.authorization).toBe(`Bearer ${REAL}`);
       expect(bearer?.url).toContain("GONDOLIN_SECRET_");
